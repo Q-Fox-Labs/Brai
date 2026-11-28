@@ -26,5 +26,6 @@ export function modelPort(config){
    call.end(JSON.stringify(value));
   });
  }
- return {catalog:()=>invoke('/catalog',{}),respond:input=>invoke('/turn',input)};
+ return {catalog:()=>invoke('/catalog',{}),respond:input=>invoke('/turn',input),
+  suggestTopic:input=>invoke('/topic',input)};
 }

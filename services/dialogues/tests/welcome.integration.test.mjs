@@ -271,16 +271,23 @@ test('Welcome: два личных MCP, тот же владелец и исто
   'Подготовка учебных материалов':{action:'question',text:'',valid:true},
   'Пришли реферальную ссылку':{action:'referral',text:'',valid:false}
  };
- const model={async respond({text}){assert.ok(decisions[text],text);return decisions[text];}};
+ const model={
+  async respond({text}){assert.ok(decisions[text],text);return decisions[text];},
+  async suggestTopic(input){
+   assert.deepEqual(input,{request:'Тестовый вопрос',icons:['🌿']});
+   return {title:'Тестовый вопрос',icon:0};
+  }
+ };
  const bridge=dialoguesPort({origin:publicOrigin,token:grantToken});
  const service=createWelcome({pool:welcomeDb,auth:welcomeAuth,dialogues:bridge,model,botName:'fixture_welcome_bot'});
  const operator=welcomeAdmin(welcomeDb,welcomeAuth,model);
  const headers={origin,cookie};
- const ingress={botId:'710100',telegramId:'710005',name:'Посетитель'};
+ const ingress={botId:'710100',telegramId:'710005',threadId:'88',name:'Посетитель'};
  let update=0;
  const send=(text,kind='text',extra={})=>service.handle({...ingress,kind,text,updateId:String(++update),...extra});
  assert.match((await send('прикрыли файлом','file')).text,/не принимает файлы/);
  assert.equal(await welcomeAuth.resolve(ingress.telegramId),null);
+ const suggest=(extra={})=>service.suggestTopic({...ingress,updateId:String(update),icons:['🌿'],...extra});
  if(broker.username){
   const port=await unusedPort(), originHTTP='http://127.0.0.1:'+port;
   const ingressSecret=join(folder,'welcome-ingress'), dialoguesGrant=join(folder,'welcome-dialogues-grant');
@@ -319,7 +326,13 @@ test('Welcome: два личных MCP, тот же владелец и исто
   assert.equal(visitors.status,200);
   assert.equal((await visitors.json()).items[0].name,ingress.name);
  }else assert.match((await send('/start')).text,/Привет/);
- assert.equal((await send('Тестовый вопрос')).text,'Ответ справочной для фикстуры');
+ assert.equal(await suggest(),null);
+ const firstReply=await send('Тестовый вопрос');
+ assert.equal(firstReply.text,'Ответ справочной для фикстуры');
+ assert.equal(firstReply.topicEligible,true);
+ const titleUpdate=String(update);
+ assert.deepEqual(await suggest(),{title:'Тестовый вопрос',icon:0});
+ assert.equal(await suggest({threadId:'89'}),null);
  assert.match((await send('Второй запрос')).text,/лимит запросов исчерпан/i);
  assert.equal((await send('Только текст')).voice,false);
  const referral=(await send('Пришли реферальную ссылку')).text.split('start=')[1];
@@ -353,6 +366,7 @@ test('Welcome: два личных MCP, тот же владелец и исто
  assert.equal(after.profileId,before.profileId);
  assert.equal(after.role,'guest');
  assert.equal(after.status,'active');
+ assert.equal(await suggest({updateId:titleUpdate}),null);
  assert.deepEqual(await fetchEndpoint(),exactEndpoint);
  assert.equal((await operator('applications',{},headers)).items[0].status,'approved');
  assert.deepEqual(await send(null,'pending'),{pass:true});

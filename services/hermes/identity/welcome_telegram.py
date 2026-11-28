@@ -37,7 +37,8 @@ def filtered_payload(update, payload, snapshot):
     if getattr(chat, 'type', None) != 'private' or getattr(chat, 'id', None) != getattr(user, 'id', None):
         return payload
 
-    retained = {'message_id', 'from', 'chat', 'date', 'message_thread_id', 'is_topic_message', 'text', 'entities'}
+    retained = {'message_id', 'from', 'chat', 'date', 'message_thread_id', 'is_topic_message',
+                'forum_topic_created', 'forum_topic_edited', 'text', 'entities'}
 
     def message_input(raw):
         sanitized = {key: value for key, value in raw.items() if key in retained}
@@ -62,7 +63,28 @@ def filtered_payload(update, payload, snapshot):
     return result
 
 
-async def dispatch(update, adapter, reply, *, pending_guest=False):
+def gateway():
+    """Вернуть адрес Welcome и его закрытый допуск для Telegram ingress."""
+    url = os.environ['BRAI_WELCOME_URL'].rstrip('/')
+    secret = Path(os.environ['BRAI_WELCOME_INGRESS_SECRET_FILE']).read_text().strip()
+    return url, {'authorization': 'Bearer ' + secret}
+
+
+async def suggest_topic(route, update_id, icons):
+    """Запросить предложение по ID принятого хода, не отправляя содержание сообщения."""
+    from httpx import AsyncClient
+    url, headers = gateway()
+    bot, telegram, thread = route
+    async with AsyncClient(timeout=None, follow_redirects=False) as client:
+        response = await client.post(url + '/topic-suggestion', headers=headers, json={
+            'botId': bot, 'telegramId': telegram, 'threadId': thread,
+            'updateId': str(update_id), 'icons': icons,
+        })
+        response.raise_for_status()
+        return response.json()
+
+
+async def dispatch(update, adapter, reply, *, pending_guest=False, on_topic_input=None):
     """Ответить через исходный Telegram bot только для личного update Welcome."""
     if not enabled():
         return False
@@ -105,9 +127,7 @@ async def dispatch(update, adapter, reply, *, pending_guest=False):
         event['duration'] = duration
 
     from httpx import AsyncClient
-    url = os.environ['BRAI_WELCOME_URL'].rstrip('/')
-    secret = Path(os.environ['BRAI_WELCOME_INGRESS_SECRET_FILE']).read_text().strip()
-    headers = {'authorization': 'Bearer ' + secret}
+    url, headers = gateway()
     async with AsyncClient(timeout=None, follow_redirects=False) as client:
         if kind == 'audio' and isinstance(duration, (int, float)) and 0 < duration <= 600:
             file_obj = await incoming_audio.get_file()
@@ -133,6 +153,8 @@ async def dispatch(update, adapter, reply, *, pending_guest=False):
         else:
             if await reply(adapter, str(chat.id), message, result, thread_override=thread or 0) is not True:
                 raise RuntimeError('Welcome Telegram delivery unconfirmed')
+        if on_topic_input is not None and outcome.get('topicEligible') is True:
+            on_topic_input(update)
         audio_artifacts = outcome.get('audio') or []
         media = [('image', outcome.get('image'))]
         media.extend(('audio', artifact) for artifact in audio_artifacts)

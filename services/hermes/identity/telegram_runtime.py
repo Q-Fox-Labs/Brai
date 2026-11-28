@@ -26,6 +26,7 @@ from .routes import RouteLedger
 from .notifications import NotificationTopics
 from .scope import UNSCOPED, request_scope
 from .welcome_telegram import dispatch as dispatch_welcome, dialogue_id as welcome_dialogue_id, enabled as welcome_enabled
+from .welcome_telegram import suggest_topic as suggest_welcome_topic
 from .ordinary_admission import disabled_command, group_chat_id, group_message, message_thread, start_command
 
 MAX_FRAME = 2 * 1024 * 1024
@@ -295,7 +296,12 @@ async def admit_update(update, adapter):
         return False
     if private:
         try:
-            if await dispatch_welcome(update, adapter, _control_reply):
+            topic_input = None
+            if welcome_enabled() and resolver is not None:
+                if resolver.observe_welcome_topic(update):
+                    return False
+                topic_input = resolver.welcome_topic_input
+            if await dispatch_welcome(update, adapter, _control_reply, on_topic_input=topic_input):
                 return False
         except Exception:
             if snapshot is not None:
@@ -425,14 +431,45 @@ class Resolver:
         if self.closed or event is None:
             return
         route, action, text = event
+        owner = self.ledger.owner(profile)
         if action == 'cancel':
             self.ledger.cancel_topic_name(route)
         elif action == 'create':
-            self.ledger.stage_topic_name(route, profile)
-        elif self.ledger.claim_topic_name(route, profile):
-            task = asyncio.create_task(self._name_topic(profile, route, text))
-            self.topic_tasks.add(task)
-            task.add_done_callback(self.topic_tasks.discard)
+            self.ledger.stage_topic_name(route, owner)
+        elif self.ledger.claim_topic_name(route, owner):
+            self._schedule_topic_name(self._name_topic(owner, route, text, profile=profile))
+
+    def observe_welcome_topic(self, update):
+        """Учесть создание или ручную правку приватной темы посетителя."""
+        event = self._topic_event(update)
+        if self.closed or event is None:
+            return False
+        route, action, _ = event
+        if action == 'create':
+            self.ledger.stage_topic_name(route, 'welcome:' + route[1])
+        elif action == 'cancel':
+            self.ledger.cancel_topic_name(route)
+        return action in ('create', 'cancel')
+
+    def welcome_topic_input(self, update):
+        """Занять фоновую попытку после доставленного ответа Welcome."""
+        try:
+            message, chat = update.effective_message, update.effective_chat
+            thread = message_thread(chat, message)
+            if (self.closed or self.topic_names is None
+                    or not re.fullmatch(r'[1-9][0-9]*', thread) or thread == '1'):
+                return
+            route = (str(self.adapter._bot.id), str(chat.id), thread)
+            owner = 'welcome:' + route[1]
+            if self.ledger.claim_topic_name(route, owner):
+                self._schedule_topic_name(self._name_topic(owner, route, update.update_id))
+        except Exception as error:
+            _logger.warning('BRAI_TELEGRAM_TOPIC_ADMISSION_FAILED error=%s', type(error).__name__)
+
+    def _schedule_topic_name(self, job):
+        task = asyncio.create_task(job)
+        self.topic_tasks.add(task)
+        task.add_done_callback(self.topic_tasks.discard)
 
     def _topic_lock(self, route):
         lock = self.topic_locks.get(route)
@@ -440,33 +477,48 @@ class Resolver:
             lock = self.topic_locks[route] = asyncio.Lock()
         return lock
 
+    @staticmethod
+    async def _topic_icons(bot):
+        stickers = await bot.get_forum_topic_icon_stickers()
+        icons = [{'id': str(item.custom_emoji_id), 'emoji': item.emoji} for item in stickers
+                 if getattr(item, 'custom_emoji_id', None) and getattr(item, 'emoji', None)]
+        if not icons:
+            raise ValueError('Topic icons unavailable')
+        return icons
+
     async def _suggest_topic(self, profile, actor, text, *, bot=None):
-        icons = []
-        if bot is not None:
-            stickers = await bot.get_forum_topic_icon_stickers()
-            icons = [{'id': str(item.custom_emoji_id), 'emoji': item.emoji} for item in stickers
-                     if getattr(item, 'custom_emoji_id', None) and getattr(item, 'emoji', None)]
-            if not icons:
-                raise ValueError('Topic icons unavailable')
+        icons = await self._topic_icons(bot) if bot is not None else []
         result = await broker_call('ingress.topic-suggestion', {'telegramId': actor, 'profileId': profile['profileId'],
             'input': {'request': text, 'icons': [icon['emoji'] for icon in icons]}}, timeout=1800)
         return self.topic_names.validate_suggestion(result, icons)
 
-    async def _name_topic(self, profile, route, text):
+    async def _name_topic(self, owner, route, source, *, profile=None):
         state, outcome = 'claimed', 'skipped'
         try:
             bot = self.adapter._bot
-            actor = str(profile['telegramId'])
-            generation = self._chat_generation(profile, route[1:])
-            suggestion = await self._suggest_topic(profile, actor, text, bot=bot)
+            if profile is None:
+                actor = route[1]
+                icons = await self._topic_icons(bot)
+                result = await suggest_welcome_topic(route, source, [icon['emoji'] for icon in icons])
+                suggestion = self.topic_names.validate_suggestion(result, icons)
+            else:
+                actor = str(profile['telegramId'])
+                generation = self._chat_generation(profile, route[1:])
+                suggestion = await self._suggest_topic(profile, actor, source, bot=bot)
             async with self._topic_lock(route):
-                active = await self._account(profile, actor)
-                self._chat_generation(profile, route[1:], generation)
+                if profile is None:
+                    current = await broker_call('ingress.resolve-known', {'telegramId': actor})
+                    if current.get('state') != 'unregistered' or current.get('welcomePending') is True:
+                        return
+                else:
+                    active = await self._account(profile, actor)
+                    self._chat_generation(profile, route[1:], generation)
+                    if any(active.get(key) != profile.get(key) for key in ('role', 'generation')):
+                        return
                 if (self.closed or self.adapter._bot is not bot or str(bot.id) != route[0]
-                        or any(active.get(key) != profile.get(key) for key in ('role', 'generation'))
-                        or not self.ledger.topic_name_current(route, profile)):
+                        or not self.ledger.topic_name_current(route, owner)):
                     return
-                self.ledger.change_topic_name_state(route, profile, state, 'editing')
+                self.ledger.change_topic_name_state(route, owner, state, 'editing')
                 state, outcome = 'editing', 'unconfirmed'
                 if await bot.edit_forum_topic(chat_id=int(route[1]), message_thread_id=int(route[2]),
                         name=suggestion['title'], icon_custom_emoji_id=suggestion['iconId']) is not True:
@@ -476,7 +528,7 @@ class Resolver:
             _logger.warning('BRAI_TELEGRAM_TOPIC_FAILED error=%s', type(error).__name__)
         finally:
             try:
-                self.ledger.change_topic_name_state(route, profile, state, outcome)
+                self.ledger.change_topic_name_state(route, owner, state, outcome)
             except sqlite3.Error as error:
                 _logger.warning('BRAI_TELEGRAM_TOPIC_RECEIPT_FAILED error=%s', type(error).__name__)
 

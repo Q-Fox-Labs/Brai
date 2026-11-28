@@ -32,6 +32,11 @@ function validEvent(body){
   && (body.avatarFileId===undefined||typeof body.avatarFileId==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(body.avatarFileId))
   && typeof body.name==='string'&&Array.from(body.name).length<=200;
 }
+function validTopic(body){
+ return body&&[body.botId,body.telegramId,body.threadId].every(id=>typeof id==='string'&&telegram.test(id))
+  &&body.threadId!=='1'&&typeof body.updateId==='string'&&/^[0-9]+$/.test(body.updateId)
+  &&Array.isArray(body.icons)&&body.icons.every(icon=>typeof icon==='string'&&icon.length>0);
+}
 async function readBody(request,limit) {
  const blocks=[];let size=0;
  for await(const block of request){
@@ -53,7 +58,7 @@ const server=createServer(async (req,res)=>{
    res.writeHead(200).end('ok');return;
   }
   const target=new URL(req.url,'http://localhost');
-  if(req.method==='GET'&&target.pathname==='/media'||req.method==='POST'&&['/telegram','/telegram-audio'].includes(req.url)){
+  if(req.method==='GET'&&target.pathname==='/media'||req.method==='POST'&&['/telegram','/telegram-audio','/topic-suggestion'].includes(req.url)){
    const raw=Buffer.from(req.headers.authorization??'');
    if(raw.length!==secret.length||!timingSafeEqual(raw,secret)){res.writeHead(401).end();return;}
    if(req.method==='GET'){
@@ -66,6 +71,14 @@ const server=createServer(async (req,res)=>{
     const file=await media.artifact(user.id,id);
     res.writeHead(200,{'content-type':file.headers.get('content-type')??'application/octet-stream'});
     Readable.fromWeb(file.body).on('error',()=>res.destroy()).pipe(res);
+    return;
+   }
+   if(req.url==='/topic-suggestion'){
+    const body=await json(req);
+    if(!validTopic(body)){res.writeHead(400).end();return;}
+    const result=await welcome.suggestTopic(body);
+    if(!result){res.writeHead(404).end();return;}
+    res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(result));
     return;
    }
    const audio=req.url==='/telegram-audio';

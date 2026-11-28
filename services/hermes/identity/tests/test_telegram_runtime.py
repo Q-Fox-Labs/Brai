@@ -52,7 +52,7 @@ class TopicNamingTest(unittest.IsolatedAsyncioTestCase):
 
     def update(self, thread, *, chat='123', **fields):
         message = NS(message_id=thread, message_thread_id=thread, is_topic_message=True, **fields)
-        return NS(message=message, effective_chat=NS(id=int(chat),
+        return NS(message=message, effective_message=message, update_id=42, effective_chat=NS(id=int(chat),
                   type='private' if chat == '123' else 'supergroup', is_forum=True))
 
     async def test_one_proposal_per_implicit_topic_without_waiting_for_model(self):
@@ -92,6 +92,39 @@ class TopicNamingTest(unittest.IsolatedAsyncioTestCase):
             self.resolver.observe_topic(self.update(88, chat='-124', caption='сад'), self.owner)
             await asyncio.gather(*self.resolver.topic_tasks)
         self.bot.edit_forum_topic.assert_not_called()
+
+    async def test_welcome_uses_the_recorded_update_once_and_keeps_manual_titles(self):
+        self.assertTrue(self.resolver.observe_welcome_topic(self.update(88,
+            forum_topic_created=NS(is_name_implicit=True))))
+        self.assertTrue(self.resolver.observe_welcome_topic(self.update(89,
+            forum_topic_created=NS(name='Моё название'))))
+        propose = AsyncMock(return_value={'title':'Доступ к Браю','icon':0})
+        with patch.object(runtime, 'suggest_welcome_topic', propose), \
+             patch.object(runtime, 'broker_call', AsyncMock(return_value={'state':'unregistered'})):
+            self.resolver.welcome_topic_input(self.update(89,text='Заданное название'))
+            self.resolver.welcome_topic_input(self.update(88,text='Как получить доступ?'))
+            self.resolver.welcome_topic_input(self.update(88,text='Повтор'))
+            await asyncio.gather(*self.resolver.topic_tasks)
+        propose.assert_awaited_once_with(('11','123','88'),42,['🌿','🐾'])
+        self.bot.edit_forum_topic.assert_awaited_once_with(chat_id=123, message_thread_id=88,
+                                                         name='Доступ к Браю', icon_custom_emoji_id='90')
+
+    async def test_welcome_title_is_cancelled_by_manual_edit_or_guest_provisioning(self):
+        for thread, current, manual in ((88, {'state':'unregistered'}, True),
+                                        (89, {'state':'unregistered','welcomePending':True}, False)):
+            self.resolver.observe_welcome_topic(self.update(thread,
+                forum_topic_created=NS(is_name_implicit=True)))
+
+            async def propose(*_args):
+                if manual:
+                    self.resolver.observe_topic_edit(self.update(thread, forum_topic_edited=NS(name='Моя тема')))
+                return {'title':'Доступ к Браю','icon':0}
+
+            with patch.object(runtime, 'suggest_welcome_topic', propose), \
+                 patch.object(runtime, 'broker_call', AsyncMock(return_value=current)):
+                self.resolver.welcome_topic_input(self.update(thread,text='Как получить доступ?'))
+                await asyncio.gather(*self.resolver.topic_tasks)
+        self.bot.edit_forum_topic.assert_not_awaited()
 
     async def test_explicit_title_is_exact_and_fenced_to_current_group_turn(self):
         route = ('-124', '88')

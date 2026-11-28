@@ -11,6 +11,7 @@ export const dialogueId = event => `telegram:${event.botId}:${event.telegramId}:
 const origin = (event, phase) => `tg-welcome:${event.botId}:${event.updateId}:${phase}`;
 const summary = text => Array.from(text).length>100 ? {summary:Array.from(text).slice(0,100).join('')} : {};
 const answer = (text, voice, extras = {}) => ({text,voice,...extras});
+const welcomeIdentity = identity => identity?.role==='welcome' && identity.status==='provisioning';
 
 /** Создаёт обработчик Welcome. Auth, MCP, модель, ASR и изображения передаются как порты. */
 export function createWelcome(ports) {
@@ -118,6 +119,9 @@ export function createWelcome(ports) {
       catch{/* AIDEV-NOTE: Текст остаётся доставляемым при отказе Local AI. */}
      }
     }
+    if(Number(event.threadId)>1&&['text','audio'].includes(event.kind)&&!turn.input_text.trimStart().startsWith('/')){
+     result.topicEligible=true;
+    }
     await db.query('UPDATE welcome.turns SET result=$3 WHERE bot_id=$1 AND update_id=$2',[...args,result]);
    }
    await endpoint.exchange('finish',{request_id:origin(event,'finish'),dialogue_id:id,turn_id:receipt.turn_id,
@@ -127,6 +131,21 @@ export function createWelcome(ports) {
  }
 
  return {
+  /** Предлагает название по завершённому ходу текущего владельца темы. */
+  async suggestTopic(event){
+   const identity=await auth.resolve(event.telegramId);
+   if(!welcomeIdentity(identity))return null;
+   const {rows:[turn]}=await pool.query(`SELECT t.input_text FROM welcome.turns t
+    JOIN welcome.visitors v USING (user_id)
+    WHERE t.bot_id=$1 AND t.update_id=$2 AND t.dialogue_id=$3 AND t.user_id=$4
+      AND v.profile_id=$5 AND v.telegram_id=$6 AND t.result @> '{"topicEligible":true}'::jsonb
+      AND EXISTS(SELECT 1 FROM welcome.settings WHERE singleton AND enabled)`,
+    [event.botId,event.updateId,dialogueId(event),identity.id,identity.profileId,event.telegramId]);
+   if(!turn)return null;
+   const suggestion=await model.suggestTopic({request:turn.input_text,icons:event.icons});
+   const current=await auth.resolve(event.telegramId);
+   return welcomeIdentity(current)&&current.id===identity.id&&current.profileId===identity.profileId?suggestion:null;
+  },
   /** Обрабатывает подтверждённый приватный update. Данные владельца поступают только из Auth. */
   async handle(event){
    const settings=(await pool.query('SELECT * FROM welcome.settings WHERE singleton')).rows[0];
@@ -140,9 +159,9 @@ export function createWelcome(ports) {
      'Гостевой профиль ещё готовится. Напишите чуть позже.' : DISABLED,false);
    }
    if(event.kind==='pending') return {pass:true};
-   if(existing && (existing.role!=='welcome'||existing.status!=='provisioning')) return {pass:true};
+   if(existing && !welcomeIdentity(existing)) return {pass:true};
    const identity=existing??await auth.register({requestId:origin(event,'register'),telegramId:event.telegramId,name:event.name});
-   if(identity.role!=='welcome'||identity.status!=='provisioning') return {pass:true};
+   if(!welcomeIdentity(identity)) return {pass:true};
    return withVisitor(pool,identity,{id:event.telegramId,name:event.name,username:event.username??null,avatarFileId:event.avatarFileId??null},referralCode(event.text),async (db,visitor)=>{
     const remembered=(await db.query('SELECT input_text FROM welcome.turns WHERE bot_id=$1 AND update_id=$2',[event.botId,event.updateId])).rows[0];
     const input=remembered?.input_text??(event.kind==='audio'?await transcribe(event,identity):event.action==='submit'?'Подтверждаю отправку заявки':event.text);

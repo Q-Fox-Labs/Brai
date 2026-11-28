@@ -3,6 +3,7 @@
 import {readFile} from 'node:fs/promises';
 import {createSubscriptionLuna} from '../../dialogues/dist/subscription-luna.js';
 import {prepareSubscriptionCatalog} from '../../dialogues/dist/subscription-catalog.js';
+import {suggestTopic} from '../../dialogues/dist/topic-socket.js';
 import {modelPort} from './model-port.mjs';
 import {GREETING, OUTPUT_SCHEMA} from './domain.mjs';
 
@@ -25,6 +26,11 @@ export async function welcomeModel(config) {
    try {
     return JSON.parse(await generator.structured(JSON.stringify({text,context,question}),{instructions,schema:OUTPUT_SCHEMA}));
    }finally{await generator.close();}
+  },
+  async suggestTopic(input){
+   const generator=createSubscriptionLuna(config);
+   try{return await suggestTopic(input,generator);}
+   finally{await generator.close();}
   }
  };
 }
