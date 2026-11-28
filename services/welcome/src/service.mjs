@@ -108,11 +108,12 @@ export function createWelcome(ports) {
     }
     if(result.voice&&synthesize){
      try{
-      const parts=await speechParts(result.text,{model:settings.model,reasoning:settings.reasoning},model.prepareSpeech);
-      result.audio=[];
+      const parts=await speechParts(result.text,turn.input_text,{model:settings.model,reasoning:settings.reasoning},model.prepareSpeech);
+      const audio=[];
       for(const [index,text] of parts.entries()){
-       result.audio.push(await synthesize(visitor.user_id,text,origin(event,'voice-'+index*900)));
+       audio.push(await synthesize(visitor.user_id,text,origin(event,'voice-'+index*900)));
       }
+      result.audio=audio;
      }catch{/* AIDEV-NOTE: Текст остаётся доставляемым при отказе подготовки речи или Local AI. */}
     }
     if(Number(event.threadId)>1&&['text','audio'].includes(event.kind)&&!turn.input_text.trimStart().startsWith('/')){

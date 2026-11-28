@@ -64,7 +64,7 @@ export function mediaPorts(bus,config) {
   },
   async synthesize(owner,text,origin){
    const result=await bus.request('brai.local_ai.v1.invoke.synthesize',{
-    requestId:randomUUID(),operationId:stableUuid(origin),ownerId:owner,deadlineAt:deadline(),
+    requestId:randomUUID(),operationId:stableUuid(JSON.stringify([origin,text])),ownerId:owner,deadlineAt:deadline(),
     model:config.tts,text,voice:'eugene'
    },180_000);
    return result.audioArtifactId;

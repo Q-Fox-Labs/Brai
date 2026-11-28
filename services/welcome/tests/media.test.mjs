@@ -52,3 +52,14 @@ printf '%s\\n' '{"format":{"duration":"8","format_name":"ogg"},"streams":[{"code
   error=>error===transcriptionError);
  assert.deepEqual(removed[1],{requestId:'welcome-audio-delete:90001:23',artifactId});
 });
+
+test('операция синтеза привязана к подготовленному тексту',async()=>{
+ const ids=[];
+ const bus={async request(_subject,input){ids.push(input.operationId);return {audioArtifactId:'fixture'};}};
+ const ports=mediaPorts(bus,{});
+ await ports.synthesize('visitor','Один и тот же текст.','voice');
+ await ports.synthesize('visitor','Один и тот же текст.','voice');
+ await ports.synthesize('visitor','Другой текст.','voice');
+ assert.equal(ids[0],ids[1]);
+ assert.notEqual(ids[0],ids[2]);
+});

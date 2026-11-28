@@ -29,10 +29,10 @@ export async function welcomeModel(config) {
     return JSON.parse(await generator.structured(JSON.stringify({text,context,question}),{instructions,schema:OUTPUT_SCHEMA}));
    }finally{await generator.close();}
   },
-  async prepareSpeech({text,settings}){
+  async prepareSpeech({text,userRequest,settings}){
    const generator=createSubscriptionLuna(config,{model:settings.model,reasoning:settings.reasoning});
    try{
-    return JSON.parse(await generator.structured(JSON.stringify({text}),{instructions:speech,schema:speechSchema}));
+    return JSON.parse(await generator.structured(JSON.stringify({text,userRequest}),{instructions:speech,schema:speechSchema}));
    }finally{await generator.close();}
   },
   async suggestTopic(input){
