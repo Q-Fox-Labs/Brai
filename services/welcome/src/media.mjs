@@ -52,7 +52,7 @@ export function mediaPorts(bus,config) {
    }finally{
     await rm(scratch,{recursive:true,force:true});
     if(artifactId)await bus.request('brai.artifacts.v1.delete',{
-     artifactId
+     requestId:`welcome-audio-delete:${event.botId}:${event.updateId}`,artifactId
     });
    }
   },
