@@ -567,11 +567,15 @@ peer.close();channel.close()
             with patch.dict(telegram_runtime._resolvers, {id(resolver.adapter): resolver}), \
                  patch.object(Bot, 'edit_forum_topic', edit_topic), \
                  patch.object(Bot, 'get_forum_topic_icon_stickers', topic_icons):
+                await resolver.mirror.capture([created], 123)
+                resolver.mirror.enter('123:16', created)
+                fixture.require(not await resolver.mirror.classify('123:16', created), 'TOPIC_CREATE_DEFERRED')
                 fixture.require(await telegram_runtime.admit_update(created, resolver.adapter), 'TOPIC_CREATE_DENIED')
+                resolver.mirror.finish('123:16', {'completed': True, 'deferred': False})
+                await resolver.mirror.capture([raw], 123)
                 fixture.require(await telegram_runtime.admit_update(raw, resolver.adapter), 'TOPIC_MESSAGE_DENIED')
                 await asyncio.wait_for(topic_started.wait(), 5)
                 deliveries_before = len(deliveries)
-                await resolver.mirror.capture([raw], 123)
                 await resolver.mirror.app.update_queue.put(raw)
                 await wait(lambda: len(deliveries) > deliveries_before, 'topic-native-reply', watch=process)
                 fixture.require(not edits and 'SYNTHETIC_OK' in deliveries[-1].get('content', ''), 'TOPIC_BLOCKED_REPLY')
