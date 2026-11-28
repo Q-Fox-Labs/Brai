@@ -7,7 +7,7 @@ from identity.tests.delivery_faults import FixtureAdmissions
 
 class TestFixtureAdmissions(unittest.TestCase):
     def setUp(self):
-        self.fixture = FixtureAdmissions(42)
+        self.fixture = FixtureAdmissions(42, '123')
         self.admission = {'expectedUid': 42, 'turnId': 'turn', 'inputId': 'input',
                           'telegramId': '123', 'chatId': '123', 'privateChat': True, 'threadId': 11}
         self.binding = {'uid': 42, 'turnId': 'turn', 'inputId': 'input', 'deliveryId': 'delivery'}
@@ -18,6 +18,12 @@ class TestFixtureAdmissions(unittest.TestCase):
                              ('privateChat', False), ('threadId', 12), ('turnId', 'other')):
             with self.subTest(field=field), self.assertRaises(PermissionError):
                 self.fixture.admit({**self.admission, field: value})
+
+    def test_first_admission_rejects_unknown_account_or_uid(self):
+        for field, value in (('telegramId', '456'), ('expectedUid', 43)):
+            with self.subTest(field=field), self.assertRaises(PermissionError):
+                self.fixture.admit({**self.admission, field: value})
+        self.fixture.admit(self.admission)
 
     def test_binding_stays_on_original_input_until_close(self):
         self.fixture.admit(self.admission)

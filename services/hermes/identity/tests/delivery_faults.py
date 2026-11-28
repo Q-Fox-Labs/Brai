@@ -25,13 +25,14 @@ async def eventually(check, label, watch=None, timeout=180):
 
 class FixtureAdmissions:
     """Имитировать привязку синтетического входа к ходу и маршруту."""
-    def __init__(self, uid):
+    def __init__(self, uid, telegram_id):
         self.uid = uid
+        self.telegram_id = str(telegram_id)
         self.current = None
 
     def admit(self, params):
         """Сохранить допуск или отклонить подмену активного маршрута."""
-        if params['expectedUid'] != self.uid:
+        if params['expectedUid'] != self.uid or str(params['telegramId']) != self.telegram_id:
             raise PermissionError('Fixture admission UID changed')
         telegram = str(params['telegramId'])
         chat = str(params['chatId'])
@@ -224,7 +225,7 @@ for _name in ('gateway', 'agent', 'run_agent'):
             async def edit_message(self, **payload):
                 return {'success': True, 'message_id': str(payload['message_id'])}
 
-        admissions = FixtureAdmissions(uid)
+        admissions = FixtureAdmissions(uid, profile['telegramId'])
         async def auth(method, params, **kwargs):
             if method in ('ingress.profiles', 'ingress.profiles-strict'):
                 return {'profiles': [profile], 'allProfileIds': [profile['profileId']]}
