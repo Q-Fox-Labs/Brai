@@ -10,6 +10,15 @@ import re
 from .ordinary_admission import message_thread
 
 IGNORED_FILE = 'brai_welcome_ignored_file'
+FILE_FIELDS = ('animation', 'audio', 'document', 'live_photo', 'paid_media', 'photo', 'sticker',
+               'story', 'video', 'video_note', 'voice')
+
+
+def has_content(message):
+    """Отличить пользовательский текст или файл от служебного события Telegram."""
+    return (getattr(message, 'text', None) is not None
+            or (getattr(message, 'api_kwargs', None) or {}).get(IGNORED_FILE) is True
+            or any(getattr(message, name, None) for name in FILE_FIELDS))
 
 
 def enabled():
@@ -42,7 +51,7 @@ def filtered_payload(update, payload, snapshot):
     retained = {'message_id', 'from', 'chat', 'date', 'message_thread_id', 'is_topic_message',
                 'forum_topic_created', 'forum_topic_edited', 'text', 'entities'}
 
-    def message_input(raw, message):
+    def message_input(raw):
         sanitized = {key: value for key, value in raw.items() if key in retained}
         if not isinstance(raw.get('text'), str):
             for key in ('voice', 'audio'):
@@ -54,7 +63,7 @@ def filtered_payload(update, payload, snapshot):
                                   else {'duration': seconds})
                 break
             else:
-                if raw.get(IGNORED_FILE) is True or getattr(message, 'effective_attachment', None) is not None:
+                if raw.get(IGNORED_FILE) is True or any(raw.get(name) for name in FILE_FIELDS):
                     # AIDEV-NOTE: Для повтора отказа нужен только тип события, без файла и подписи.
                     sanitized[IGNORED_FILE] = True
         return sanitized
@@ -62,10 +71,10 @@ def filtered_payload(update, payload, snapshot):
     result = dict(payload)
     for key in ('message', 'edited_message'):
         if isinstance(result.get(key), dict):
-            result[key] = message_input(result[key], getattr(update, key, None))
+            result[key] = message_input(result[key])
     callback = result.get('callback_query')
     if isinstance(callback, dict) and isinstance(callback.get('message'), dict):
-        result['callback_query'] = {**callback, 'message': message_input(callback['message'], None)}
+        result['callback_query'] = {**callback, 'message': message_input(callback['message'])}
     return result
 
 
@@ -115,9 +124,7 @@ async def dispatch(update, adapter, reply, *, pending_guest=False, on_topic_inpu
     if query is not None and getattr(query, 'data', None) != 'welcome.submit':
         return False
     incoming_audio = getattr(message, 'voice', None) or getattr(message, 'audio', None)
-    rejected_file = ((getattr(message, 'api_kwargs', None) or {}).get(IGNORED_FILE) is True
-                     or getattr(message, 'effective_attachment', None) is not None)
-    if query is None and text is None and not incoming_audio and not rejected_file:
+    if query is None and not has_content(message):
         return True
     raw_duration = getattr(incoming_audio, 'duration', None)
     duration = raw_duration.total_seconds() if hasattr(raw_duration, 'total_seconds') else raw_duration

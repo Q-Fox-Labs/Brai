@@ -183,7 +183,8 @@ class WelcomeServiceEventTest(unittest.IsolatedAsyncioTestCase):
         adapter = NS(_bot=NS(id=11))
         reply = AsyncMock()
         for fields in ({'forum_topic_created':NS(name='Тема')},
-                       {'forum_topic_closed':NS()}, {'pinned_message':NS()}):
+                       {'forum_topic_closed':NS()}, {'pinned_message':NS()},
+                       {'successful_payment':NS(), 'effective_attachment':NS()}):
             with self.subTest(fields=fields):
                 update = NS(effective_message=NS(**fields), effective_chat=chat,
                             effective_user=user, update_id=42)
@@ -194,19 +195,38 @@ class WelcomeServiceEventTest(unittest.IsolatedAsyncioTestCase):
                 gateway.assert_not_called()
         reply.assert_not_awaited()
 
+    async def test_service_event_stays_quiet_during_auth_and_topic_failures(self):
+        adapter = NS(_bot=NS(id=11),send=AsyncMock())
+        update = NS(effective_message=NS(forum_topic_created=NS(name='Тема')),
+                    effective_chat=NS(id=123,type='private'),effective_user=NS(id=123),update_id=42)
+        for result in (TimeoutError(), {'state':'forbidden'}, {'state':'unregistered'},
+                       {'state':'unregistered','welcomePending':True}):
+            with self.subTest(result=result):
+                snapshot = {'state':'unregistered'}
+                mirror = NS(snapshot=lambda _key:snapshot,transport=NS(transition=Mock()))
+                resolver = NS(mirror=mirror,observe_welcome_topic=Mock(side_effect=OSError()))
+                with patch.dict(runtime._resolvers,{id(adapter):resolver}), \
+                     patch.object(runtime,'welcome_enabled',return_value=True), \
+                     patch.object(runtime,'broker_call',AsyncMock(side_effect=[result])), \
+                     patch.object(runtime,'dispatch_welcome',AsyncMock()) as dispatch:
+                    self.assertFalse(await runtime.admit_update(update,adapter))
+                dispatch.assert_not_awaited()
+        adapter.send.assert_not_awaited()
+
     async def test_discarded_file_still_gets_its_refusal_on_replay(self):
-        message = NS(effective_attachment=NS())
+        message = NS(document=NS())
         update = NS(message=message,effective_message=message,update_id=42,
                     effective_chat=NS(id=123,type='private'),effective_user=NS(id=123))
-        raw = {'message':{'message_id':42,'document':{'file_id':'example'},'caption':'ignored'}}
         headers = {'authorization':'Bearer fixture'}
         response = NS(raise_for_status=lambda:None,json=lambda:{'text':'Файлы недоступны'})
         client = AsyncMock()
         client.__aenter__.return_value.post.return_value = response
         reply = AsyncMock(return_value=True)
         with patch.object(welcome_telegram,'enabled',return_value=True):
-            filtered = welcome_telegram.filtered_payload(update,raw,{'state':'unregistered'})
-            self.assertEqual(filtered,{'message':{'message_id':42,welcome_telegram.IGNORED_FILE:True}})
+            for kind in ('document','live_photo'):
+                raw = {'message':{'message_id':42,kind:{'file_id':'example'},'caption':'ignored'}}
+                filtered = welcome_telegram.filtered_payload(update,raw,{'state':'unregistered'})
+                self.assertEqual(filtered,{'message':{'message_id':42,welcome_telegram.IGNORED_FILE:True}})
             update.effective_message = NS(api_kwargs={welcome_telegram.IGNORED_FILE:True})
             with patch.dict(sys.modules,{'httpx':NS(AsyncClient=lambda **_:client)}), \
                  patch.object(welcome_telegram,'gateway',return_value=('http://127.0.0.1',headers)):

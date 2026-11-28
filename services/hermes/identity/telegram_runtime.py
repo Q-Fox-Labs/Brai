@@ -26,7 +26,7 @@ from .routes import RouteLedger
 from .notifications import NotificationTopics
 from .scope import UNSCOPED, request_scope
 from .welcome_telegram import dispatch as dispatch_welcome, dialogue_id as welcome_dialogue_id, enabled as welcome_enabled
-from .welcome_telegram import suggest_topic as suggest_welcome_topic
+from .welcome_telegram import has_content as welcome_has_content, suggest_topic as suggest_welcome_topic
 from .ordinary_admission import disabled_command, group_chat_id, group_message, message_thread, start_command
 
 MAX_FRAME = 2 * 1024 * 1024
@@ -166,6 +166,7 @@ async def admit_update(update, adapter):
     mirror = getattr(resolver, 'mirror', None)
     snapshot = mirror.snapshot(f'{adapter._bot.id}:{update.update_id}') if mirror is not None else None
     pending_guest = False
+    welcome_service_event = private and welcome_enabled() and not welcome_has_content(message)
     if snapshot is not None and snapshot.get('state') in ('outside', 'forbidden'):
         return False
     if snapshot is not None:
@@ -187,7 +188,7 @@ async def admit_update(update, adapter):
                     await asyncio.to_thread(mirror.transport.transition, adapter._bot.id, update.update_id,
                                             'handing_off','blocked')
                 snapshot['state'] = 'binding_changed'
-                if private:
+                if private and not welcome_service_event:
                     await _notice(adapter, telegram, message, 'Состояние доступа изменилось. Отправьте сообщение ещё раз после проверки доступа.')
                 return False
         except Exception:
@@ -199,10 +200,11 @@ async def admit_update(update, adapter):
                 snapshot['state'] = 'binding_unknown'
             elif private and snapshot.get('state') == 'unregistered' and welcome_enabled():
                 snapshot['state'] = 'outcome_unknown'
-                await _notice(adapter, telegram, message, 'Не удалось проверить доступ. Отправьте сообщение ещё раз.')
+                if not welcome_service_event:
+                    await _notice(adapter, telegram, message, 'Не удалось проверить доступ. Отправьте сообщение ещё раз.')
             return False
     if pending_guest:
-        if private and welcome_enabled():
+        if private and welcome_enabled() and not welcome_service_event:
             try:
                 handled = await dispatch_welcome(update, adapter, _control_reply, pending_guest=True)
                 if not handled:
@@ -301,12 +303,15 @@ async def admit_update(update, adapter):
                 if resolver.observe_welcome_topic(update):
                     return False
                 topic_input = resolver.welcome_topic_input
+            if welcome_service_event:
+                return False
             if await dispatch_welcome(update, adapter, _control_reply, on_topic_input=topic_input):
                 return False
         except Exception:
             if snapshot is not None:
                 snapshot['state'] = 'outcome_unknown'
-            await _control_reply(adapter, telegram, message, 'Справочная временно недоступна. Попробуйте позже.')
+            if not welcome_service_event:
+                await _control_reply(adapter, telegram, message, 'Справочная временно недоступна. Попробуйте позже.')
             return False
         reply = _control_reply if starting else _notice
         await reply(adapter, telegram, message, 'Здравствуйте! Для доступа нужно приглашение владельца. Попросите прислать приглашение и отправьте полученную команду в этот чат.')
