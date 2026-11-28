@@ -164,6 +164,7 @@ for _name in ('gateway', 'agent', 'run_agent'):
             async def edit_message(self, **payload):
                 return {'success': True, 'message_id': str(payload['message_id'])}
 
+        admissions = {}
         async def auth(method, params, **kwargs):
             if method in ('ingress.profiles', 'ingress.profiles-strict'):
                 return {'profiles': [profile], 'allProfileIds': [profile['profileId']]}
@@ -178,7 +179,20 @@ for _name in ('gateway', 'agent', 'run_agent'):
                 await topic_release.wait()
                 return {'title': 'Синтетическая тема', 'icon': 0}
             if method == 'ingress.close': return {'closed': True}
-            if method in ('ingress.admit', 'ingress.status'): return {}
+            if method == 'ingress.admit':
+                fixture.require(params['expectedUid'] == uid, 'FIXTURE_ADMISSION_UID_CHANGED')
+                admissions[uid] = {'turnId': params['turnId'], 'inputId': params['inputId']}
+                return {}
+            if method == 'ingress.bind-delivery':
+                admitted = admissions.get(params['uid'])
+                fixture.require(admitted is not None and admitted['turnId'] == params['turnId']
+                                and admitted['inputId'] == params['inputId'], 'FIXTURE_DELIVERY_INPUT_CHANGED')
+                delivery = params['deliveryId']
+                fixture.require(bool(delivery) and admitted.get('deliveryId', delivery) == delivery,
+                                'FIXTURE_DELIVERY_BINDING_CHANGED')
+                admitted['deliveryId'] = delivery
+                return {'bound': True}
+            if method == 'ingress.status': return {}
             raise AssertionError('Unexpected fixture Auth operation: ' + method)
 
         ingress = root / 'ingress'; ingress.mkdir(mode=0o700)
@@ -346,7 +360,9 @@ peer.close();channel.close()
             stage = 'first-worker-start'
             unit, process = await launch()
             stage = 'first-automatic-reply'
-            await eventually(lambda: len(deliveries) >= 1, 'first-delivery', watch=process)
+            await eventually(lambda: len(deliveries) >= 1 or consumer.done(), 'first-delivery', watch=process)
+            if consumer.done():
+                await consumer
             fixture.require('SYNTHETIC_OK' in deliveries[0].get('content', ''), 'INITIAL_SYNTHETIC_MODEL_FAILED')
             await eventually(lambda: not resolver.turns, 'first-idle')
             fixture.require(resolver.mirror.inbox.observe(profile, 123, 1)['state'] == 'accepted', 'INPUT_NOT_ACCEPTED')
@@ -526,6 +542,12 @@ peer.close();channel.close()
                                      'thread': p.get('metadata', {}).get('thread_id')} for p in deliveries]
         if consumer is not None and consumer.done() and not consumer.cancelled():
             proof['consumerError'] = type(consumer.exception()).__name__ if consumer.exception() else None
+            if consumer.exception():
+                import traceback
+                proof['consumerTraceback'] = [
+                    {'file': Path(frame.filename).name, 'line': frame.lineno, 'function': frame.name}
+                    for frame in traceback.extract_tb(consumer.exception().__traceback__)
+                ]
     finally:
         for task in (consumer, supervisor, *locals().get('batch_tasks', [])):
             if task is not None:
