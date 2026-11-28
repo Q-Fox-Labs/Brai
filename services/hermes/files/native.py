@@ -1367,9 +1367,8 @@ def _public_partial_text(text):
     for marker in (_VOICE_ONLY_OPEN, _VOICE_ONLY_CLOSE):
         text = active_sub(re.compile(re.escape(marker)), lambda match: '', text)
         for length in range(len(marker) - 1, 1, -1):
-            if text.endswith(marker[:length]):
-                text = text[:-length]
-                break
+            partial_marker = re.compile(re.escape(marker[:length]) + r'(?=\r?\n|\Z)')
+            text = active_sub(partial_marker, lambda match: '', text)
     for pattern in (re.compile(r'(?m)^BRAI_FILES:.*$'), _VIDEO_NOTE, _VIDEO_NOTE_MARKER,
                     _VOICE_MARKER, _REPLY_MODE, _REPLY_ONCE, _MEDIA):
         text = active_sub(pattern, lambda match: '', text)
