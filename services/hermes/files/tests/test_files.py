@@ -259,6 +259,12 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Не удалось завершить запрос', result['final_response'])
         self.assertNotIn('/srv/', result['final_response'])
         self.assertNotIn('MEDIA:', result['final_response'])
+        for fragment in (f'{native._VOICE_ONLY_OPEN}Полный текст{native._VOICE_ONLY_CLOSE}',
+                         f'{native._VOICE_ONLY_OPEN}Полный текст[[/brai_voice_only_',
+                         'Полный текст[[brai_voice_only_'):
+            result = native.result_envelope({'final_response': 'Ответ прервался.', 'brai_delivered_partial': fragment})
+            self.assertIn('Полный текст', result['brai_delivered_partial'])
+            self.assertNotIn('[[', result['brai_delivered_partial'])
 
     def test_saved_video_mode_converts_native_voice_tags_and_switches_back(self):
         source = SimpleNamespace(platform='telegram', profile='dev', chat_id='42', thread_id='7', user_id='11')

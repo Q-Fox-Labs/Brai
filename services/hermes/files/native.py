@@ -1364,6 +1364,12 @@ def _public_response_text(text):
 def _public_partial_text(text):
     """Убрать из прерванного ответа файловые директивы и внутренние пути."""
     text = _public_response_text(text)
+    for marker in (_VOICE_ONLY_OPEN, _VOICE_ONLY_CLOSE):
+        text = active_sub(re.compile(re.escape(marker)), lambda match: '', text)
+        for length in range(len(marker) - 1, 1, -1):
+            if text.endswith(marker[:length]):
+                text = text[:-length]
+                break
     for pattern in (re.compile(r'(?m)^BRAI_FILES:.*$'), _VIDEO_NOTE, _VIDEO_NOTE_MARKER,
                     _VOICE_MARKER, _REPLY_MODE, _REPLY_ONCE, _MEDIA):
         text = active_sub(pattern, lambda match: '', text)
