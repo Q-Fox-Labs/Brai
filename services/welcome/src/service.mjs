@@ -108,7 +108,7 @@ export function createWelcome(ports) {
     }
     if(result.voice&&synthesize){
      try{
-      const parts=await speechParts(result.text,turn.input_text,{model:settings.model,reasoning:settings.reasoning},model.prepareSpeech);
+      const parts=await speechParts(result.text,{model:settings.model,reasoning:settings.reasoning},model.prepareSpeech);
       const audio=[];
       for(const [index,text] of parts.entries()){
        audio.push(await synthesize(visitor.user_id,text,origin(event,'voice-'+index*900)));
