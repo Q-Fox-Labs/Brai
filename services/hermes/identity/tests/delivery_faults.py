@@ -175,7 +175,8 @@ for _name in ('gateway', 'agent', 'run_agent'):
                     lengths = [line.split(b':', 1)[1].strip() for line in lines
                                if line.lower().startswith(b'content-length:')]
                     fixture.require(len(lengths) == 1 and lengths[0].isdigit(), 'INVALID_LENGTH')
-                    model.requests.append(json.loads(await reader.readexactly(int(lengths[0]))))
+                    request = json.loads(await reader.readexactly(int(lengths[0])))
+                    fixture.require(isinstance(request, dict), 'INVALID_REQUEST')
                     provider_failures.append(503)
                     payload = b'{"error":{"message":"synthetic provider outage","type":"server_error"}}'
                     writer.write(b'HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: '
@@ -523,6 +524,10 @@ peer.close();channel.close()
             proof['scenarios'].append('ingress-and-worker-restart-two-messages-one-native-turn')
             fixture.require(len(deliveries) == 6 and all('SYNTHETIC_OK' in p.get('content', '') for p in deliveries), 'REPLIES_UNPROVEN')
             stage = 'provider-failure-and-automatic-continuation'
+            # Дать полному циклу штатных повторов собственное время жизни worker.
+            await stop_owned(unit, process)
+            await wait(lambda: profile['uid'] not in resolver.ready_profiles, 'provider-worker-offline')
+            unit, process = await launch()
             batch_mode = False
             provider_unavailable = True
             raw = item(9, 15)
