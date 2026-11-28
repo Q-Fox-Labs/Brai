@@ -452,7 +452,7 @@ class Resolver:
         return action in ('create', 'cancel')
 
     def welcome_topic_input(self, update):
-        """Занять фоновую попытку после доставленного ответа Welcome."""
+        """Занять фоновую попытку после завершённого хода Welcome."""
         try:
             message, chat = update.effective_message, update.effective_chat
             thread = message_thread(chat, message)

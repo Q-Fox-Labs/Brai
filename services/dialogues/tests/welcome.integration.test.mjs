@@ -334,6 +334,7 @@ test('Welcome: два личных MCP, тот же владелец и исто
  assert.deepEqual(await suggest(),{title:'Тестовый вопрос',icon:0});
  assert.equal(await suggest({threadId:'89'}),null);
  assert.match((await send('Второй запрос')).text,/лимит запросов исчерпан/i);
+ assert.deepEqual(await suggest(),{title:'Тестовый вопрос',icon:0});
  assert.equal((await send('Только текст')).voice,false);
  const referral=(await send('Пришли реферальную ссылку')).text.split('start=')[1];
  await send('/start '+referral,'text',{name:'Приглашённый',telegramId:'710006'});

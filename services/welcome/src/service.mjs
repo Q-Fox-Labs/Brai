@@ -137,9 +137,13 @@ export function createWelcome(ports) {
    if(!welcomeIdentity(identity))return null;
    const {rows:[turn]}=await pool.query(`SELECT t.input_text FROM welcome.turns t
     JOIN welcome.visitors v USING (user_id)
-    WHERE t.bot_id=$1 AND t.update_id=$2 AND t.dialogue_id=$3 AND t.user_id=$4
+    WHERE t.bot_id=$1 AND t.dialogue_id=$3 AND t.user_id=$4
       AND v.profile_id=$5 AND v.telegram_id=$6 AND t.result @> '{"topicEligible":true}'::jsonb
-      AND EXISTS(SELECT 1 FROM welcome.settings WHERE singleton AND enabled)`,
+      AND EXISTS(SELECT 1 FROM welcome.settings WHERE singleton AND enabled)
+      AND EXISTS(SELECT 1 FROM welcome.turns trigger
+       WHERE trigger.bot_id=t.bot_id AND trigger.update_id=$2 AND trigger.dialogue_id=t.dialogue_id
+        AND trigger.user_id=t.user_id AND trigger.result @> '{"topicEligible":true}'::jsonb)
+    ORDER BY t.created_at, length(t.update_id), t.update_id LIMIT 1`,
     [event.botId,event.updateId,dialogueId(event),identity.id,identity.profileId,event.telegramId]);
    if(!turn)return null;
    const suggestion=await model.suggestTopic({request:turn.input_text,icons:event.icons});

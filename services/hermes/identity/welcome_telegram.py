@@ -146,6 +146,8 @@ async def dispatch(update, adapter, reply, *, pending_guest=False, on_topic_inpu
         result = outcome.get('text')
         if not isinstance(result, str) or not result:
             raise ValueError('Invalid Welcome response')
+        if on_topic_input is not None and outcome.get('topicEligible') is True:
+            on_topic_input(update)
         if outcome.get('button') == 'submit':
             from telegram import InlineKeyboardButton, InlineKeyboardMarkup
             await adapter._bot.send_message(chat_id=chat.id, text=result, message_thread_id=thread,
@@ -153,8 +155,6 @@ async def dispatch(update, adapter, reply, *, pending_guest=False, on_topic_inpu
         else:
             if await reply(adapter, str(chat.id), message, result, thread_override=thread or 0) is not True:
                 raise RuntimeError('Welcome Telegram delivery unconfirmed')
-        if on_topic_input is not None and outcome.get('topicEligible') is True:
-            on_topic_input(update)
         audio_artifacts = outcome.get('audio') or []
         media = [('image', outcome.get('image'))]
         media.extend(('audio', artifact) for artifact in audio_artifacts)

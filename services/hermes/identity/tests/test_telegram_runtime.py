@@ -18,6 +18,7 @@ from identity.reply_outbox import ReplyOutbox
 from identity.routes import RouteLedger
 from identity.delivery_journal import delivery_id
 from identity.broker import Broker
+from identity import welcome_telegram
 
 
 def profile():
@@ -125,6 +126,21 @@ class TopicNamingTest(unittest.IsolatedAsyncioTestCase):
                 self.resolver.welcome_topic_input(self.update(thread,text='Как получить доступ?'))
                 await asyncio.gather(*self.resolver.topic_tasks)
         self.bot.edit_forum_topic.assert_not_awaited()
+
+    async def test_welcome_keeps_first_recorded_topic_input_if_sending_reply_fails(self):
+        update = self.update(88,text='Как получить доступ?')
+        update.effective_user = NS(id=123,full_name='Посетитель')
+        response = NS(raise_for_status=lambda:None,json=lambda:{'text':'Доступ','topicEligible':True})
+        client = AsyncMock()
+        client.__aenter__.return_value.post.return_value = response
+        first_input = Mock()
+        with patch.dict(sys.modules,{'httpx':NS(AsyncClient=lambda **_:client)}), \
+             patch.object(welcome_telegram,'enabled',return_value=True), \
+             patch.object(welcome_telegram,'gateway',return_value=('http://127.0.0.1',{})):
+            with self.assertRaisesRegex(RuntimeError,'delivery unconfirmed'):
+                await welcome_telegram.dispatch(update,self.resolver.adapter,AsyncMock(return_value=False),
+                    on_topic_input=first_input)
+        first_input.assert_called_once_with(update)
 
     async def test_explicit_title_is_exact_and_fenced_to_current_group_turn(self):
         route = ('-124', '88')
