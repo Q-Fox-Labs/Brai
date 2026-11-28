@@ -23,6 +23,49 @@ async def eventually(check, label, watch=None, timeout=180):
             await asyncio.sleep(.05)
 
 
+class FixtureAdmissions:
+    """Имитировать привязку синтетического входа к ходу и маршруту."""
+    def __init__(self, uid):
+        self.uid = uid
+        self.current = None
+
+    def admit(self, params):
+        """Сохранить допуск или отклонить подмену активного маршрута."""
+        if params['expectedUid'] != self.uid:
+            raise PermissionError('Fixture admission UID changed')
+        telegram = str(params['telegramId'])
+        chat = str(params['chatId'])
+        route = (telegram, chat, params.get('privateChat') is True and chat == telegram, params.get('threadId'))
+        old = self.current
+        if old is not None and (old['turnId'] != params['turnId'] or old['route'] != route):
+            raise PermissionError('Fixture active turn or route changed')
+        if old is None or old['inputId'] != params['inputId']:
+            self.current = {'turnId': params['turnId'], 'inputId': params['inputId'], 'route': route}
+        return {}
+
+    def bind(self, params):
+        """Подтвердить только неизменную привязку текущего входа."""
+        old = self.current
+        if (params['uid'] != self.uid or old is None or old['turnId'] != params['turnId']
+                or old['inputId'] != params['inputId']):
+            raise PermissionError('Fixture delivery input changed')
+        delivery = params['deliveryId']
+        if not delivery or old.get('deliveryId', delivery) != delivery:
+            raise PermissionError('Fixture delivery binding changed')
+        old['deliveryId'] = delivery
+        return {'bound': True}
+
+    def close(self, params):
+        """Закрыть совпадающий допуск; повтор закрытия безопасен."""
+        old = self.current
+        if old is not None:
+            if (params['uid'] != self.uid or old['turnId'] != params['turnId']
+                    or 'inputId' in params and old['inputId'] != params['inputId']):
+                raise PermissionError('Fixture close input changed')
+            self.current = None
+        return {'closed': True}
+
+
 async def run(config, fixture, native, receipt):
     """Root fixture с sealed candidate и штатными Worker, Resolver, Mirror и SQLite."""
     from telegram import Bot, Update, User
@@ -181,7 +224,7 @@ for _name in ('gateway', 'agent', 'run_agent'):
             async def edit_message(self, **payload):
                 return {'success': True, 'message_id': str(payload['message_id'])}
 
-        admissions = {}
+        admissions = FixtureAdmissions(uid)
         async def auth(method, params, **kwargs):
             if method in ('ingress.profiles', 'ingress.profiles-strict'):
                 return {'profiles': [profile], 'allProfileIds': [profile['profileId']]}
@@ -196,30 +239,11 @@ for _name in ('gateway', 'agent', 'run_agent'):
                 await topic_release.wait()
                 return {'title': 'Синтетическая тема', 'icon': 0}
             if method == 'ingress.admit':
-                fixture.require(params['expectedUid'] == uid, 'FIXTURE_ADMISSION_UID_CHANGED')
-                old = admissions.get(uid)
-                fixture.require(old is None or old['turnId'] == params['turnId'], 'FIXTURE_TURN_CHANGED')
-                if old is not None and old['inputId'] == params['inputId']:
-                    return {}
-                admissions[uid] = {'turnId': params['turnId'], 'inputId': params['inputId']}
-                return {}
+                return admissions.admit(params)
             if method == 'ingress.bind-delivery':
-                admitted = admissions.get(params['uid'])
-                fixture.require(admitted is not None and admitted['turnId'] == params['turnId']
-                                and admitted['inputId'] == params['inputId'], 'FIXTURE_DELIVERY_INPUT_CHANGED')
-                delivery = params['deliveryId']
-                fixture.require(bool(delivery) and admitted.get('deliveryId', delivery) == delivery,
-                                'FIXTURE_DELIVERY_BINDING_CHANGED')
-                admitted['deliveryId'] = delivery
-                return {'bound': True}
+                return admissions.bind(params)
             if method == 'ingress.close':
-                admitted = admissions.get(params['uid'])
-                if admitted is not None:
-                    fixture.require(admitted['turnId'] == params['turnId']
-                                    and ('inputId' not in params or admitted['inputId'] == params['inputId']),
-                                    'FIXTURE_CLOSE_INPUT_CHANGED')
-                    admissions.pop(params['uid'])
-                return {'closed': True}
+                return admissions.close(params)
             if method == 'ingress.status': return {}
             raise AssertionError('Unexpected fixture Auth operation: ' + method)
 
