@@ -3,6 +3,7 @@
 import {APPLY_INTRO, charges, decision, DISABLED, GREETING, nextQuestion, nextSlot,
  QUESTIONS, quotaNotice, referralCode, REJECT_AUDIO, REJECT_FILE} from './domain.mjs';
 import {capture, saveDraft, submitApplication, usage, withVisitor} from './storage.mjs';
+import {speechParts} from './speech.mjs';
 
 const initial = /^\/start(?:@[\w]+)?(?:\s|$)/;
 
@@ -106,18 +107,13 @@ export function createWelcome(ports) {
      }
     }
     if(result.voice&&synthesize){
-     const spoken=result.text.replace(/https?:\/\/\S+/gu,'').replace(/[^А-Яа-яЁё\s.,!?;:—–\-…«»"'()]/gu,' ').trim();
-     if(spoken) {
-      try{
-       const segments=Array.from(spoken);
-       result.audio=[];
-       for(let offset=0;offset<segments.length;offset+=900){
-        const text=segments.slice(offset,offset+900).join('').trim();
-        if(text)result.audio.push(await synthesize(visitor.user_id,text,origin(event,'voice-'+offset)));
-       }
+     try{
+      const parts=await speechParts(result.text,{model:settings.model,reasoning:settings.reasoning},model.prepareSpeech);
+      result.audio=[];
+      for(const [index,text] of parts.entries()){
+       result.audio.push(await synthesize(visitor.user_id,text,origin(event,'voice-'+index*900)));
       }
-      catch{/* AIDEV-NOTE: Текст остаётся доставляемым при отказе Local AI. */}
-     }
+     }catch{/* AIDEV-NOTE: Текст остаётся доставляемым при отказе подготовки речи или Local AI. */}
     }
     if(Number(event.threadId)>1&&['text','audio'].includes(event.kind)&&!turn.input_text.trimStart().startsWith('/')){
      result.topicEligible=true;

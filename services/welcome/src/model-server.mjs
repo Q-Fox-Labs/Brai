@@ -10,7 +10,7 @@ const location=config.socketPath;
 if(!/^\/run\/brai-welcome-model-[a-z0-9-]+\/model\.sock$/.test(location))throw Error('WELCOME_MODEL_SOCKET');
 if(config.mode==='socket')throw Error('WELCOME_MODEL_CONFIG');
 const model=await welcomeModel(config);
-const operations=new Map([['/catalog',model.catalog],['/turn',model.respond],['/topic',model.suggestTopic]]);
+const operations=new Map([['/catalog',model.catalog],['/turn',model.respond],['/voice',model.prepareSpeech],['/topic',model.suggestTopic]]);
 await mkdir(config.home+'/.codex',{recursive:true,mode:0o700});
 let previous=Promise.resolve();
 const server=createServer(async(req,res)=>{

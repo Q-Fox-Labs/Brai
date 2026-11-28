@@ -27,5 +27,5 @@ export function modelPort(config){
   });
  }
  return {catalog:()=>invoke('/catalog',{}),respond:input=>invoke('/turn',input),
-  suggestTopic:input=>invoke('/topic',input)};
+  prepareSpeech:input=>invoke('/voice',input),suggestTopic:input=>invoke('/topic',input)};
 }

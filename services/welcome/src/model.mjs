@@ -6,13 +6,15 @@ import {prepareSubscriptionCatalog} from '../../dialogues/dist/subscription-cata
 import {suggestTopic} from '../../dialogues/dist/topic-socket.js';
 import {modelPort} from './model-port.mjs';
 import {GREETING, OUTPUT_SCHEMA} from './domain.mjs';
+import {speechInstructions} from './speech.mjs';
 
 const read = name => readFile(new URL(name,import.meta.url),'utf8');
+const speechSchema={type:'object',additionalProperties:false,required:['text'],properties:{text:{type:'string'}}};
 
 /** Строит один промпт из системного текста и поставляемой Markdown-справки. */
 export async function welcomeModel(config) {
  if(config.mode==='socket')return modelPort(config);
- const [prompt,help]=await Promise.all([read('./prompt.md'),read('./help.md')]);
+ const [prompt,help,speech]=await Promise.all([read('./prompt.md'),read('./help.md'),speechInstructions()]);
  const instructions=prompt+'\nПриветствие, которое сервер отправляет на /start:\n'+GREETING+'\n\nСправка:\n'+help;
  return {
   async catalog(){
@@ -25,6 +27,12 @@ export async function welcomeModel(config) {
    const generator=createSubscriptionLuna(config,{model:settings.model,reasoning:settings.reasoning});
    try {
     return JSON.parse(await generator.structured(JSON.stringify({text,context,question}),{instructions,schema:OUTPUT_SCHEMA}));
+   }finally{await generator.close();}
+  },
+  async prepareSpeech({text,settings}){
+   const generator=createSubscriptionLuna(config,{model:settings.model,reasoning:settings.reasoning});
+   try{
+    return JSON.parse(await generator.structured(JSON.stringify({text}),{instructions:speech,schema:speechSchema}));
    }finally{await generator.close();}
   },
   async suggestTopic(input){
