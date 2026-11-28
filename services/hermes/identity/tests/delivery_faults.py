@@ -268,7 +268,8 @@ for _name in ('gateway', 'agent', 'run_agent'):
             args = fixture.worker_unit_args(unit, uid, ingress_uid, home, software, runtime, root / 'broker.sock',
                 root / 'model.sock', receipt['paths']['python'], lock, launcher,
                 dependency_paths={'venv': receipt['paths']['venv'], 'site-packages': receipt['paths']['sitePackages']})
-            args.insert(args.index('/usr/bin/env'), '--property=BindReadOnlyPaths=' + str(stable_instructions) + ':/opt/brai-profile/system-instructions')
+            if not any(arg.endswith(':/opt/brai-profile/system-instructions') for arg in args):
+                args.insert(args.index('/usr/bin/env'), '--property=BindReadOnlyPaths=' + str(stable_instructions) + ':/opt/brai-profile/system-instructions')
             process = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT, env={'PATH': '/usr/bin:/bin'}, start_new_session=True)
             workers.append((unit, process))
