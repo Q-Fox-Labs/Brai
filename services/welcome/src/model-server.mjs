@@ -1,4 +1,4 @@
-// ABOUTME: Владеет отдельной подписочной сессией Welcome и выполняет один inference за раз.
+// ABOUTME: Выполняет один запрос к действующей подписке Codex за раз.
 // ABOUTME: Вход принимает только форму Welcome на Unix-сокете без команд и инструментов.
 import {chmod,mkdir,readFile} from 'node:fs/promises';
 import {createServer} from 'node:http';

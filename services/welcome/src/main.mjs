@@ -58,11 +58,22 @@ const server=createServer(async (req,res)=>{
    res.writeHead(200).end('ok');return;
   }
   const target=new URL(req.url,'http://localhost');
-  if(req.method==='GET'&&target.pathname==='/media'||req.method==='POST'&&['/telegram','/telegram-audio','/topic-suggestion'].includes(req.url)){
+  if(req.method==='GET'&&['/media','/telegram-access'].includes(target.pathname)
+     ||req.method==='POST'&&['/telegram','/telegram-audio','/topic-suggestion'].includes(req.url)){
    const raw=Buffer.from(req.headers.authorization??'');
    if(raw.length!==secret.length||!timingSafeEqual(raw,secret)){res.writeHead(401).end();return;}
    if(req.method==='GET'){
-    const user=await auth.resolve(target.searchParams.get('telegramId'));
+    const telegramId=target.searchParams.get('telegramId');
+    if(!telegram.test(telegramId??'')){res.writeHead(400).end();return;}
+    const user=await auth.resolve(telegramId);
+    if(target.pathname==='/telegram-access'){
+     const state=!user||user.role==='welcome'&&user.status==='provisioning'?'unregistered':
+      user.status==='active'?'known':'forbidden';
+     const welcomePending=user?.role==='guest'&&user.status==='provisioning';
+     res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'})
+      .end(JSON.stringify(welcomePending?{state:'unregistered',welcomePending:true}:{state}));
+     return;
+    }
     const id=target.searchParams.get('artifactId');
     if(!user||!/^[0-9a-f-]{36}$/.test(id??'')){res.writeHead(404).end();return;}
     const recorded=await pool.query(`SELECT 1 FROM welcome.turns WHERE user_id=$1

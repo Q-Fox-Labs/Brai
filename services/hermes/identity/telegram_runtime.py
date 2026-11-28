@@ -338,7 +338,7 @@ def _receipt(value):
 
 class Resolver:
     """Хранит проверенные маршруты; журнал Telegram изолирован по личному профилю."""
-    def __init__(self, adapter, runner=None, ledger=None, journal=None):
+    def __init__(self, adapter, runner=None, ledger=None, journal=None, *, welcome_access=None):
         self.adapter, self.runner = adapter, runner
         self.journal = journal
         self.mirror = None
@@ -394,6 +394,7 @@ class Resolver:
         self.topic_names = self.topic_rename = None
         self.topic_tasks = set()
         self.topic_locks = WeakValueDictionary()
+        self.welcome_access = welcome_access
 
     def enable_topic_naming(self, names, rename):
         """Подключить генерацию к уже авторизованному входу этого экземпляра."""
@@ -507,7 +508,8 @@ class Resolver:
                 suggestion = await self._suggest_topic(profile, actor, source, bot=bot)
             async with self._topic_lock(route):
                 if profile is None:
-                    current = await broker_call('ingress.resolve-known', {'telegramId': actor})
+                    current = (await self.welcome_access(actor) if self.welcome_access is not None
+                               else await broker_call('ingress.resolve-known', {'telegramId': actor}))
                     if current.get('state') != 'unregistered' or current.get('welcomePending') is True:
                         return
                 else:

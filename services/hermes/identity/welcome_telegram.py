@@ -84,6 +84,17 @@ async def suggest_topic(route, update_id, icons):
         return response.json()
 
 
+async def access(telegram_id):
+    """Проверить допустимость тестового входа через тот же Auth, что использует Welcome."""
+    from httpx import AsyncClient
+    url, headers = gateway()
+    async with AsyncClient(follow_redirects=False) as client:
+        response = await client.get(url + '/telegram-access', headers=headers,
+                                    params={'telegramId':str(telegram_id)})
+        response.raise_for_status()
+        return response.json()
+
+
 async def dispatch(update, adapter, reply, *, pending_guest=False, on_topic_input=None):
     """Ответить через исходный Telegram bot только для личного update Welcome."""
     if not enabled():
