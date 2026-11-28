@@ -23,15 +23,18 @@ printf '%s\\n' '{"format":{"duration":"8","format_name":"ogg"},"streams":[{"code
   return {status:201};
  });
  const removed=[];
+ let transcriptionError,cleanupError;
  const bus={async request(subject,request){
   switch(subject){
    case 'brai.artifacts.v1.prepare':
     return {artifact:{artifactId,status:'pending'},uploadUrl};
    case 'brai.local_ai.v1.invoke.transcribe':
     assert.equal(request.audioArtifactId,artifactId);
+    if(transcriptionError)throw transcriptionError;
     return {text:'Проверочный текст'};
    case 'brai.artifacts.v1.delete':
     removed.push(request);
+    if(cleanupError)throw cleanupError;
     return {status:'deleted'};
    default:
     assert.fail('Unexpected NATS request '+subject);
@@ -42,4 +45,10 @@ printf '%s\\n' '{"format":{"duration":"8","format_name":"ogg"},"streams":[{"code
  assert.equal(await ports.transcribe(event,{id:'visitor'}),'Проверочный текст');
  assert.equal(uploads.mock.callCount(),1);
  assert.deepEqual(removed,[{requestId:'welcome-audio-delete:90001:22',artifactId}]);
+
+ transcriptionError=Error('ASR unavailable');
+ cleanupError=Error('Artifacts unavailable');
+ await assert.rejects(ports.transcribe({...event,updateId:'23'},{id:'visitor'}),
+  error=>error===transcriptionError);
+ assert.deepEqual(removed[1],{requestId:'welcome-audio-delete:90001:23',artifactId});
 });

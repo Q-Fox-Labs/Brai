@@ -21,6 +21,7 @@ export function mediaPorts(bus,config) {
    if(!Buffer.isBuffer(event.audioBytes))throw Error('WELCOME_AUDIO_NOT_PREPARED');
    const scratch=await mkdtemp(join(tmpdir(),'welcome-audio-'));
    let artifactId;
+   let processingFailed=false;
    try{
     const file=join(scratch,'audio');
     await writeFile(file,event.audioBytes,{mode:0o600});
@@ -49,11 +50,16 @@ export function mediaPorts(bus,config) {
      ownerId:identity.id,deadlineAt:deadline(),model:config.asr,audioArtifactId:artifactId
     },180_000);
     return result.text;
+   }catch(error){
+    processingFailed=true;
+    throw error;
    }finally{
-    await rm(scratch,{recursive:true,force:true});
-    if(artifactId)await bus.request('brai.artifacts.v1.delete',{
+    const cleanup=[rm(scratch,{recursive:true,force:true})];
+    if(artifactId)cleanup.push(bus.request('brai.artifacts.v1.delete',{
      requestId:`welcome-audio-delete:${event.botId}:${event.updateId}`,artifactId
-    });
+    }));
+    const failure=(await Promise.allSettled(cleanup)).find(result=>result.status==='rejected');
+    if(failure&&!processingFailed)throw failure.reason;
    }
   },
   async synthesize(owner,text,origin){
