@@ -477,7 +477,10 @@ peer.close();channel.close()
             raw = item(9, 15)
             await resolver.mirror.capture([raw], 123)
             await resolver.mirror.app.update_queue.put(raw)
-            await eventually(lambda: len(deliveries) >= 7, 'provider-failure-notice', watch=process)
+            # Native завершает собственный цикл повторов до итогового уведомления.
+            await eventually(lambda: len(deliveries) >= 7 or consumer.done(), 'provider-failure-notice', watch=process, timeout=None)
+            if consumer.done():
+                await consumer
             fixture.require(len(provider_failures) >= 1 and 'SYNTHETIC_OK' not in deliveries[6].get('content', ''),
                             'PROVIDER_FAILURE_NOT_OBSERVED')
             # Native owns the complete provider retry schedule; do not end the test mid-retry.
