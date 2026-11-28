@@ -27,3 +27,14 @@ test('native Telegram topic naming and requested renames keep the verified route
   assert.match(result.stderr, /Ran 18 tests\b/);
   assert.doesNotMatch(result.stderr, /\bskipped\b/i);
 });
+
+test('Welcome ignores Telegram service events and preserves the file refusal on replay', { timeout: 15000 }, () => {
+  const cwd = fileURLToPath(new URL('../identity/tests/', import.meta.url));
+  const result = spawnSync('python3', [
+    '-B', '-m', 'unittest', 'test_telegram_runtime.WelcomeServiceEventTest', '-v',
+  ], { cwd, encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stderr, /Ran 2 tests\b/);
+  assert.doesNotMatch(result.stderr, /\bskipped\b/i);
+});

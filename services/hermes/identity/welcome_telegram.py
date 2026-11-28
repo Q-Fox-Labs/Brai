@@ -9,6 +9,8 @@ import re
 
 from .ordinary_admission import message_thread
 
+IGNORED_FILE = 'brai_welcome_ignored_file'
+
 
 def enabled():
     """Проверить наличие настроенного оператором адреса Welcome."""
@@ -40,7 +42,7 @@ def filtered_payload(update, payload, snapshot):
     retained = {'message_id', 'from', 'chat', 'date', 'message_thread_id', 'is_topic_message',
                 'forum_topic_created', 'forum_topic_edited', 'text', 'entities'}
 
-    def message_input(raw):
+    def message_input(raw, message):
         sanitized = {key: value for key, value in raw.items() if key in retained}
         if not isinstance(raw.get('text'), str):
             for key in ('voice', 'audio'):
@@ -51,15 +53,19 @@ def filtered_payload(update, payload, snapshot):
                 sanitized[key] = (audio if isinstance(seconds, (int, float)) and 0 < seconds <= 600
                                   else {'duration': seconds})
                 break
+            else:
+                if raw.get(IGNORED_FILE) is True or getattr(message, 'effective_attachment', None) is not None:
+                    # AIDEV-NOTE: Для повтора отказа нужен только тип события, без файла и подписи.
+                    sanitized[IGNORED_FILE] = True
         return sanitized
 
     result = dict(payload)
     for key in ('message', 'edited_message'):
         if isinstance(result.get(key), dict):
-            result[key] = message_input(result[key])
+            result[key] = message_input(result[key], getattr(update, key, None))
     callback = result.get('callback_query')
     if isinstance(callback, dict) and isinstance(callback.get('message'), dict):
-        result['callback_query'] = {**callback, 'message': message_input(callback['message'])}
+        result['callback_query'] = {**callback, 'message': message_input(callback['message'], None)}
     return result
 
 
@@ -109,6 +115,10 @@ async def dispatch(update, adapter, reply, *, pending_guest=False, on_topic_inpu
     if query is not None and getattr(query, 'data', None) != 'welcome.submit':
         return False
     incoming_audio = getattr(message, 'voice', None) or getattr(message, 'audio', None)
+    rejected_file = ((getattr(message, 'api_kwargs', None) or {}).get(IGNORED_FILE) is True
+                     or getattr(message, 'effective_attachment', None) is not None)
+    if query is None and text is None and not incoming_audio and not rejected_file:
+        return True
     raw_duration = getattr(incoming_audio, 'duration', None)
     duration = raw_duration.total_seconds() if hasattr(raw_duration, 'total_seconds') else raw_duration
     kind = 'callback' if query is not None else 'text' if text is not None else 'audio' if incoming_audio else 'file'

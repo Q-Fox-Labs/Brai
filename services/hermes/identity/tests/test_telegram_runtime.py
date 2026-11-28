@@ -176,6 +176,47 @@ class TopicNamingTest(unittest.IsolatedAsyncioTestCase):
         self.bot.edit_forum_topic.assert_awaited_once_with(chat_id=123, message_thread_id=77, name='Мой сад')
 
 
+class WelcomeServiceEventTest(unittest.IsolatedAsyncioTestCase):
+    async def test_service_events_do_not_call_welcome_or_reply(self):
+        chat = NS(id=123,type='private')
+        user = NS(id=123)
+        adapter = NS(_bot=NS(id=11))
+        reply = AsyncMock()
+        for fields in ({'forum_topic_created':NS(name='Тема')},
+                       {'forum_topic_closed':NS()}, {'pinned_message':NS()}):
+            with self.subTest(fields=fields):
+                update = NS(effective_message=NS(**fields), effective_chat=chat,
+                            effective_user=user, update_id=42)
+                with patch.dict(sys.modules,{'httpx':NS(AsyncClient=Mock())}), \
+                     patch.object(welcome_telegram, 'enabled', return_value=True), \
+                     patch.object(welcome_telegram, 'gateway', side_effect=AssertionError('Unexpected Welcome gateway')) as gateway:
+                    await welcome_telegram.dispatch(update,adapter,reply)
+                gateway.assert_not_called()
+        reply.assert_not_awaited()
+
+    async def test_discarded_file_still_gets_its_refusal_on_replay(self):
+        message = NS(effective_attachment=NS())
+        update = NS(message=message,effective_message=message,update_id=42,
+                    effective_chat=NS(id=123,type='private'),effective_user=NS(id=123))
+        raw = {'message':{'message_id':42,'document':{'file_id':'example'},'caption':'ignored'}}
+        headers = {'authorization':'Bearer fixture'}
+        response = NS(raise_for_status=lambda:None,json=lambda:{'text':'Файлы недоступны'})
+        client = AsyncMock()
+        client.__aenter__.return_value.post.return_value = response
+        reply = AsyncMock(return_value=True)
+        with patch.object(welcome_telegram,'enabled',return_value=True):
+            filtered = welcome_telegram.filtered_payload(update,raw,{'state':'unregistered'})
+            self.assertEqual(filtered,{'message':{'message_id':42,welcome_telegram.IGNORED_FILE:True}})
+            update.effective_message = NS(api_kwargs={welcome_telegram.IGNORED_FILE:True})
+            with patch.dict(sys.modules,{'httpx':NS(AsyncClient=lambda **_:client)}), \
+                 patch.object(welcome_telegram,'gateway',return_value=('http://127.0.0.1',headers)):
+                self.assertTrue(await welcome_telegram.dispatch(update,NS(_bot=NS(id=11)),reply))
+        request = client.__aenter__.return_value.post.await_args.kwargs['json']
+        self.assertEqual(request['kind'],'file')
+        self.assertNotIn('text',request)
+        reply.assert_awaited_once()
+
+
 class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_onboarding_callbacks_do_not_read_a_worker_binding(self):
         for callback, latest, expected in (('welcome.submit','unregistered','handled'),
