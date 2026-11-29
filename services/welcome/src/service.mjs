@@ -102,7 +102,8 @@ export function createWelcome(ports) {
    if(!result){
     if(event.action==='submit'){
      const application=await submitApplication(db,visitor,event.formToken);
-     const field=nextQuestion(visitor.questionnaire);
+     const draft=visitor.questionnaire;
+     const field=draft?.version===QUESTIONNAIRE_VERSION?nextQuestion(draft):null;
      const incomplete=field?applicationClarification(field,'',''):visitor.questionnaire
       ? 'Кнопка устарела. Попросите открыть анкету, чтобы получить актуальную кнопку.'
       : 'Сначала заполните анкету.';
@@ -119,7 +120,7 @@ export function createWelcome(ports) {
       answer:Array.from(row.answer).slice(0,1000).join('')}));
      const parsed=turn.image_request?{action:'image',text:turn.image_request.prompt}:
       decision(await model.respond({text:turn.input_text,context,question:question&&QUESTIONS[question],settings}),question);
-     if(question&&!hasApplicationAnswer(question,turn.input_text)){
+     if(question&&['question','answer'].includes(parsed.action)&&!hasApplicationAnswer(question,turn.input_text)){
       const explanation=parsed.action==='question'&&!parsed.valid?parsed.text:'';
       result=answer(applicationClarification(question,explanation,turn.input_text),visitor.voice_enabled);
      }else{

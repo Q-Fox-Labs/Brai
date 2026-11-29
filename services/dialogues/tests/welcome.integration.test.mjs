@@ -266,6 +266,8 @@ test('Welcome: два личных MCP, тот же владелец и исто
   'Второй запрос':{action:'answer',text:'Превышение квоты',valid:false},
   'Только текст':{action:'voice-off',text:'',valid:false},
   'Хочу гостевой доступ':{action:'apply',text:'',valid:false},
+  'Продолжить':{action:'apply',text:'',valid:false},
+  'Рефссылку':{action:'referral',text:'',valid:false},
   '...':{action:'question',text:'Чем вы занимаетесь?',valid:false},
   'ничем, сплю':{action:'question',text:'',valid:true},
   'просто':{action:'question',text:'Для чего вам нужен персональный ИИ-агент?',valid:false},
@@ -344,7 +346,7 @@ test('Welcome: два личных MCP, тот же владелец и исто
  assert.equal((await operator('visitors',{},headers)).items.find(row=>row.telegram_id==='710006').inviter_name,ingress.name);
  await welcomeDb.query('UPDATE welcome.visitors SET questionnaire=$1 WHERE telegram_id=$2',
   [{occupation:'ничем, сплю',purpose:'просто так'},ingress.telegramId]);
- assert.match((await send(null,'callback',{action:'submit'})).text,/Пока неясно, чем/);
+ assert.match((await send(null,'callback',{action:'submit'})).text,/Кнопка устарела/);
  assert.deepEqual((await operator('applications',{},headers)).items,[]);
  const returning={telegramId:'710007'};
  await send('/start','text',returning);
@@ -352,6 +354,8 @@ test('Welcome: два личных MCP, тот же владелец и исто
   [{occupation:'Преподаю историю'},returning.telegramId]);
  assert.equal((await send('Подготовка учебных материалов','text',returning)).button,'submit');
  assert.match((await send('Хочу гостевой доступ')).text,/Чем вы занимаетесь/);
+ assert.match((await send('Продолжить')).text,/Чем вы занимаетесь/);
+ assert.match((await send('Рефссылку')).text,/https:\/\/t\.me\/fixture_welcome_bot\?start=ref_/);
  assert.match((await send('...')).text,/Например/);
  assert.match((await send('ничем, сплю')).text,/Пока неясно, чем/);
  assert.match((await send('Преподаю историю')).text,/Для чего/);
