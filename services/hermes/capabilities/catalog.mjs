@@ -147,7 +147,21 @@ export function publicCatalog(catalog) {
   return scoped;
 }
 
-const words = value => new Set(value.normalize('NFKC').toLowerCase().replaceAll('ё', 'е').match(/[\p{L}\p{N}]+/gu) ?? []);
+const commonWords = new Set(('а без в во да для до за и из или их к ко как кто ли на над не но о об от по под при с со у через что ' +
+  'это я ты мы вы он она оно они его ее мой твой мне вас меня хочу могу нужно надо такое такой ' +
+  'a an and are as at be by can do for from how i in is it me my of on or the to was what who with you your').split(' '));
+
+function words(value) {
+  const terms = value.normalize('NFKC').toLowerCase().replaceAll('ё', 'е').match(/[\p{L}\p{N}]+/gu) ?? [];
+  return new Set(terms.filter(term => !commonWords.has(term)));
+}
+
+function lexicalMatch(term, terms) {
+  if (terms.has(term)) return 1;
+  if (!/^[а-я]{4,}$/u.test(term)) return 0;
+  const prefix = term.slice(0, Math.max(4, term.length - 3));
+  return [...terms].some(other => other.startsWith(prefix)) ? 0.65 : 0;
+}
 
 function similarity(left, right) {
   let dot = 0;
@@ -207,8 +221,8 @@ export function createCatalog(catalog, access, embed) {
       const ranked = index.map(item => {
         const label = words(entries.get(item.id).title);
         const content = words(item.text);
-        const textScore = [...tokens].reduce((score, word) => score + (label.has(word) ? 2 : 0)
-          + (content.has(word) ? 1 : 0), 0) / tokens.size;
+        const textScore = [...tokens].reduce((score, word) => score + 2 * lexicalMatch(word, label)
+          + lexicalMatch(word, content), 0) / tokens.size;
         const meaning = semantic ? Math.max(0, similarity(vector, item.vector)) : 0;
         return { item, score: textScore + meaning };
       }).filter(item => item.score > 0).sort((left, right) => right.score - left.score);
