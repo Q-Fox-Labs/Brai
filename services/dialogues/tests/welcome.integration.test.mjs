@@ -96,7 +96,7 @@ test('Welcome: два личных MCP, тот же владелец и исто
  await root.query('CREATE DATABASE welcome_dialogues_fixture OWNER welcome_dialogues_owner');
  const authOwnerUrl = url('welcome_auth_fixture', 'welcome_auth_owner');
  const migrateAuth = executable => promisify(execFile)(process.execPath, [executable], {
-  env: {...process.env, AUTH_DATABASE_URL: authOwnerUrl, AUTH_OWNER_ROLE: 'welcome_auth_owner', AUTH_APP_ROLE: 'welcome_auth_app',
+  env: {AUTH_DATABASE_URL: authOwnerUrl, AUTH_OWNER_ROLE: 'welcome_auth_owner', AUTH_APP_ROLE: 'welcome_auth_app',
    AUTH_IDENTITY_MODE: 'telegram', AUTH_ORIGIN: 'https://fixture.invalid', AUTH_SECRET: secret}
  });
  const candidateMigration = new URL('../../auth/dist/migrate.js', import.meta.url).pathname;
@@ -112,7 +112,8 @@ test('Welcome: два личных MCP, тот же владелец и исто
  await authOwner.query("INSERT INTO brai_identity(user_id,telegram_id,profile_id,role,status) VALUES($1,'710010',$2,'creator','active')",
   [actor, adminProfile]);
  if (legacyMigration) {
-  await assert.rejects(authOwner.query("UPDATE brai_identity SET role='welcome',status='provisioning' WHERE user_id=$1",[actor]), {code:'23514'});
+  await assert.rejects(authOwner.query("UPDATE brai_identity SET role='welcome',status='provisioning' WHERE user_id=$1",[actor]),
+   {code:'23514',constraint:'brai_identity_role_check'});
   await migrateAuth(candidateMigration);
   const {rows:[preserved]} = await authOwner.query('SELECT profile_id,role,status FROM brai_identity WHERE user_id=$1',[actor]);
   assert.deepEqual(preserved,{profile_id:adminProfile,role:'creator',status:'active'});
@@ -156,13 +157,17 @@ test('Welcome: два личных MCP, тот же владелец и исто
  await assert.rejects(authApp.query("UPDATE brai_identity SET status='active' WHERE user_id=$1", [a.id]), {code: '23514'});
  if (legacyMigration) {
   const {resolveTelegram} = await import(pathToFileURL(join(authBaseline, 'services/auth/dist/identity.js')).href);
+  const {migrateIdentity} = await import(pathToFileURL(join(authBaseline, 'services/auth/dist/identity-schema.js')).href);
   const existing = await resolveTelegram(authApp, '710010');
   assert.equal(existing.id, actor);
   assert.equal(existing.profileId, adminProfile);
   assert.equal(existing.status, 'active');
+  await assert.rejects(migrateIdentity(authOwner), {code:'23514',constraint:'brai_identity_role_check'});
   await assert.rejects(migrateAuth(legacyMigration), {code:1});
   const {rows:[preserved]} = await authOwner.query('SELECT profile_id,role,status FROM brai_identity WHERE user_id=$1',[a.id]);
   assert.deepEqual(preserved,{profile_id:a.profileId,role:'welcome',status:'provisioning'});
+  await assert.rejects(authApp.query("UPDATE brai_identity SET status='active' WHERE user_id=$1",[a.id]),
+   {code:'23514',constraint:'brai_identity_role_check'});
  }
 
  const bindings = [a, b].map((user, i) => ({
