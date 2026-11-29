@@ -12,6 +12,7 @@ test('selects the matching paragraph and keeps the article excerpt bounded',()=>
  assert.equal(selected.title,'Что такое Brai');
  assert.match(selected.excerpt,/анкета/);
  assert.ok(selected.excerpt.length<=950);
+ assert.equal(selectWelcomeFacts(articles,'Расскажите о Брае')[0].title,'Что такое Brai');
  assert.deepEqual(selectWelcomeFacts(articles,'Неподтверждённая покупка'),[]);
 });
 

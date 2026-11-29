@@ -4,7 +4,7 @@ import {constants} from 'node:fs';
 import {lstat,open} from 'node:fs/promises';
 import {dirname,isAbsolute,join,normalize} from 'node:path';
 
-const terms = text => new Set(text.toLowerCase().replaceAll('ё','е').replace(/(?<![а-я])бра[ий](?![а-я])/gu,'brai').match(/[\p{L}\p{N}]{4,}/gu) ?? []);
+const terms = text => new Set(text.toLowerCase().replaceAll('ё','е').replace(/(?<![а-я])бра(?:й|и|я|е|ю|ем)(?![а-я])/gu,'brai').match(/[\p{L}\p{N}]{4,}/gu) ?? []);
 
 export function selectWelcomeFacts(articles, query) {
  const tokens=terms(query);
@@ -34,7 +34,7 @@ async function readPublic(path) {
 }
 
 export async function welcomeFacts(root, query) {
- if(!root||!isAbsolute(root)||normalize(root)!==root)return [];
+ if(typeof root!=='string'||!isAbsolute(root)||normalize(root)!==root)return [];
  try{
   for(let path=root;;path=dirname(path)){
    const info=await lstat(path);
