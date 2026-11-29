@@ -40,10 +40,11 @@ export async function publicCatalogSource(root) {
       } finally { await file.close(); }
     };
     const descriptor = await read('current.json');
-    if (!/^catalog-[0-9a-f]{64}\.json$/.test(descriptor.file) || !Array.isArray(descriptor.components)) {
+    const fileName = /^catalog-[0-9a-f]{64}\.json$/;
+    if (!fileName.test(descriptor.file) || !fileName.test(descriptor.privateFile) || !Array.isArray(descriptor.components)) {
       throw new Error('CATALOG_DESCRIPTOR_INVALID');
     }
-    return { components: new Set(descriptor.components), read: () => read(descriptor.file) };
+    return { components: new Set(descriptor.components), privateFile: descriptor.privateFile, read: () => read(descriptor.file) };
   } catch (error) {
     if (error.code === 'ENOENT') return undefined;
     throw error;

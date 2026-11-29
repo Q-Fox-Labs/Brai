@@ -13,7 +13,7 @@ import { createBugHuntCatalog } from './bug-hunt.mjs';
 import { createOwnerTranscription } from './transcription.mjs';
 import { identityFileConfiguration } from '../files/configuration.mjs';
 import { readProtectedJSON, runStdio as runControl } from './control.mjs';
-import { capabilityTools, callCapability } from '../capabilities/tooling.mjs';
+import { capabilityTools, callCapability, publicCatalogSource } from '../capabilities/tooling.mjs';
 
 const invalid=()=>{throw new Error('IDENTITY_RUNTIME_CONFIG_NOT_READY');};
 const object=value=>value && typeof value==='object' && !Array.isArray(value);
@@ -169,11 +169,16 @@ export function createRuntimeAdapters(config,{readProtected=readProtectedJSON,st
      if(privateTools.has(name))invalid();
      if(name.startsWith('capabilities_')) {
       const capabilities = capabilitiesConfig();
-      if(!capabilities || !Array.isArray(authorizedTools) || !Array.isArray(capabilities.components))invalid();
+      if(!capabilities || !Array.isArray(authorizedTools))invalid();
+      const source = capabilities.pointer && basename(capabilities.pointer) === 'current.json'
+       ? await publicCatalogSource(dirname(capabilities.pointer)) : undefined;
+      const packagePath = source ? join(capabilities.packageDir, source.privateFile) : capabilities.path;
+      const components = source?.components ?? new Set(capabilities.components ?? []);
+      if(!packagePath)invalid();
       return callCapability({ name, args, signal, timeout: tools.requestTimeoutMs ?? 12_000, request: localRequest,
-       ownerId: entry.userId, read: () => readCatalog(capabilities.path, verifyDirectory),
+       ownerId: entry.userId, read: () => readCatalog(packagePath, verifyDirectory),
        access: { mode: 'personal', channel: 'telegram', role: profile.role, now: new Date().toISOString(),
-        tools: new Set(authorizedTools.map(tool => tool.name)), components: new Set(capabilities.components) } });
+        tools: new Set(authorizedTools.map(tool => tool.name)), components } });
      }
      if(name.startsWith('bug_hunt_')){if(!bugHunt)invalid();return bugHunt.call(name,args,signal);}
      // Личный broker принимает тот же короткий голосовой ввод, что и MCP.

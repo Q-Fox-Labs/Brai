@@ -145,16 +145,21 @@ test('Notion export omits drafts, resolves relation IDs and rereads changed page
 test('candidate is activated only after a registry receipt and the same version is reused', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'brai-catalog-publish-'));
   try {
-    const config = { output: join(directory, 'candidate.json'), activePath: join(directory, 'active.json'),
-      receiptPath: join(directory, 'receipt.json'), repository: 'ghcr.io/example/catalog' };
+    const config = { output: join(directory, 'candidate.json'), receiptPath: join(directory, 'receipt.json'),
+      repository: 'ghcr.io/example/catalog' };
     const first = await buildCatalog({ output: config.output, model, readRecords: () => records, embed });
     const publish = async () => `${config.repository}@sha256:${'1'.repeat(64)}`;
-    await activatePublished(config, publish);
+    let active;
+    const install = async pack => { active = pack.revision; };
+    await activatePublished(config, publish, install);
     const next = records.filter(entry => entry.id !== 'about');
     await buildCatalog({ output: config.output, model, readRecords: () => next, embed });
-    await assert.rejects(activatePublished(config, async () => { throw new Error('offline'); }), /offline/);
-    assert.equal(JSON.parse(await readFile(config.activePath, 'utf8')).revision, first.revision);
-    await activatePublished(config, publish);
-    assert.equal((await activatePublished(config, () => assert.fail('already published'))).changed, false);
+    await assert.rejects(activatePublished(config, async () => { throw new Error('offline'); }, install), /offline/);
+    await assert.rejects(activatePublished(config, publish, async () => { throw new Error('unconfirmed'); }), /unconfirmed/);
+    assert.equal(active, first.revision);
+    assert.equal(JSON.parse(await readFile(config.receiptPath, 'utf8')).revision, first.revision);
+    const receipt = await activatePublished(config, publish, install);
+    assert.equal(receipt.revision, active);
+    assert.equal((await activatePublished(config, () => assert.fail('already published'), install)).changed, false);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

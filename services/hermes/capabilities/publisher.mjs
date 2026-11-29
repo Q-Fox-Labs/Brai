@@ -41,11 +41,9 @@ export async function publishOCI(bytes, revision, repository, parent) {
   } finally { await rm(stage, { recursive: true, force: true }); }
 }
 
-/** Сверяет готовность пакета и оставляет локальный ответ на прежней версии при отказе реестра. */
-export async function activatePublished({ output, activePath, receiptPath, repository }, publish = publishOCI) {
-  if (new Set([output, activePath, receiptPath].map(path => resolve(path))).size !== 3) {
-    throw new Error('CATALOG_PATH_CONFLICT');
-  }
+/** Публикует согласованный пакет и подтверждает установку через явный операторский вход. */
+export async function activatePublished({ output, receiptPath, repository }, publish = publishOCI, activate) {
+  if (resolve(output) === resolve(receiptPath)) throw new Error('CATALOG_PATH_CONFLICT');
   const bytes = await readFile(output);
   const catalog = JSON.parse(bytes);
   validateCatalog(catalog);
@@ -53,21 +51,35 @@ export async function activatePublished({ output, activePath, receiptPath, repos
   let previous;
   try { previous = JSON.parse(await readFile(receiptPath, 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
-  if (previous?.sha256 === sha256 && previous.revision === catalog.revision
-    && previous.reference?.startsWith(`${repository}@sha256:`)) {
-    const active = await readFile(activePath).catch(error => { if (error.code !== 'ENOENT') throw error; });
-    if (!active?.equals(bytes)) await replace(activePath, bytes);
-    return { ...previous, changed: false };
-  }
-  const reference = await publish(bytes, catalog.revision, repository, dirname(output));
   const prefix = `${repository}@sha256:`;
+  const unchanged = previous?.sha256 === sha256 && previous.revision === catalog.revision
+    && previous.reference?.startsWith(prefix) && /^[0-9a-f]{64}$/.test(previous.reference.slice(prefix.length));
+  const reference = unchanged ? previous.reference : await publish(bytes, catalog.revision, repository, dirname(output));
   if (!reference?.startsWith(prefix) || !/^[0-9a-f]{64}$/.test(reference.slice(prefix.length))) {
     throw new Error('CATALOG_PUSH_UNCONFIRMED');
   }
-  const receipt = { reference, sha256, revision: catalog.revision, activatedAt: new Date().toISOString() };
+  const receipt = unchanged ? previous : { reference, sha256, revision: catalog.revision, publishedAt: new Date().toISOString() };
+  if (activate && !receipt.activatedAt) {
+    await activate({ reference, sha256, revision: catalog.revision });
+    receipt.activatedAt = new Date().toISOString();
+  } else if (unchanged) return { ...receipt, changed: false };
   await replace(receiptPath, JSON.stringify(receipt));
-  await replace(activePath, bytes);
   return { ...receipt, changed: true };
+}
+
+function installation({ adminRoot, inventory, target, scope, hermesDigest }) {
+  if (![adminRoot, inventory].every(path => typeof path === 'string' && path.startsWith('/'))
+    || !/^[a-zA-Z0-9_-]+$/.test(target) || !['prod', 'dev', 'release'].includes(scope)
+    || !/^sha256:[0-9a-f]{64}$/.test(hermesDigest)) throw new Error('CATALOG_INSTALL_CONFIG_INVALID');
+  const directory = join(adminRoot, 'ansible');
+  return async brai_catalog_package => {
+    const { stdout } = await run('/usr/bin/ansible-playbook', ['-i', inventory, '--limit', target,
+      'playbooks/operations/update_brai_capabilities.yml', '--extra-vars', JSON.stringify({
+        brai_catalog_scope: scope, brai_catalog_hermes_digest: hermesDigest, brai_catalog_package,
+      })], { cwd: directory });
+    const marker = `BRAI_CATALOG_ACTIVE_${brai_catalog_package.revision}`;
+    if (!stdout.includes(marker)) throw new Error('CATALOG_INSTALL_UNCONFIRMED');
+  };
 }
 
 function serve(config, refresh) {
@@ -110,10 +122,11 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     const config = JSON.parse(await readFile(process.argv[2], 'utf8'));
     const cache = new Map();
     const token = process.env.NOTION_API_TOKEN ?? process.env.NOTION_TOKEN ?? process.env.NOTION_API_KEY;
+    const activate = config.installation ? installation(config.installation) : undefined;
     const refresh = async changed => {
       const pages = [];
       await buildFromConfig(config, token, { cache, changed, onPage: page => pages.push(page) });
-      const activated = await activatePublished(config);
+      const activated = await activatePublished(config, undefined, activate);
       if (config.markIndexed && activated.activatedAt) {
         const notion = notionClient(token);
         for (const page of pages) await notion.markIndexed(page, activated.activatedAt.slice(0, 10));

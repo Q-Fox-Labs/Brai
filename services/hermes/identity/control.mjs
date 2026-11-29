@@ -47,7 +47,7 @@ const toolPolicy = JSON.parse(readFileSync(new URL('./tool-policy.json', import.
 const knownRole = role => toolPolicy.roles.includes(role);
 const manager = role => toolPolicy.managers.includes(role);
 const adminTools = new Set(toolPolicy.adminTools);
-const profileFileTools = toolPolicy.guestClient.filter(name => name !== 'telegram_rename_current_topic');
+const profileToolPolicy = [...toolPolicy.guestNative, ...toolPolicy.guestClient.filter(name => name !== 'telegram_rename_current_topic')];
 const permittedTool = (tool, role) => knownRole(role) && object(tool) && text(tool.name) &&
  !['publish_file','fetch_file'].includes(tool.name) &&
  (role === 'guest' ? toolPolicy.guestRemote.includes(tool.name) : !adminTools.has(tool.name) || manager(role));
@@ -235,7 +235,7 @@ export class Control {
     await recheck();
     if (name.startsWith('history_') && typeof this.historyCall !== 'function') throw new Error('SOURCE_UNAVAILABLE');
     const authorizedTools = name.startsWith('capabilities_')
-      ? [...catalog.filter(tool => permittedTool(tool, user.role)), ...profileFileTools.map(name => ({ name }))] : undefined;
+      ? [...catalog.filter(tool => permittedTool(tool, user.role)), ...profileToolPolicy.map(name => ({ name }))] : undefined;
     const result = await (name.startsWith('history_')
       ? this.historyCall({ ...profile, workerUid: uid, role: user.role }, name, args, signal)
       : runtime.callTool(name, args, signal, authorizedTools));

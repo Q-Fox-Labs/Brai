@@ -75,6 +75,8 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
   }
   const records = [];
   for (const { id, kind, page } of rows) {
+    let verify = false;
+    let markdown;
     const record = { id, kind, title: rich(page, 'Название', 'title'), status: 'current', roles: [], modes: [],
       channels: [], tools: [], requires: [], optional: [], related: [], text: { brief: '', detail: '', technical: '' } };
     if (kind !== 'component') {
@@ -84,13 +86,8 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
         || (record.modes.includes('welcome') && kind !== 'article')) throw new Error('NOTION_AUDIENCE_INVALID');
       const saved = cache.get(page.id);
       const unchanged = saved && saved.edited === page.last_edited_time && !changed.has(page.id);
-      const markdown = unchanged ? saved.markdown : await notion.markdown(page.id);
-      if (!unchanged) {
-        const current = await notion.page(page.id);
-        if (current.id !== page.id || current.in_trash || current.archived || current.last_edited_time !== page.last_edited_time
-          || !isDeepStrictEqual(current.properties, page.properties)) throw new Error('NOTION_PAGE_CHANGED');
-      }
-      cache.set(page.id, { edited: page.last_edited_time, markdown });
+      verify = !unchanged || Object.values(page.properties).some(field => field.type === 'relation' && field.has_more);
+      markdown = unchanged ? saved.markdown : await notion.markdown(page.id);
       record.text = descriptions(publicText(markdown), kind);
     }
     if (kind === 'capability' || kind === 'scenario') {
@@ -122,6 +119,12 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
       if (period?.start) record.start = period.start;
       if (period?.end) record.end = period.end;
     }
+    if (verify) {
+      const current = await notion.page(page.id);
+      if (current.id !== page.id || current.in_trash || current.archived || current.last_edited_time !== page.last_edited_time
+        || !isDeepStrictEqual(current.properties, page.properties)) throw new Error('NOTION_PAGE_CHANGED');
+    }
+    if (markdown !== undefined) cache.set(page.id, { edited: page.last_edited_time, markdown });
     records.push(record);
   }
   const capabilities = new Set(records.filter(row => row.kind === 'capability').map(row => row.id));
