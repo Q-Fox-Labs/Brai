@@ -1,7 +1,7 @@
 // ABOUTME: Сохраняет состояние Welcome и сериализует обработку обновлений одного пользователя.
 // ABOUTME: Внешние эффекты имеют стабильные ID; повтор Telegram возвращает тот же результат.
 import {randomBytes, randomUUID} from 'node:crypto';
-import {nextQuestion} from './domain.mjs';
+import {hasApplicationAnswer, isApplicationExample, nextQuestion, normalizeApplicationAnswer} from './domain.mjs';
 
 /** Берёт отдельную сессию PostgreSQL и освобождает блокировку при любом исходе. */
 export async function withVisitor(pool, identity, profile, ref, run) {
@@ -40,6 +40,17 @@ export async function usage(db, owner) {
    ARRAY(SELECT request_at FROM welcome.turns WHERE user_id=$1 AND request_at>statement_timestamp()-interval '24 hours') AS requests,
    ARRAY(SELECT image_at FROM welcome.turns WHERE user_id=$1 AND image_at>statement_timestamp()-interval '24 hours') AS images`,[owner]);
  return row;
+}
+
+/** Ищет готовый пример в ответах Брая во всех темах этого посетителя. */
+export async function copiedApplicationExample(db, owner, field, text) {
+ if(isApplicationExample(field,text))return true;
+ if(!hasApplicationAnswer(field,text))return false;
+ const {rows}=await db.query(`SELECT result->>'text' AS answer FROM welcome.turns
+   WHERE user_id=$1 AND result->>'text' ILIKE '%например%'
+     AND strpos(' ' || regexp_replace(lower(normalize(result->>'text',NFKC)), '[^[:alnum:]]+', ' ', 'g') || ' ', $2)>0`,
+  [owner,' '+normalizeApplicationAnswer(text)+' ']);
+ return isApplicationExample(field,text,rows);
 }
 
 /** Записывает одну открытую заявку. Повтор кнопки возвращает текущую заявку. */

@@ -32,22 +32,24 @@ export function applicationQuestion(field) {
 const vagueAnswer = /^(?:просто(?: так)?|не знаю|хз|нет|ок|да|никак|неважно|что угодно|без разницы|для всего|не скажу|не знаю зачем)$/u;
 const vaguePurpose = /^(?:интересно|из любопытства|хочу попробовать|попробовать|для уч[её]бы|для работы)$/u;
 const vagueOccupation = /^(?:ничем(?: не занимаюсь)?(?: сплю)?|сплю|я (?:студент(?:ка)?|учусь|работаю|пенсионер(?:ка)?))$/u;
-const formWords = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+/** Приводит регистр и разделители к единому виду для проверки ответов и поиска в истории. */
+export const normalizeApplicationAnswer = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 
 /** Сверяет весь ответ с опубликованным примером, допуская отличия в знаках и регистре. */
 export function isApplicationExample(field, value, context = []) {
  if(typeof value!=='string')return false;
- const words=formWords(value);
- if(words===formWords(APPLICATION_EXAMPLES[field]))return true;
- const quotedExample=/(?:^|[^\p{L}])например\s*[:,]?\s*[«„“"]([^»“”"]+)[»“”"]/giu;
- return context.some(({answer})=>Array.from(answer.matchAll(quotedExample))
-  .some(match=>formWords(match[1])===words));
+ const words=normalizeApplicationAnswer(value);
+ if(words===normalizeApplicationAnswer(APPLICATION_EXAMPLES[field]))return true;
+ // В прежних версиях модель могла привести пример без кавычек.
+ const example=/(?:^|[^\p{L}])например(?:\s*[:,]\s*|\s+)(?:можно (?:написать|ответить|сказать)\s*:\s*)?(?:[«„“"]([^»“”"]+)[»“”"]|([^.!?\n]+))/giu;
+ return context.some(({answer})=>Array.from(answer.matchAll(example))
+  .some(match=>normalizeApplicationAnswer(match[1]??match[2])===words));
 }
 
 /** Отклоняет пустые и известные ответы-заглушки до записи в анкету. */
 export function hasApplicationAnswer(field, value) {
  if(typeof value!=='string')return false;
- const words=formWords(value);
+ const words=normalizeApplicationAnswer(value);
  const hasDetail=words.split(' ').filter(word=>/\p{L}/u.test(word)).length>1;
  return hasDetail && !vagueAnswer.test(words) && !(field==='occupation'?vagueOccupation:vaguePurpose).test(words)
   && !isApplicationExample(field,value);
@@ -55,9 +57,9 @@ export function hasApplicationAnswer(field, value) {
 
 /** Возвращает пояснение с примером. Одиночный или повторённый вопрос заменяется подсказкой. */
 export function applicationClarification(field, explanation, input) {
- const words=formWords(explanation);
- return words && !words.includes(formWords(QUESTIONS[field]))
-  && words!==formWords(input) ? explanation.trim() : CLARIFICATIONS[field];
+ const words=normalizeApplicationAnswer(explanation);
+ return words && !words.includes(normalizeApplicationAnswer(QUESTIONS[field]))
+  && words!==normalizeApplicationAnswer(input) ? explanation.trim() : CLARIFICATIONS[field];
 }
 
 export const ACTIONS = ['answer', 'voice-on', 'voice-off', 'referral', 'apply', 'question', 'image'];

@@ -48,6 +48,8 @@ test('пример из вопроса или уточнения нельзя о
  const context=[{answer:'Расскажите подробнее. Например, «Работаю стоматологом в детской поликлинике».'}];
  assert.equal(isApplicationExample('occupation','Работаю стоматологом в детской поликлинике!',context),true);
  assert.equal(isApplicationExample('occupation','Работаю стоматологом в детской поликлинике и учусь ортодонтии',context),false);
+ const oldContext=[{answer:'Назовите занятие. Например, можно написать: веду кружок робототехники для школьников.'}];
+ assert.equal(isApplicationExample('occupation','Веду кружок робототехники для школьников!',oldContext),true);
 });
 test('отказ объясняет, чего не хватает, даже когда модель повторяет вопрос',()=>{
  const question=QUESTIONS.purpose;

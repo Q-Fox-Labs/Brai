@@ -1,9 +1,9 @@
 // ABOUTME: Связывает Telegram, личную переписку, справочную и заявки через узкие порты.
 // ABOUTME: Сторона модели возвращает только предложение. Сервис проверяет и применяет операции.
 import {randomUUID} from 'node:crypto';
-import {APPLY_INTRO, applicationClarification, applicationQuestion, charges, COPIED_EXAMPLE, decision, DISABLED, GREETING, hasApplicationAnswer, isApplicationExample, nextQuestion, nextSlot, QUESTIONNAIRE_VERSION,
+import {APPLY_INTRO, applicationClarification, applicationQuestion, charges, COPIED_EXAMPLE, decision, DISABLED, GREETING, hasApplicationAnswer, nextQuestion, nextSlot, QUESTIONNAIRE_VERSION,
  QUESTIONS, quotaNotice, referralCode, REJECT_AUDIO, REJECT_FILE} from './domain.mjs';
-import {capture, saveDraft, submitApplication, usage, withVisitor} from './storage.mjs';
+import {capture, copiedApplicationExample, saveDraft, submitApplication, usage, withVisitor} from './storage.mjs';
 import {speechParts} from './speech.mjs';
 
 const initial = /^\/start(?:@[\w]+)?(?:\s|$)/;
@@ -19,14 +19,14 @@ const welcomeIdentity = identity => identity?.role==='welcome' && identity.statu
 export function createWelcome(ports) {
  const {pool, auth, dialogues, model, transcribe, image, synthesize, botName} = ports;
 
- async function openDraft(db,visitor,settings,context){
+ async function openDraft(db,visitor,settings){
   const previous=visitor.questionnaire;
   if(previous?.version===QUESTIONNAIRE_VERSION)return previous;
   const draft={version:QUESTIONNAIRE_VERSION,token:randomUUID()};
   // Старые ответы сохраняем только после проверки по текущим правилам, в порядке вопросов.
   for(const field of ['occupation','purpose']){
    const text=previous?.[field];
-   if(!hasApplicationAnswer(field,text)||isApplicationExample(field,text,context))break;
+   if(!hasApplicationAnswer(field,text)||await copiedApplicationExample(db,visitor.user_id,field,text))break;
    const checked=decision(await model.respond({text,context:[],question:QUESTIONS[field],settings}),field);
    if(checked.action!=='question'||!checked.valid)break;
    draft[field]=text;
@@ -40,7 +40,7 @@ export function createWelcome(ports) {
    {button:'submit',formToken:visitor.questionnaire.token});
  }
 
- async function apply(db, visitor, event, parsed, input, settings, turn, now, context) {
+ async function apply(db, visitor, event, parsed, input, settings, turn, now) {
   const question=nextQuestion(visitor.questionnaire);
   const voice=visitor.voice_enabled;
   switch (parsed.action) {
@@ -55,7 +55,7 @@ export function createWelcome(ports) {
    case 'apply': {
     const {rows:[record]}=await db.query("SELECT status FROM welcome.applications WHERE user_id=$1 AND status IN ('pending','approving','approved') LIMIT 1",[visitor.user_id]);
     if(record) return answer('У вас уже есть заявка на доступ.',voice);
-    const field=nextQuestion(await openDraft(db,visitor,settings,context));
+    const field=nextQuestion(await openDraft(db,visitor,settings));
     return field ? answer(APPLY_INTRO+'\n\n'+applicationQuestion(field),voice)
      : confirmation(visitor);
    }
@@ -111,14 +111,14 @@ export function createWelcome(ports) {
     }else if(initial.test(turn.input_text)){
      result=answer(GREETING,false);
     }else{
+     if(visitor.questionnaire && visitor.questionnaire.version!==QUESTIONNAIRE_VERSION) await openDraft(db,visitor,settings);
+     const question=nextQuestion(visitor.questionnaire);
      const {rows}=await db.query(`SELECT input_text AS input,result->>'text' AS answer FROM welcome.turns
        WHERE user_id=$1 AND dialogue_id=$2 AND result IS NOT NULL
        ORDER BY created_at DESC,update_id DESC LIMIT 12`,[visitor.user_id,id]);
      const context=rows.reverse().map(row=>({input:Array.from(row.input).slice(0,1000).join(''),
       answer:Array.from(row.answer).slice(0,1000).join('')}));
-     if(visitor.questionnaire && visitor.questionnaire.version!==QUESTIONNAIRE_VERSION) await openDraft(db,visitor,settings,context);
-     const question=nextQuestion(visitor.questionnaire);
-     const copied=question&&isApplicationExample(question,turn.input_text,context);
+     const copied=question&&!turn.image_request&&await copiedApplicationExample(db,visitor.user_id,question,turn.input_text);
      const parsed=turn.image_request?{action:'image',text:turn.image_request.prompt}:
       copied?{action:'question',text:COPIED_EXAMPLE,valid:false}:
       decision(await model.respond({text:turn.input_text,context,question:question&&QUESTIONS[question],settings}),question);
@@ -135,7 +135,7 @@ export function createWelcome(ports) {
        await db.query(`UPDATE welcome.turns SET request_at=CASE WHEN $3 THEN COALESCE(request_at,$5) ELSE request_at END,
         image_at=CASE WHEN $4 THEN COALESCE(image_at,$5) ELSE image_at END WHERE bot_id=$1 AND update_id=$2`,
         [...args,charge.request,charge.image && settings.image_enabled,meter.now]);
-       result=await apply(db,visitor,event,parsed,turn.input_text,settings,turn,meter.now,context);
+       result=await apply(db,visitor,event,parsed,turn.input_text,settings,turn,meter.now);
       }
      }
     }
