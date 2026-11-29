@@ -268,6 +268,7 @@ test('Welcome: два личных MCP, тот же владелец и исто
   'Хочу гостевой доступ':{action:'apply',text:'',valid:false},
   'Продолжить':{action:'apply',text:'',valid:false},
   'Рефссылку':{action:'referral',text:'',valid:false},
+  'Зачем?':{action:'answer',text:'Ответы помогают сделать персонального агента полезнее.',valid:false},
   '...':{action:'question',text:'Чем вы занимаетесь?',valid:false},
   'ничем, сплю':{action:'question',text:'',valid:true},
   'просто':{action:'question',text:'Для чего вам нужен персональный ИИ-агент?',valid:false},
@@ -356,12 +357,15 @@ test('Welcome: два личных MCP, тот же владелец и исто
  assert.match((await send('Хочу гостевой доступ')).text,/Чем вы занимаетесь/);
  assert.match((await send('Продолжить')).text,/Чем вы занимаетесь/);
  assert.match((await send('Рефссылку')).text,/https:\/\/t\.me\/fixture_welcome_bot\?start=ref_/);
- assert.match((await send('...')).text,/Например/);
- assert.match((await send('ничем, сплю')).text,/Добавьте конкретику.*Например/);
+ await welcomeDb.query('UPDATE welcome.settings SET request_limit=50 WHERE singleton');
+ assert.match((await send('Зачем?')).text,/Ответы помогают/);
+ assert.match((await send('Учусь на архитектора и сейчас делаю проект общественного здания.')).text,/своими словами/);
+ assert.match((await send('...')).text,/Что именно делаете/);
+ assert.match((await send('ничем, сплю')).text,/Что именно делаете/);
  assert.match((await send('Преподаю историю')).text,/Для чего/);
  for(const input of ['просто','просто так']){
   const refusal=await send(input);
-  assert.match(refusal.text,/Назовите хотя бы один конкретный пример/);
+  assert.match(refusal.text,/Одной задачи достаточно/);
   assert.doesNotMatch(refusal.text,/Для чего вам нужен/);
   assert.equal(refusal.button,undefined);
  }

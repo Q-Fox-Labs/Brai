@@ -10,15 +10,20 @@ export const QUESTIONS = {
  purpose: 'Для чего вам нужен персональный ИИ-агент?'
 };
 
-export const QUESTIONNAIRE_VERSION = 2;
+export const QUESTIONNAIRE_VERSION = 3;
+const APPLICATION_EXAMPLES = {
+ occupation: 'Учусь на архитектора и сейчас делаю проект общественного здания',
+ purpose: 'Хочу разбирать рабочие письма, чтобы быстрее находить важное и готовить черновики ответов'
+};
 const QUESTION_DETAILS = {
- occupation: 'Ответьте в одном-двух предложениях и добавьте конкретную деталь о работе, учёбе, увлечении или текущей ситуации. Например, «Учусь на архитектора и сейчас делаю проект общественного здания».',
- purpose: 'Ответьте в одном-двух предложениях. Опишите задачу и результат, который хотите получить. Например, «Хочу разбирать рабочие письма, чтобы быстрее находить важное и готовить черновики ответов».'
+ occupation: `Расскажите в одном-двух предложениях о работе, учёбе, увлечении или текущей ситуации. Добавьте конкретную деталь. Например, «${APPLICATION_EXAMPLES.occupation}».`,
+ purpose: `Расскажите, с какой задачей вам пригодится агент. Если хотите, добавьте, что должно получиться. Например, «${APPLICATION_EXAMPLES.purpose}».`
 };
 const CLARIFICATIONS = {
- occupation: 'Добавьте конкретику, чтобы мы поняли, чем вы сейчас занимаетесь.',
- purpose: 'Пока неясно, в какой задаче вам пригодится ИИ-агент. Назовите хотя бы один конкретный пример.'
+ occupation: 'Расскажите чуть подробнее, чем вы сейчас занимаетесь. Что именно делаете, изучаете или любите делать?',
+ purpose: 'Расскажите, с какой конкретной задачей вам пригодится агент. Одной задачи достаточно.'
 };
+export const COPIED_EXAMPLE = 'Это мой пример для подсказки. Расскажите своими словами о себе и своей ситуации. Можно коротко.';
 
 /** Задаёт один из двух вопросов вместе с примером содержательного ответа. */
 export function applicationQuestion(field) {
@@ -29,20 +34,30 @@ const vaguePurpose = /^(?:интересно|из любопытства|хоч�
 const vagueOccupation = /^(?:ничем(?: не занимаюсь)?(?: сплю)?|сплю|я (?:студент(?:ка)?|учусь|работаю|пенсионер(?:ка)?))$/u;
 const formWords = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 
+/** Сверяет весь ответ с опубликованным примером, допуская отличия в знаках и регистре. */
+export function isApplicationExample(field, value, context = []) {
+ if(typeof value!=='string')return false;
+ const words=formWords(value);
+ if(words===formWords(APPLICATION_EXAMPLES[field]))return true;
+ const quotedExample=/(?:^|[^\p{L}])например\s*[:,]?\s*[«„“"]([^»“”"]+)[»“”"]/giu;
+ return context.some(({answer})=>Array.from(answer.matchAll(quotedExample))
+  .some(match=>formWords(match[1])===words));
+}
+
 /** Отклоняет пустые и известные ответы-заглушки до записи в анкету. */
 export function hasApplicationAnswer(field, value) {
  if(typeof value!=='string')return false;
  const words=formWords(value);
  const hasDetail=words.split(' ').filter(word=>/\p{L}/u.test(word)).length>1;
- return hasDetail && !vagueAnswer.test(words) && !(field==='occupation'?vagueOccupation:vaguePurpose).test(words);
+ return hasDetail && !vagueAnswer.test(words) && !(field==='occupation'?vagueOccupation:vaguePurpose).test(words)
+  && !isApplicationExample(field,value);
 }
 
 /** Возвращает пояснение с примером. Одиночный или повторённый вопрос заменяется подсказкой. */
 export function applicationClarification(field, explanation, input) {
  const words=formWords(explanation);
- const hasExample=/(?:^| )например .+/u.test(words);
- return hasExample && !words.includes(formWords(QUESTIONS[field]))
-  && words!==formWords(input) ? explanation.trim() : CLARIFICATIONS[field]+' '+QUESTION_DETAILS[field];
+ return words && !words.includes(formWords(QUESTIONS[field]))
+  && words!==formWords(input) ? explanation.trim() : CLARIFICATIONS[field];
 }
 
 export const ACTIONS = ['answer', 'voice-on', 'voice-off', 'referral', 'apply', 'question', 'image'];
