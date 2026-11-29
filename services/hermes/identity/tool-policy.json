@@ -12,6 +12,9 @@
     "admin"
   ],
   "guestRemote": [
+    "capabilities_search",
+    "capabilities_list",
+    "capabilities_read",
     "dialogues_exchange",
     "dialogues_context_ack",
     "bug_hunt_help",

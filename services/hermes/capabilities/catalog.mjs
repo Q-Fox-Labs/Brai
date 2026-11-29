@@ -67,7 +67,8 @@ function recordMap(records) {
 
 function fragments(records) {
   return records.flatMap(entry => entry.kind === 'component' ? [] : depths.flatMap(depth =>
-    entry.text[depth].split(/\n\s*\n/u).map(text => text.trim()).filter(Boolean)
+    (depth === 'brief' && entry.kind === 'offer' ? [entry.text[depth], entry.condition] : entry.text[depth].split(/\n\s*\n/u))
+      .filter(nonempty).map(text => text.trim())
       .map(text => ({ id: entry.id, depth, text, key: hash([entry.title, depth, text]) }))));
 }
 
@@ -130,7 +131,7 @@ function similarity(left, right) {
 export function createCatalog(catalog, access, embed) {
   const entries = validateCatalog(catalog);
   const visibility = entry => modes.has(access.mode) && entry.modes.includes(access.mode)
-    && (access.mode === 'welcome' ? entry.kind === 'article' && !entry.roles.length
+    && (access.mode === 'welcome' ? entry.kind === 'article' && (!entry.roles.length || entry.roles.includes('guest'))
       : roles.has(access.role) && entry.roles.includes(access.role))
     && (!entry.channels.length || entry.channels.includes(access.channel));
   const available = entry => entry.status === 'current' && (entry.kind === 'component'
@@ -141,6 +142,7 @@ export function createCatalog(catalog, access, embed) {
     && (status !== 'current' || available(entry)) && (entry.kind !== 'offer' || offerActive(entry, access.now));
   const describe = entry => ({ id: entry.id, kind: entry.kind, title: entry.title, status: entry.status,
     summary: entry.text.brief, ...(entry.section ? { section: entry.section } : {}),
+    ...(entry.kind === 'offer' ? { condition: entry.condition } : {}),
     ...((entry.kind === 'capability' || entry.kind === 'scenario') ? {
       options: entry.optional.filter(id => available(entries.get(id))),
     } : {}) });
@@ -184,5 +186,7 @@ export function createCatalog(catalog, access, embed) {
 }
 
 function offerActive(entry, now) {
-  return (!entry.start || entry.start <= now) && (!entry.end || now <= entry.end);
+  const afterStart = !entry.start || entry.start <= (entry.start.length === 10 ? now.slice(0, 10) : now);
+  const beforeEnd = !entry.end || (entry.end.length === 10 ? now.slice(0, 10) : now) <= entry.end;
+  return afterStart && beforeEnd;
 }

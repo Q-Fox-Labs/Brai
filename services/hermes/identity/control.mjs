@@ -235,7 +235,7 @@ export class Control {
     if (name.startsWith('history_') && typeof this.historyCall !== 'function') throw new Error('SOURCE_UNAVAILABLE');
     const result = await (name.startsWith('history_')
       ? this.historyCall({ ...profile, workerUid: uid, role: user.role }, name, args, signal)
-      : runtime.callTool(name, args, signal));
+      : runtime.callTool(name, args, signal, catalog.filter(tool => permittedTool(tool, user.role))));
     await recheck();
     return result;
   }
