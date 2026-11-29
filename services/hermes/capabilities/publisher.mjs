@@ -42,7 +42,7 @@ export async function publishOCI(bytes, revision, repository, parent) {
 }
 
 /** Публикует согласованный пакет и подтверждает установку через явный операторский вход. */
-export async function activatePublished({ output, receiptPath, repository }, publish = publishOCI, activate) {
+export async function activatePublished({ output, receiptPath, repository, installation: target }, publish = publishOCI, activate) {
   if (resolve(output) === resolve(receiptPath)) throw new Error('CATALOG_PATH_CONFLICT');
   const bytes = await readFile(output);
   const catalog = JSON.parse(bytes);
@@ -59,9 +59,11 @@ export async function activatePublished({ output, receiptPath, repository }, pub
     throw new Error('CATALOG_PUSH_UNCONFIRMED');
   }
   const receipt = unchanged ? previous : { reference, sha256, revision: catalog.revision, publishedAt: new Date().toISOString() };
-  if (activate && !receipt.activatedAt) {
+  const activationTarget = JSON.stringify([target?.inventory, target?.target, target?.scope, target?.hermesDigest]);
+  if (activate && (!receipt.activatedAt || receipt.activationTarget !== activationTarget)) {
     await activate({ reference, sha256, revision: catalog.revision });
     receipt.activatedAt = new Date().toISOString();
+    receipt.activationTarget = activationTarget;
   } else if (unchanged) return { ...receipt, changed: false };
   await replace(receiptPath, JSON.stringify(receipt));
   return { ...receipt, changed: true };
@@ -127,7 +129,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
       const pages = [];
       await buildFromConfig(config, token, { cache, changed, onPage: page => pages.push(page) });
       const activated = await activatePublished(config, undefined, activate);
-      if (config.markIndexed && activated.activatedAt) {
+      if (activate && config.markIndexed && activated.activatedAt) {
         const notion = notionClient(token);
         for (const page of pages) await notion.markIndexed(page, activated.activatedAt.slice(0, 10));
       }

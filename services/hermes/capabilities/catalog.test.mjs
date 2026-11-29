@@ -161,5 +161,7 @@ test('candidate is activated only after a registry receipt and the same version 
     const receipt = await activatePublished(config, publish, install);
     assert.equal(receipt.revision, active);
     assert.equal((await activatePublished(config, () => assert.fail('already published'), install)).changed, false);
+    const nextTarget = { ...config, installation: { target: 'fixture', scope: 'dev' } };
+    assert.equal((await activatePublished(nextTarget, () => assert.fail('already published'), install)).changed, true);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
