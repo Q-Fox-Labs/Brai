@@ -1,5 +1,6 @@
 // ABOUTME: Связывает Telegram, личную переписку, справочную и заявки через узкие порты.
 // ABOUTME: Сторона модели возвращает только предложение. Сервис проверяет и применяет операции.
+import {randomUUID} from 'node:crypto';
 import {APPLY_INTRO, applicationClarification, charges, decision, DISABLED, GREETING, hasApplicationAnswer, nextQuestion, nextSlot, QUESTIONNAIRE_VERSION,
  QUESTIONS, quotaNotice, referralCode, REJECT_AUDIO, REJECT_FILE} from './domain.mjs';
 import {capture, saveDraft, submitApplication, usage, withVisitor} from './storage.mjs';
@@ -18,6 +19,24 @@ const welcomeIdentity = identity => identity?.role==='welcome' && identity.statu
 export function createWelcome(ports) {
  const {pool, auth, dialogues, model, transcribe, image, synthesize, botName} = ports;
 
+ async function openDraft(db,visitor,settings){
+  const previous=visitor.questionnaire;
+  if(previous?.version===QUESTIONNAIRE_VERSION)return previous;
+  const draft={version:QUESTIONNAIRE_VERSION,token:randomUUID()};
+  // Перепроверяем содержательный первый ответ незавершённого черновика.
+  if(!previous?.purpose && hasApplicationAnswer('occupation',previous?.occupation)){
+   const checked=decision(await model.respond({text:previous.occupation,context:[],question:QUESTIONS.occupation,settings}),'occupation');
+   if(checked.action==='question'&&checked.valid)draft.occupation=previous.occupation;
+  }
+  await saveDraft(db,visitor,draft);
+  return draft;
+ }
+
+ function confirmation(visitor){
+  return answer('Анкета заполнена. Подтвердите отправку заявки.',visitor.voice_enabled,
+   {button:'submit',formToken:visitor.questionnaire.token});
+ }
+
  async function apply(db, visitor, event, parsed, input, settings, turn, now) {
   const question=nextQuestion(visitor.questionnaire);
   const voice=visitor.voice_enabled;
@@ -33,20 +52,17 @@ export function createWelcome(ports) {
    case 'apply': {
     const {rows:[record]}=await db.query("SELECT status FROM welcome.applications WHERE user_id=$1 AND status IN ('pending','approving','approved') LIMIT 1",[visitor.user_id]);
     if(record) return answer('У вас уже есть заявка на доступ.',voice);
-    if(visitor.questionnaire?.version!==QUESTIONNAIRE_VERSION) await saveDraft(db,visitor,{version:QUESTIONNAIRE_VERSION});
-    const field=nextQuestion(visitor.questionnaire);
+    const field=nextQuestion(await openDraft(db,visitor,settings));
     return field ? answer(APPLY_INTRO+'\n\n'+QUESTIONS[field],voice)
-     : answer('Проверьте ответы и подтвердите отправку.',voice,{button:'submit'});
+     : confirmation(visitor);
    }
    case 'question': {
-    if(!question) return answer('Проверьте ответы и подтвердите отправку.',voice,{button:'submit'});
-    const meaningful=hasApplicationAnswer(question,input);
-    if(!meaningful||!parsed.valid) return answer(applicationClarification(question,meaningful?parsed.text:'',input),voice);
-    const draft=question==='occupation'?{version:QUESTIONNAIRE_VERSION}:visitor.questionnaire;
+    if(!parsed.valid) return answer(applicationClarification(question,parsed.text,input),voice);
+    const draft=question==='occupation'?{version:QUESTIONNAIRE_VERSION,token:visitor.questionnaire.token}:visitor.questionnaire;
     await saveDraft(db,visitor,{...draft,[question]:input.trim()});
     const field=nextQuestion(visitor.questionnaire);
     if(field) return answer(QUESTIONS[field],voice);
-    return answer('Анкета заполнена. Подтвердите отправку заявки.',voice,{button:'submit'});
+    return confirmation(visitor);
    }
    case 'image': {
     if(!settings.image_enabled) return answer('Генерация изображений в приветственном режиме сейчас выключена.',voice);
@@ -82,32 +98,40 @@ export function createWelcome(ports) {
    let result=turn.result;
    if(!result){
     if(event.action==='submit'){
-     const application=await submitApplication(db,visitor);
+     const application=await submitApplication(db,visitor,event.formToken);
      const field=nextQuestion(visitor.questionnaire);
-     const incomplete=field?applicationClarification(field,'',''):'Сначала заполните анкету.';
+     const incomplete=field?applicationClarification(field,'',''):visitor.questionnaire
+      ? 'Кнопка устарела. Попросите открыть анкету, чтобы получить актуальную кнопку.'
+      : 'Сначала заполните анкету.';
      result=answer(application?'Заявка отправлена.':incomplete,visitor.voice_enabled);
     }else if(initial.test(turn.input_text)){
      result=answer(GREETING,false);
     }else{
+     if(visitor.questionnaire && visitor.questionnaire.version!==QUESTIONNAIRE_VERSION) await openDraft(db,visitor,settings);
      const question=nextQuestion(visitor.questionnaire);
      const {rows}=await db.query(`SELECT input_text AS input,result->>'text' AS answer FROM welcome.turns
-      WHERE user_id=$1 AND dialogue_id=$2 AND result IS NOT NULL
-      ORDER BY created_at DESC,update_id DESC LIMIT 12`,[visitor.user_id,id]);
+       WHERE user_id=$1 AND dialogue_id=$2 AND result IS NOT NULL
+       ORDER BY created_at DESC,update_id DESC LIMIT 12`,[visitor.user_id,id]);
      const context=rows.reverse().map(row=>({input:Array.from(row.input).slice(0,1000).join(''),
       answer:Array.from(row.answer).slice(0,1000).join('')}));
      const parsed=turn.image_request?{action:'image',text:turn.image_request.prompt}:
       decision(await model.respond({text:turn.input_text,context,question:question&&QUESTIONS[question],settings}),question);
-     const charge=charges(parsed.action);
-     const meter=await usage(db,visitor.user_id);
-     const general=charge.request && !turn.request_at && nextSlot(meter.requests,settings.request_limit,+meter.now);
-     const pictures=charge.image && settings.image_enabled && !turn.image_at && nextSlot(meter.images,settings.image_limit,+meter.now);
-     if(general?.denied) result=answer(quotaNotice('запросов',general.at),visitor.voice_enabled);
-     else if(pictures?.denied) result=answer(quotaNotice('изображений',pictures.at),visitor.voice_enabled);
-     else{
-      await db.query(`UPDATE welcome.turns SET request_at=CASE WHEN $3 THEN COALESCE(request_at,$5) ELSE request_at END,
-       image_at=CASE WHEN $4 THEN COALESCE(image_at,$5) ELSE image_at END WHERE bot_id=$1 AND update_id=$2`,
-       [...args,charge.request,charge.image && settings.image_enabled,meter.now]);
-      result=await apply(db,visitor,event,parsed,turn.input_text,settings,turn,meter.now);
+     if(question&&!hasApplicationAnswer(question,turn.input_text)){
+      const explanation=parsed.action==='question'&&!parsed.valid?parsed.text:'';
+      result=answer(applicationClarification(question,explanation,turn.input_text),visitor.voice_enabled);
+     }else{
+      const charge=charges(parsed.action);
+      const meter=await usage(db,visitor.user_id);
+      const general=charge.request && !turn.request_at && nextSlot(meter.requests,settings.request_limit,+meter.now);
+      const pictures=charge.image && settings.image_enabled && !turn.image_at && nextSlot(meter.images,settings.image_limit,+meter.now);
+      if(general?.denied) result=answer(quotaNotice('запросов',general.at),visitor.voice_enabled);
+      else if(pictures?.denied) result=answer(quotaNotice('изображений',pictures.at),visitor.voice_enabled);
+      else{
+       await db.query(`UPDATE welcome.turns SET request_at=CASE WHEN $3 THEN COALESCE(request_at,$5) ELSE request_at END,
+        image_at=CASE WHEN $4 THEN COALESCE(image_at,$5) ELSE image_at END WHERE bot_id=$1 AND update_id=$2`,
+        [...args,charge.request,charge.image && settings.image_enabled,meter.now]);
+       result=await apply(db,visitor,event,parsed,turn.input_text,settings,turn,meter.now);
+      }
      }
     }
     if(result.voice&&synthesize){

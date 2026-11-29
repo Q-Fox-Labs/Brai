@@ -25,7 +25,7 @@ from .artifact_read import receive_artifact, transcode_voice
 from .routes import RouteLedger
 from .notifications import NotificationTopics
 from .scope import UNSCOPED, request_scope
-from .welcome_telegram import dispatch as dispatch_welcome, dialogue_id as welcome_dialogue_id, enabled as welcome_enabled
+from .welcome_telegram import application_callback, dispatch as dispatch_welcome, dialogue_id as welcome_dialogue_id, enabled as welcome_enabled
 from .welcome_telegram import has_content as welcome_has_content, suggest_topic as suggest_welcome_topic
 from .ordinary_admission import disabled_command, group_chat_id, group_message, message_thread, start_command
 
@@ -1711,7 +1711,7 @@ class Resolver:
                 callback = getattr(update, 'callback_query', None)
                 user = getattr(update, 'effective_user', None)
                 try:
-                    if welcome_enabled() and getattr(callback, 'data', None) == 'welcome.submit':
+                    if welcome_enabled() and application_callback(getattr(callback, 'data', None)):
                         latest = await broker_call('ingress.resolve-known', {'telegramId':str(user.id)}, timeout=None)
                         if latest['state'] != 'unregistered':
                             if self.mirror.transport is not None:

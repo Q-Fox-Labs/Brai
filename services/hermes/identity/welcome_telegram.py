@@ -12,8 +12,14 @@ import re
 from .ordinary_admission import message_thread
 
 IGNORED_FILE = 'brai_welcome_ignored_file'
+SUBMIT_CALLBACK = re.compile(r'welcome\.submit(?::([0-9a-f-]{36}))?\Z')
 FILE_FIELDS = ('animation', 'audio', 'document', 'live_photo', 'paid_media', 'photo', 'sticker',
                'story', 'video', 'video_note', 'voice')
+
+
+def application_callback(value):
+    """Распознать прежнюю кнопку и подтверждение конкретного черновика."""
+    return SUBMIT_CALLBACK.fullmatch(value) if isinstance(value, str) else None
 
 
 def has_content(message):
@@ -147,7 +153,8 @@ async def dispatch(update, adapter, reply, *, pending_guest=False, on_topic_inpu
         return False
     query = getattr(update, 'callback_query', None)
     text = getattr(message, 'text', None)
-    if query is not None and getattr(query, 'data', None) != 'welcome.submit':
+    submission = application_callback(getattr(query, 'data', None))
+    if query is not None and not submission:
         return False
     incoming_audio = getattr(message, 'voice', None) or getattr(message, 'audio', None)
     if query is None and not has_content(message):
@@ -176,6 +183,7 @@ async def dispatch(update, adapter, reply, *, pending_guest=False, on_topic_inpu
             pass
     if kind == 'callback':
         event['action'] = 'submit'
+        event['formToken'] = submission[1]
     elif kind == 'text':
         event['text'] = text
     elif kind == 'audio':
@@ -209,8 +217,10 @@ async def dispatch(update, adapter, reply, *, pending_guest=False, on_topic_inpu
             on_topic_input(update)
         if outcome.get('button') == 'submit':
             from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+            token = outcome.get('formToken')
+            callback = 'welcome.submit:' + token if isinstance(token, str) and re.fullmatch(r'[0-9a-f-]{36}', token) else 'welcome.submit'
             await adapter._bot.send_message(chat_id=chat.id, text=result, message_thread_id=thread,
-              reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Отправить заявку', callback_data='welcome.submit')]]))
+              reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Отправить заявку', callback_data=callback)]]))
         else:
             if await reply(adapter, str(chat.id), message, result, thread_override=thread or 0) is not True:
                 raise RuntimeError('Welcome Telegram delivery unconfirmed')

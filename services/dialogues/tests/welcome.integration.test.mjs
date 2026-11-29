@@ -346,6 +346,11 @@ test('Welcome: два личных MCP, тот же владелец и исто
   [{occupation:'ничем, сплю',purpose:'просто так'},ingress.telegramId]);
  assert.match((await send(null,'callback',{action:'submit'})).text,/Пока неясно, чем/);
  assert.deepEqual((await operator('applications',{},headers)).items,[]);
+ const returning={telegramId:'710007'};
+ await send('/start','text',returning);
+ await welcomeDb.query('UPDATE welcome.visitors SET questionnaire=$1 WHERE telegram_id=$2',
+  [{occupation:'Преподаю историю'},returning.telegramId]);
+ assert.equal((await send('Подготовка учебных материалов','text',returning)).button,'submit');
  assert.match((await send('Хочу гостевой доступ')).text,/Чем вы занимаетесь/);
  assert.match((await send('...')).text,/Например/);
  assert.match((await send('ничем, сплю')).text,/Пока неясно, чем/);
@@ -356,8 +361,11 @@ test('Welcome: два личных MCP, тот же владелец и исто
   assert.doesNotMatch(refusal.text,/Для чего вам нужен/);
   assert.equal(refusal.button,undefined);
  }
- assert.equal((await send('Подготовка учебных материалов')).button,'submit');
- assert.match((await send(null,'callback',{action:'submit'})).text,/Заявка отправлена/);
+ const confirmation=await send('Подготовка учебных материалов');
+ assert.equal(confirmation.button,'submit');
+ assert.match(confirmation.formToken,/^[0-9a-f-]{36}$/u);
+ assert.match((await send(null,'callback',{action:'submit'})).text,/Кнопка устарела/);
+ assert.match((await send(null,'callback',{action:'submit',formToken:confirmation.formToken})).text,/Заявка отправлена/);
  const application=(await operator('applications',{},headers)).items[0];
  assert.equal(application.occupation,'Преподаю историю');
  assert.equal(application.purpose,'Подготовка учебных материалов');

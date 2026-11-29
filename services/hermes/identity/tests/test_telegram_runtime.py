@@ -298,6 +298,7 @@ class WelcomeServiceEventTest(unittest.IsolatedAsyncioTestCase):
 class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_onboarding_callbacks_do_not_read_a_worker_binding(self):
         for callback, latest, expected in (('welcome.submit','unregistered','handled'),
+                                            ('welcome.submit:12345678-1234-1234-1234-123456789abc','unregistered','handled'),
                                             ('welcome.submit','known','blocked'),
                                             ('native.menu','unregistered','handled')):
             with self.subTest(callback=callback, latest=latest):
@@ -315,7 +316,7 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
                      patch.object(runtime, 'dispatch_welcome', dispatch):
                     self.assertFalse(await resolver.interactive_admit(update))
                 resolver.interactive_binding.assert_not_awaited()
-                self.assertEqual(dispatch.await_count, int(callback == 'welcome.submit' and latest == 'unregistered'))
+                self.assertEqual(dispatch.await_count, int(bool(welcome_telegram.application_callback(callback)) and latest == 'unregistered'))
                 if expected == 'blocked':
                     self.assertEqual(snapshot['state'],'binding_changed')
                     resolver.mirror.transport.transition.assert_called_once_with(123, 88, 'handing_off', 'blocked')
