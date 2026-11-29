@@ -177,10 +177,67 @@ class TopicNamingTest(unittest.IsolatedAsyncioTestCase):
 
 
 class WelcomeServiceEventTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        errors = NS(BadRequest=ValueError, Forbidden=PermissionError,
+                    RetryAfter=BlockingIOError, TelegramError=ConnectionError)
+        self.enterContext(patch.dict(sys.modules, {'telegram.error':errors}))
+
+    async def test_typing_is_refreshed_in_the_original_topic_until_welcome_replies(self):
+        second = asyncio.Event()
+        calls = []
+
+        async def send_chat_action(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise ConnectionError('transient error')
+            second.set()
+
+        async def post(*args, **kwargs):
+            await asyncio.wait_for(second.wait(), timeout=5)
+            return NS(raise_for_status=lambda:None, json=lambda:{'text':'Ответ'})
+
+        bot = NS(id=11, send_chat_action=AsyncMock(side_effect=send_chat_action))
+        client = AsyncMock()
+        client.__aenter__.return_value.post.side_effect = post
+        update = NS(effective_message=NS(text='Вопрос', is_topic_message=True, message_thread_id=77),
+                    effective_chat=NS(type='private', id=123), effective_user=NS(id=123), update_id=42)
+
+        async def reply(*args, **kwargs):
+            self.assertEqual(len(calls), 2)
+            return True
+
+        with patch.dict(sys.modules, {'httpx':NS(AsyncClient=lambda **_:client)}), \
+             patch.object(welcome_telegram, 'enabled', return_value=True), \
+             patch.object(welcome_telegram, 'gateway', return_value=('http://127.0.0.1', {})):
+            self.assertTrue(await welcome_telegram.dispatch(update, NS(_bot=bot), reply))
+        self.assertEqual(calls, [dict(chat_id=123, action='typing', message_thread_id=77)] * 2)
+
+    async def test_cancelling_the_wait_cancels_an_in_flight_typing_request(self):
+        started, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def send_chat_action(**kwargs):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        async def turn():
+            async with welcome_telegram.typing_while_waiting(NS(send_chat_action=send_chat_action), 123, None):
+                await asyncio.Future()
+
+        task = asyncio.create_task(turn())
+        await asyncio.wait_for(started.wait(), timeout=1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertTrue(cancelled.is_set())
+
     async def test_service_events_do_not_call_welcome_or_reply(self):
         chat = NS(id=123,type='private')
         user = NS(id=123)
-        adapter = NS(_bot=NS(id=11))
+        bot = NS(id=11, send_chat_action=AsyncMock())
+        adapter = NS(_bot=bot)
         reply = AsyncMock()
         for fields in ({'forum_topic_created':NS(name='Тема')},
                        {'forum_topic_closed':NS()}, {'pinned_message':NS()},
@@ -194,6 +251,7 @@ class WelcomeServiceEventTest(unittest.IsolatedAsyncioTestCase):
                     await welcome_telegram.dispatch(update,adapter,reply)
                 gateway.assert_not_called()
         reply.assert_not_awaited()
+        bot.send_chat_action.assert_not_awaited()
 
     async def test_service_event_stays_quiet_during_auth_and_topic_failures(self):
         adapter = NS(_bot=NS(id=11),send=AsyncMock())

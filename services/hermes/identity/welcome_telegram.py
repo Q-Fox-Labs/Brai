@@ -1,6 +1,8 @@
 # ABOUTME: Передаёт отдельному Welcome только приватные сообщения проверенного Telegram-отправителя.
 # ABOUTME: Роут не передаёт фото, документы, подписи или credentials Telegram.
+import asyncio
 from base64 import urlsafe_b64encode
+from contextlib import asynccontextmanager, nullcontext
 from io import BytesIO
 import json
 import os
@@ -110,6 +112,30 @@ async def access(telegram_id):
         return response.json()
 
 
+@asynccontextmanager
+async def typing_while_waiting(bot, chat_id, thread):
+    """Обновлять индикатор в исходной теме до готовности ответа Welcome."""
+    async def refresh():
+        from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
+
+        while True:
+            try:
+                await asyncio.wait_for(bot.send_chat_action(chat_id=chat_id, action='typing',
+                                                            message_thread_id=thread), timeout=1.5)
+            except (BadRequest, Forbidden, RetryAfter):
+                return
+            except (TimeoutError, TelegramError):
+                pass  # Ошибка индикатора не влияет на ответ. Период совпадает с Hermes.
+            await asyncio.sleep(2)
+
+    task = asyncio.create_task(refresh())
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 async def dispatch(update, adapter, reply, *, pending_guest=False, on_topic_input=None):
     """Ответить через исходный Telegram bot только для личного update Welcome."""
     if not enabled():
@@ -140,7 +166,8 @@ async def dispatch(update, adapter, reply, *, pending_guest=False, on_topic_inpu
     thread = int(target_thread) if target_thread else None
     if thread is not None:
         event['threadId'] = str(thread)
-    if kind == 'text' and re.match(r'^/start(?:@[\w]+)?(?:\s|$)', text):
+    starting = kind == 'text' and re.match(r'^/start(?:@[\w]+)?(?:\s|$)', text)
+    if starting:
         try:
             photos = await adapter._bot.get_user_profile_photos(user_id=user.id, limit=1)
             if photos.photos and photos.photos[0]:
@@ -156,15 +183,19 @@ async def dispatch(update, adapter, reply, *, pending_guest=False, on_topic_inpu
 
     from httpx import AsyncClient
     url, headers = gateway()
+    allowed_audio = kind == 'audio' and isinstance(duration, (int, float)) and 0 < duration <= 600
+    show_typing = allowed_audio or kind == 'text' and not starting
     async with AsyncClient(timeout=None, follow_redirects=False) as client:
-        if kind == 'audio' and isinstance(duration, (int, float)) and 0 < duration <= 600:
-            file_obj = await incoming_audio.get_file()
-            audio = bytes(await file_obj.download_as_bytearray())
-            event['mimeType'] = getattr(incoming_audio, 'mime_type', None)
-            sent = await client.post(url + '/telegram-audio', content=audio, headers={
-                **headers, 'x-brai-welcome-event': urlsafe_b64encode(json.dumps(event).encode()).decode()})
-        else:
-            sent = await client.post(url + '/telegram', json=event, headers=headers)
+        indicator = typing_while_waiting(adapter._bot, chat.id, thread) if show_typing else nullcontext()
+        async with indicator:
+            if allowed_audio:
+                file_obj = await incoming_audio.get_file()
+                audio = bytes(await file_obj.download_as_bytearray())
+                event['mimeType'] = getattr(incoming_audio, 'mime_type', None)
+                sent = await client.post(url + '/telegram-audio', content=audio, headers={
+                    **headers, 'x-brai-welcome-event': urlsafe_b64encode(json.dumps(event).encode()).decode()})
+            else:
+                sent = await client.post(url + '/telegram', json=event, headers=headers)
         sent.raise_for_status()
         outcome = sent.json()
         if outcome.get('pass'):
