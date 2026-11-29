@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createRuntimeAdapters } from '../runtime.mjs';
 import { Control, privateCall } from '../control.mjs';
+import { compileCatalog } from '../../capabilities/catalog.mjs';
 
 function fixture(){
  const profiles={'1001':{userId:'u1',profileId:'p1',home:'/home/u1',toolsConfigPath:'/cfg/1',stagingRoot:'/stage/1001',cacheRoot:'/result/1001'},'1002':{userId:'u2',profileId:'p2',home:'/home/u2',toolsConfigPath:'/cfg/2',stagingRoot:'/stage/1002',cacheRoot:'/result/1002'}};
@@ -113,6 +114,43 @@ test('control hides publisher from worker and routes private artifact operation 
  assert.deepEqual(await privateCall(runtime,'artifacts.publish',{uid:1001,path:'/stage/1001/file',requestId:'r'}),{artifactId:'a'});
  assert.deepEqual(calls,[['/stage/1001/file','r']]);
  await assert.rejects(privateCall(runtime,'artifacts.publish',{uid:1002,path:'/stage/1001/file',requestId:'r'}),/FORBIDDEN/);
+});
+
+test('broker discovers the installed catalog and looks it up with the current Auth role', async () => {
+ const f = fixture();
+ const profiles = Object.fromEntries(Object.entries({ '1001': 'guest', '1002': 'admin' }).map(([uid, role]) =>
+  [uid, { ...f.profile(uid), role, generation: 0 }]));
+ const registry = async () => ({ version: 1, profiles });
+ const authCall = async (_, { userId }) => {
+  const { profileId, telegramId, role, generation } = Object.values(profiles).find(row => row.userId === userId);
+  return { user: { id: userId, profileId, telegramId, role, generation, status: 'active' } };
+ };
+ const catalog = await compileCatalog(['guest','admin'].map(role => ({ id: role, kind: 'article', title: role,
+  status: 'current', roles: [role], modes: ['personal'], channels: ['telegram'], tools: [], requires: [],
+  optional: [], related: [], text: { brief: role, detail: '', technical: '' } })), {
+  model: { modelId: 'test', revision: 'v1', profileId: 'test', dimensions: 1 }, embed: () => [1],
+ });
+ const adapters = createRuntimeAdapters({ runtimeProfiles: f.profiles, registryPath: '/cfg/registry.json' }, {
+  readProtected: path => structuredClone(path === '/cfg/capabilities.json' ? { path: '/cfg/catalog.json', components: [] } : f.records[path]),
+  verifyDirectory: () => {}, readCatalog: path => { assert.equal(path, '/cfg/catalog.json'); return catalog; },
+  start: async () => ({ listTools: async () => [], close: async () => {} }),
+ });
+ const control = new Control({ origin: 'https://fixture.example', cursorKey: 'x'.repeat(32), registry, authCall,
+  perUserRuntime: adapters.perUserRuntime });
+ const runtime = { control, registry, authCall };
+ try {
+  const value = await privateCall(runtime, 'tools.list', { uid: 1001 });
+  assert.deepEqual(value.tools.map(tool => tool.name), ['capabilities_search', 'capabilities_list', 'capabilities_read']);
+  for (const [uid, role] of [['1001', 'guest'], ['1002', 'admin']]) {
+   const result = await privateCall(runtime, 'tools.call', { uid: Number(uid), name: 'capabilities_list', args: {} });
+   assert.deepEqual(result.entries.map(entry => entry.id), [role]);
+  }
+  for (const args of [{ id: 'admin' }, { id: 'admin', role: 'admin' }]) {
+   const input = { uid: 1001, name: 'capabilities_read', args };
+   if (args.role) await assert.rejects(privateCall(runtime, 'tools.call', input), /INVALID_ARGUMENT/);
+   else assert.equal((await privateCall(runtime, 'tools.call', input)).entry, null);
+  }
+ } finally { await adapters.close(); }
 });
 
 test('provisioning exposes only verified configuration without starting tools',async()=>{

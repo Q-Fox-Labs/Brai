@@ -45,7 +45,7 @@ async function readCapabilityPackage(path, verifyDirectory) {
  } finally { await file.close(); }
 }
 /** Собирает порты только из root-owned конфигураций, закреплённых за профилем. */
-export function createRuntimeAdapters(config,{readProtected=readProtectedJSON,start,openPorts=connectPorts,transcriptionFactory=createOwnerTranscription,verifyDirectory=rootDirectory,verifySnapshot=checkSnapshot,readFiles=identityFileConfiguration}={}) {
+export function createRuntimeAdapters(config,{readProtected=readProtectedJSON,start,openPorts=connectPorts,transcriptionFactory=createOwnerTranscription,verifyDirectory=rootDirectory,verifySnapshot=checkSnapshot,readFiles=identityFileConfiguration,readCatalog=readCapabilityPackage}={}) {
  const cache=new Map();
  function capabilitiesConfig() {
   if (config?.capabilities) return config.capabilities;
@@ -163,15 +163,15 @@ export function createRuntimeAdapters(config,{readProtected=readProtectedJSON,st
    });
    return {
     async listTools(){return [...(await runtime.listTools()).filter(tool=>!privateTools.has(tool.name)),...(bugHunt?.list()??[]),
-     ...(capabilitiesConfig() ? capabilityTools() : [])];},
+     ...(phase === 'active' && capabilitiesConfig() ? capabilityTools() : [])];},
     async callTool(name,args,signal,authorizedTools){
      if(phase==='provisioning')invalid();
      if(privateTools.has(name))invalid();
      if(name.startsWith('capabilities_')) {
       const capabilities = capabilitiesConfig();
       if(!capabilities || !Array.isArray(authorizedTools) || !Array.isArray(capabilities.components))invalid();
-      return callCapability({ name, args, signal, timeout: tools.requestTimeoutMs, request: localRequest,
-       ownerId: entry.userId, read: () => readCapabilityPackage(capabilities.path, verifyDirectory),
+      return callCapability({ name, args, signal, timeout: tools.requestTimeoutMs ?? 12_000, request: localRequest,
+       ownerId: entry.userId, read: () => readCatalog(capabilities.path, verifyDirectory),
        access: { mode: 'personal', channel: 'telegram', role: profile.role, now: new Date().toISOString(),
         tools: new Set(authorizedTools.map(tool => tool.name)), components: new Set(capabilities.components) } });
      }

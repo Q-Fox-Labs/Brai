@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { buildCatalog } from './build.mjs';
-import { compileCatalog, createCatalog, validateCatalog } from './catalog.mjs';
+import { compileCatalog, createCatalog, publicCatalog, validateCatalog } from './catalog.mjs';
 import { exportCatalog } from './notion.mjs';
 import { activatePublished } from './publisher.mjs';
 import { callCapability } from './tooling.mjs';
@@ -51,6 +51,9 @@ test('permissions are enforced for search, listing, reading and scenario depende
   assert.equal(unavailable.read({ id: 'future', status: 'idea' }).status, 'idea');
   const welcome = createCatalog(pack, { ...personal, role: undefined, mode: 'welcome' });
   assert.deepEqual(welcome.list().map(entry => entry.id), ['about']);
+  const standalone = publicCatalog(pack);
+  assert.deepEqual(standalone.records.map(entry => entry.id), ['about']);
+  assert.deepEqual(standalone.index.map(entry => entry.id), ['about']);
   const options = { name: 'capabilities_read', read: () => pack, access: personal };
   await assert.rejects(callCapability({ ...options, args: { id: 'admin', role: 'admin' } }), /INVALID_ARGUMENT/);
   assert.equal((await callCapability({ ...options, args: { id: 'admin' } })).entry, null);
@@ -106,23 +109,37 @@ test('Notion export omits drafts, resolves relation IDs and rereads changed page
   } };
   const draft = { id: 'draft', properties: { ...published.properties, Публикация: property('status', { name: 'Черновик' }) } };
   let reads = 0;
+  let capability = published;
+  let latest = published;
+  const scenario = { id: 'scenario-page', properties: { ...published.properties, ...id('Итоги встречи', 'meeting'),
+    'Обязательные возможности': property('relation', [{ id: published.id }]),
+    'Дополнительные возможности': property('relation', []),
+  } };
   const notion = { async *pages(id) {
     if (id === sources.component) yield owner;
-    if (id === sources.capability) yield* [published, draft];
+    if (id === sources.capability) yield* [capability, draft];
+    if (id === sources.scenario) yield scenario;
+  }, page(id) {
+    return id === scenario.id ? scenario : latest;
   }, markdown(page) {
+    if (page === scenario.id) return 'Сделать краткие итоги встречи.';
     assert.equal(page, published.id);
     reads++;
     return '## Коротко\nТекст из аудио.\n## Подробно\n[Внутренняя ссылка](https://app.notion.com/p/page)\n## Технические подробности\nДоступен M4A.';
   } };
   const cache = new Map();
   const first = await exportCatalog(notion, sources, { cache });
-  assert.deepEqual(first.map(entry => entry.id), ['audio', 'audio.transcribe']);
+  assert.deepEqual(first.map(entry => entry.id), ['audio', 'audio.transcribe', 'meeting']);
   assert.equal(first[1].text.detail, 'Внутренняя ссылка');
   assert.deepEqual(first[1].requires, ['audio']);
   await exportCatalog(notion, sources, { cache });
   assert.equal(reads, 1);
   await exportCatalog(notion, sources, { cache, changed: new Set([published.id]) });
   assert.equal(reads, 2);
+  latest = { ...published, properties: { ...published.properties, Публикация: draft.properties.Публикация } };
+  await assert.rejects(exportCatalog(notion, sources, { cache, changed: new Set([published.id]) }), /NOTION_PAGE_CHANGED/);
+  capability = latest;
+  assert.deepEqual(await exportCatalog(notion, sources, { cache }), []);
 });
 
 test('candidate is activated only after a registry receipt and the same version is reused', async () => {

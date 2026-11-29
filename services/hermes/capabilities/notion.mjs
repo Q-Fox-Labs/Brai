@@ -1,5 +1,7 @@
 // ABOUTME: Преобразует опубликованные записи назначенных баз Notion в карточки Brai.
 // ABOUTME: Выгрузка раскрывает только связные записи с явным допуском к поставке.
+import { isDeepStrictEqual } from 'node:util';
+
 const sourceKinds = ['component', 'capability', 'scenario', 'article', 'offer'];
 const roles = { Гость: 'guest', Пользователь: 'user', Администратор: 'admin', Создатель: 'creator' };
 const modes = { Welcome: 'welcome', 'Личный Hermes': 'personal' };
@@ -65,13 +67,11 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
     }
   }
   const pageIds = new Map(rows.map(row => [row.page.id, row.id]));
-  async function links(page, name) {
+  async function links(page, name, required = false) {
     const field = property(page, name, 'relation');
     const values = field.has_more ? await notion.relations(page.id, field.id) : field.relation;
-    return values.map(item => {
-      if (!pageIds.has(item.id)) throw new Error('NOTION_LINK_OUTSIDE_EXPORT');
-      return pageIds.get(item.id);
-    });
+    const ids = values.map(item => pageIds.get(item.id));
+    return required && ids.some(id => id === undefined) ? null : ids.filter(id => id !== undefined);
   }
   const records = [];
   for (const { id, kind, page } of rows) {
@@ -83,11 +83,15 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
       if (!record.modes.length || (record.modes.includes('personal') && !record.roles.length)
         || (record.modes.includes('welcome') && kind !== 'article')) throw new Error('NOTION_AUDIENCE_INVALID');
       const saved = cache.get(page.id);
-      const markdown = saved && saved.edited === page.last_edited_time && !changed.has(page.id)
-        ? saved.markdown : await notion.markdown(page.id);
+      const unchanged = saved && saved.edited === page.last_edited_time && !changed.has(page.id);
+      const markdown = unchanged ? saved.markdown : await notion.markdown(page.id);
+      if (!unchanged) {
+        const current = await notion.page(page.id);
+        if (current.id !== page.id || current.in_trash || current.archived || current.last_edited_time !== page.last_edited_time
+          || !isDeepStrictEqual(current.properties, page.properties)) throw new Error('NOTION_PAGE_CHANGED');
+      }
       cache.set(page.id, { edited: page.last_edited_time, markdown });
       record.text = descriptions(publicText(markdown), kind);
-      onPage?.({ id: page.id, edited: page.last_edited_time, indexedAt: page.properties['В поиске с']?.date?.start });
     }
     if (kind === 'capability' || kind === 'scenario') {
       record.status = statuses[property(page, 'Статус', 'select').select?.name];
@@ -96,12 +100,14 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
     if (kind === 'capability') {
       record.channels = choices(page, 'Каналы', channels);
       record.tools = rich(page, 'Требуемые инструменты').split(/[,\s]+/u).filter(Boolean);
-      record.requires = await links(page, 'Компонент-владелец');
+      record.requires = await links(page, 'Компонент-владелец', true);
+      if (!record.requires) continue;
       if (record.requires.length !== 1) throw new Error('NOTION_OWNER_INVALID');
       record.optional = await links(page, 'Дополнительные компоненты');
     }
     if (kind === 'scenario') {
-      record.requires = await links(page, 'Обязательные возможности');
+      record.requires = await links(page, 'Обязательные возможности', true);
+      if (!record.requires?.length) continue;
       record.optional = await links(page, 'Дополнительные возможности');
     }
     if (kind === 'article' || kind === 'offer') {
@@ -111,17 +117,28 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
     if (kind === 'offer') {
       record.related.push(...await links(page, 'Условия в справке'));
       record.condition = rich(page, 'Уместно когда');
-      if (!record.condition || !record.related.length) throw new Error('NOTION_OFFER_INVALID');
+      if (!record.condition) throw new Error('NOTION_OFFER_INVALID');
       const period = property(page, 'Период действия', 'date').date;
       if (period?.start) record.start = period.start;
       if (period?.end) record.end = period.end;
     }
     records.push(record);
   }
-  const includedComponents = new Set(records.filter(row => row.kind === 'capability')
+  const capabilities = new Set(records.filter(row => row.kind === 'capability').map(row => row.id));
+  const withRequirements = records.filter(row => row.kind !== 'scenario' || row.requires.every(id => capabilities.has(id)));
+  const includedComponents = new Set(withRequirements.filter(row => row.kind === 'capability')
     .flatMap(row => [...row.requires, ...row.optional]));
+  const included = new Set(withRequirements.filter(row => row.kind !== 'component' || includedComponents.has(row.id)).map(row => row.id));
+  const eligible = withRequirements.filter(row => included.has(row.id)).map(row => ({ ...row,
+    optional: row.optional.filter(id => included.has(id)), related: row.related.filter(id => included.has(id)) }))
+    .filter(row => row.kind !== 'offer' || row.related.length);
+  const pages = new Map(rows.filter(row => row.kind !== 'component').map(row => [row.id, row.page]));
+  for (const row of eligible) {
+    const page = pages.get(row.id);
+    if (page) onPage?.({ id: page.id, edited: page.last_edited_time, indexedAt: page.properties['В поиске с']?.date?.start });
+  }
   for (const id of cache.keys()) if (!pageIds.has(id)) cache.delete(id);
-  return records.filter(row => row.kind !== 'component' || includedComponents.has(row.id));
+  return eligible;
 }
 
 /** Подключает адресные чтения Notion. Параметры доступа передаёт оператор. */
@@ -150,6 +167,7 @@ export function notionClient(token, send = fetch) {
     } while (cursor);
   }
   return {
+    page: id => request(`pages/${id}`),
     pages(id, publicationOnly) {
       const filter = publicationOnly ? { and: [
         { property: 'Публикация', status: { equals: 'Опубликовано' } },

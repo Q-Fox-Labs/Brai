@@ -744,15 +744,8 @@
         "extraInputs": []
       },
       {
-        "id": "capabilities",
-        "command": "node --test --test-isolation=none capabilities/*.test.mjs",
-        "tools": ["node"],
-        "excludedInputs": [],
-        "extraInputs": []
-      },
-      {
         "id": "files-memos",
-        "command": "node --test --test-isolation=none memos/embedding/*.test.mjs memos/tests/*.test.mjs files/tests/identity.test.mjs",
+        "command": "node --test --test-isolation=none capabilities/*.test.mjs memos/embedding/*.test.mjs memos/tests/*.test.mjs files/tests/identity.test.mjs",
         "tools": [
           "node",
           "python3",

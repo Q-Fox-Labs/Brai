@@ -3,11 +3,13 @@
 import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { createConnection } from 'node:net';
+import { dirname, join } from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig } from './config.mjs';
 import { fault, startBraiTools, planningDiagnostic } from './runtime.mjs';
+import { publicCatalogSource } from './capabilities/tooling.mjs';
 
 const renameTopic = {
   name: 'telegram_rename_current_topic',
@@ -94,7 +96,9 @@ let isMain = false;
 try { isMain = Boolean(process.argv[1]) && fileURLToPath(import.meta.url) === realpathSync(process.argv[1]); } catch {}
 if (isMain) {
   try {
-    const runtime = await serveTools(await startBraiTools(await loadConfig()), undefined, process.env.BRAI_TELEGRAM_RENAME_SOCKET);
+    const config = await loadConfig();
+    const root = join(dirname(dirname(process.env.BRAI_HERMES_CONFIG)), 'capabilities-public');
+    const runtime = await serveTools(await startBraiTools(config, () => publicCatalogSource(root)), undefined, process.env.BRAI_TELEGRAM_RENAME_SOCKET);
     for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { void runtime.close(); });
   } catch { console.error('HERMES_TOOLS_STARTUP_FAILED'); process.exitCode = 1; }
 }

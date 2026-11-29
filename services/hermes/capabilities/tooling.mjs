@@ -2,10 +2,14 @@
 // ABOUTME: Роль, канал и список инструментов приходят только от сервера.
 import { createCatalog } from './catalog.mjs';
 import { createEmbed } from './embedding.mjs';
+import { constants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 const status = { type: 'string', enum: ['current', 'retired', 'idea'] };
 const depth = { type: 'string', enum: ['brief', 'detail', 'technical'] };
 const text = { type: 'string', minLength: 1 };
+const invalid = () => Object.assign(new Error('INVALID_ARGUMENT'), { code: 'INVALID_ARGUMENT' });
 const names = {
   capabilities_search: ['Найди возможности Brai по смыслу задачи и по словам. Для новой задачи передай цель с нужными уточнениями.', { query: text, status }, ['query']],
   capabilities_list: ['Покажи подходящие карточки каталога для вопросов о возможностях Brai. По умолчанию только текущие возможности.',
@@ -19,13 +23,40 @@ export function capabilityTools() {
     inputSchema: { type: 'object', properties, required, additionalProperties: false } }));
 }
 
+/** Читает только публичную копию, выпущенную root-owned установщиком. */
+export async function publicCatalogSource(root) {
+  try {
+    for (let path = root; ; path = dirname(path)) {
+      const stat = await lstat(path);
+      if (!stat.isDirectory() || stat.uid !== 0 || (stat.mode & 0o022)) throw new Error('CATALOG_NOT_PROTECTED');
+      if (path === '/') break;
+    }
+    const read = async name => {
+      const file = await open(join(root, name), constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        const stat = await file.stat();
+        if (!stat.isFile() || stat.uid !== 0 || (stat.mode & 0o022)) throw new Error('CATALOG_NOT_PROTECTED');
+        return JSON.parse(await file.readFile('utf8'));
+      } finally { await file.close(); }
+    };
+    const descriptor = await read('current.json');
+    if (!/^catalog-[0-9a-f]{64}\.json$/.test(descriptor.file) || !Array.isArray(descriptor.components)) {
+      throw new Error('CATALOG_DESCRIPTOR_INVALID');
+    }
+    return { components: new Set(descriptor.components), read: () => read(descriptor.file) };
+  } catch (error) {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
 /** Выполняет чтение в уже проверенном Auth контексте. */
 export async function callCapability({ name, args, access, read, request, ownerId, timeout, signal }) {
-  if (!Object.hasOwn(names, name)) throw new Error('INVALID_ARGUMENT');
+  if (!Object.hasOwn(names, name)) throw invalid();
   const [, properties, required] = names[name];
   if (!args || typeof args !== 'object' || Array.isArray(args) || required.some(key => !Object.hasOwn(args, key))
     || Object.entries(args).some(([key, value]) => !Object.hasOwn(properties, key) || typeof value !== 'string'
-      || !value.trim() || (properties[key].enum && !properties[key].enum.includes(value)))) throw new Error('INVALID_ARGUMENT');
+      || !value.trim() || (properties[key].enum && !properties[key].enum.includes(value)))) throw invalid();
   const pack = await read();
   const embed = request && Number.isSafeInteger(timeout) && timeout > 0
     ? createEmbed(request, pack.model, ownerId, timeout, signal) : undefined;

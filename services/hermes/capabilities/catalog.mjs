@@ -1,6 +1,9 @@
 // ABOUTME: Проверяет, собирает и читает локальный пакет справочной Brai.
 // ABOUTME: Факты о доступе получает от доверенного вызывающего процесса.
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const kinds = new Set(['component', 'capability', 'scenario', 'article', 'offer']);
 const statuses = new Set(['current', 'retired', 'idea']);
@@ -65,10 +68,22 @@ function recordMap(records) {
   return entries;
 }
 
+function splitParagraph(text) {
+  const chunks = [];
+  while (text.length > 1600) {
+    const space = text.lastIndexOf(' ', 1600);
+    const end = space > 1200 ? space : 1600;
+    chunks.push(text.slice(0, end).trim());
+    text = text.slice(end - 100);
+  }
+  if (text.trim()) chunks.push(text.trim());
+  return chunks;
+}
+
 function fragments(records) {
   return records.flatMap(entry => entry.kind === 'component' ? [] : depths.flatMap(depth =>
     (depth === 'brief' && entry.kind === 'offer' ? [entry.text[depth], entry.condition] : entry.text[depth].split(/\n\s*\n/u))
-      .filter(nonempty).map(text => text.trim())
+      .filter(nonempty).flatMap(text => splitParagraph(text.trim()))
       .map(text => ({ id: entry.id, depth, text, key: hash([entry.title, depth, text]) }))));
 }
 
@@ -113,6 +128,25 @@ export async function compileCatalog(records, { model, embed, previous }) {
   return { format: 1, model, records, index, revision: hash([model, records, index]) };
 }
 
+/** Ограничивает физическую копию для общего процесса Hermes публично доступными сведениями. */
+export function publicCatalog(catalog) {
+  const entries = validateCatalog(catalog);
+  function visible(entry) {
+    return entry.kind === 'component' || (entry.roles.includes('guest') && entry.modes.includes('personal')
+      && entry.requires.every(id => visible(entries.get(id))));
+  }
+  const selected = catalog.records.filter(entry => entry.kind !== 'component' && visible(entry));
+  const ids = new Set(selected.flatMap(entry => [entry.id, ...(entry.kind === 'capability' ? [...entry.requires, ...entry.optional] : [])]));
+  const records = catalog.records.filter(entry => ids.has(entry.id)).map(entry => ({ ...entry,
+    optional: entry.optional.filter(id => ids.has(id)), related: entry.related.filter(id => ids.has(id)) }))
+    .filter(entry => entry.kind !== 'offer' || entry.related.length);
+  const found = new Set(records.map(entry => entry.id));
+  const index = catalog.index.filter(fragment => found.has(fragment.id));
+  const scoped = { ...catalog, records, index, revision: hash([catalog.model, records, index]) };
+  validateCatalog(scoped);
+  return scoped;
+}
+
 const words = value => new Set(value.normalize('NFKC').toLowerCase().replaceAll('ё', 'е').match(/[\p{L}\p{N}]+/gu) ?? []);
 
 function similarity(left, right) {
@@ -154,7 +188,10 @@ export function createCatalog(catalog, access, embed) {
     read({ id, depth = 'brief', status = 'current' }) {
       const entry = entries.get(id);
       if (!depths.includes(depth) || !permitted(entry, status)) return null;
-      return { ...describe(entry), text: entry.text[depth] };
+      return { ...describe(entry), text: entry.text[depth],
+        requires: entry.requires.filter(id => available(entries.get(id))),
+        related: entry.related.filter(id => permitted(entries.get(id), entries.get(id).status)),
+      };
     },
     async search({ query, status = 'current', limit = 4 }) {
       if (!nonempty(query) || !Number.isSafeInteger(limit) || limit < 1) throw new Error('CATALOG_QUERY_INVALID');
@@ -186,7 +223,14 @@ export function createCatalog(catalog, access, embed) {
 }
 
 function offerActive(entry, now) {
-  const afterStart = !entry.start || entry.start <= (entry.start.length === 10 ? now.slice(0, 10) : now);
-  const beforeEnd = !entry.end || (entry.end.length === 10 ? now.slice(0, 10) : now) <= entry.end;
+  const date = now.slice(0, 10);
+  const time = Date.parse(now);
+  const afterStart = !entry.start || (entry.start.length === 10 ? entry.start <= date : Date.parse(entry.start) <= time);
+  const beforeEnd = !entry.end || (entry.end.length === 10 ? date <= entry.end : time <= Date.parse(entry.end));
   return afterStart && beforeEnd;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]) && process.argv[2] === '--public') {
+  try { process.stdout.write(JSON.stringify(publicCatalog(JSON.parse(await readFile(process.argv[3], 'utf8'))))); }
+  catch { process.stderr.write('CATALOG_INDEX_INVALID\n'); process.exitCode = 1; }
 }
