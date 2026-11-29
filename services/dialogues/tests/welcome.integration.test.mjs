@@ -403,7 +403,11 @@ test('Welcome: два личных MCP, тот же владелец и исто
  assert.deepEqual(await send(null,'pending'),{pass:true});
  assert.deepEqual(await send('Продолжим'),{pass:true});
  const guestEndpoint=await client({...exactEndpoint,ownerId:before.id});
+ const conversation=dialogueId(ingress);
  const continuity=await exchange(guestEndpoint,'input',{request_id:'welcome-native-guest-input',
-  dialogue:{id:dialogueId(ingress),channel:'telegram'},messages:[{id:'guest-first',text:'Продолжим'}]},'start');
- assert.match(JSON.stringify(continuity.context),/Ответ справочной для фикстуры/);
+  dialogue:{id:conversation,channel:'telegram'},messages:[{id:'guest-first',text:'Продолжим'}]},'start');
+ assert.match(JSON.stringify(continuity.context),/Заявка отправлена/);
+ const original=await exchange(guestEndpoint,'read',{request_id:'welcome-read-archived-answer',
+  dialogue_id:conversation,message_id:`tg-welcome:${ingress.botId}:${titleUpdate}:answer`,target:'original',archive_only:true});
+ assert.equal(original.text,firstReply.text);
 });
