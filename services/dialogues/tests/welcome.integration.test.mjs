@@ -9,6 +9,7 @@ import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {connect} from 'nats';
@@ -27,6 +28,7 @@ import {connectMcpEndpoint} from '../../hermes/runtime.mjs';
 const pg = process.env.WELCOME_FIXTURE_PG;
 const nats = process.env.WELCOME_FIXTURE_NATS;
 const natsAuth = process.env.WELCOME_FIXTURE_NATS_AUTH;
+const authBaseline = process.env.WELCOME_FIXTURE_AUTH_BASELINE;
 const secret = 'welcome-synthetic-fixture-only-1234';
 const connectFixture = address => connect({
  servers: `nats://${address.hostname}:${address.port}`,
@@ -93,17 +95,28 @@ test('Welcome: два личных MCP, тот же владелец и исто
  await root.query('CREATE DATABASE welcome_auth_fixture OWNER welcome_auth_owner');
  await root.query('CREATE DATABASE welcome_dialogues_fixture OWNER welcome_dialogues_owner');
  const authOwnerUrl = url('welcome_auth_fixture', 'welcome_auth_owner');
- await promisify(execFile)(process.execPath, [new URL('../../auth/dist/migrate.js', import.meta.url).pathname], {
+ const migrateAuth = executable => promisify(execFile)(process.execPath, [executable], {
   env: {...process.env, AUTH_DATABASE_URL: authOwnerUrl, AUTH_OWNER_ROLE: 'welcome_auth_owner', AUTH_APP_ROLE: 'welcome_auth_app',
    AUTH_IDENTITY_MODE: 'telegram', AUTH_ORIGIN: 'https://fixture.invalid', AUTH_SECRET: secret}
  });
+ const candidateMigration = new URL('../../auth/dist/migrate.js', import.meta.url).pathname;
+ const legacyMigration = authBaseline && join(authBaseline, 'services/auth/dist/migrate.js');
+ if (legacyMigration) assert.match(authBaseline, /^\/opt\/brai-components\/dev\/auth\/[a-f0-9]{64}$/);
+ await migrateAuth(legacyMigration || candidateMigration);
  const authOwner = sql(authOwnerUrl);
  const authApp = sql(url('welcome_auth_fixture', 'welcome_auth_app'));
  const actor = randomUUID();
+ const adminProfile = randomUUID();
  await authOwner.query('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,$2,$3,false,now(),now())',
   [actor, 'Fixture admin', 'fixture-admin@fixture.invalid']);
  await authOwner.query("INSERT INTO brai_identity(user_id,telegram_id,profile_id,role,status) VALUES($1,'710010',$2,'creator','active')",
-  [actor, randomUUID()]);
+  [actor, adminProfile]);
+ if (legacyMigration) {
+  await assert.rejects(authOwner.query("UPDATE brai_identity SET role='welcome',status='provisioning' WHERE user_id=$1",[actor]), {code:'23514'});
+  await migrateAuth(candidateMigration);
+  const {rows:[preserved]} = await authOwner.query('SELECT profile_id,role,status FROM brai_identity WHERE user_id=$1',[actor]);
+  assert.deepEqual(preserved,{profile_id:adminProfile,role:'creator',status:'active'});
+ }
 
  const origin = 'https://fixture.invalid';
  const auth = {identityMode: 'telegram', origin, trustedOrigins: [origin], secret};
@@ -141,6 +154,16 @@ test('Welcome: два личных MCP, тот же владелец и исто
  assert.equal(a.role, 'welcome');
  assert.equal(b.role, 'welcome');
  await assert.rejects(authApp.query("UPDATE brai_identity SET status='active' WHERE user_id=$1", [a.id]), {code: '23514'});
+ if (legacyMigration) {
+  const {resolveTelegram} = await import(pathToFileURL(join(authBaseline, 'services/auth/dist/identity.js')).href);
+  const existing = await resolveTelegram(authApp, '710010');
+  assert.equal(existing.id, actor);
+  assert.equal(existing.profileId, adminProfile);
+  assert.equal(existing.status, 'active');
+  await assert.rejects(migrateAuth(legacyMigration), {code:1});
+  const {rows:[preserved]} = await authOwner.query('SELECT profile_id,role,status FROM brai_identity WHERE user_id=$1',[a.id]);
+  assert.deepEqual(preserved,{profile_id:a.profileId,role:'welcome',status:'provisioning'});
+ }
 
  const bindings = [a, b].map((user, i) => ({
   userId: user.id, profileId: user.profileId, subject: 'brai.auth.v2.dialogues-access.' + String(i + 1).repeat(64)
