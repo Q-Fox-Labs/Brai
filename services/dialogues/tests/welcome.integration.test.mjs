@@ -357,7 +357,7 @@ test('Welcome: два личных MCP, тот же владелец и исто
  assert.match((await send('Продолжить')).text,/Чем вы занимаетесь/);
  assert.match((await send('Рефссылку')).text,/https:\/\/t\.me\/fixture_welcome_bot\?start=ref_/);
  assert.match((await send('...')).text,/Например/);
- assert.match((await send('ничем, сплю')).text,/Пока неясно, чем/);
+ assert.match((await send('ничем, сплю')).text,/Добавьте конкретику.*Например/);
  assert.match((await send('Преподаю историю')).text,/Для чего/);
  for(const input of ['просто','просто так']){
   const refusal=await send(input);
