@@ -2,7 +2,7 @@
 // ABOUTME: Навык модели, Telegram и внешние сервисы не требуются для этих проверок.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {applicationClarification,charges,decision,hasApplicationAnswer,nextQuestion,nextSlot,QUESTIONS,referralCode} from '../src/domain.mjs';
+import {applicationClarification,applicationQuestion,charges,decision,hasApplicationAnswer,nextQuestion,nextSlot,QUESTIONNAIRE_VERSION,QUESTIONS,referralCode} from '../src/domain.mjs';
 import {dialogueId} from '../src/service.mjs';
 
 test('выбывание квоты происходит отдельно для каждого из последних 24 часов',()=>{
@@ -18,8 +18,8 @@ test('анкета, переключатели и рефералы не спис
  assert.deepEqual(charges('image'),{request:true,image:true});
  assert.deepEqual(charges('answer'),{request:true,image:false});
  assert.equal(nextQuestion({}),'occupation');
- assert.equal(nextQuestion({version:1,occupation:'Врач'}),'purpose');
- assert.equal(nextQuestion({version:1,occupation:'Врач',purpose:'Ведение личного дневника'}),null);
+ assert.equal(nextQuestion({version:QUESTIONNAIRE_VERSION,occupation:'Работаю врачом в поликлинике'}),'purpose');
+ assert.equal(nextQuestion({version:QUESTIONNAIRE_VERSION,occupation:'Работаю врачом в поликлинике',purpose:'Ведение личного дневника'}),null);
  assert.equal(decision({action:'question',text:'',valid:true},null).action,'answer');
  assert.throws(()=>decision({action:'shell',text:'df',valid:true},null));
 });
@@ -31,12 +31,14 @@ test('реферальный параметр отделён от приглаш
 });
 
 test('анкета отклоняет пустые реплики и принимает короткие ответы по делу',()=>{
- for(const input of ['Ничем, сплю!','...', 'хз','просто'])assert.equal(hasApplicationAnswer('occupation',input),false);
- for(const input of ['просто','Просто так!','интересно','42'])assert.equal(hasApplicationAnswer('purpose',input),false);
- assert.equal(hasApplicationAnswer('occupation','Учусь'),true);
- assert.equal(hasApplicationAnswer('purpose','Для учёбы'),true);
+ for(const input of ['Ничем, сплю!','...', 'хз','просто','Студент','Я студент','Учусь'])assert.equal(hasApplicationAnswer('occupation',input),false);
+ for(const input of ['просто','Просто так!','интересно','42','Для учёбы','Планирование'])assert.equal(hasApplicationAnswer('purpose',input),false);
+ assert.equal(hasApplicationAnswer('occupation','Учусь на архитектора и делаю курсовой проект'),true);
+ assert.equal(hasApplicationAnswer('purpose','Хочу подготовиться к экзамену с помощью карточек'),true);
  assert.equal(nextQuestion({occupation:'ничем, сплю',purpose:'просто так'}),'occupation');
- assert.equal(nextQuestion({version:1,occupation:'Врач',purpose:'просто так'}),'purpose');
+ assert.equal(nextQuestion({version:1,occupation:'Студент',purpose:'Пишу конспекты к экзамену'}),'occupation');
+ assert.equal(nextQuestion({version:QUESTIONNAIRE_VERSION,occupation:'Студент',purpose:'Пишу конспекты к экзамену'}),'occupation');
+ assert.equal(nextQuestion({version:QUESTIONNAIRE_VERSION,occupation:'Работаю врачом в поликлинике',purpose:'просто так'}),'purpose');
 });
 test('отказ объясняет, чего не хватает, даже когда модель повторяет вопрос',()=>{
  const question=QUESTIONS.purpose;
@@ -44,6 +46,8 @@ test('отказ объясняет, чего не хватает, даже ко
  assert.match(hint,/Назовите хотя бы один конкретный пример/u);
  assert.doesNotMatch(hint,/Для чего вам нужен/u);
  assert.match(applicationClarification('occupation','',''),/Например/u);
+ assert.match(applicationQuestion('occupation'),/одном-двух предложениях/u);
+ assert.match(applicationQuestion('purpose'),/задачу и результат/u);
  const explanation='Из ответа пока неясна задача. Например, можно написать: хочу разбирать письма.';
  assert.equal(applicationClarification('purpose',explanation,'пока не знаю'),explanation);
 });

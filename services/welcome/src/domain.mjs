@@ -10,21 +10,31 @@ export const QUESTIONS = {
  purpose: 'Для чего вам нужен персональный ИИ-агент?'
 };
 
-export const QUESTIONNAIRE_VERSION = 1;
-const CLARIFICATIONS = {
- occupation: 'Пока неясно, чем вы сейчас занимаетесь. Расскажите одним предложением о работе, учёбе, увлечении или текущей ситуации. Например, «учусь» или «ищу работу в дизайне».',
- purpose: 'Пока неясно, в какой задаче вам пригодится ИИ-агент. Назовите хотя бы один конкретный пример. Например, «хочу разбирать рабочие письма» или «готовиться к собеседованиям».'
+export const QUESTIONNAIRE_VERSION = 2;
+const QUESTION_DETAILS = {
+ occupation: 'Ответьте в одном-двух предложениях и добавьте конкретную деталь о работе, учёбе, увлечении или текущей ситуации. Например, «Учусь на архитектора и сейчас делаю проект общественного здания».',
+ purpose: 'Ответьте в одном-двух предложениях. Опишите задачу и результат, который хотите получить. Например, «Хочу разбирать рабочие письма, чтобы быстрее находить важное и готовить черновики ответов».'
 };
+const CLARIFICATIONS = {
+ occupation: 'Добавьте конкретику, чтобы мы поняли, чем вы сейчас занимаетесь.',
+ purpose: 'Пока неясно, в какой задаче вам пригодится ИИ-агент. Назовите хотя бы один конкретный пример.'
+};
+
+/** Задаёт один из двух вопросов вместе с примером содержательного ответа. */
+export function applicationQuestion(field) {
+ return QUESTIONS[field]+'\n\n'+QUESTION_DETAILS[field];
+}
 const vagueAnswer = /^(?:просто(?: так)?|не знаю|хз|нет|ок|да|никак|неважно|что угодно|без разницы|для всего|не скажу|не знаю зачем)$/u;
-const vaguePurpose = /^(?:интересно|из любопытства|хочу попробовать|попробовать)$/u;
-const vagueOccupation = /^(?:ничем(?: не занимаюсь)?(?: сплю)?|сплю)$/u;
+const vaguePurpose = /^(?:интересно|из любопытства|хочу попробовать|попробовать|для уч[её]бы|для работы)$/u;
+const vagueOccupation = /^(?:ничем(?: не занимаюсь)?(?: сплю)?|сплю|я (?:студент(?:ка)?|учусь|работаю|пенсионер(?:ка)?))$/u;
 const formWords = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 
 /** Отклоняет пустые и известные ответы-заглушки до записи в анкету. */
 export function hasApplicationAnswer(field, value) {
  if(typeof value!=='string')return false;
  const words=formWords(value);
- return /\p{L}/u.test(words) && !vagueAnswer.test(words) && !(field==='occupation'?vagueOccupation:vaguePurpose).test(words);
+ const hasDetail=words.split(' ').filter(word=>/\p{L}/u.test(word)).length>1;
+ return hasDetail && !vagueAnswer.test(words) && !(field==='occupation'?vagueOccupation:vaguePurpose).test(words);
 }
 
 /** Возвращает пояснение с примером. Одиночный или повторённый вопрос заменяется подсказкой. */
@@ -32,7 +42,7 @@ export function applicationClarification(field, explanation, input) {
  const words=formWords(explanation);
  const hasExample=/(?:^| )например .+/u.test(words);
  return hasExample && !words.includes(formWords(QUESTIONS[field]))
-  && words!==formWords(input) ? explanation.trim() : CLARIFICATIONS[field];
+  && words!==formWords(input) ? explanation.trim() : CLARIFICATIONS[field]+' '+QUESTION_DETAILS[field];
 }
 
 export const ACTIONS = ['answer', 'voice-on', 'voice-off', 'referral', 'apply', 'question', 'image'];

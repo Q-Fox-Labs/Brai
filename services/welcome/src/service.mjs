@@ -1,7 +1,7 @@
 // ABOUTME: Связывает Telegram, личную переписку, справочную и заявки через узкие порты.
 // ABOUTME: Сторона модели возвращает только предложение. Сервис проверяет и применяет операции.
 import {randomUUID} from 'node:crypto';
-import {APPLY_INTRO, applicationClarification, charges, decision, DISABLED, GREETING, hasApplicationAnswer, nextQuestion, nextSlot, QUESTIONNAIRE_VERSION,
+import {APPLY_INTRO, applicationClarification, applicationQuestion, charges, decision, DISABLED, GREETING, hasApplicationAnswer, nextQuestion, nextSlot, QUESTIONNAIRE_VERSION,
  QUESTIONS, quotaNotice, referralCode, REJECT_AUDIO, REJECT_FILE} from './domain.mjs';
 import {capture, saveDraft, submitApplication, usage, withVisitor} from './storage.mjs';
 import {speechParts} from './speech.mjs';
@@ -23,10 +23,13 @@ export function createWelcome(ports) {
   const previous=visitor.questionnaire;
   if(previous?.version===QUESTIONNAIRE_VERSION)return previous;
   const draft={version:QUESTIONNAIRE_VERSION,token:randomUUID()};
-  // Перепроверяем содержательный первый ответ незавершённого черновика.
-  if(!previous?.purpose && hasApplicationAnswer('occupation',previous?.occupation)){
-   const checked=decision(await model.respond({text:previous.occupation,context:[],question:QUESTIONS.occupation,settings}),'occupation');
-   if(checked.action==='question'&&checked.valid)draft.occupation=previous.occupation;
+  // Старые ответы сохраняем только после проверки по текущим правилам, в порядке вопросов.
+  for(const field of ['occupation','purpose']){
+   const text=previous?.[field];
+   if(!hasApplicationAnswer(field,text))break;
+   const checked=decision(await model.respond({text,context:[],question:QUESTIONS[field],settings}),field);
+   if(checked.action!=='question'||!checked.valid)break;
+   draft[field]=text;
   }
   await saveDraft(db,visitor,draft);
   return draft;
@@ -53,7 +56,7 @@ export function createWelcome(ports) {
     const {rows:[record]}=await db.query("SELECT status FROM welcome.applications WHERE user_id=$1 AND status IN ('pending','approving','approved') LIMIT 1",[visitor.user_id]);
     if(record) return answer('У вас уже есть заявка на доступ.',voice);
     const field=nextQuestion(await openDraft(db,visitor,settings));
-    return field ? answer(APPLY_INTRO+'\n\n'+QUESTIONS[field],voice)
+    return field ? answer(APPLY_INTRO+'\n\n'+applicationQuestion(field),voice)
      : confirmation(visitor);
    }
    case 'question': {
@@ -61,7 +64,7 @@ export function createWelcome(ports) {
     const draft=question==='occupation'?{version:QUESTIONNAIRE_VERSION,token:visitor.questionnaire.token}:visitor.questionnaire;
     await saveDraft(db,visitor,{...draft,[question]:input.trim()});
     const field=nextQuestion(visitor.questionnaire);
-    if(field) return answer(QUESTIONS[field],voice);
+    if(field) return answer(applicationQuestion(field),voice);
     return confirmation(visitor);
    }
    case 'image': {
