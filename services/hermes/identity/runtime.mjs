@@ -1,6 +1,7 @@
 // ABOUTME: Собирает личные инструменты Hermes для проверенного UID и владельца.
 // ABOUTME: Общие MCP без подтверждённой привязки владельца не подключаются.
-import { lstatSync, realpathSync } from 'node:fs';
+import { constants, lstatSync, realpathSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
@@ -12,6 +13,7 @@ import { createBugHuntCatalog } from './bug-hunt.mjs';
 import { createOwnerTranscription } from './transcription.mjs';
 import { identityFileConfiguration } from '../files/configuration.mjs';
 import { readProtectedJSON, runStdio as runControl } from './control.mjs';
+import { capabilityTools, callCapability, publicCatalogSource } from '../capabilities/tooling.mjs';
 
 const invalid=()=>{throw new Error('IDENTITY_RUNTIME_CONFIG_NOT_READY');};
 const object=value=>value && typeof value==='object' && !Array.isArray(value);
@@ -32,9 +34,25 @@ function checkSnapshot(path,root) {
  const stat=lstatSync(path);
  if(!stat.isFile()||stat.uid!==0||(stat.mode&0o022)||stat.nlink!==1||stat.size>67108864)invalid();
 }
+async function readCapabilityPackage(path, verifyDirectory) {
+ if (!isAbsolute(path) || normalize(path) !== path) invalid();
+ verifyDirectory(dirname(path));
+ const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+ try {
+  const stat = await file.stat();
+  if (!stat.isFile() || stat.uid !== 0 || (stat.mode & 0o077)) invalid();
+  return JSON.parse(await file.readFile('utf8'));
+ } finally { await file.close(); }
+}
 /** Собирает порты только из root-owned конфигураций, закреплённых за профилем. */
-export function createRuntimeAdapters(config,{readProtected=readProtectedJSON,start,openPorts=connectPorts,transcriptionFactory=createOwnerTranscription,verifyDirectory=rootDirectory,verifySnapshot=checkSnapshot,readFiles=identityFileConfiguration}={}) {
+export function createRuntimeAdapters(config,{readProtected=readProtectedJSON,start,openPorts=connectPorts,transcriptionFactory=createOwnerTranscription,verifyDirectory=rootDirectory,verifySnapshot=checkSnapshot,readFiles=identityFileConfiguration,readCatalog=readCapabilityPackage}={}) {
  const cache=new Map();
+ function capabilitiesConfig() {
+  if (config?.capabilities) return config.capabilities;
+  if (!config?.registryPath) return undefined;
+  try { return readProtected(join(dirname(config.registryPath), 'capabilities.json')); }
+  catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
+ }
  let booting=0,stopped=false;const waiting=[];
  // AIDEV-NOTE: Холодная сборка MCP компилирует схемы; массовый старт не должен задерживать обратный Auth.
  async function startLimited(build){
@@ -111,12 +129,13 @@ export function createRuntimeAdapters(config,{readProtected=readProtectedJSON,st
   if(existing?.signature===signature)return existing.promise;
   if(existing){cache.delete(uid);const old=await existing.promise.catch(()=>null);await old?.close();}
   const promise=(async()=>{
-   let bugHunt;
+   let bugHunt, localRequest;
    const runtime=await startLimited(async()=>{
    if(start)return start(tools);
    let runtime;
    {
     const ports=await openPorts(tools);
+    localRequest = ports.request.bind(ports);
     try{
     const history=createHistoryCatalog(ports.request.bind(ports));
     if(shared?.bugHunt?.enabled===true)bugHunt=createBugHuntCatalog(ports.request.bind(ports),{userId:entry.userId,profileId:entry.profileId});
@@ -143,10 +162,24 @@ export function createRuntimeAdapters(config,{readProtected=readProtectedJSON,st
    return runtime;
    });
    return {
-    async listTools(){return [...(await runtime.listTools()).filter(tool=>!privateTools.has(tool.name)),...(bugHunt?.list()??[])];},
-    async callTool(name,args,signal){
+    async listTools(){return [...(await runtime.listTools()).filter(tool=>!privateTools.has(tool.name)),...(bugHunt?.list()??[]),
+     ...(phase === 'active' && capabilitiesConfig() ? capabilityTools() : [])];},
+    async callTool(name,args,signal,authorizedTools){
      if(phase==='provisioning')invalid();
      if(privateTools.has(name))invalid();
+     if(name.startsWith('capabilities_')) {
+      const capabilities = capabilitiesConfig();
+      if(!capabilities || !Array.isArray(authorizedTools))invalid();
+      const source = capabilities.pointer && basename(capabilities.pointer) === 'current.json'
+       ? await publicCatalogSource(dirname(capabilities.pointer)) : undefined;
+      const packagePath = source ? join(capabilities.packageDir, source.privateFile) : capabilities.path;
+      const components = source?.components ?? new Set(capabilities.components ?? []);
+      if(!packagePath)invalid();
+      return callCapability({ name, args, signal, timeout: tools.requestTimeoutMs ?? 12_000, request: localRequest,
+       ownerId: entry.userId, read: () => readCatalog(packagePath, verifyDirectory),
+       access: { mode: 'personal', channel: 'telegram', role: profile.role, now: new Date().toISOString(),
+        tools: new Set(authorizedTools.map(tool => tool.name)), components } });
+     }
      if(name.startsWith('bug_hunt_')){if(!bugHunt)invalid();return bugHunt.call(name,args,signal);}
      // Личный broker принимает тот же короткий голосовой ввод, что и MCP.
      return name==='local_ai_invoke_synthesize'

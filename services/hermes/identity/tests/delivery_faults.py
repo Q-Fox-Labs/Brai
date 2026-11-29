@@ -23,6 +23,50 @@ async def eventually(check, label, watch=None, timeout=180):
             await asyncio.sleep(.05)
 
 
+class FixtureAdmissions:
+    """Имитировать привязку синтетического входа к ходу и маршруту."""
+    def __init__(self, uid, telegram_id):
+        self.uid = uid
+        self.telegram_id = str(telegram_id)
+        self.current = None
+
+    def admit(self, params):
+        """Сохранить допуск или отклонить подмену активного маршрута."""
+        if params['expectedUid'] != self.uid or str(params['telegramId']) != self.telegram_id:
+            raise PermissionError('Fixture admission UID changed')
+        telegram = str(params['telegramId'])
+        chat = str(params['chatId'])
+        route = (telegram, chat, params.get('privateChat') is True and chat == telegram, params.get('threadId'))
+        old = self.current
+        if old is not None and (old['turnId'] != params['turnId'] or old['route'] != route):
+            raise PermissionError('Fixture active turn or route changed')
+        if old is None or old['inputId'] != params['inputId']:
+            self.current = {'turnId': params['turnId'], 'inputId': params['inputId'], 'route': route}
+        return {}
+
+    def bind(self, params):
+        """Подтвердить только неизменную привязку текущего входа."""
+        old = self.current
+        if (params['uid'] != self.uid or old is None or old['turnId'] != params['turnId']
+                or old['inputId'] != params['inputId']):
+            raise PermissionError('Fixture delivery input changed')
+        delivery = params['deliveryId']
+        if not delivery or old.get('deliveryId', delivery) != delivery:
+            raise PermissionError('Fixture delivery binding changed')
+        old['deliveryId'] = delivery
+        return {'bound': True}
+
+    def close(self, params):
+        """Закрыть совпадающий допуск; повтор закрытия безопасен."""
+        old = self.current
+        if old is not None:
+            if (params['uid'] != self.uid or old['turnId'] != params['turnId']
+                    or 'inputId' in params and old['inputId'] != params['inputId']):
+                raise PermissionError('Fixture close input changed')
+            self.current = None
+        return {'closed': True}
+
+
 async def run(config, fixture, native, receipt):
     """Root fixture с sealed candidate и штатными Worker, Resolver, Mirror и SQLite."""
     from telegram import Bot, Update, User
@@ -45,10 +89,26 @@ async def run(config, fixture, native, receipt):
     deliveries = []
     connection_errors = []
     consumer = supervisor = None
+    batch_tasks = []
     resolver = None
     proof = {'kind': 'hermes-durable-delivery-faults', 'sourceSha': source_sha,
              'realNativeWorker': True, 'realTelegram': False, 'realInference': False,
              'backend': 'synthetic', 'scenarios': []}
+    async def wait(check, label, watch=None, timeout=180):
+        def checked():
+            for name, task in (('consumer', consumer), ('supervisor', supervisor)):
+                if task is not None and task.done():
+                    if task.cancelled():
+                        raise RuntimeError('Fixture ' + name + ' cancelled')
+                    error = task.exception()
+                    if error is not None:
+                        raise error
+                    raise RuntimeError('Fixture ' + name + ' stopped')
+            for task in batch_tasks:
+                if task.done() and not task.cancelled() and task.exception() is not None:
+                    raise task.exception()
+            return check()
+        await eventually(checked, label, watch=watch, timeout=timeout)
     stage = 'prepare'
     try:
         runtime = root / 'candidate'
@@ -60,9 +120,11 @@ async def run(config, fixture, native, receipt):
         if 'runtime_reads.py' not in fixture.FILES_PAYLOAD:
             fixture.FILES_PAYLOAD = (*fixture.FILES_PAYLOAD, 'runtime_reads.py')
         software, _instructions, _files = fixture.prepare_software(root, runtime, native, receipt)
-        import system_instructions
-        stable_instructions = root / 'system-instructions'
-        system_instructions.publish(software / 'instructions', stable_instructions)
+        stable_instructions = software / 'system-instructions'
+        if not stable_instructions.is_dir():
+            publisher = fixture.module(fixture.operator_asset('system_instructions.py'), 'fixture_instruction_publisher')
+            stable_instructions = root / 'system-instructions'
+            publisher.publish(software / 'instructions', stable_instructions)
         stage = 'profile-prepare'
         uid = fixture.unused_uid()
         ingress_uid = fixture.unused_uid((uid,))
@@ -113,7 +175,8 @@ for _name in ('gateway', 'agent', 'run_agent'):
                     lengths = [line.split(b':', 1)[1].strip() for line in lines
                                if line.lower().startswith(b'content-length:')]
                     fixture.require(len(lengths) == 1 and lengths[0].isdigit(), 'INVALID_LENGTH')
-                    model.requests.append(json.loads(await reader.readexactly(int(lengths[0]))))
+                    request = json.loads(await reader.readexactly(int(lengths[0])))
+                    fixture.require(isinstance(request, dict), 'INVALID_REQUEST')
                     provider_failures.append(503)
                     payload = b'{"error":{"message":"synthetic provider outage","type":"server_error"}}'
                     writer.write(b'HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: '
@@ -147,7 +210,6 @@ for _name in ('gateway', 'agent', 'run_agent'):
         batch_mode = False
         batch_owner = None
         batch_popped, batch_send = asyncio.Event(), asyncio.Event()
-        batch_tasks = []
         batch_dispatches = []
         class TelegramPort:
             _bot = bot
@@ -164,6 +226,7 @@ for _name in ('gateway', 'agent', 'run_agent'):
             async def edit_message(self, **payload):
                 return {'success': True, 'message_id': str(payload['message_id'])}
 
+        admissions = FixtureAdmissions(uid, profile['telegramId'])
         async def auth(method, params, **kwargs):
             if method in ('ingress.profiles', 'ingress.profiles-strict'):
                 return {'profiles': [profile], 'allProfileIds': [profile['profileId']]}
@@ -177,8 +240,13 @@ for _name in ('gateway', 'agent', 'run_agent'):
                 topic_started.set()
                 await topic_release.wait()
                 return {'title': 'Синтетическая тема', 'icon': 0}
-            if method == 'ingress.close': return {'closed': True}
-            if method in ('ingress.admit', 'ingress.status'): return {}
+            if method == 'ingress.admit':
+                return admissions.admit(params)
+            if method == 'ingress.bind-delivery':
+                return admissions.bind(params)
+            if method == 'ingress.close':
+                return admissions.close(params)
+            if method == 'ingress.status': return {}
             raise AssertionError('Unexpected fixture Auth operation: ' + method)
 
         ingress = root / 'ingress'; ingress.mkdir(mode=0o700)
@@ -225,6 +293,8 @@ for _name in ('gateway', 'agent', 'run_agent'):
                 resolver.mirror.enter(key, raw)
                 deferred = await resolver.mirror.classify(key, raw)
                 if not deferred:
+                    if raw.update_id == 17:
+                        fixture.require(await telegram_runtime.admit_update(raw, resolver.adapter), 'TOPIC_MESSAGE_DENIED')
                     message = raw.message
                     source = SessionSource(platform=Platform.TELEGRAM, chat_id='123', chat_type='dm',
                                            user_id='123', thread_id=str(message.message_thread_id), is_bot=False)
@@ -254,7 +324,8 @@ for _name in ('gateway', 'agent', 'run_agent'):
             args = fixture.worker_unit_args(unit, uid, ingress_uid, home, software, runtime, root / 'broker.sock',
                 root / 'model.sock', receipt['paths']['python'], lock, launcher,
                 dependency_paths={'venv': receipt['paths']['venv'], 'site-packages': receipt['paths']['sitePackages']})
-            args.insert(args.index('/usr/bin/env'), '--property=BindReadOnlyPaths=' + str(stable_instructions) + ':/opt/brai-profile/system-instructions')
+            if not any(arg.endswith(':/opt/brai-profile/system-instructions') for arg in args):
+                args.insert(args.index('/usr/bin/env'), '--property=BindReadOnlyPaths=' + str(stable_instructions) + ':/opt/brai-profile/system-instructions')
             process = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT, env={'PATH': '/usr/bin:/bin'}, start_new_session=True)
             workers.append((unit, process))
@@ -341,28 +412,28 @@ peer.close();channel.close()
             await resolver.mirror.capture([raw], 123)
             # Polling ordinarily queues this same captured Update once.
             await resolver.mirror.app.update_queue.put(raw)
-            await eventually(lambda: not resolver.mirror.snapshots, 'deferred')
+            await wait(lambda: not resolver.mirror.snapshots, 'deferred')
             fixture.require(resolver.mirror.inbox.observe(profile, 123, 1)['state'] == 'captured', 'EARLY_ACK')
             stage = 'first-worker-start'
             unit, process = await launch()
             stage = 'first-automatic-reply'
-            await eventually(lambda: len(deliveries) >= 1, 'first-delivery', watch=process)
+            await wait(lambda: len(deliveries) >= 1, 'first-delivery', watch=process)
             fixture.require('SYNTHETIC_OK' in deliveries[0].get('content', ''), 'INITIAL_SYNTHETIC_MODEL_FAILED')
-            await eventually(lambda: not resolver.turns, 'first-idle')
+            await wait(lambda: not resolver.turns, 'first-idle')
             fixture.require(resolver.mirror.inbox.observe(profile, 123, 1)['state'] == 'accepted', 'INPUT_NOT_ACCEPTED')
             proof['scenarios'].append('worker-absent-automatic-admission')
 
             stage = 'sigkill-and-queue'
             await kill_worker(unit, process)
-            await eventually(lambda: profile['uid'] not in resolver.ready_profiles, 'offline-observed')
+            await wait(lambda: profile['uid'] not in resolver.ready_profiles, 'offline-observed')
             for ident, thread in ((2, 11), (3, 12)):
                 raw = item(ident, thread)
                 await resolver.mirror.capture([raw], 123)
                 await resolver.mirror.app.update_queue.put(raw)
-            await eventually(lambda: not resolver.mirror.snapshots, 'offline-deferred')
+            await wait(lambda: not resolver.mirror.snapshots, 'offline-deferred')
             unit, process = await launch()
-            await eventually(lambda: len(deliveries) >= 3, 'two-queued-replies')
-            await eventually(lambda: not resolver.turns, 'second-idle')
+            await wait(lambda: len(deliveries) >= 3, 'two-queued-replies')
+            await wait(lambda: not resolver.turns, 'second-idle')
             fixture.require([p.get('metadata', {}).get('thread_id') for p in deliveries[:3]] == ['11', '11', '12'], 'TOPIC_ORDER_CHANGED')
             proof['scenarios'].append('sigkill-then-two-topics-automatic-admission')
 
@@ -382,24 +453,24 @@ peer.close();channel.close()
             raw = item(4)
             await resolver.mirror.capture([raw], 123)
             await resolver.mirror.app.update_queue.put(raw)
-            await eventually(lambda: len(deliveries) >= 4, 'lost-ack-reply')
-            await eventually(lambda: resolver.mirror.inbox.observe(profile, 123, 4)['state'] == 'accepted', 'lost-ack-reconciled')
+            await wait(lambda: len(deliveries) >= 4, 'lost-ack-reply')
+            await wait(lambda: resolver.mirror.inbox.observe(profile, 123, 4)['state'] == 'accepted', 'lost-ack-reconciled')
             fixture.require(dispatches.count(4) == 1, 'LOST_ACK_REEXECUTED')
             proof['scenarios'].append('lost-dispatch-receipt-status-reconciliation')
             peer.call = original_call
-            await eventually(lambda: not resolver.turns, 'lost-ack-idle')
+            await wait(lambda: not resolver.turns, 'lost-ack-idle')
 
             stage = 'saved-reply-retry'
             fail_send = True
             raw = item(5)
             await resolver.mirror.capture([raw], 123)
             await resolver.mirror.app.update_queue.put(raw)
-            await eventually(lambda: 5 in consumed and not resolver.turns, 'reply-generated')
+            await wait(lambda: 5 in consumed and not resolver.turns, 'reply-generated')
             requests_before = len(model.requests)
             await kill_worker(unit, process)
             fail_send = False
             unit, process = await launch()
-            await eventually(lambda: len(deliveries) >= 5, 'saved-reply-delivered')
+            await wait(lambda: len(deliveries) >= 5, 'saved-reply-delivered')
             peer = await resolver._bridge(profile).connect()
             await peer.call('outbox.flush', {'owner': profile['userId']})
             fixture.require(len(deliveries) == 5, 'SAVED_REPLY_DUPLICATED')
@@ -411,7 +482,7 @@ peer.close();channel.close()
             raw = item(6, 13)
             await resolver.mirror.capture([raw], 123)
             await resolver.mirror.app.update_queue.put(raw)
-            await eventually(lambda: not resolver.mirror.snapshots, 'paused-deferred')
+            await wait(lambda: not resolver.mirror.snapshots, 'paused-deferred')
             fixture.require(6 not in dispatches, 'PAUSED_INPUT_EXECUTED')
             proof['scenarios'].append('pause-preserved')
             fixture.require(not consumer.done() and not supervisor.done(), 'AUTOMATIC_PROCESSOR_DIED')
@@ -439,11 +510,11 @@ peer.close();channel.close()
             consumer = asyncio.create_task(consume())
             requests_before = len(model.requests)
             unit, process = await launch()
-            await eventually(batch_popped.is_set, 'merged-pop', watch=process)
+            await wait(batch_popped.is_set, 'merged-pop', watch=process)
             fixture.require(all(f'123:{ident}' in resolver.mirror.snapshots for ident in (7, 8)), 'MERGED_ADMISSION_LOST')
             batch_send.set()
-            await eventually(lambda: len(deliveries) >= 6, 'merged-delivery', watch=process)
-            await eventually(lambda: not resolver.turns, 'merged-idle')
+            await wait(lambda: len(deliveries) >= 6, 'merged-delivery', watch=process)
+            await wait(lambda: not resolver.turns, 'merged-idle')
             await asyncio.gather(*batch_tasks, return_exceptions=True)
             for ident in (7, 8):
                 fixture.require(resolver.mirror.inbox.observe(profile, 123, ident)['state'] == 'accepted', 'MERGED_INPUT_NOT_ACCEPTED')
@@ -451,23 +522,29 @@ peer.close();channel.close()
             binding = resolver.mirror.inbox.delivery_for(profile, 123, 7)
             fixture.require(binding is not None and binding == resolver.mirror.inbox.delivery_for(profile, 123, 8), 'MERGED_BINDING_SPLIT')
             fixture.require(len(model.requests) > requests_before, 'MERGED_MODEL_NOT_CALLED')
+            merged_model_requests = len(model.requests) - requests_before
             fixture.require(resolver.journal.chat_state(profile, ('123', '13'))['paused'], 'PAUSE_LOST_ON_RESTART')
             proof['scenarios'].append('ingress-and-worker-restart-two-messages-one-native-turn')
             fixture.require(len(deliveries) == 6 and all('SYNTHETIC_OK' in p.get('content', '') for p in deliveries), 'REPLIES_UNPROVEN')
             stage = 'provider-failure-and-automatic-continuation'
+            # Дать полному циклу штатных повторов собственное время жизни worker.
+            await stop_owned(unit, process)
+            await wait(lambda: profile['uid'] not in resolver.ready_profiles, 'provider-worker-offline')
+            unit, process = await launch()
             batch_mode = False
             provider_unavailable = True
             raw = item(9, 15)
             await resolver.mirror.capture([raw], 123)
             await resolver.mirror.app.update_queue.put(raw)
-            await eventually(lambda: len(deliveries) >= 7, 'provider-failure-notice', watch=process)
+            # Native завершает собственный цикл повторов до итогового уведомления.
+            await wait(lambda: len(deliveries) >= 7, 'provider-failure-notice', watch=process, timeout=None)
             fixture.require(len(provider_failures) >= 1 and 'SYNTHETIC_OK' not in deliveries[6].get('content', ''),
                             'PROVIDER_FAILURE_NOT_OBSERVED')
             # Native owns the complete provider retry schedule; do not end the test mid-retry.
-            await eventually(lambda: not resolver.turns, 'failed-turn-idle', watch=process, timeout=None)
+            await wait(lambda: not resolver.turns, 'failed-turn-idle', watch=process, timeout=None)
             requests_before_recovery = len(model.requests)
             provider_unavailable = False
-            await eventually(lambda: any('SYNTHETIC_OK' in item.get('content', '') for item in deliveries[7:]),
+            await wait(lambda: any('SYNTHETIC_OK' in item.get('content', '') for item in deliveries[7:]),
                              'automatic-provider-recovery', watch=process)
             fixture.require(dispatches.count(9) == 1, 'RECOVERY_REQUIRES_NEW_INPUT')
             fixture.require(len(model.requests) > requests_before_recovery, 'RECOVERY_MODEL_NOT_CALLED')
@@ -475,7 +552,7 @@ peer.close();channel.close()
             proof['providerFailures'] = len(provider_failures)
 
             stage = 'topic-naming-with-pending-proposal'
-            await eventually(lambda: not resolver.turns, 'recovered-turn-idle', watch=process)
+            await wait(lambda: not resolver.turns, 'recovered-turn-idle', watch=process)
             plugin_root = runtime / 'services/hermes/telegram'
             names = fixture.module(plugin_root / 'topic_names.py', 'fixture_topic_names')
             rename = fixture.module(plugin_root / 'topic_rename.py', 'fixture_topic_rename')
@@ -492,13 +569,18 @@ peer.close();channel.close()
             with patch.dict(telegram_runtime._resolvers, {id(resolver.adapter): resolver}), \
                  patch.object(Bot, 'edit_forum_topic', edit_topic), \
                  patch.object(Bot, 'get_forum_topic_icon_stickers', topic_icons):
-                fixture.require(await telegram_runtime.admit_update(created, resolver.adapter), 'TOPIC_CREATE_DENIED')
-                fixture.require(await telegram_runtime.admit_update(raw, resolver.adapter), 'TOPIC_MESSAGE_DENIED')
-                await asyncio.wait_for(topic_started.wait(), 5)
-                deliveries_before = len(deliveries)
-                await resolver.mirror.capture([raw], 123)
-                await resolver.mirror.app.update_queue.put(raw)
-                await eventually(lambda: len(deliveries) > deliveries_before, 'topic-native-reply', watch=process)
+                async with resolver.mirror.pump_lock:
+                    await resolver.mirror.capture([created], 123)
+                    resolver.mirror.enter('123:16', created)
+                    fixture.require(not await resolver.mirror.classify('123:16', created), 'TOPIC_CREATE_DEFERRED')
+                    fixture.require(await telegram_runtime.admit_update(created, resolver.adapter), 'TOPIC_CREATE_DENIED')
+                    resolver.mirror.finish('123:16', {'completed': True, 'deferred': False})
+                    await resolver.mirror.recovery_tasks['123:16']
+                    await resolver.mirror.capture([raw], 123)
+                    deliveries_before = len(deliveries)
+                    await resolver.mirror.app.update_queue.put(raw)
+                await wait(topic_started.is_set, 'topic-started', watch=process, timeout=5)
+                await wait(lambda: len(deliveries) > deliveries_before, 'topic-native-reply', watch=process)
                 fixture.require(not edits and 'SYNTHETIC_OK' in deliveries[-1].get('content', ''), 'TOPIC_BLOCKED_REPLY')
                 topic_release.set()
                 await asyncio.gather(*resolver.topic_tasks)
@@ -509,9 +591,15 @@ peer.close();channel.close()
             proof['scenarios'].append('implicit-topic-edit-follows-unblocked-native-reply')
             proof.update(state='verified', delivered=len(deliveries), uniqueInputs=len(set(consumed)),
                          processKills=3, mergedInputs=2, mergedNativeTurns=len(batch_dispatches),
-                         mergedModelRequests=len(model.requests)-requests_before, modelRequests=len(model.requests), manualQueueResets=0)
+                         mergedModelRequests=merged_model_requests,
+                         modelRequests=len(model.requests)+len(provider_failures), manualQueueResets=0)
     except BaseException as error:
         proof.update(state='failed', stage=stage, errorType=type(error).__name__, code=fixture.safe_error_code(error))
+        import traceback
+        proof['errorTraceback'] = [
+            {'file': Path(frame.filename).name, 'line': frame.lineno, 'function': frame.name}
+            for frame in traceback.extract_tb(error.__traceback__)
+        ]
         proof['syntheticReplyAttempts'] = locals().get('reply_attempts', [])
         proof['connectionErrors'] = connection_errors[-10:]
         if str(error) in {'FAULT_KILL_FAILED', 'FAULT_NOT_OBSERVED', 'TOPIC_ORDER_CHANGED', 'WORKER_EXITED',
@@ -526,6 +614,12 @@ peer.close();channel.close()
                                      'thread': p.get('metadata', {}).get('thread_id')} for p in deliveries]
         if consumer is not None and consumer.done() and not consumer.cancelled():
             proof['consumerError'] = type(consumer.exception()).__name__ if consumer.exception() else None
+            if consumer.exception():
+                import traceback
+                proof['consumerTraceback'] = [
+                    {'file': Path(frame.filename).name, 'line': frame.lineno, 'function': frame.name}
+                    for frame in traceback.extract_tb(consumer.exception().__traceback__)
+                ]
     finally:
         for task in (consumer, supervisor, *locals().get('batch_tasks', [])):
             if task is not None:

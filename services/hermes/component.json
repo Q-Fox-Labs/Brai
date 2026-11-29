@@ -184,6 +184,14 @@
       "services/hermes/identity/login.py",
       "services/hermes/identity/runtime.mjs",
       "services/hermes/identity/dialogues-tools.json",
+      "services/hermes/capabilities/catalog.mjs",
+      "services/hermes/capabilities/embedding.mjs",
+      "services/hermes/capabilities/tooling.mjs",
+      "services/hermes/capabilities/build.mjs",
+      "services/hermes/capabilities/notion.mjs",
+      "services/hermes/capabilities/publisher.mjs",
+      "services/hermes/capabilities/webhook.mjs",
+      "services/hermes/capabilities/README.md",
       "services/hermes/identity/routes.py",
       "services/hermes/identity/operator_assignment_control.py",
       "services/hermes/identity/operator_assignments.py",
@@ -283,6 +291,7 @@
       "services/hermes/identity/reply_outbox.py"
     ],
     "checks": [
+      "services/hermes/capabilities/*.mjs",
       "services/hermes/files/tests/configuration.test.mjs",
       "services/hermes/extensions/config/network-timeouts.json",
       "services/hermes/memos/embedding/adapter.test.mjs",
@@ -536,7 +545,7 @@
   ],
   "commands": {
     "build": null,
-    "check": "npm run test && npm run test:identity && node --test --test-isolation=none memos/embedding/*.test.mjs memos/tests/*.test.mjs files/tests/identity.test.mjs",
+    "check": "npm run test && npm run test:identity && node --test --test-isolation=none capabilities/*.test.mjs memos/embedding/*.test.mjs memos/tests/*.test.mjs files/tests/identity.test.mjs",
     "checkGroups": [
       {
         "id": "instructions",
@@ -737,7 +746,7 @@
       },
       {
         "id": "files-memos",
-        "command": "node --test --test-isolation=none memos/embedding/*.test.mjs memos/tests/*.test.mjs files/tests/identity.test.mjs",
+        "command": "node --test --test-isolation=none capabilities/*.test.mjs memos/embedding/*.test.mjs memos/tests/*.test.mjs files/tests/identity.test.mjs",
         "tools": [
           "node",
           "python3",
@@ -933,6 +942,14 @@
       "services/hermes/identity/login.py",
       "services/hermes/identity/runtime.mjs",
       "services/hermes/identity/dialogues-tools.json",
+      "services/hermes/capabilities/catalog.mjs",
+      "services/hermes/capabilities/embedding.mjs",
+      "services/hermes/capabilities/tooling.mjs",
+      "services/hermes/capabilities/build.mjs",
+      "services/hermes/capabilities/notion.mjs",
+      "services/hermes/capabilities/publisher.mjs",
+      "services/hermes/capabilities/webhook.mjs",
+      "services/hermes/capabilities/README.md",
       "services/hermes/identity/routes.py",
       "services/hermes/identity/notifications.py",
       "services/hermes/identity/scope.py",

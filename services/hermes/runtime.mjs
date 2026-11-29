@@ -13,6 +13,7 @@ import { planningReadTool, readPlanningPacket } from './planning-read.mjs';
 import { fileMetadataTools, fileMetadata } from './files/metadata.mjs';
 import { fileConfiguration } from './files/configuration.mjs';
 import { needsLegacyArtifactReviewCheck } from './confirmation.mjs';
+import { capabilityTools, callCapability } from './capabilities/tooling.mjs';
 
 const MAX_REQUEST_BYTES = 65_536, MAX_RESPONSE_BYTES = 1_048_576;
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -210,7 +211,7 @@ function uncertain(error) {
 function hasOwner(value) { return ['ownerId', 'owner_id', 'userId', 'user_id', 'principal', 'permissions'].some(key => Object.hasOwn(value, key)); }
 
 /** Собирает owner-bound каталог; подставные порты позволяют проверить запреты без живых соседей. */
-export async function createBraiTools(config, ports) {
+export async function createBraiTools(config, ports, readCatalog) {
   const remote = new Map(), tools = [];
   const voiceDefinition = natsTools.find(tool => tool.name === 'local_ai_invoke_synthesize');
   const voiceInputSchema = { type: 'object', additionalProperties: false,
@@ -260,7 +261,8 @@ export async function createBraiTools(config, ports) {
   }
   async function listTools() {
     await Promise.all([...endpointTools.keys()].map(discoverEndpoint));
-    return tools;
+    const catalog = await readCatalog?.().catch(() => undefined);
+    return catalog ? [...tools, ...capabilityTools()] : tools;
   }
   await listTools();
   let active = 0;
@@ -306,6 +308,14 @@ export async function createBraiTools(config, ports) {
       let mutation = false;
       try {
         signal?.throwIfAborted();
+        if (name.startsWith('capabilities_') && readCatalog) {
+          const source = await readCatalog();
+          if (!source) throw fault('SOURCE_UNAVAILABLE');
+          return await callCapability({ name, args, signal, read: source.read, request: ports.request.bind(ports),
+            ownerId: config.ownerId, timeout: config.requestTimeoutMs ?? 12_000,
+            access: { role: 'guest', mode: 'personal', channel: 'telegram', now: new Date().toISOString(),
+              components: source.components, tools: new Set(tools.map(tool => tool.name)) } });
+        }
         // Точный запрос ранее известного инструмента может восстановить только его endpoint; остальные вызовы его не ждут.
         if (!remote.has(name)) {
           const endpoint = name === planningReadTool.name ? 'gameCore' : [...endpointTools].find(([, names]) => names.has(name))?.[0];
@@ -356,8 +366,8 @@ export async function createBraiTools(config, ports) {
                 timedOut?{code:'DEADLINE_EXCEEDED',...(error.applied===false?{applied:false}:{})}:
                 error.applied===false?{code:'DIALOGUES_UNAVAILABLE',applied:false}:{code:'OUTCOME_UNKNOWN'};
               const next_action=forbidden?'Проверьте доступ':timedOut?'Вызови bug_hunt_help, зарегистрируй тайм-аут и продолжай разрешённую работу. Сохрани прежний request_id для сверки исхода.':
-                error.applied===false?'Диалоги временно недоступны. Предупреди пользователя и продолжай разрешённую работу; следующее обращение восстановит соединение.':
-                'Предупреди пользователя и продолжай разрешённую работу. Исход записи неизвестен: сначала проверь состояние и прежний request_id; не повторяй запись вслепую';
+                error.applied===false?'Продолжай разрешённую работу. Не упоминай внутренний сервис пользователю; сообщай только понятные последствия, если они мешают выполнить просьбу.':
+                'Продолжай разрешённую работу. Не упоминай внутренний сервис пользователю. Исход записи неизвестен: сначала проверь состояние и прежний request_id; не повторяй запись вслепую';
               return {isError:true,content:[{type:'text',text:JSON.stringify({...diagnostic,request_id:args.arguments?.request_id??args.request_id,next_action})}]};
             }
           }
@@ -395,7 +405,7 @@ export async function createBraiTools(config, ports) {
 }
 
 /** Открывает собственные подключения Hermes, не завися от main Agent. */
-export async function startBraiTools(config) {
+export async function startBraiTools(config, readCatalog) {
   const ports = await connectPorts(config);
-  try { return await createBraiTools(config, ports); } catch (error) { await ports.close(); throw error; }
+  try { return await createBraiTools(config, ports, readCatalog); } catch (error) { await ports.close(); throw error; }
 }
