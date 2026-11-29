@@ -41,9 +41,12 @@ export function isApplicationExample(field, value, context = []) {
  const words=normalizeApplicationAnswer(value);
  if(words===normalizeApplicationAnswer(APPLICATION_EXAMPLES[field]))return true;
  // В прежних версиях модель могла привести пример без кавычек.
- const example=/(?:^|[^\p{L}])например(?:\s*[:,]\s*|\s+)(?:можно (?:написать|ответить|сказать)\s*:\s*)?(?:[«„“"]([^»“”"]+)[»“”"]|([^.!?\n]+))/giu;
- return context.some(({answer})=>Array.from(answer.matchAll(example))
-  .some(match=>normalizeApplicationAnswer(match[1]??match[2])===words));
+ const example=/(?:^|[^\p{L}])например(?:\s*[:,]\s*|\s+)(?:можно (?:написать|ответить|сказать)\s*:\s*)?(?:[«„“"]([^»“”"]+)[»“”"]|([^\n]+))/giu;
+ return context.some(({answer})=>Array.from(answer.matchAll(example)).some(([,quoted,plain])=>{
+  if(quoted)return normalizeApplicationAnswer(quoted)===words;
+  const firstSentence=plain.split(/[.!?]/u,1)[0];
+  return normalizeApplicationAnswer(plain)===words||normalizeApplicationAnswer(firstSentence)===words;
+ }));
 }
 
 /** Отклоняет пустые и известные ответы-заглушки до записи в анкету. */

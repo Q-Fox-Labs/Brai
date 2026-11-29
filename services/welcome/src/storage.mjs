@@ -46,9 +46,10 @@ export async function usage(db, owner) {
 export async function copiedApplicationExample(db, owner, field, text) {
  if(isApplicationExample(field,text))return true;
  if(!hasApplicationAnswer(field,text))return false;
- const {rows}=await db.query(`SELECT result->>'text' AS answer FROM welcome.turns
-   WHERE user_id=$1 AND result->>'text' ILIKE '%например%'
-     AND strpos(' ' || regexp_replace(lower(normalize(result->>'text',NFKC)), '[^[:alnum:]]+', ' ', 'g') || ' ', $2)>0`,
+ const {rows}=await db.query(`SELECT answer FROM (
+   SELECT (result->>'text') COLLATE pg_catalog.pg_c_utf8 AS answer FROM welcome.turns WHERE user_id=$1
+  ) AS own_turns WHERE answer ILIKE '%например%'
+   AND strpos(' ' || regexp_replace(lower(normalize(answer,NFKC)), '[^[:alnum:]]+', ' ', 'g') || ' ', $2)>0`,
   [owner,' '+normalizeApplicationAnswer(text)+' ']);
  return isApplicationExample(field,text,rows);
 }
