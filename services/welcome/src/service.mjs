@@ -1,6 +1,6 @@
 // ABOUTME: Связывает Telegram, личную переписку, справочную и заявки через узкие порты.
 // ABOUTME: Сторона модели возвращает только предложение. Сервис проверяет и применяет операции.
-import {APPLY_INTRO, charges, decision, DISABLED, GREETING, nextQuestion, nextSlot,
+import {APPLY_INTRO, applicationClarification, charges, decision, DISABLED, GREETING, hasApplicationAnswer, nextQuestion, nextSlot, QUESTIONNAIRE_VERSION,
  QUESTIONS, quotaNotice, referralCode, REJECT_AUDIO, REJECT_FILE} from './domain.mjs';
 import {capture, saveDraft, submitApplication, usage, withVisitor} from './storage.mjs';
 import {speechParts} from './speech.mjs';
@@ -33,15 +33,17 @@ export function createWelcome(ports) {
    case 'apply': {
     const {rows:[record]}=await db.query("SELECT status FROM welcome.applications WHERE user_id=$1 AND status IN ('pending','approving','approved') LIMIT 1",[visitor.user_id]);
     if(record) return answer('У вас уже есть заявка на доступ.',voice);
-    if(!visitor.questionnaire) await saveDraft(db,visitor,{});
+    if(visitor.questionnaire?.version!==QUESTIONNAIRE_VERSION) await saveDraft(db,visitor,{version:QUESTIONNAIRE_VERSION});
     const field=nextQuestion(visitor.questionnaire);
     return field ? answer(APPLY_INTRO+'\n\n'+QUESTIONS[field],voice)
      : answer('Проверьте ответы и подтвердите отправку.',voice,{button:'submit'});
    }
    case 'question': {
     if(!question) return answer('Проверьте ответы и подтвердите отправку.',voice,{button:'submit'});
-    if(!parsed.valid || !input.trim()) return answer(parsed.text ? parsed.text+'\n\n'+QUESTIONS[question] : QUESTIONS[question],voice);
-    await saveDraft(db,visitor,{...visitor.questionnaire,[question]:input});
+    const meaningful=hasApplicationAnswer(question,input);
+    if(!meaningful||!parsed.valid) return answer(applicationClarification(question,meaningful?parsed.text:'',input),voice);
+    const draft=question==='occupation'?{version:QUESTIONNAIRE_VERSION}:visitor.questionnaire;
+    await saveDraft(db,visitor,{...draft,[question]:input.trim()});
     const field=nextQuestion(visitor.questionnaire);
     if(field) return answer(QUESTIONS[field],voice);
     return answer('Анкета заполнена. Подтвердите отправку заявки.',voice,{button:'submit'});
@@ -81,7 +83,9 @@ export function createWelcome(ports) {
    if(!result){
     if(event.action==='submit'){
      const application=await submitApplication(db,visitor);
-     result=answer(application?'Заявка отправлена.':'Сначала заполните анкету.',visitor.voice_enabled);
+     const field=nextQuestion(visitor.questionnaire);
+     const incomplete=field?applicationClarification(field,'',''):'Сначала заполните анкету.';
+     result=answer(application?'Заявка отправлена.':incomplete,visitor.voice_enabled);
     }else if(initial.test(turn.input_text)){
      result=answer(GREETING,false);
     }else{

@@ -10,6 +10,31 @@ export const QUESTIONS = {
  purpose: 'Для чего вам нужен персональный ИИ-агент?'
 };
 
+export const QUESTIONNAIRE_VERSION = 1;
+const CLARIFICATIONS = {
+ occupation: 'Пока неясно, чем вы сейчас занимаетесь. Расскажите одним предложением о работе, учёбе, увлечении или текущей ситуации. Например, «учусь» или «ищу работу в дизайне».',
+ purpose: 'Пока неясно, в какой задаче вам пригодится ИИ-агент. Назовите хотя бы один конкретный пример. Например, «хочу разбирать рабочие письма» или «готовиться к собеседованиям».'
+};
+const vagueAnswer = /^(?:просто(?: так)?|не знаю|хз|нет|ок|да|никак|неважно|что угодно|без разницы|для всего|не скажу|не знаю зачем)$/u;
+const vaguePurpose = /^(?:интересно|из любопытства|хочу попробовать|попробовать)$/u;
+const vagueOccupation = /^(?:ничем(?: не занимаюсь)?(?: сплю)?|сплю)$/u;
+const formWords = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+
+/** Отклоняет пустые и известные ответы-заглушки до записи в анкету. */
+export function hasApplicationAnswer(field, value) {
+ if(typeof value!=='string')return false;
+ const words=formWords(value);
+ return /\p{L}/u.test(words) && !vagueAnswer.test(words) && !(field==='occupation'?vagueOccupation:vaguePurpose).test(words);
+}
+
+/** Возвращает пояснение с примером. Одиночный или повторённый вопрос заменяется подсказкой. */
+export function applicationClarification(field, explanation, input) {
+ const words=formWords(explanation);
+ const hasExample=/(?:^| )например .+/u.test(words);
+ return hasExample && !words.includes(formWords(QUESTIONS[field]))
+  && words!==formWords(input) ? explanation.trim() : CLARIFICATIONS[field];
+}
+
 export const ACTIONS = ['answer', 'voice-on', 'voice-off', 'referral', 'apply', 'question', 'image'];
 const NO_DIRECT_REQUEST = new Set(['voice-on','voice-off','referral','apply','question']);
 
@@ -29,8 +54,8 @@ export function decision(value, question) {
 /** Состояние анкеты хранится у пользователя; подтверждение возможно после обоих ответов. */
 export function nextQuestion(draft) {
  if (!draft) return null;
- if (!draft.occupation) return 'occupation';
- if (!draft.purpose) return 'purpose';
+ if (draft.version!==QUESTIONNAIRE_VERSION || !hasApplicationAnswer('occupation',draft.occupation)) return 'occupation';
+ if (!hasApplicationAnswer('purpose',draft.purpose)) return 'purpose';
  return null;
 }
 

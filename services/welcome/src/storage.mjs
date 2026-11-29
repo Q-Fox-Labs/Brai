@@ -1,6 +1,7 @@
 // ABOUTME: Сохраняет состояние Welcome и сериализует обработку обновлений одного пользователя.
 // ABOUTME: Внешние эффекты имеют стабильные ID; повтор Telegram возвращает тот же результат.
 import {randomBytes, randomUUID} from 'node:crypto';
+import {nextQuestion} from './domain.mjs';
 
 /** Берёт отдельную сессию PostgreSQL и освобождает блокировку при любом исходе. */
 export async function withVisitor(pool, identity, profile, ref, run) {
@@ -46,7 +47,7 @@ export async function submitApplication(db, actor) {
  const {rows:[existing]}=await db.query("SELECT id,status FROM welcome.applications WHERE user_id=$1 AND status IN ('pending','approving','approved') ORDER BY created_at DESC LIMIT 1",[actor.user_id]);
  if(existing) return existing;
  const draft=actor.questionnaire;
- if(!draft?.occupation || !draft?.purpose) return null;
+ if(!draft || nextQuestion(draft)) return null;
  const {rows:[application]}=await db.query(`INSERT INTO welcome.applications(id,user_id,occupation,purpose,status)
   VALUES($1,$2,$3,$4,'pending') RETURNING id,status`,[randomUUID(),actor.user_id,draft.occupation,draft.purpose]);
  await db.query("UPDATE welcome.visitors SET questionnaire=NULL WHERE user_id=$1",[actor.user_id]);

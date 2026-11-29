@@ -266,7 +266,10 @@ test('Welcome: два личных MCP, тот же владелец и исто
   'Второй запрос':{action:'answer',text:'Превышение квоты',valid:false},
   'Только текст':{action:'voice-off',text:'',valid:false},
   'Хочу гостевой доступ':{action:'apply',text:'',valid:false},
-  '...':{action:'question',text:'Опишите занятие подробнее.',valid:false},
+  '...':{action:'question',text:'Чем вы занимаетесь?',valid:false},
+  'ничем, сплю':{action:'question',text:'',valid:true},
+  'просто':{action:'question',text:'Для чего вам нужен персональный ИИ-агент?',valid:false},
+  'просто так':{action:'question',text:'',valid:true},
   'Преподаю историю':{action:'question',text:'',valid:true},
   'Подготовка учебных материалов':{action:'question',text:'',valid:true},
   'Пришли реферальную ссылку':{action:'referral',text:'',valid:false}
@@ -339,9 +342,20 @@ test('Welcome: два личных MCP, тот же владелец и исто
  const referral=(await send('Пришли реферальную ссылку')).text.split('start=')[1];
  await send('/start '+referral,'text',{name:'Приглашённый',telegramId:'710006'});
  assert.equal((await operator('visitors',{},headers)).items.find(row=>row.telegram_id==='710006').inviter_name,ingress.name);
+ await welcomeDb.query('UPDATE welcome.visitors SET questionnaire=$1 WHERE telegram_id=$2',
+  [{occupation:'ничем, сплю',purpose:'просто так'},ingress.telegramId]);
+ assert.match((await send(null,'callback',{action:'submit'})).text,/Пока неясно, чем/);
+ assert.deepEqual((await operator('applications',{},headers)).items,[]);
  assert.match((await send('Хочу гостевой доступ')).text,/Чем вы занимаетесь/);
- assert.match((await send('...')).text,/Опишите занятие подробнее/);
+ assert.match((await send('...')).text,/Например/);
+ assert.match((await send('ничем, сплю')).text,/Пока неясно, чем/);
  assert.match((await send('Преподаю историю')).text,/Для чего/);
+ for(const input of ['просто','просто так']){
+  const refusal=await send(input);
+  assert.match(refusal.text,/Назовите хотя бы один конкретный пример/);
+  assert.doesNotMatch(refusal.text,/Для чего вам нужен/);
+  assert.equal(refusal.button,undefined);
+ }
  assert.equal((await send('Подготовка учебных материалов')).button,'submit');
  assert.match((await send(null,'callback',{action:'submit'})).text,/Заявка отправлена/);
  const application=(await operator('applications',{},headers)).items[0];
