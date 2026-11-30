@@ -817,6 +817,18 @@ class BatchOwnership:
         if not isinstance(before, list) or not isinstance(after, list):
             self.poisoned = True
             raise ValueError('INGRESS_BATCH_UPDATES_UNAVAILABLE')
+        # AIDEV-NOTE: Native batch сохраняет только reply первого события.
+        # Держим остальные исходные события до подготовки общего входа.
+        replies = list(getattr(existing, '_brai_batched_replies', []))
+        known = {str(getattr(existing, 'message_id', '')),
+                 *(str(getattr(item, 'message_id', '')) for item in replies)}
+        for item in [event, *getattr(event, '_brai_batched_replies', [])]:
+            ident = str(getattr(item, 'message_id', '') or '')
+            if ident and ident not in known and (getattr(item, 'reply_to_message_id', None) is not None
+                    or getattr(getattr(item, 'raw_message', None), 'external_reply', None) is not None):
+                replies.append(item)
+                known.add(ident)
+        existing._brai_batched_replies = replies
         existing._brai_release_updates = list(dict.fromkeys([*before, *after]))
 
     def track(self, task, event):

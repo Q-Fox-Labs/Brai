@@ -128,6 +128,115 @@ class TopicNamingTest(unittest.IsolatedAsyncioTestCase):
 
 
 class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_reply_preserves_selected_quote_and_saved_artifact(self):
+        aid = '11111111-1111-4111-8111-111111111111'
+        journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0},
+                     replied_message=lambda owner, route, ident: {
+            'text': 'Первая часть. Вторая часть.', 'attachments': [{'artifactId': aid}]})
+        resolver = runtime.Resolver(NS(), journal=None)
+        resolver.journal = journal
+        self.addCleanup(resolver.ledger.close)
+        source = NS(chat_id='123', thread_id=None, chat_type='dm')
+        reply = NS(message_id=17, from_user=NS(id=99, is_bot=True), text=None, caption=None)
+        incoming = NS(source=source, text='Что это значит?', message_id='18', message_type='text',
+                      reply_to_message_id='17', raw_message=NS(reply_to_message=reply,
+                          quote=NS(text='Вторая часть.')), reply_expected=True, media_urls=[])
+        with patch.object(runtime, 'broker_call', AsyncMock(return_value={})):
+            data = await resolver.prepare(profile(), incoming)
+        self.assertEqual(data['reply_to_text'], 'Исходное сообщение: Первая часть. Вторая часть.\nВыбранная цитата: Вторая часть.')
+        self.assertEqual(data['_brai_reply_refs'], [aid])
+        self.assertEqual(data['reply_to_message_id'], '17')
+        self.assertEqual(data['media_urls'], [])
+
+    async def test_group_reply_never_opens_another_profiles_bot_message(self):
+        journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0},
+                     replied_message=lambda owner, route, ident: None)
+        resolver = runtime.Resolver(NS(), journal=None)
+        resolver.journal = journal
+        self.addCleanup(resolver.ledger.close)
+        source = NS(chat_id='-10012', thread_id='77', chat_type='group', user_id='123')
+        reply = NS(message_id=17, from_user=NS(id=99, is_bot=True), text='Чужой профиль', caption=None)
+        incoming = NS(source=source, text='Вопрос', message_id='18', message_type='text',
+                      reply_to_message_id='17', raw_message=NS(reply_to_message=reply), media_urls=[])
+        owner = {**profile(), 'role': 'user', 'generation': 1}
+        with patch.object(runtime, 'broker_call', AsyncMock(return_value=owner)):
+            data = await resolver.prepare(owner, incoming)
+        self.assertEqual(data['reply_to_text'], 'Содержимое исходного сообщения недоступно.')
+        self.assertEqual(data['_brai_reply_refs'], [])
+        incoming.message_id = '19'
+        incoming.raw_message.quote = NS(text='Выделенный фрагмент')
+        with patch.object(runtime, 'broker_call', AsyncMock(return_value=owner)):
+            data = await resolver.prepare(owner, incoming)
+        self.assertEqual(data['reply_to_text'], 'Выбранная цитата: Выделенный фрагмент')
+        self.assertNotIn('Чужой профиль', data['reply_to_text'])
+
+    async def test_private_old_bot_reply_uses_telegram_text_without_journal(self):
+        resolver = runtime.Resolver(NS(_bot=NS(id=99)), journal=None)
+        self.addCleanup(resolver.ledger.close)
+        source = NS(chat_id='123', thread_id=None, chat_type='dm')
+        reply = NS(message_id=17, from_user=NS(id=99, is_bot=True), text='Старый ответ', caption=None)
+        incoming = NS(source=source, text='Вопрос', message_id='18', message_type='text',
+                      reply_to_message_id='17', raw_message=NS(reply_to_message=reply), media_urls=[])
+        with patch.object(runtime, 'broker_call', AsyncMock(return_value={})):
+            data = await resolver.prepare(profile(), incoming)
+        self.assertEqual(data['reply_to_text'], 'Старый ответ')
+        self.assertEqual(data['_brai_reply_refs'], [])
+
+    async def test_private_old_rich_bot_reply_uses_native_extracted_text(self):
+        resolver = runtime.Resolver(NS(_bot=NS(id=99)), journal=None)
+        self.addCleanup(resolver.ledger.close)
+        reply = NS(message_id=17, from_user=NS(id=99, is_bot=True), text=None, caption=None)
+        incoming = NS(source=NS(chat_id='123', thread_id=None, chat_type='dm'), text='Вопрос',
+                      message_id='18', message_type='text', reply_to_message_id='17',
+                      reply_to_text='Распознанный rich-текст', raw_message=NS(reply_to_message=reply), media_urls=[])
+        with patch.object(runtime, 'broker_call', AsyncMock(return_value={})):
+            data = await resolver.prepare(profile(), incoming)
+        self.assertEqual(data['reply_to_text'], 'Распознанный rich-текст')
+
+    async def test_rich_reply_keeps_original_and_selected_quote(self):
+        resolver = runtime.Resolver(NS(_bot=NS(id=99), _extract_rich_reply_text=lambda message: 'Полный rich-текст'), journal=None)
+        self.addCleanup(resolver.ledger.close)
+        reply = NS(message_id=17, from_user=NS(id=99, is_bot=True), text=None, caption=None)
+        incoming = NS(source=NS(chat_id='123', thread_id=None, chat_type='dm'), text='Вопрос',
+                      message_id='18', message_type='text', reply_to_message_id='17',
+                      raw_message=NS(reply_to_message=reply, quote=NS(text='rich')), media_urls=[])
+        with patch.object(runtime, 'broker_call', AsyncMock(return_value={})):
+            data = await resolver.prepare(profile(), incoming)
+        self.assertIn('Исходное сообщение: Полный rich-текст', data['reply_to_text'])
+        self.assertIn('Выбранная цитата: rich', data['reply_to_text'])
+
+    async def test_external_reply_preserves_selected_quote_without_searching_current_chat(self):
+        resolver = runtime.Resolver(NS(), journal=None)
+        self.addCleanup(resolver.ledger.close)
+        incoming = NS(source=NS(chat_id='123', thread_id=None, chat_type='dm'), text='Вопрос',
+                      message_id='18', message_type='text', media_urls=[], reply_to_message_id=None,
+                      raw_message=NS(reply_to_message=None, external_reply=NS(message_id=17),
+                                     quote=NS(text='Выбранная часть')))
+        with patch.object(runtime, 'broker_call', AsyncMock(return_value={})):
+            data = await resolver.prepare(profile(), incoming)
+        self.assertEqual(data['reply_to_message_id'], '17')
+        self.assertTrue(data['_brai_reply_external'])
+        self.assertIn('Выбранная цитата: Выбранная часть', data['reply_to_text'])
+        self.assertEqual(data['_brai_reply_refs'], [])
+
+    async def test_batched_replies_keep_each_message_and_quote(self):
+        resolver = runtime.Resolver(NS(_bot=NS(id=99)), journal=None)
+        self.addCleanup(resolver.ledger.close)
+        source = NS(chat_id='123', thread_id=None, chat_type='dm')
+        def reply(message_id, target, quote):
+            old = NS(message_id=target, from_user=NS(id=123, is_bot=False), text='Исходный текст', caption=None)
+            return NS(source=source, text='Вопрос ' + message_id, message_id=message_id,
+                      reply_to_message_id=str(target), raw_message=NS(reply_to_message=old, quote=NS(text=quote)))
+        first = NS(source=source, text='Первый\nВопрос 2\nВопрос 3', message_id='1',
+                   message_type='text', media_urls=[], _brai_batched_replies=[reply('2', 70, 'один'), reply('3', 71, 'два')])
+        with patch.object(runtime, 'broker_call', AsyncMock(return_value={})):
+            data = await resolver.prepare(profile(), first)
+        contexts = data['_brai_batched_reply_contexts']
+        self.assertEqual([(item['message'], item['target'], item['input']) for item in contexts],
+                         [('2', '70', 'Вопрос 2'), ('3', '71', 'Вопрос 3')])
+        self.assertIn('один', contexts[0]['text'])
+        self.assertIn('два', contexts[1]['text'])
+
     async def test_video_note_outbox_is_at_most_once_and_rollback_does_not_block(self):
         owner = {**profile(), 'profileId': 'profile', 'role': 'creator', 'generation': 0}
         resolver = runtime.Resolver(NS())

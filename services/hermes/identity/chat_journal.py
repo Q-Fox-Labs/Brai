@@ -112,6 +112,21 @@ class IdentityJournal:
             db.commit()
         return db
 
+    def replied_message(self, profile, route, message_id):
+        """Вернуть только сохранённое сообщение этого профиля в точном маршруте."""
+        chat, thread = route
+        thread = '' if str(thread) == '1' else str(thread)
+        db = self.database(profile)
+        try:
+            row = db.execute('SELECT direction,text,kind,attachments,rich FROM messages '
+                             'WHERE chat=? AND thread=? AND telegram_id=? AND deleted=0',
+                             (str(chat), thread, str(message_id))).fetchone()
+            if row is None:
+                return None
+            return {**dict(row), 'attachments': json.loads(row['attachments'])}
+        finally:
+            db.close()
+
     @staticmethod
     def _chat_state(row):
         return {'paused': bool(row['paused']) if row else False,
