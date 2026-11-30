@@ -12,6 +12,7 @@ const channels = { Telegram: 'telegram', Веб: 'web' };
 const statuses = { Действует: 'current', Устарела: 'retired', Идея: 'idea' };
 const depthNames = { Коротко: 'brief', Подробно: 'detail', 'Технические подробности': 'technical' };
 const notionId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const notionRequestInterval = Math.ceil(1000 / 3); // Средняя частота, которую разрешает Notion.
 
 function headingTitle(markdownTitle) {
   return markdownTitle?.replace(/(?:\s+\{[^{}]+\})+$/u, '').trim();
@@ -212,13 +213,21 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
 }
 
 /** Подключает адресные чтения Notion. Параметры доступа передаёт оператор. */
-export function notionClient(token, send = fetch, wait = sleep) {
+export function notionClient(token, send, wait = sleep) {
   if (typeof token !== 'string' || !token) throw new Error('NOTION_TOKEN_REQUIRED');
+  let nextRequest = 0;
+  const transmit = send ?? (async (target, options) => {
+    const now = performance.now();
+    const slot = Math.max(now, nextRequest);
+    nextRequest = slot + notionRequestInterval;
+    if (slot > now) await wait(slot - now);
+    return fetch(target, options);
+  });
   async function request(path, options = {}) {
     const target = `https://api.notion.com/v1/${path}`;
     const input = { ...options, redirect: 'error',
       headers: { Authorization: `Bearer ${token}`, 'Notion-Version': '2026-03-11', 'Content-Type': 'application/json' } };
-    let response = await send(target, input);
+    let response = await transmit(target, input);
     while ([429, 529].includes(response.status)) {
       const retryAfter = response.headers.get('retry-after');
       const delay = retryAfter !== null && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : NaN;
@@ -227,7 +236,7 @@ export function notionClient(token, send = fetch, wait = sleep) {
       if (error?.additional_data?.rate_limit_reason === 'public_api_request_blocked') break;
       await response.body?.cancel();
       await wait(delay);
-      response = await send(target, input);
+      response = await transmit(target, input);
     }
     if (!response.ok) {
       await response.body?.cancel();
