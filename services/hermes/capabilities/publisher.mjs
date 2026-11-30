@@ -23,9 +23,14 @@ async function replace(path, bytes) {
   } finally { await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
 }
 
+function publicPublication(catalog) {
+  if (catalog.records.some(entry => entry.kind === 'technical')) throw new Error('CATALOG_PRIVATE_PUBLICATION_UNAVAILABLE');
+}
+
 /** Помещает ровно один файл данных в OCI-образ и возвращает неизменяемый адрес. */
 export async function publishOCI(bytes, revision, repository, parent) {
   if (!repositoryPattern.test(repository) || !/^[0-9a-f]{64}$/.test(revision)) throw new Error('CATALOG_REGISTRY_INVALID');
+  publicPublication(JSON.parse(bytes));
   const stage = await mkdtemp(join(parent, 'oci-stage-'));
   const tag = `${repository}:${revision}`;
   try {
@@ -47,6 +52,7 @@ export async function activatePublished({ output, receiptPath, repository, insta
   const bytes = await readFile(output);
   const catalog = JSON.parse(bytes);
   validateCatalog(catalog);
+  publicPublication(catalog);
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   let previous;
   try { previous = JSON.parse(await readFile(receiptPath, 'utf8')); }

@@ -83,8 +83,7 @@ function recordMap(records) {
   }
   for (const entry of entries.values()) {
     const validLink = id => linkKinds[entry.kind].has(entries.get(id)?.kind);
-    const validRelated = id => entry.kind === 'capability'
-      ? entries.get(id)?.kind === 'technical' : validLink(id);
+    const validRelated = id => validLink(id) || (entry.kind === 'capability' && entries.get(id)?.kind === 'technical');
     if (![...entry.requires, ...entry.optional].every(validLink) || !entry.related.every(validRelated)
       || entry.requires.some(id => entry.optional.includes(id))
       || (entry.kind === 'capability' && !entry.requires.length)

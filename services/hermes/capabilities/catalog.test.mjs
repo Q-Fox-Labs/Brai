@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { buildCatalog } from './build.mjs';
 import { audienceFor, compileCatalog, createCatalog, publicCatalog, validateCatalog } from './catalog.mjs';
 import { exportCatalog, notionClient } from './notion.mjs';
-import { activatePublished } from './publisher.mjs';
+import { activatePublished, publishOCI } from './publisher.mjs';
 import { callCapability } from './tooling.mjs';
 import { createRefreshQueue, readNotionEvent } from './webhook.mjs';
 
@@ -18,7 +18,7 @@ const article = (id, kind, title, options = {}) => ({ id, kind, title, status: '
   modes: ['personal'], channels: [], tools: [], requires: [], optional: [], related: [],
   text: { brief: title, detail: '', technical: '' }, ...options });
 const records = [article('audio', 'component', 'Аудио'), article('audio.transcribe', 'capability', 'Распознать речь', {
-  requires: ['audio'], tools: ['transcribe'], text: { brief: 'Текст из звука', detail: 'Обычное вложение.\n\nКонтейнер M4A допустим для длинной записи.',
+  requires: ['audio'], related: ['audio'], tools: ['transcribe'], text: { brief: 'Текст из звука', detail: 'Обычное вложение.\n\nКонтейнер M4A допустим для длинной записи.',
     technical: 'Маршрут выбирает обработчик аудио.' },
 }), article('admin', 'article', 'Администрирование', { roles: ['admin'] }),
 article('meeting', 'scenario', 'Итоги встречи', { requires: ['audio.transcribe'] }),
@@ -203,6 +203,38 @@ test('Notion export omits drafts, resolves relation IDs and rereads changed page
   await assert.rejects(exportCatalog(notion, sources, { cache, changed: new Set([published.id]) }), /NOTION_PAGE_CHANGED/);
   capability = latest;
   assert.deepEqual(await exportCatalog(notion, sources, { cache }), []);
+
+  sources.technical = source + '5';
+  const currentMarkdown = 'Перед началом подготовьте файл.\n\n## Подробно\n\nПришлите запись.'
+    + '\n## Технические подробности {toggle="true"}\n\tЗакрытый маршрут.\n### Закрытый заголовок\nЗакрытая деталь.'
+    + '\n## Проверка\nПроверь итог в чате.';
+  capability = { ...published, properties: { ...published.properties,
+    'Минимальный уровень доступа': property('select', { name: 'Администратор' }),
+    Коротко: property('rich_text', plain('Распознать запись.')),
+  } };
+  const privateDoc = { id: 'document-page', properties: {
+    ...id('Маршрут', 'audio.private'), Публикация: published.properties.Публикация,
+    'В поставку': published.properties['В поставку'], Коротко: property('rich_text', plain('Порядок вызова.')),
+    Возможности: property('relation', [{ id: capability.id }]),
+  } };
+  const upgraded = { async *pages(id) {
+    if (id === sources.component) yield owner;
+    if (id === sources.capability) yield capability;
+    if (id === sources.technical) yield privateDoc;
+  }, page(id) { return id === capability.id ? capability : privateDoc; },
+  markdown(id) { return id === capability.id ? currentMarkdown : 'Проверка закрытого вызова.'; } };
+  const migrated = await exportCatalog(upgraded, sources);
+  assert.deepEqual(migrated.map(row => row.id), ['audio', 'audio.transcribe', 'audio.private']);
+  assert.deepEqual(migrated[1].roles, ['admin', 'creator']);
+  assert.equal(migrated[1].text.brief, 'Распознать запись.');
+  assert.match(migrated[1].text.detail, /^Перед началом/);
+  assert.match(migrated[1].text.detail, /Проверь итог/);
+  assert.doesNotMatch(JSON.stringify(migrated[1].text), /Закрыт/);
+  assert.deepEqual(migrated[1].related, ['audio.private']);
+  assert.deepEqual(migrated[2].roles, ['creator']);
+  assert.deepEqual(migrated[2].related, ['audio.transcribe']);
+  capability.properties['Минимальный уровень доступа'] = property('select', null);
+  assert.deepEqual(await exportCatalog(upgraded, sources), []);
 });
 
 test('candidate is activated only after a registry receipt and the same version is reused', async () => {
@@ -226,5 +258,14 @@ test('candidate is activated only after a registry receipt and the same version 
     assert.equal((await activatePublished(config, () => assert.fail('already published'), install)).changed, false);
     const nextTarget = { ...config, installation: { target: 'fixture', scope: 'dev' } };
     assert.equal((await activatePublished(nextTarget, () => assert.fail('already published'), install)).changed, true);
+    const creatorDoc = article('audio.private', 'technical', 'Технический запуск', {
+      ...audienceFor('creator'), minimumAccess: 'creator', related: ['audio.transcribe'],
+      text: { brief: 'Протокол', detail: 'Документ для создателя.', technical: '' },
+    });
+    const privateCatalog = await buildCatalog({ output: config.output, model, readRecords: () => [...records, creatorDoc], embed });
+    await assert.rejects(activatePublished(config, () => assert.fail('private bytes reached OCI publisher'), install),
+      /CATALOG_PRIVATE_PUBLICATION_UNAVAILABLE/);
+    await assert.rejects(publishOCI(await readFile(config.output), privateCatalog.revision, config.repository, directory),
+      /CATALOG_PRIVATE_PUBLICATION_UNAVAILABLE/);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

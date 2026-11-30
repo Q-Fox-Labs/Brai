@@ -13,6 +13,10 @@ const statuses = { Действует: 'current', Устарела: 'retired', �
 const depthNames = { Коротко: 'brief', Подробно: 'detail', 'Технические подробности': 'technical' };
 const notionId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
+function headingTitle(markdownTitle) {
+  return markdownTitle?.replace(/(?:\s+\{[^{}]+\})+$/u, '').trim();
+}
+
 function property(page, name, type) {
   const value = page.properties?.[name];
   if (value?.type !== type || !(type in value)) throw new Error('NOTION_PROPERTY_INVALID');
@@ -48,7 +52,7 @@ function descriptions(markdown, kind) {
   }
   let level;
   for (const line of markdown.split('\n')) {
-    const heading = line.match(/^#{1,6}\s+(.+?)\s*$/u)?.[1];
+    const heading = headingTitle(line.match(/^#{1,6}\s+(.+?)\s*$/u)?.[1]);
     if (heading && Object.hasOwn(depthNames, heading)) level = depthNames[heading];
     else if (level) text[level] += `${line}\n`;
   }
@@ -81,7 +85,7 @@ function userMarkdown(markdown) {
   for (const line of markdown.split('\n')) {
     const heading = line.match(/^(#{1,6})\s+(.+?)\s*$/u);
     if (heading && (technicalLevel === undefined || heading[1].length <= technicalLevel)) {
-      technicalLevel = heading[2] === 'Технические подробности' ? heading[1].length : undefined;
+      technicalLevel = headingTitle(heading[2]) === 'Технические подробности' ? heading[1].length : undefined;
     }
     if (technicalLevel === undefined) lines.push(line);
   }
@@ -94,7 +98,7 @@ function recordText(markdown, record, page) {
   const brief = page.properties?.['Коротко'] === undefined ? '' : rich(page, 'Коротко');
   if (record.kind === 'technical') return { ...text, brief: brief || text.brief };
   if (record.kind === 'capability' && record.minimumAccess !== undefined) {
-    return { brief: brief || text.brief, detail: text.detail || clean, technical: '' };
+    return { brief: brief || text.brief, detail: brief ? clean : text.detail || clean, technical: '' };
   }
   return brief ? { ...text, brief } : text;
 }
