@@ -26,8 +26,24 @@ function hash(value) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
+function catalogRevision(model, records, index, actions) {
+  return hash(actions === undefined ? [model, records, index] : [model, records, index, actions]);
+}
+
 function nonempty(value) {
   return typeof value === 'string' && value.trim().length > 0;
+}
+
+function validateActions(actions) {
+  if (actions === undefined) return;
+  if (!Array.isArray(actions) || actions.length > 2000) throw new Error('CATALOG_ACTIONS_INVALID');
+  let previous = 0;
+  for (const action of actions) {
+    if (!action || !Number.isSafeInteger(action.id) || action.id <= previous
+      || ![action.title, action.section].every(value => nonempty(value) && !/[\r\n\u2028\u2029]/u.test(value))
+      || typeof action.detail !== 'string') throw new Error('CATALOG_ACTIONS_INVALID');
+    previous = action.id;
+  }
 }
 
 function list(value, test) {
@@ -120,21 +136,23 @@ export function validateCatalog(catalog) {
     throw new Error('CATALOG_FORMAT_INVALID');
   }
   const entries = recordMap(catalog.records);
+  validateActions(catalog.actions);
   const expected = fragments(catalog.records);
   const valid = expected.length === catalog.index.length && expected.every((item, offset) => {
     const indexed = catalog.index[offset];
     return indexed && ['id', 'depth', 'text', 'key'].every(field => indexed[field] === item[field])
       && vectorFor(catalog.model, indexed.vector);
   });
-  if (!valid || catalog.revision !== hash([catalog.model, catalog.records, catalog.index])) {
+  if (!valid || catalog.revision !== catalogRevision(catalog.model, catalog.records, catalog.index, catalog.actions)) {
     throw new Error('CATALOG_INDEX_INVALID');
   }
   return entries;
 }
 
 /** Индексирует новые фрагменты; прежние векторы годятся только для той же модели. */
-export async function compileCatalog(records, { model, embed, previous }) {
+export async function compileCatalog(records, { model, embed, previous, actions }) {
   if (!validModel(model)) throw new Error('CATALOG_MODEL_INVALID');
+  validateActions(actions);
   const entries = recordMap(records);
   records = [...records].sort((left, right) => left.id.localeCompare(right.id));
   const vectors = new Map();
@@ -152,7 +170,8 @@ export async function compileCatalog(records, { model, embed, previous }) {
     vectors.set(fragment.key, vector);
     index.push({ ...fragment, vector });
   }
-  return { format: 1, model, records, index, revision: hash([model, records, index]) };
+  return { format: 1, model, records, index, ...(actions === undefined ? {} : { actions }),
+    revision: catalogRevision(model, records, index, actions) };
 }
 
 /** Ограничивает физическую копию для общего процесса Hermes публично доступными сведениями. */
@@ -170,7 +189,8 @@ export function publicCatalog(catalog) {
     .filter(entry => entry.kind !== 'offer' || entry.related.length);
   const found = new Set(records.map(entry => entry.id));
   const index = catalog.index.filter(fragment => found.has(fragment.id) && fragment.depth !== 'technical');
-  const scoped = { ...catalog, records, index, revision: hash([catalog.model, records, index]) };
+  const scoped = { ...catalog, records, index, revision: catalogRevision(catalog.model, records, index) };
+  delete scoped.actions;
   validateCatalog(scoped);
   return scoped;
 }
@@ -207,6 +227,7 @@ function similarity(left, right) {
 export function createCatalog(catalog, access, embed) {
   const entries = validateCatalog(catalog);
   const technicalAccess = access.mode === 'personal' && access.role === 'creator';
+  const actions = access.mode === 'personal' && roles.has(access.role) ? catalog.actions ?? [] : [];
   const visibility = entry => modes.has(access.mode) && entry.modes.includes(access.mode)
     && (entry.kind !== 'technical' || technicalAccess)
     && (access.mode === 'welcome' ? (entry.kind === 'article' || entry.minimumAccess === 'welcome')
@@ -226,6 +247,20 @@ export function createCatalog(catalog, access, embed) {
       options: entry.optional.filter(id => available(entries.get(id))),
     } : {}) });
   return {
+    actionIndex(section) {
+      const groups = new Map();
+      for (const { id, title, section: group } of actions) {
+        if (section && group !== section) continue;
+        const lines = groups.get(group) ?? [];
+        lines.push(`${id} ${title}`);
+        groups.set(group, lines);
+      }
+      return [...groups].map(([group, lines]) => `[${group}]\n${lines.join('\n')}`).join('\n\n');
+    },
+    readAction(id, depth) {
+      const action = actions.find(row => String(row.id) === id);
+      return action ? { ...action, detail: depth === 'brief' ? '' : action.detail } : null;
+    },
     list({ status = 'current', kind, section } = {}) {
       return [...entries.values()].filter(entry => permitted(entry, status) && (!kind || entry.kind === kind)
         && (!section || entry.section === section)).map(describe);

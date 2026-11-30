@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { buildCatalog } from './build.mjs';
 import { audienceFor, compileCatalog, createCatalog, publicCatalog, validateCatalog } from './catalog.mjs';
-import { exportCatalog, notionClient } from './notion.mjs';
+import { exportActions, exportCatalog, notionClient } from './notion.mjs';
 import { activatePublished, publishOCI } from './publisher.mjs';
 import { callCapability } from './tooling.mjs';
 import { createRefreshQueue, readNotionEvent } from './webhook.mjs';
@@ -39,6 +39,51 @@ test('semantic result points to the matching detail and supports text fallback',
   const text = await fallback.search({ query: 'M4A' });
   assert.equal(text.mode, 'text');
   assert.deepEqual(text.entries.map(hit => hit.id), ['audio.transcribe']);
+});
+
+test('planning actions are compact and stay separate from verified capabilities', async () => {
+  const previous = await compileCatalog(records, { model, embed });
+  const actions = [{ id: 987, title: 'Синхронизировать копии', section: 'Данные', detail: 'Нужны обе версии.' }];
+  const pack = await compileCatalog(records, { model, previous, actions,
+    embed: () => assert.fail('actions do not require vectors') });
+  assert.notEqual(pack.revision, previous.revision);
+  assert.deepEqual(pack.index, previous.index);
+  assert.throws(() => validateCatalog({ ...pack, actions: [{ ...actions[0], detail: 'Подмена' }] }), /CATALOG_INDEX_INVALID/);
+  const call = (name, args, access = personal, data = pack) => callCapability({ name, args, access, read: () => data });
+  assert.equal((await call('capabilities_list', { kind: 'action' })).index, '[Данные]\n987 Синхронизировать копии');
+  assert.equal((await call('capabilities_list', { kind: 'action' }, personal, previous)).index, '');
+  assert.equal((await call('capabilities_list', { kind: 'action' }, { ...personal, mode: 'welcome' })).index, '');
+  assert.deepEqual((await call('capabilities_read', { id: '987' })).entry, actions[0]);
+  assert.equal((await call('capabilities_read', { id: '987' }, { ...personal, role: undefined })).entry, null);
+  assert.equal((await call('capabilities_read', { id: '987' }, personal, publicCatalog(pack))).entry, null);
+  assert.deepEqual((await call('capabilities_search', { query: 'Синхронизировать' })).entries, []);
+});
+
+test('Notion action export keeps titles with empty bodies and verifies edited details before caching', async () => {
+  const source = '00000000-0000-0000-0000-000000000001';
+  const field = (type, value) => ({ type, [type]: value });
+  const page = { id: '00000000-0000-0000-0000-000000000002', last_edited_time: 'initial', properties: {
+    ID: field('number', 987), Действие: field('title', [{ plain_text: 'Синхронизировать копии' }]),
+    Раздел: field('select', { name: 'Данные' }),
+  } };
+  let latest = page;
+  let body = '# Синхронизировать копии';
+  let reads = 0;
+  let duringRead;
+  const notion = { async *pages(id) { assert.equal(id, source); yield latest; },
+    async markdown() { reads++; duringRead?.(); return body; } };
+  const cache = new Map();
+  const first = await exportActions(notion, source, { cache });
+  assert.deepEqual(first.entries, [{ id: 987, title: 'Синхронизировать копии', section: 'Данные', detail: '' }]);
+  assert.deepEqual(await exportActions(notion, source, { cache }), first);
+  assert.equal(reads, 1);
+  latest = { ...page, last_edited_time: 'new' };
+  body = 'Результат и исключения.';
+  duringRead = () => { latest = { ...page, last_edited_time: 'conflicting update' }; };
+  await assert.rejects(exportActions(notion, source, { cache }), /NOTION_PAGE_CHANGED/);
+  assert.equal(cache.get(page.id).edited, 'initial');
+  duringRead = undefined;
+  assert.equal((await exportActions(notion, source, { cache })).entries[0].detail, body);
 });
 
 test('permissions are enforced for search, listing, reading and scenario dependencies', async () => {

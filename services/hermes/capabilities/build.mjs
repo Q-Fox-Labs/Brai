@@ -7,14 +7,14 @@ import { fileURLToPath } from 'node:url';
 import { connect } from 'nats';
 import { compileCatalog, validateCatalog } from './catalog.mjs';
 import { createEmbed } from './embedding.mjs';
-import { exportCatalog, notionClient } from './notion.mjs';
+import { exportActions, exportCatalog, notionClient } from './notion.mjs';
 
 /** Компилирует согласованную версию и атомарно меняет выходной файл в его каталоге. */
-export async function buildCatalog({ output, model, readRecords, embed }) {
+export async function buildCatalog({ output, model, readRecords, embed, actions }) {
   let previous;
   try { previous = JSON.parse(await readFile(output, 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
-  const catalog = await compileCatalog(await readRecords(), { model, embed, previous });
+  const catalog = await compileCatalog(await readRecords(), { model, embed, previous, actions });
   validateCatalog(catalog);
   if (catalog.revision === previous?.revision) return { revision: catalog.revision, changed: false };
   const stage = `${output}.${randomUUID()}.pending`;
@@ -30,7 +30,11 @@ export async function buildCatalog({ output, model, readRecords, embed }) {
 /** Собирает явно заданные источники Notion через разрешённое подключение Local AI. */
 export async function buildFromConfig(config, token, options) {
   const notion = notionClient(token);
-  const records = await exportCatalog(notion, config.sources, options);
+  const cache = options?.cache ?? new Map();
+  const { action, ...sources } = config.sources;
+  if (action !== undefined && Object.values(sources).includes(action)) throw new Error('NOTION_SOURCE_INVALID');
+  const planned = action === undefined ? undefined : await exportActions(notion, action, { ...options, cache });
+  const records = await exportCatalog(notion, sources, { ...options, cache, retain: planned?.pageIds });
   let connection;
   const request = async (subject, body, _, timeout) => {
     connection ??= await connect({ servers: config.nats.servers, user: config.nats.user,
@@ -40,7 +44,7 @@ export async function buildFromConfig(config, token, options) {
     return JSON.parse(Buffer.from(reply.data).toString('utf8'));
   };
   try {
-    return await buildCatalog({ output: config.output, model: config.model, readRecords: () => records,
+    return await buildCatalog({ output: config.output, model: config.model, readRecords: () => records, actions: planned?.entries,
       embed: createEmbed(request, config.model, config.ownerId, config.requestTimeoutMs) });
   } finally { await connection?.close(); }
 }

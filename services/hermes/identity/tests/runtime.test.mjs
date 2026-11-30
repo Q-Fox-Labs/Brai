@@ -129,6 +129,7 @@ test('broker discovers the installed catalog and looks it up with the current Au
   status: 'current', roles: [role], modes: ['personal'], channels: ['telegram'], tools: [], requires: [],
   optional: [], related: [], text: { brief: role, detail: '', technical: '' } })), {
   model: { modelId: 'test', revision: 'v1', profileId: 'test', dimensions: 1 }, embed: () => [1],
+  actions: [{ id: 987, title: 'Синхронизировать копии', section: 'Данные', detail: 'Нужны обе версии.' }],
  });
  const adapters = createRuntimeAdapters({ runtimeProfiles: f.profiles, registryPath: '/cfg/registry.json' }, {
   readProtected: path => structuredClone(path === '/cfg/capabilities.json' ? { path: '/cfg/catalog.json', components: [] } : f.records[path]),
@@ -145,6 +146,10 @@ test('broker discovers the installed catalog and looks it up with the current Au
    const result = await privateCall(runtime, 'tools.call', { uid: Number(uid), name: 'capabilities_list', args: {} });
    assert.deepEqual(result.entries.map(entry => entry.id), [role]);
   }
+  const actions = await privateCall(runtime, 'tools.call', { uid: 1001, name: 'capabilities_list', args: { kind: 'action' } });
+  assert.equal(actions.index, '[Данные]\n987 Синхронизировать копии');
+  const action = await privateCall(runtime, 'tools.call', { uid: 1001, name: 'capabilities_read', args: { id: '987' } });
+  assert.equal(action.entry.detail, 'Нужны обе версии.');
   for (const args of [{ id: 'admin' }, { id: 'admin', role: 'admin' }]) {
    const input = { uid: 1001, name: 'capabilities_read', args };
    if (args.role) await assert.rejects(privateCall(runtime, 'tools.call', input), /INVALID_ARGUMENT/);

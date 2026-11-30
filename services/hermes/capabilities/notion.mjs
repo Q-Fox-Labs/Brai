@@ -109,7 +109,7 @@ function recordText(markdown, record, page) {
 }
 
 /** Возвращает экспорт из заданных data source ID с проверкой полного тела и связей. */
-export async function exportCatalog(notion, sources, { cache = new Map(), changed = new Set(), onPage } = {}) {
+export async function exportCatalog(notion, sources, { cache = new Map(), changed = new Set(), onPage, retain = new Set() } = {}) {
   const rows = [];
   const kinds = sources.technical === undefined ? sourceKinds : [...sourceKinds, 'technical'];
   if (new Set(kinds.map(kind => sources[kind])).size !== kinds.length) throw new Error('NOTION_SOURCE_INVALID');
@@ -210,8 +210,47 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
     const page = pages.get(row.id);
     if (page) onPage?.({ id: page.id, edited: page.last_edited_time, indexedAt: page.properties['В поиске с']?.date?.start });
   }
-  for (const id of cache.keys()) if (!pageIds.has(id)) cache.delete(id);
+  for (const id of cache.keys()) if (!pageIds.has(id) && !retain.has(id)) cache.delete(id);
   return eligible;
+}
+
+/** Читает отдельный справочник действий и сверяет редакции страниц, если загружал их тела. */
+export async function exportActions(notion, source, { cache = new Map(), changed = new Set() } = {}) {
+  if (!notionId.test(source ?? '')) throw new Error('NOTION_SOURCE_INVALID');
+  async function readPages() {
+    const rows = new Map();
+    const ids = new Set();
+    for await (const page of notion.pages(source)) {
+      if (page.archived || page.in_trash) continue;
+      const id = property(page, 'ID', 'number').number;
+      const section = property(page, 'Раздел', 'select').select?.name;
+      const title = rich(page, 'Действие', 'title');
+      if (id === null || !section || !title) continue;
+      if (!Number.isSafeInteger(id) || id <= 0 || ids.has(id) || !notionId.test(page.id ?? '') || rows.has(page.id)) {
+        throw new Error('NOTION_ACTION_ID_INVALID');
+      }
+      ids.add(id);
+      rows.set(page.id, { id, title, section, edited: page.last_edited_time });
+    }
+    return rows;
+  }
+  const rows = await readPages();
+  const updates = new Map();
+  const entries = [];
+  for (const [pageId, { id, title, section, edited }] of rows) {
+    const saved = cache.get(pageId);
+    const unchanged = saved && saved.edited === edited && !changed.has(pageId);
+    const markdown = unchanged ? saved.markdown : await notion.markdown(pageId);
+    if (!unchanged) updates.set(pageId, { edited, markdown });
+    const clean = publicText(userMarkdown(markdown));
+    const firstLine = clean.split('\n', 1)[0];
+    const detail = headingTitle(firstLine.match(/^#{1,6}\s+(.+)$/u)?.[1]) === title
+      ? clean.slice(firstLine.length).trimStart() : clean;
+    entries.push({ id, title, section, detail });
+  }
+  if (updates.size && !isDeepStrictEqual(rows, await readPages())) throw new Error('NOTION_PAGE_CHANGED');
+  for (const [id, saved] of updates) cache.set(id, saved);
+  return { entries: entries.sort((left, right) => left.id - right.id), pageIds: new Set(rows.keys()) };
 }
 
 /** Подключает адресные чтения Notion. Параметры доступа передаёт оператор. */

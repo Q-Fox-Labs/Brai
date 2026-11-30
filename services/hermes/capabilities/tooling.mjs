@@ -12,9 +12,9 @@ const text = { type: 'string', minLength: 1 };
 const invalid = () => Object.assign(new Error('INVALID_ARGUMENT'), { code: 'INVALID_ARGUMENT' });
 const names = {
   capabilities_search: ['Найди возможности Brai по смыслу задачи и по словам. Для новой задачи передай цель с нужными уточнениями.', { query: text, status }, ['query']],
-  capabilities_list: ['Покажи подходящие карточки каталога для вопросов о возможностях Brai. По умолчанию только текущие возможности.',
-    { kind: { type: 'string', enum: ['capability', 'scenario', 'article', 'offer', 'technical'] }, section: text, status }, []],
-  capabilities_read: ['Прочти выбранную карточку по ID. Для полной инструкции выбери detail. Технический документ открывается по собственному ID и доступен только создателю.', { id: text, depth, status }, ['id']],
+  capabilities_list: ['Для новой задачи получи компактный список удалённых действий с kind=action. Он подсказывает способы и не подтверждает их наличие в Brai. Для текущих возможностей используй kind=capability.',
+    { kind: { type: 'string', enum: ['action', 'capability', 'scenario', 'article', 'offer', 'technical'] }, section: text, status }, []],
+  capabilities_read: ['Прочти подробности удалённого действия по числовому ID или карточку возможности по её ID. Для полной инструкции возможности выбери detail. Технические документы доступны только создателю.', { id: text, depth, status }, ['id']],
 };
 
 /** Возвращает контракт каталога для штатного MCP discovery. */
@@ -62,6 +62,13 @@ export async function callCapability({ name, args, access, read, request, ownerI
   const embed = request && Number.isSafeInteger(timeout) && timeout > 0
     ? createEmbed(request, pack.model, ownerId, timeout, signal) : undefined;
   const catalog = createCatalog(pack, access, embed);
+  const listActions = name === 'capabilities_list' && args.kind === 'action';
+  if (listActions || (name === 'capabilities_read' && /^[1-9]\d*$/u.test(args.id))) {
+    if (args.status !== undefined || args.depth === 'technical') throw invalid();
+    return listActions
+      ? { revision: pack.revision, index: catalog.actionIndex(args.section) }
+      : { revision: pack.revision, entry: catalog.readAction(args.id, args.depth) };
+  }
   if (name === 'capabilities_search') return { revision: pack.revision, ...await catalog.search(args) };
   if (name === 'capabilities_read') return { revision: pack.revision, entry: catalog.read(args) };
   const entries = catalog.list(args).map(({ id, kind, title, status, section }) => ({ id, kind, title, status, section }));
