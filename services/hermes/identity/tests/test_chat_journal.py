@@ -115,6 +115,17 @@ class JournalTest(unittest.IsolatedAsyncioTestCase):
         finally:
             db.close()
 
+    async def test_reply_lookup_is_scoped_to_profile_chat_and_topic(self):
+        files = [{'file': {'artifactId': 'a', 'filename': 'a.png', 'mimeType': 'image/png'}}]
+        self.bot.next = [message(21, caption='Подпись', photo=True)]
+        with self.journal.scope(A, files, thread='77'):
+            await self.bot.send_media_group(123, ['synthetic file'])
+        result = self.journal.replied_message(A, ('123', '77'), '21')
+        self.assertEqual((result['text'], result['attachments'][0]['artifactId']), ('Подпись', 'a'))
+        self.assertIsNone(self.journal.replied_message(A, ('123', '78'), '21'))
+        self.assertIsNone(self.journal.replied_message(A, ('456', '77'), '21'))
+        self.assertIsNone(self.journal.replied_message(B, ('123', '77'), '21'))
+
     async def test_video_note_keeps_its_type_and_artifact_reference(self):
         files = [{'file': {'artifactId': 'video-1', 'filename': 'note.mp4', 'mimeType': 'video/mp4'}}]
         self.bot.next = [message(23, video_note=True)]

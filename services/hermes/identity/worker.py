@@ -1229,6 +1229,21 @@ class Worker:
         fields['user_id'] = self.telegram_id
         self.adapter.bind_source(source)
         message = MessageEvent(source=source, message_type=MessageType(event.get('message_type', 'text')), **fields)
+        if getattr(message, 'reply_to_message_id', None) is not None:
+            import brai_files
+            refs = event['source'].get('brai_reply_refs', [])
+            if not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs):
+                raise RpcError(-32602, 'Invalid reply references')
+            try:
+                refs = list(dict.fromkeys(str(uuid.UUID(ref)) for ref in
+                                          [*refs, *brai_files.replied_artifacts(message, message.reply_to_message_id)]))
+            except (ValueError, TypeError, AttributeError):
+                raise RpcError(-32602, 'Invalid reply reference') from None
+            if refs:
+                note = 'Вложения исходного сообщения: ' + ', '.join('artifact:' + ref for ref in refs)
+                message.reply_to_text = ((message.reply_to_text + '\n') if message.reply_to_text else '') + note
+            elif not message.reply_to_text:
+                message.reply_to_text = 'Содержимое исходного сообщения недоступно.'
         original = event['source'].get('brai_dialogues_original')
         if isinstance(original, str):
             message._brai_original_text = original

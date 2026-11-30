@@ -149,6 +149,7 @@ class Bridge:
             raise ValueError('Event preparation failed')
         data['source'] = source.to_dict()
         data['source']['brai_actor_id'] = str(source.user_id)
+        data['source']['brai_reply_refs'] = data.pop('_brai_reply_refs', [])
         # AIDEV-NOTE: Внутри профиля автор канонический; исходный личный chat_id
         # сохраняет Telegram-аккаунт и отдельную native session. Права задаёт Auth.
         data['source']['user_id'] = self.worker_telegram_id
@@ -159,8 +160,7 @@ class Bridge:
                 original = getattr(raw, 'caption', None)
             # The existing free-form source object is safe for workers that ignore this field.
             data['source']['brai_dialogues_original'] = original if isinstance(original, str) else ''
-        # Не переносить текст другого пользователя или общий групповой контекст.
-        data.pop('reply_to_text', None)
+        # Контекст реплая подготавливает только доверенный prepare_event.
         route = (str(source.chat_id), str(source.thread_id or ''))
         self.routes.add(route)
         if event.message_id:

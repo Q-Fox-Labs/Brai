@@ -633,6 +633,22 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             native.bind_steer_turn(agent, runner, ctx)
         return runner, agent, turn, ctx
 
+    async def test_busy_reply_uses_native_reply_context(self):
+        source = SimpleNamespace(platform='telegram', chat_id='1', thread_id='topic', user_id='2')
+        runner, agent, turn, ctx = self.steering_runner(source)
+        scope = {'Platform': SimpleNamespace(DISCORD='discord')}
+        function('gateway/run_inbound.py', ['_prepend_inbound_reply_context'], scope)
+        runner._prepend_inbound_reply_context = scope['_prepend_inbound_reply_context']
+        event = SimpleNamespace(source=source, message_id='later', text='Что это?', internal=False,
+                                metadata={}, media_urls=[], media_types=[], reply_to_message_id='15',
+                                reply_to_text='Цитата: выбранный текст')
+        try:
+            self.assertTrue(await native.steer_active_input(runner, event, 'session'))
+            self.assertIn('Цитата: выбранный текст', agent._pending_steer)
+            self.assertIn('Что это?', agent._pending_steer)
+        finally:
+            native.clear_steer_turn(turn)
+
     async def _check_busy_entrypoint(self, primary):
         """Проверить поступление текста и файлов в один настоящий steer."""
         event = await self.album_event()

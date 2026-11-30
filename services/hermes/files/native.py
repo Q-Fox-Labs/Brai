@@ -160,6 +160,29 @@ def source_of(event):
             'chat': str(s.chat_id or ''), 'thread': str(s.thread_id or ''), 'sender': str(s.user_id or '')}
 
 
+def replied_artifacts(event, message_id):
+    """Найти свои готовые входные вложения точного Telegram-сообщения без чтения байтов."""
+    message_id = str(message_id)
+    if not message_id.isascii() or not message_id.isdecimal():
+        return []
+    source = source_of(event)
+    if source['platform'] != 'telegram':
+        return []
+    with store().db() as db:
+        rows = db.execute("SELECT source,artifact FROM items WHERE artifact IS NOT NULL "
+                          "AND json_extract(source,'$.platform')=? AND json_extract(source,'$.account')=? "
+                          "AND json_extract(source,'$.chat')=? AND json_extract(source,'$.thread')=? "
+                          "AND json_extract(source,'$.sender')=? ORDER BY position,identity",
+                          tuple(source[name] for name in ('platform', 'account', 'chat', 'thread', 'sender')))
+        result = []
+        for row in rows:
+            item_id = json.loads(row['source']).get('itemId', '')
+            prefix, separator, index = item_id.rpartition(':')
+            if separator and prefix == message_id and index.isascii() and index.isdecimal():
+                result.append(str(uuid.UUID(row['artifact'])))
+        return result
+
+
 def _voice_experiment():
     return (os.environ.get('BRAI_IDENTITY_MODE') == 'worker'
             and os.environ.get('BRAI_VOICE_REPLY_EXPERIMENT') == '1')
@@ -725,6 +748,8 @@ async def steer_active_input(runner, event, session_key):
         return False
     if getattr(getattr(event, 'raw_message', None), 'edit_date', None):
         text = '[Правка сообщения ' + str(event.message_id) + ': новая редакция заменяет прежнюю.]\n' + text
+    if getattr(event, 'reply_to_text', None) and getattr(event, 'reply_to_message_id', None):
+        text = runner._prepend_inbound_reply_context(event, event.source, text)
     origin = runner._steer_text_with_origin(text or '[Изображения пользователя]', event)
     if os.environ.get('BRAI_DIALOGUES_REQUIRED') == '1' and event.message_id is not None:
         header, separator, _ = origin.partition('\n\n')

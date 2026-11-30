@@ -1209,7 +1209,33 @@ class Resolver:
         fields = ('text', 'user_name', 'message_id', 'media_urls', 'media_types',
                   'media_text_inlined', 'reply_to_message_id', 'reply_expected')
         data = {key: getattr(event, key) for key in fields if getattr(event, key, None) is not None}
-        if grouped:
+        raw = getattr(event, 'raw_message', None)
+        replied = getattr(raw, 'reply_to_message', None)
+        target_id = getattr(replied, 'message_id', None)
+        if target_id is not None and str(target_id) == str(data.get('reply_to_message_id')):
+            saved = (self.journal.replied_message(profile, route, target_id)
+                     if self.journal is not None else None)
+            author = getattr(replied, 'from_user', None)
+            is_bot = bool(getattr(author, 'is_bot', False))
+            # AIDEV-NOTE: Текст другого участника берём только из явно выбранного
+            # Telegram reply; собственные журналы других профилей не читаем.
+            if not is_bot or saved is not None:
+                original = (saved or {}).get('text') or getattr(replied, 'text', None) or getattr(replied, 'caption', None)
+                quote = getattr(getattr(raw, 'quote', None), 'text', None)
+                if quote:
+                    data['reply_to_text'] = ('Исходное сообщение: ' + original + '\nВыбранная цитата: ' + quote
+                                             if original and original != quote else quote)
+                elif original:
+                    data['reply_to_text'] = original
+                elif saved is not None:
+                    data['reply_to_text'] = getattr(event, 'reply_to_text', None) or ''
+                refs = (saved or {}).get('attachments', [])
+                data['_brai_reply_refs'] = [item['artifactId'] for item in refs
+                                            if isinstance(item, dict) and isinstance(item.get('artifactId'), str)]
+            else:
+                data['reply_to_text'] = 'Содержимое исходного сообщения недоступно.'
+                data['_brai_reply_refs'] = []
+        else:
             data.pop('reply_to_message_id', None)
         data['delivery_scope'] = turn['id']
         if voice_retry:

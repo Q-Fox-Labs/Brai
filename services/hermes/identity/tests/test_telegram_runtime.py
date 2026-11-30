@@ -128,6 +128,42 @@ class TopicNamingTest(unittest.IsolatedAsyncioTestCase):
 
 
 class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_reply_preserves_selected_quote_and_saved_artifact(self):
+        aid = '11111111-1111-4111-8111-111111111111'
+        journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0},
+                     replied_message=lambda owner, route, ident: {
+            'text': 'Первая часть. Вторая часть.', 'attachments': [{'artifactId': aid}]})
+        resolver = runtime.Resolver(NS(), journal=None)
+        resolver.journal = journal
+        self.addCleanup(resolver.ledger.close)
+        source = NS(chat_id='123', thread_id=None, chat_type='dm')
+        reply = NS(message_id=17, from_user=NS(id=99, is_bot=True), text=None, caption=None)
+        incoming = NS(source=source, text='Что это значит?', message_id='18', message_type='text',
+                      reply_to_message_id='17', raw_message=NS(reply_to_message=reply,
+                          quote=NS(text='Вторая часть.')), reply_expected=True, media_urls=[])
+        with patch.object(runtime, 'broker_call', AsyncMock(return_value={})):
+            data = await resolver.prepare(profile(), incoming)
+        self.assertEqual(data['reply_to_text'], 'Исходное сообщение: Первая часть. Вторая часть.\nВыбранная цитата: Вторая часть.')
+        self.assertEqual(data['_brai_reply_refs'], [aid])
+        self.assertEqual(data['reply_to_message_id'], '17')
+        self.assertEqual(data['media_urls'], [])
+
+    async def test_group_reply_never_opens_another_profiles_bot_message(self):
+        journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0},
+                     replied_message=lambda owner, route, ident: None)
+        resolver = runtime.Resolver(NS(), journal=None)
+        resolver.journal = journal
+        self.addCleanup(resolver.ledger.close)
+        source = NS(chat_id='-10012', thread_id='77', chat_type='group', user_id='123')
+        reply = NS(message_id=17, from_user=NS(id=99, is_bot=True), text='Чужой профиль', caption=None)
+        incoming = NS(source=source, text='Вопрос', message_id='18', message_type='text',
+                      reply_to_message_id='17', raw_message=NS(reply_to_message=reply), media_urls=[])
+        owner = {**profile(), 'role': 'user', 'generation': 1}
+        with patch.object(runtime, 'broker_call', AsyncMock(return_value=owner)):
+            data = await resolver.prepare(owner, incoming)
+        self.assertEqual(data['reply_to_text'], 'Содержимое исходного сообщения недоступно.')
+        self.assertEqual(data['_brai_reply_refs'], [])
+
     async def test_video_note_outbox_is_at_most_once_and_rollback_does_not_block(self):
         owner = {**profile(), 'profileId': 'profile', 'role': 'creator', 'generation': 0}
         resolver = runtime.Resolver(NS())
