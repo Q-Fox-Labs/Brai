@@ -13,8 +13,8 @@ const invalid = () => Object.assign(new Error('INVALID_ARGUMENT'), { code: 'INVA
 const names = {
   capabilities_search: ['Найди возможности Brai по смыслу задачи и по словам. Для новой задачи передай цель с нужными уточнениями.', { query: text, status }, ['query']],
   capabilities_list: ['Покажи подходящие карточки каталога для вопросов о возможностях Brai. По умолчанию только текущие возможности.',
-    { kind: { type: 'string', enum: ['capability', 'scenario', 'article', 'offer'] }, section: text, status }, []],
-  capabilities_read: ['Прочти выбранную карточку по ID. Для инструкции выбери detail, для технических сведений technical.', { id: text, depth, status }, ['id']],
+    { kind: { type: 'string', enum: ['capability', 'scenario', 'article', 'offer', 'technical'] }, section: text, status }, []],
+  capabilities_read: ['Прочти выбранную карточку по ID. Для полной инструкции выбери detail. Технический документ открывается по собственному ID и доступен только создателю.', { id: text, depth, status }, ['id']],
 };
 
 /** Возвращает контракт каталога для штатного MCP discovery. */

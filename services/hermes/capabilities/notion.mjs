@@ -1,9 +1,12 @@
 // ABOUTME: Преобразует опубликованные записи назначенных баз Notion в карточки Brai.
 // ABOUTME: Выгрузка раскрывает только связные записи с явным допуском к поставке.
 import { isDeepStrictEqual } from 'node:util';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { audienceFor } from './catalog.mjs';
 
 const sourceKinds = ['component', 'capability', 'scenario', 'article', 'offer'];
 const roles = { Гость: 'guest', Пользователь: 'user', Администратор: 'admin', Создатель: 'creator' };
+const levels = { Welcome: 'welcome', ...roles };
 const modes = { Welcome: 'welcome', 'Личный Hermes': 'personal' };
 const channels = { Telegram: 'telegram', Веб: 'web' };
 const statuses = { Действует: 'current', Устарела: 'retired', Идея: 'idea' };
@@ -53,10 +56,55 @@ function descriptions(markdown, kind) {
   return text;
 }
 
+function applyAudience(record, page) {
+  if (record.kind === 'technical') {
+    Object.assign(record, { minimumAccess: 'creator' }, audienceFor('creator'));
+    return;
+  }
+  const selected = page.properties?.['Минимальный уровень доступа'];
+  if (selected !== undefined) {
+    const option = property(page, 'Минимальный уровень доступа', 'select').select;
+    if (option === null) return false;
+    if (!Object.hasOwn(levels, option?.name)) throw new Error('NOTION_OPTION_UNKNOWN');
+    Object.assign(record, { minimumAccess: levels[option.name] }, audienceFor(levels[option.name]));
+    return;
+  }
+  record.roles = choices(page, 'Роли', roles);
+  record.modes = choices(page, 'Режимы', modes);
+  if (!record.modes.length || (record.modes.includes('personal') && !record.roles.length)
+    || (record.modes.includes('welcome') && record.kind !== 'article')) throw new Error('NOTION_AUDIENCE_INVALID');
+}
+
+function userMarkdown(markdown) {
+  let technicalLevel;
+  const lines = [];
+  for (const line of markdown.split('\n')) {
+    const heading = line.match(/^(#{1,6})\s+(.+?)\s*$/u);
+    if (heading && (technicalLevel === undefined || heading[1].length <= technicalLevel)) {
+      technicalLevel = heading[2] === 'Технические подробности' ? heading[1].length : undefined;
+    }
+    if (technicalLevel === undefined) lines.push(line);
+  }
+  return lines.join('\n').trim();
+}
+
+function recordText(markdown, record, page) {
+  const clean = record.kind === 'technical' ? markdown : userMarkdown(markdown);
+  const text = descriptions(clean, record.kind);
+  const brief = page.properties?.['Коротко'] === undefined ? '' : rich(page, 'Коротко');
+  if (record.kind === 'technical') return { ...text, brief: brief || text.brief };
+  if (record.kind === 'capability' && record.minimumAccess !== undefined) {
+    return { brief: brief || text.brief, detail: text.detail || clean, technical: '' };
+  }
+  return brief ? { ...text, brief } : text;
+}
+
 /** Возвращает экспорт из заданных data source ID с проверкой полного тела и связей. */
 export async function exportCatalog(notion, sources, { cache = new Map(), changed = new Set(), onPage } = {}) {
   const rows = [];
-  for (const kind of sourceKinds) {
+  const kinds = sources.technical === undefined ? sourceKinds : [...sourceKinds, 'technical'];
+  if (new Set(kinds.map(kind => sources[kind])).size !== kinds.length) throw new Error('NOTION_SOURCE_INVALID');
+  for (const kind of kinds) {
     const id = sources[kind];
     if (!notionId.test(id ?? '')) throw new Error('NOTION_SOURCE_INVALID');
     for await (const page of notion.pages(id, kind !== 'component')) {
@@ -80,15 +128,12 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
     const record = { id, kind, title: rich(page, 'Название', 'title'), status: 'current', roles: [], modes: [],
       channels: [], tools: [], requires: [], optional: [], related: [], text: { brief: '', detail: '', technical: '' } };
     if (kind !== 'component') {
-      record.roles = choices(page, 'Роли', roles);
-      record.modes = choices(page, 'Режимы', modes);
-      if (!record.modes.length || (record.modes.includes('personal') && !record.roles.length)
-        || (record.modes.includes('welcome') && kind !== 'article')) throw new Error('NOTION_AUDIENCE_INVALID');
+      if (applyAudience(record, page) === false) continue;
       const saved = cache.get(page.id);
       const unchanged = saved && saved.edited === page.last_edited_time && !changed.has(page.id);
       verify = !unchanged || Object.values(page.properties).some(field => field.type === 'relation' && field.has_more);
       markdown = unchanged ? saved.markdown : await notion.markdown(page.id);
-      record.text = descriptions(publicText(markdown), kind);
+      record.text = recordText(publicText(markdown), record, page);
     }
     if (kind === 'capability' || kind === 'scenario') {
       record.status = statuses[property(page, 'Статус', 'select').select?.name];
@@ -106,6 +151,10 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
       record.requires = await links(page, 'Обязательные возможности', true);
       if (!record.requires?.length) continue;
       record.optional = await links(page, 'Дополнительные возможности');
+    }
+    if (kind === 'technical') {
+      record.related = await links(page, 'Возможности', true);
+      if (!record.related?.length) continue;
     }
     if (kind === 'article' || kind === 'offer') {
       record.related = [...await links(page, 'Возможности'), ...await links(page, 'Сценарии')];
@@ -128,12 +177,22 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
     records.push(record);
   }
   const capabilities = new Set(records.filter(row => row.kind === 'capability').map(row => row.id));
-  const withRequirements = records.filter(row => row.kind !== 'scenario' || row.requires.every(id => capabilities.has(id)));
+  const withRequirements = records.filter(row => (row.kind !== 'scenario' || row.requires.every(id => capabilities.has(id)))
+    && (row.kind !== 'technical' || row.related.every(id => capabilities.has(id))));
   const includedComponents = new Set(withRequirements.filter(row => row.kind === 'capability')
     .flatMap(row => [...row.requires, ...row.optional]));
   const included = new Set(withRequirements.filter(row => row.kind !== 'component' || includedComponents.has(row.id)).map(row => row.id));
+  const technicalByCapability = new Map();
+  for (const row of withRequirements.filter(row => row.kind === 'technical')) {
+    for (const id of row.related) {
+      const documents = technicalByCapability.get(id) ?? [];
+      documents.push(row.id);
+      technicalByCapability.set(id, documents);
+    }
+  }
   const eligible = withRequirements.filter(row => included.has(row.id)).map(row => ({ ...row,
-    optional: row.optional.filter(id => included.has(id)), related: row.related.filter(id => included.has(id)) }))
+    related: [...row.related.filter(id => included.has(id)), ...(technicalByCapability.get(row.id) ?? [])],
+    optional: row.optional.filter(id => included.has(id)) }))
     .filter(row => row.kind !== 'offer' || row.related.length);
   const pages = new Map(rows.filter(row => row.kind !== 'component').map(row => [row.id, row.page]));
   for (const row of eligible) {
@@ -145,11 +204,23 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
 }
 
 /** Подключает адресные чтения Notion. Параметры доступа передаёт оператор. */
-export function notionClient(token, send = fetch) {
+export function notionClient(token, send = fetch, wait = sleep) {
   if (typeof token !== 'string' || !token) throw new Error('NOTION_TOKEN_REQUIRED');
   async function request(path, options = {}) {
-    const response = await send(`https://api.notion.com/v1/${path}`, { ...options, redirect: 'error',
-      headers: { Authorization: `Bearer ${token}`, 'Notion-Version': '2026-03-11', 'Content-Type': 'application/json' } });
+    const target = `https://api.notion.com/v1/${path}`;
+    const input = { ...options, redirect: 'error',
+      headers: { Authorization: `Bearer ${token}`, 'Notion-Version': '2026-03-11', 'Content-Type': 'application/json' } };
+    let response = await send(target, input);
+    while ([429, 529].includes(response.status)) {
+      const retryAfter = response.headers.get('retry-after');
+      const delay = retryAfter !== null && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : NaN;
+      if (!Number.isSafeInteger(delay) || delay > 2147483647) break;
+      const error = await response.clone().json().catch(() => ({}));
+      if (error?.additional_data?.rate_limit_reason === 'public_api_request_blocked') break;
+      await response.body?.cancel();
+      await wait(delay);
+      response = await send(target, input);
+    }
     if (!response.ok) {
       await response.body?.cancel();
       throw new Error(`NOTION_HTTP_${response.status}`);

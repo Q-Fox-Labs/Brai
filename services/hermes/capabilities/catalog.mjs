@@ -5,9 +5,10 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const kinds = new Set(['component', 'capability', 'scenario', 'article', 'offer']);
+const kinds = new Set(['component', 'capability', 'scenario', 'article', 'offer', 'technical']);
 const statuses = new Set(['current', 'retired', 'idea']);
 const roles = new Set(['guest', 'user', 'admin', 'creator']);
+const accessLevels = ['welcome', ...roles];
 const modes = new Set(['welcome', 'personal']);
 const channels = new Set(['telegram', 'web']);
 const depths = ['brief', 'detail', 'technical'];
@@ -18,6 +19,7 @@ const linkKinds = {
   scenario: new Set(['capability']),
   article: new Set(['capability', 'scenario']),
   offer: new Set(['capability', 'scenario', 'article']),
+  technical: new Set(['capability']),
 };
 
 function hash(value) {
@@ -42,6 +44,25 @@ function vectorFor(model, value) {
     && value.some(number => number !== 0);
 }
 
+/** Разворачивает указанный редактором порог в совместимые поля доступа пакета. */
+export function audienceFor(minimumAccess) {
+  const level = accessLevels.indexOf(minimumAccess);
+  if (level < 0) throw new Error('CATALOG_AUDIENCE_INVALID');
+  return {
+    roles: accessLevels.slice(Math.max(1, level)),
+    modes: level === 0 ? ['welcome', 'personal'] : ['personal'],
+  };
+}
+
+function audienceMatches(entry) {
+  if (entry.kind === 'technical' && (entry.minimumAccess !== 'creator' || entry.status !== 'current')) return false;
+  if (entry.minimumAccess === undefined) return true;
+  if (entry.kind === 'component' || !accessLevels.includes(entry.minimumAccess)) return false;
+  const audience = audienceFor(entry.minimumAccess);
+  return entry.roles.length === audience.roles.length && audience.roles.every(role => entry.roles.includes(role))
+    && entry.modes.length === audience.modes.length && audience.modes.every(mode => entry.modes.includes(mode));
+}
+
 function recordMap(records) {
   if (!Array.isArray(records)) throw new Error('CATALOG_RECORDS_INVALID');
   const entries = new Map();
@@ -49,10 +70,12 @@ function recordMap(records) {
     if (!entry || !nonempty(entry.id) || !idPattern.test(entry.id) || entries.has(entry.id)
       || !kinds.has(entry.kind) || !nonempty(entry.title) || !statuses.has(entry.status)
       || !list(entry.roles, role => roles.has(role)) || !list(entry.modes, mode => modes.has(mode))
+      || !audienceMatches(entry)
       || !list(entry.channels, channel => channels.has(channel)) || !list(entry.tools, nonempty)
       || ![entry.requires, entry.optional, entry.related].every(value => list(value, id => typeof id === 'string'))
       || !entry.text || depths.some(depth => typeof entry.text[depth] !== 'string')
-      || (entry.kind === 'capability' && depths.some(depth => !nonempty(entry.text[depth])))
+      || (['capability', 'technical'].includes(entry.kind) && !nonempty(entry.text.detail))
+      || (entry.minimumAccess !== undefined && nonempty(entry.text.technical))
       || (entry.kind !== 'component' && !nonempty(entry.text.brief))) {
       throw new Error('CATALOG_RECORD_INVALID');
     }
@@ -60,10 +83,15 @@ function recordMap(records) {
   }
   for (const entry of entries.values()) {
     const validLink = id => linkKinds[entry.kind].has(entries.get(id)?.kind);
-    if (![...entry.requires, ...entry.optional, ...entry.related].every(validLink)
+    const validRelated = id => entry.kind === 'capability'
+      ? entries.get(id)?.kind === 'technical' : validLink(id);
+    if (![...entry.requires, ...entry.optional].every(validLink) || !entry.related.every(validRelated)
       || entry.requires.some(id => entry.optional.includes(id))
       || (entry.kind === 'capability' && !entry.requires.length)
-      || (entry.kind === 'scenario' && !entry.requires.length)) throw new Error('CATALOG_LINK_INVALID');
+      || (entry.kind === 'scenario' && !entry.requires.length)
+      || (entry.kind === 'technical' && (!entry.related.length || entry.requires.length || entry.optional.length))) {
+      throw new Error('CATALOG_LINK_INVALID');
+    }
   }
   return entries;
 }
@@ -132,16 +160,17 @@ export async function compileCatalog(records, { model, embed, previous }) {
 export function publicCatalog(catalog) {
   const entries = validateCatalog(catalog);
   function visible(entry) {
-    return entry.kind === 'component' || (entry.roles.includes('guest') && entry.modes.includes('personal')
+    return entry.kind === 'component' || (entry.kind !== 'technical' && entry.roles.includes('guest') && entry.modes.includes('personal')
       && entry.requires.every(id => visible(entries.get(id))));
   }
   const selected = catalog.records.filter(entry => entry.kind !== 'component' && visible(entry));
   const ids = new Set(selected.flatMap(entry => [entry.id, ...(entry.kind === 'capability' ? [...entry.requires, ...entry.optional] : [])]));
   const records = catalog.records.filter(entry => ids.has(entry.id)).map(entry => ({ ...entry,
+    text: { ...entry.text, technical: '' },
     optional: entry.optional.filter(id => ids.has(id)), related: entry.related.filter(id => ids.has(id)) }))
     .filter(entry => entry.kind !== 'offer' || entry.related.length);
   const found = new Set(records.map(entry => entry.id));
-  const index = catalog.index.filter(fragment => found.has(fragment.id));
+  const index = catalog.index.filter(fragment => found.has(fragment.id) && fragment.depth !== 'technical');
   const scoped = { ...catalog, records, index, revision: hash([catalog.model, records, index]) };
   validateCatalog(scoped);
   return scoped;
@@ -178,8 +207,11 @@ function similarity(left, right) {
 /** Создаёт читателя пакета. Контекст доступа передаёт сервер, параметры поиска задаёт агент. */
 export function createCatalog(catalog, access, embed) {
   const entries = validateCatalog(catalog);
+  const technicalAccess = access.mode === 'personal' && access.role === 'creator';
   const visibility = entry => modes.has(access.mode) && entry.modes.includes(access.mode)
-    && (access.mode === 'welcome' ? entry.kind === 'article' && (!entry.roles.length || entry.roles.includes('guest'))
+    && (entry.kind !== 'technical' || technicalAccess)
+    && (access.mode === 'welcome' ? (entry.kind === 'article' || entry.minimumAccess === 'welcome')
+      && (!entry.roles.length || entry.roles.includes('guest'))
       : roles.has(access.role) && entry.roles.includes(access.role))
     && (!entry.channels.length || entry.channels.includes(access.channel));
   const available = entry => entry.status === 'current' && (entry.kind === 'component'
@@ -199,10 +231,11 @@ export function createCatalog(catalog, access, embed) {
       return [...entries.values()].filter(entry => permitted(entry, status) && (!kind || entry.kind === kind)
         && (!section || entry.section === section)).map(describe);
     },
-    read({ id, depth = 'brief', status = 'current' }) {
+    read({ id, depth, status = 'current' }) {
       const entry = entries.get(id);
-      if (!depths.includes(depth) || !permitted(entry, status)) return null;
-      return { ...describe(entry), text: entry.text[depth],
+      const requested = depth ?? (entry?.kind === 'technical' ? 'detail' : 'brief');
+      if (!depths.includes(requested) || (requested === 'technical' && !technicalAccess) || !permitted(entry, status)) return null;
+      return { ...describe(entry), text: entry.text[requested],
         requires: entry.requires.filter(id => available(entries.get(id))),
         related: entry.related.filter(id => permitted(entries.get(id), entries.get(id).status)),
       };
@@ -211,7 +244,8 @@ export function createCatalog(catalog, access, embed) {
       if (!nonempty(query) || !Number.isSafeInteger(limit) || limit < 1) throw new Error('CATALOG_QUERY_INVALID');
       const tokens = words(query);
       if (!tokens.size) return { mode: 'text', entries: [] };
-      const index = catalog.index.filter(item => permitted(entries.get(item.id), status));
+      const index = catalog.index.filter(item => (item.depth !== 'technical' || technicalAccess)
+        && permitted(entries.get(item.id), status));
       let vector;
       if (index.length && embed) {
         try { vector = await embed(query, 'query'); }

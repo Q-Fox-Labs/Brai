@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { buildCatalog } from './build.mjs';
-import { compileCatalog, createCatalog, publicCatalog, validateCatalog } from './catalog.mjs';
-import { exportCatalog } from './notion.mjs';
+import { audienceFor, compileCatalog, createCatalog, publicCatalog, validateCatalog } from './catalog.mjs';
+import { exportCatalog, notionClient } from './notion.mjs';
 import { activatePublished } from './publisher.mjs';
 import { callCapability } from './tooling.mjs';
 import { createRefreshQueue, readNotionEvent } from './webhook.mjs';
@@ -57,6 +57,69 @@ test('permissions are enforced for search, listing, reading and scenario depende
   const options = { name: 'capabilities_read', read: () => pack, access: personal };
   await assert.rejects(callCapability({ ...options, args: { id: 'admin', role: 'admin' } }), /INVALID_ARGUMENT/);
   assert.equal((await callCapability({ ...options, args: { id: 'admin' } })).entry, null);
+});
+
+test('minimum access and creator-only technical documents are checked in every catalog operation', async () => {
+  const make = (id, kind, title, minimumAccess, facts = {}) => article(id, kind, title, {
+    minimumAccess, ...audienceFor(minimumAccess), ...facts,
+  });
+  const entries = [
+    make('public', 'article', 'Публичная статья', 'welcome'),
+    make('guest', 'article', 'Личная гостевая статья', 'guest'),
+    make('user', 'article', 'Пользовательская инструкция', 'user'),
+    make('admin.note', 'article', 'Административная инструкция', 'admin'),
+    make('owner.note', 'article', 'Настройка владельца', 'creator'),
+    article('audio', 'component', 'Аудио'),
+    make('audio.transcribe', 'capability', 'Распознавание', 'guest', {
+      requires: ['audio'], related: ['audio.private'], text: { brief: 'Расшифровать', detail: 'Шаги.', technical: '' },
+    }),
+    make('audio.private', 'technical', 'Протокол аудио', 'creator', {
+      related: ['audio.transcribe'],
+      text: { brief: 'Протокол', detail: 'Схема.\n\nM4A-marker только здесь.', technical: '' },
+    }),
+  ];
+  const pack = await compileCatalog(entries, { model, embed });
+  const access = (role, mode = 'personal') => createCatalog(pack, { ...personal, mode, role }, async () => [0, 1]);
+  assert.deepEqual(access(undefined, 'welcome').list().map(row => row.id), ['public']);
+  assert.equal(access('guest').read({ id: 'user' }), null);
+  assert.equal(access('user').read({ id: 'admin.note' }), null);
+  assert.equal(access('admin').read({ id: 'admin.note' }).id, 'admin.note');
+  assert.equal(access('creator').read({ id: 'admin.note' }).id, 'admin.note');
+  assert.equal(access('admin').read({ id: 'owner.note' }), null);
+  for (const role of ['guest', 'user', 'admin']) {
+    const reader = access(role);
+    assert.equal(reader.read({ id: 'audio.private' }), null);
+    assert.deepEqual(reader.list({ kind: 'technical' }), []);
+    assert.deepEqual(reader.read({ id: 'audio.transcribe' }).related, []);
+    assert.ok(!(await reader.search({ query: 'M4A-marker' })).entries.some(row => row.id === 'audio.private'));
+  }
+  const creator = access('creator');
+  const result = await creator.search({ query: 'Поддерживаемые контейнеры' });
+  assert.equal(result.entries[0].id, 'audio.private');
+  assert.match(result.entries[0].excerpt, /M4A-marker/);
+  assert.deepEqual(creator.read({ id: 'audio.transcribe' }).related, ['audio.private']);
+  assert.equal(creator.read({ id: 'audio.private' }).text, 'Схема.\n\nM4A-marker только здесь.');
+  assert.doesNotMatch(JSON.stringify(publicCatalog(pack)), /audio\.private|M4A-marker/);
+  const invalid = entries.map(row => row.kind === 'technical' ? { ...row, roles: ['admin', 'creator'] } : row);
+  await assert.rejects(compileCatalog(invalid, { model, embed }), /CATALOG_RECORD_INVALID/);
+});
+
+test('Notion rate limits retry the same request after the provider delay', async () => {
+  const attempts = [];
+  const waited = [];
+  const notion = notionClient('test', async (url, input) => {
+    attempts.push({ url, input });
+    return attempts.length === 1
+      ? Response.json({}, { status: 429, headers: { 'Retry-After': '2' } })
+      : Response.json({ id: 'page' });
+  }, delay => waited.push(delay));
+  assert.deepEqual(await notion.page('page'), { id: 'page' });
+  assert.deepEqual(attempts[1], attempts[0]);
+  assert.deepEqual(waited, [2000]);
+  const blocked = notionClient('test', async () => Response.json({
+    additional_data: { rate_limit_reason: 'public_api_request_blocked' },
+  }, { status: 429, headers: { 'Retry-After': '2' } }), () => assert.fail('do not retry an explicit denial'));
+  await assert.rejects(blocked.page('page'), /NOTION_HTTP_429/);
 });
 
 test('a failed refresh preserves the file, a content update only recomputes its vectors', async () => {
