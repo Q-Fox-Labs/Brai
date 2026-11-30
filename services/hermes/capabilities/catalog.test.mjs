@@ -206,6 +206,8 @@ test('Notion export omits drafts, resolves relation IDs and rereads changed page
 
   sources.technical = source + '5';
   const currentMarkdown = 'Перед началом подготовьте файл.\n\n## Подробно\n\nПришлите запись.'
+    + '\n- Вложенная инструкция\n\t## Технические подробности {color="blue"}\n\tЗакрытый блок.\n\n\tЗакрытая строка.'
+    + '\n\t## Подсказка\n\tПовторите при необходимости.'
     + '\n## Технические подробности {toggle="true"}\n\tЗакрытый маршрут.\n### Закрытый заголовок\nЗакрытая деталь.'
     + '\n## Проверка\nПроверь итог в чате.';
   capability = { ...published, properties: { ...published.properties,
@@ -229,6 +231,7 @@ test('Notion export omits drafts, resolves relation IDs and rereads changed page
   assert.equal(migrated[1].text.brief, 'Распознать запись.');
   assert.match(migrated[1].text.detail, /^Перед началом/);
   assert.match(migrated[1].text.detail, /Проверь итог/);
+  assert.match(migrated[1].text.detail, /Повторите при необходимости/);
   assert.doesNotMatch(JSON.stringify(migrated[1].text), /Закрыт/);
   assert.deepEqual(migrated[1].related, ['audio.private']);
   assert.deepEqual(migrated[2].roles, ['creator']);
@@ -242,12 +245,13 @@ test('candidate is activated only after a registry receipt and the same version 
   try {
     const config = { output: join(directory, 'candidate.json'), receiptPath: join(directory, 'receipt.json'),
       repository: 'ghcr.io/example/catalog' };
-    const first = await buildCatalog({ output: config.output, model, readRecords: () => records, embed });
+    const publishable = records.map(entry => ({ ...entry, text: { ...entry.text, technical: '' } }));
+    const first = await buildCatalog({ output: config.output, model, readRecords: () => publishable, embed });
     const publish = async () => `${config.repository}@sha256:${'1'.repeat(64)}`;
     let active;
     const install = async pack => { active = pack.revision; };
     await activatePublished(config, publish, install);
-    const next = records.filter(entry => entry.id !== 'about');
+    const next = publishable.filter(entry => entry.id !== 'about');
     await buildCatalog({ output: config.output, model, readRecords: () => next, embed });
     await assert.rejects(activatePublished(config, async () => { throw new Error('offline'); }, install), /offline/);
     await assert.rejects(activatePublished(config, publish, async () => { throw new Error('unconfirmed'); }), /unconfirmed/);
@@ -258,11 +262,14 @@ test('candidate is activated only after a registry receipt and the same version 
     assert.equal((await activatePublished(config, () => assert.fail('already published'), install)).changed, false);
     const nextTarget = { ...config, installation: { target: 'fixture', scope: 'dev' } };
     assert.equal((await activatePublished(nextTarget, () => assert.fail('already published'), install)).changed, true);
+    await buildCatalog({ output: config.output, model, readRecords: () => records, embed });
+    await assert.rejects(activatePublished(config, () => assert.fail('legacy technical text reached OCI publisher'), install),
+      /CATALOG_PRIVATE_PUBLICATION_UNAVAILABLE/);
     const creatorDoc = article('audio.private', 'technical', 'Технический запуск', {
       ...audienceFor('creator'), minimumAccess: 'creator', related: ['audio.transcribe'],
       text: { brief: 'Протокол', detail: 'Документ для создателя.', technical: '' },
     });
-    const privateCatalog = await buildCatalog({ output: config.output, model, readRecords: () => [...records, creatorDoc], embed });
+    const privateCatalog = await buildCatalog({ output: config.output, model, readRecords: () => [...publishable, creatorDoc], embed });
     await assert.rejects(activatePublished(config, () => assert.fail('private bytes reached OCI publisher'), install),
       /CATALOG_PRIVATE_PUBLICATION_UNAVAILABLE/);
     await assert.rejects(publishOCI(await readFile(config.output), privateCatalog.revision, config.repository, directory),

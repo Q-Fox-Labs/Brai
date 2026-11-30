@@ -24,7 +24,9 @@ async function replace(path, bytes) {
 }
 
 function publicPublication(catalog) {
-  if (catalog.records.some(entry => entry.kind === 'technical')) throw new Error('CATALOG_PRIVATE_PUBLICATION_UNAVAILABLE');
+  if (catalog.records.some(entry => entry.kind === 'technical' || entry.text.technical.trim())) {
+    throw new Error('CATALOG_PRIVATE_PUBLICATION_UNAVAILABLE');
+  }
 }
 
 /** Помещает ровно один файл данных в OCI-образ и возвращает неизменяемый адрес. */

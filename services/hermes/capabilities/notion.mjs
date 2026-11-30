@@ -80,14 +80,18 @@ function applyAudience(record, page) {
 }
 
 function userMarkdown(markdown) {
-  let technicalLevel;
+  let technical;
   const lines = [];
   for (const line of markdown.split('\n')) {
-    const heading = line.match(/^(#{1,6})\s+(.+?)\s*$/u);
-    if (heading && (technicalLevel === undefined || heading[1].length <= technicalLevel)) {
-      technicalLevel = headingTitle(heading[2]) === 'Технические подробности' ? heading[1].length : undefined;
+    const indent = line.match(/^[\t ]*/u)[0].replaceAll('\t', '    ').length;
+    const heading = line.trimStart().match(/^(#{1,6})\s+(.+?)\s*$/u);
+    const level = heading?.[1].length;
+    if (technical && line.trim() && (indent < technical.indent
+      || (indent === technical.indent && level <= technical.level))) technical = undefined;
+    if (heading && headingTitle(heading[2]) === 'Технические подробности') {
+      technical ??= { indent, level };
     }
-    if (technicalLevel === undefined) lines.push(line);
+    if (!technical) lines.push(line);
   }
   return lines.join('\n').trim();
 }
