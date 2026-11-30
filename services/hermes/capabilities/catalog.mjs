@@ -36,7 +36,7 @@ function nonempty(value) {
 
 function validateActions(actions) {
   if (actions === undefined) return;
-  if (!Array.isArray(actions) || actions.length > 2000) throw new Error('CATALOG_ACTIONS_INVALID');
+  if (!Array.isArray(actions)) throw new Error('CATALOG_ACTIONS_INVALID');
   let previous = 0;
   for (const action of actions) {
     if (!action || !Number.isSafeInteger(action.id) || action.id <= previous
