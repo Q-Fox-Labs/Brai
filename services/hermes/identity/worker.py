@@ -1229,21 +1229,48 @@ class Worker:
         fields['user_id'] = self.telegram_id
         self.adapter.bind_source(source)
         message = MessageEvent(source=source, message_type=MessageType(event.get('message_type', 'text')), **fields)
-        if getattr(message, 'reply_to_message_id', None) is not None:
+        batched_replies = event['source'].get('brai_batched_reply_contexts', [])
+        if not isinstance(batched_replies, list):
+            raise RpcError(-32602, 'Invalid batched replies')
+        if getattr(message, 'reply_to_message_id', None) is not None or batched_replies:
             import brai_files
-            refs = event['source'].get('brai_reply_refs', [])
-            if not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs):
-                raise RpcError(-32602, 'Invalid reply references')
-            try:
-                refs = list(dict.fromkeys(str(uuid.UUID(ref)) for ref in
-                                          [*refs, *brai_files.replied_artifacts(message, message.reply_to_message_id)]))
-            except (ValueError, TypeError, AttributeError):
-                raise RpcError(-32602, 'Invalid reply reference') from None
-            if refs:
-                note = 'Вложения исходного сообщения: ' + ', '.join('artifact:' + ref for ref in refs)
-                message.reply_to_text = ((message.reply_to_text + '\n') if message.reply_to_text else '') + note
-            elif not message.reply_to_text:
-                message.reply_to_text = 'Содержимое исходного сообщения недоступно.'
+            def reply_refs(target, refs):
+                if not isinstance(target, str) or not target.isascii() or not target.isdecimal():
+                    raise RpcError(-32602, 'Invalid reply target')
+                if not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs):
+                    raise RpcError(-32602, 'Invalid reply references')
+                try:
+                    return list(dict.fromkeys(str(uuid.UUID(ref)) for ref in
+                                              [*refs, *brai_files.replied_artifacts(message, target)]))
+                except (ValueError, TypeError, AttributeError):
+                    raise RpcError(-32602, 'Invalid reply reference') from None
+            context = getattr(message, 'reply_to_text', None) or ''
+            target = getattr(message, 'reply_to_message_id', None)
+            if target is not None:
+                refs = reply_refs(target, event['source'].get('brai_reply_refs', []))
+                if refs:
+                    context += ('\n' if context else '') + 'Вложения исходного сообщения: ' + ', '.join('artifact:' + ref for ref in refs)
+                elif event['source'].get('brai_reply_has_media') is True:
+                    context += ('\n' if context else '') + 'Файл исходного сообщения недоступен.'
+                elif not context:
+                    context = 'Содержимое исходного сообщения недоступно.'
+            for item in batched_replies:
+                if (not isinstance(item, dict) or set(item) != {'target', 'text', 'refs', 'media', 'message', 'input'}
+                        or type(item['media']) is not bool
+                        or any(not isinstance(item[name], str) for name in ('text', 'message', 'input'))):
+                    raise RpcError(-32602, 'Invalid batched reply')
+                refs = reply_refs(item['target'], item['refs'])
+                detail = {key: item[key] for key in ('message', 'input', 'target', 'text')}
+                detail['artifacts'] = ['artifact:' + ref for ref in refs]
+                if not detail['text'] and not refs:
+                    detail['text'] = 'Содержимое исходного сообщения недоступно.'
+                elif item['media'] and not refs:
+                    detail['text'] += '\nФайл исходного сообщения недоступен.'
+                context += ('\n' if context else '') + 'Дополнительный ответ: ' + json.dumps(detail, ensure_ascii=False)
+                if target is None:
+                    target = item['target']
+            message.reply_to_message_id = target
+            message.reply_to_text = context
         original = event['source'].get('brai_dialogues_original')
         if isinstance(original, str):
             message._brai_original_text = original

@@ -528,7 +528,8 @@ def _steer_revision(event):
     if getattr(event, 'media_urls', None) and not refs:
         # До публикации идентичность файла проверяет существующий FileStore.
         return None
-    return canonical([event.text or '', [ref.get('file', ref)['artifactId'] for ref in refs]])
+    return canonical([getattr(event, 'text', '') or '', [ref.get('file', ref)['artifactId'] for ref in refs],
+                      getattr(event, 'reply_to_message_id', None), getattr(event, 'reply_to_text', None)])
 
 
 def _steer_lock(turn):

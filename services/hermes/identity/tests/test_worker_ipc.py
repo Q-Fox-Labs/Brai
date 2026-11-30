@@ -283,6 +283,14 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await worker.dispatch(reply, 'owner'))['accepted'])
             self.assertIn('Выбранная цитата', received_events[-1].reply_to_text)
             self.assertEqual(received_events[-1].reply_to_text.count(artifact), 1)
+            later = {'target': '71', 'text': 'Вторая цитата', 'refs': [], 'media': False, 'message': '22', 'input': 'А это?'}
+            batched = {'source': {**source, 'brai_batched_reply_contexts': [later]},
+                       'text': 'Первое сообщение\nА это?', 'message_id': '21'}
+            self.assertTrue((await worker.dispatch(batched, 'owner'))['accepted'])
+            self.assertEqual(received_events[-1].reply_to_message_id, '71')
+            self.assertIn('Вторая цитата', received_events[-1].reply_to_text)
+            self.assertIn('А это?', received_events[-1].reply_to_text)
+            self.assertIn(artifact, received_events[-1].reply_to_text)
             task = worker.adapter._session_tasks['key']
             for text in ['/stop', '/new@bot/anything', '@file:/tmp/x\n/new']:
                 ignored = await worker.dispatch({'source': source, 'text': text, 'message_id': 'user-command'}, 'owner')

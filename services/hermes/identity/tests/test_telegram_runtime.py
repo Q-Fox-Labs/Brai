@@ -163,6 +163,42 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
             data = await resolver.prepare(owner, incoming)
         self.assertEqual(data['reply_to_text'], 'Содержимое исходного сообщения недоступно.')
         self.assertEqual(data['_brai_reply_refs'], [])
+        incoming.message_id = '19'
+        incoming.raw_message.quote = NS(text='Выделенный фрагмент')
+        with patch.object(runtime, 'broker_call', AsyncMock(return_value=owner)):
+            data = await resolver.prepare(owner, incoming)
+        self.assertEqual(data['reply_to_text'], 'Выбранная цитата: Выделенный фрагмент')
+        self.assertNotIn('Чужой профиль', data['reply_to_text'])
+
+    async def test_private_old_bot_reply_uses_telegram_text_without_journal(self):
+        resolver = runtime.Resolver(NS(_bot=NS(id=99)), journal=None)
+        self.addCleanup(resolver.ledger.close)
+        source = NS(chat_id='123', thread_id=None, chat_type='dm')
+        reply = NS(message_id=17, from_user=NS(id=99, is_bot=True), text='Старый ответ', caption=None)
+        incoming = NS(source=source, text='Вопрос', message_id='18', message_type='text',
+                      reply_to_message_id='17', raw_message=NS(reply_to_message=reply), media_urls=[])
+        with patch.object(runtime, 'broker_call', AsyncMock(return_value={})):
+            data = await resolver.prepare(profile(), incoming)
+        self.assertEqual(data['reply_to_text'], 'Старый ответ')
+        self.assertEqual(data['_brai_reply_refs'], [])
+
+    async def test_batched_replies_keep_each_message_and_quote(self):
+        resolver = runtime.Resolver(NS(_bot=NS(id=99)), journal=None)
+        self.addCleanup(resolver.ledger.close)
+        source = NS(chat_id='123', thread_id=None, chat_type='dm')
+        def reply(message_id, target, quote):
+            old = NS(message_id=target, from_user=NS(id=123, is_bot=False), text='Исходный текст', caption=None)
+            return NS(source=source, text='Вопрос ' + message_id, message_id=message_id,
+                      reply_to_message_id=str(target), raw_message=NS(reply_to_message=old, quote=NS(text=quote)))
+        first = NS(source=source, text='Первый\nВопрос 2\nВопрос 3', message_id='1',
+                   message_type='text', media_urls=[], _brai_batched_replies=[reply('2', 70, 'один'), reply('3', 71, 'два')])
+        with patch.object(runtime, 'broker_call', AsyncMock(return_value={})):
+            data = await resolver.prepare(profile(), first)
+        contexts = data['_brai_batched_reply_contexts']
+        self.assertEqual([(item['message'], item['target'], item['input']) for item in contexts],
+                         [('2', '70', 'Вопрос 2'), ('3', '71', 'Вопрос 3')])
+        self.assertIn('один', contexts[0]['text'])
+        self.assertIn('два', contexts[1]['text'])
 
     async def test_video_note_outbox_is_at_most_once_and_rollback_does_not_block(self):
         owner = {**profile(), 'profileId': 'profile', 'role': 'creator', 'generation': 0}
