@@ -824,7 +824,8 @@ class BatchOwnership:
                  *(str(getattr(item, 'message_id', '')) for item in replies)}
         for item in [event, *getattr(event, '_brai_batched_replies', [])]:
             ident = str(getattr(item, 'message_id', '') or '')
-            if ident and ident not in known and getattr(item, 'reply_to_message_id', None) is not None:
+            if ident and ident not in known and (getattr(item, 'reply_to_message_id', None) is not None
+                    or getattr(getattr(item, 'raw_message', None), 'external_reply', None) is not None):
                 replies.append(item)
                 known.add(ident)
         existing._brai_batched_replies = replies

@@ -1138,6 +1138,22 @@ class Resolver:
         """Подготовить только явно выбранный reply текущего профиля и маршрута."""
         raw = getattr(event, 'raw_message', None)
         replied = getattr(raw, 'reply_to_message', None)
+        external = getattr(raw, 'external_reply', None)
+        if replied is None and external is not None:
+            # Telegram не гарантирует ID внешнего сообщения. Не искать его в
+            # текущем чате: одинаковые ID в разных чатах могут совпадать.
+            target = getattr(external, 'message_id', None)
+            quote = getattr(getattr(raw, 'quote', None), 'text', None)
+            text = 'Ответ на сообщение из другого чата или темы.'
+            if target is None:
+                text += '\nTelegram не передал ID исходного сообщения.'
+            if quote:
+                text += '\nВыбранная цитата: ' + quote
+            else:
+                text += '\nСодержимое исходного сообщения недоступно.'
+            has_media = any(getattr(external, name, None) for name in
+                            ('photo', 'document', 'video', 'voice', 'audio', 'animation', 'video_note', 'sticker'))
+            return {'target': str(target or 0), 'text': text, 'refs': [], 'media': bool(has_media), 'external': True}
         target_id = getattr(replied, 'message_id', None)
         if target_id is None or str(target_id) != str(getattr(event, 'reply_to_message_id', None)):
             return None
@@ -1152,12 +1168,23 @@ class Resolver:
         # выбранный фрагмент, доставленный Telegram в текущем сообщении.
         if not is_bot or saved is not None or own_private_bot:
             original = (saved or {}).get('text') or getattr(replied, 'text', None) or getattr(replied, 'caption', None)
+            if not original:
+                extract = getattr(self.adapter, '_extract_rich_reply_text', None)
+                if callable(extract):
+                    original = extract(replied)
+            if not original and (saved or {}).get('rich'):
+                flatten = getattr(self.adapter, '_flatten_rich_blocks', None)
+                try:
+                    rich = json.loads(saved['rich']) if isinstance(saved['rich'], str) else saved['rich']
+                    if callable(flatten) and isinstance(rich, dict):
+                        original = flatten(rich.get('blocks')) or None
+                except (ValueError, TypeError):
+                    pass
             if quote:
-                text = ('Исходное сообщение: ' + original + '\nВыбранная цитата: ' + quote
-                        if original and original != quote else quote)
+                text = (('Исходное сообщение: ' + original + '\n') if original else '') + 'Выбранная цитата: ' + quote
             elif original:
                 text = original
-            elif saved is not None:
+            elif saved is not None or own_private_bot or not is_bot:
                 text = getattr(event, 'reply_to_text', None) or ''
             refs = [item['artifactId'] for item in (saved or {}).get('attachments', [])
                     if isinstance(item, dict) and isinstance(item.get('artifactId'), str)]
@@ -1165,7 +1192,35 @@ class Resolver:
             text = ('Выбранная цитата: ' + quote) if quote else 'Содержимое исходного сообщения недоступно.'
         has_media = any(getattr(replied, name, None) for name in
                         ('photo', 'document', 'video', 'voice', 'audio', 'animation', 'video_note', 'sticker'))
-        return {'target': str(target_id), 'text': text or '', 'refs': refs, 'media': bool(has_media)}
+        author_name = getattr(author, 'full_name', None) or getattr(author, 'first_name', None)
+        if isinstance(author_name, str) and author_name:
+            text = 'Автор исходного сообщения: ' + author_name + '\n' + (text or '')
+        kind = next((name for name in ('photo', 'document', 'video', 'voice', 'audio', 'animation', 'video_note', 'sticker')
+                     if getattr(replied, name, None)), None)
+        if kind:
+            text = (text or '') + '\nТип вложения: ' + kind
+        return {'target': str(target_id), 'text': text or '', 'refs': refs, 'media': bool(has_media), 'external': False}
+
+    async def _recover_reply_file(self, profile, private, event, reply):
+        """Сохранить доступное старое вложение, если связь с Артефактом не известна ingress."""
+        if not reply or reply['external'] or not reply['media'] or reply['refs']:
+            return None
+        raw = getattr(event, 'raw_message', None)
+        original = getattr(raw, 'reply_to_message', None)
+        author = getattr(original, 'from_user', None)
+        bot_id = getattr(getattr(self.adapter, '_bot', None), 'id', None)
+        if getattr(author, 'is_bot', False) and not (private and bot_id is not None
+                and str(getattr(author, 'id', '')) == str(bot_id)):
+            return None
+        download = getattr(self.adapter, '_download_observed_media', None)
+        if not callable(download):
+            return None
+        status, cached = await download(original, 'replied-to media')
+        path = getattr(cached, 'path', None) if status == 'ok' else None
+        if not isinstance(path, str) or not path.startswith('/'):
+            return None
+        return {'target': reply['target'], 'path': path, 'caption': getattr(original, 'caption', None) or '',
+                'group': str(getattr(original, 'media_group_id', None) or reply['target'])}
 
     async def prepare(self, profile, event):
         async with self.turn_locks.setdefault(profile['uid'], asyncio.Lock()):
@@ -1243,10 +1298,16 @@ class Resolver:
                   'media_text_inlined', 'reply_to_message_id', 'reply_expected')
         data = {key: getattr(event, key) for key in fields if getattr(event, key, None) is not None}
         reply = self._reply_data(profile, route, private, event)
+        reply_files = []
         if reply is not None:
+            data['reply_to_message_id'] = reply['target']
             data['reply_to_text'] = reply['text']
             data['_brai_reply_refs'] = reply['refs']
             data['_brai_reply_has_media'] = reply['media']
+            data['_brai_reply_external'] = reply['external']
+            recovered = await self._recover_reply_file(profile, private, event, reply)
+            if recovered:
+                reply_files.append(recovered)
         else:
             data.pop('reply_to_message_id', None)
         extra = []
@@ -1254,6 +1315,9 @@ class Resolver:
             reply = self._reply_data(profile, route, private, item)
             if reply is not None:
                 extra.append({**reply, 'message': str(item.message_id), 'input': getattr(item, 'text', '') or ''})
+                recovered = await self._recover_reply_file(profile, private, item, reply)
+                if recovered:
+                    reply_files.append(recovered)
         if extra:
             data['_brai_batched_reply_contexts'] = extra
         data['delivery_scope'] = turn['id']
@@ -1277,7 +1341,7 @@ class Resolver:
         if any(not isinstance(p, str) or not p.startswith('/') for p in paths):
             raise PermissionError('Only local authenticated media is allowed')
         extra = [i['path'] for i in inputs if i.get('path') not in paths]
-        all_paths = paths + extra
+        all_paths = paths + extra + [item['path'] for item in reply_files]
         if all_paths:
             prepared = await broker_call('ingress.prepare', {'uid': uid, 'turnId': turn['id'], 'paths': all_paths}, timeout=120)
             mapped = prepared.get('paths')
@@ -1286,6 +1350,7 @@ class Resolver:
             replacements = dict(zip(all_paths, mapped))
             data['media_urls'] = [replacements[p] for p in paths]
             data['identity_inputs'] = [{**item, 'path': replacements[item['path']]} for item in inputs]
+            data['_brai_reply_files'] = [{**item, 'path': replacements[item['path']]} for item in reply_files]
         return data
 
     def authorize_delivery(self, profile, action, payload):

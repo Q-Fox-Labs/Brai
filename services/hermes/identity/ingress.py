@@ -151,6 +151,8 @@ class Bridge:
         data['source']['brai_actor_id'] = str(source.user_id)
         data['source']['brai_reply_refs'] = data.pop('_brai_reply_refs', [])
         data['source']['brai_reply_has_media'] = data.pop('_brai_reply_has_media', False)
+        data['source']['brai_reply_external'] = data.pop('_brai_reply_external', False)
+        data['source']['brai_reply_files'] = data.pop('_brai_reply_files', [])
         data['source']['brai_batched_reply_contexts'] = data.pop('_brai_batched_reply_contexts', [])
         # AIDEV-NOTE: Внутри профиля автор канонический; исходный личный chat_id
         # сохраняет Telegram-аккаунт и отдельную native session. Права задаёт Auth.

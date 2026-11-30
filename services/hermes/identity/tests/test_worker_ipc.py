@@ -283,7 +283,28 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await worker.dispatch(reply, 'owner'))['accepted'])
             self.assertIn('Выбранная цитата', received_events[-1].reply_to_text)
             self.assertEqual(received_events[-1].reply_to_text.count(artifact), 1)
-            later = {'target': '71', 'text': 'Вторая цитата', 'refs': [], 'media': False, 'message': '22', 'input': 'А это?'}
+            external = {'source': {**source, 'brai_reply_external': True}, 'text': 'Вопрос', 'message_id': '19',
+                        'reply_to_message_id': '17', 'reply_to_text': 'Выбранная внешняя цитата'}
+            self.assertTrue((await worker.dispatch(external, 'owner'))['accepted'])
+            self.assertIn('Выбранная внешняя цитата', received_events[-1].reply_to_text)
+            self.assertNotIn(artifact, received_events[-1].reply_to_text)
+            recovered = []
+            def ingest(*args, **kwargs):
+                recovered.append((args, kwargs))
+            modules['brai_files'].replied_artifacts = lambda event, ident: [artifact] if recovered else []
+            modules['brai_files'].source_of = lambda event: {'platform': 'telegram', 'account': 'a', 'chat': 'x', 'thread': '', 'sender': '123'}
+            modules['brai_files'].store = lambda: SimpleNamespace(ingest=ingest)
+            old_file = {'target': '17', 'path': '/worker/old.jpg', 'caption': 'Фото', 'group': '17'}
+            reply = {'source': {**source, 'brai_reply_files': [old_file], 'brai_reply_has_media': True},
+                     'text': 'Исправь', 'message_id': '20', 'reply_to_message_id': '17', 'reply_to_text': 'Фото'}
+            self.assertTrue((await worker.dispatch(reply, 'owner'))['accepted'])
+            self.assertEqual(recovered[0][0][1:3], ('17:0', '/worker/old.jpg'))
+            self.assertIn(artifact, received_events[-1].reply_to_text)
+            self.assertFalse(getattr(received_events[-1], 'media_urls', None))
+            self.assertTrue((await worker.dispatch(reply, 'owner'))['accepted'])
+            self.assertEqual(len(recovered), 1)
+            modules['brai_files'].replied_artifacts = lambda event, message_id: [artifact]
+            later = {'target': '71', 'text': 'Вторая цитата', 'refs': [], 'media': False, 'external': False, 'message': '22', 'input': 'А это?'}
             batched = {'source': {**source, 'brai_batched_reply_contexts': [later]},
                        'text': 'Первое сообщение\nА это?', 'message_id': '21'}
             self.assertTrue((await worker.dispatch(batched, 'owner'))['accepted'])

@@ -57,6 +57,13 @@ class PatchedFixture(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item.message_id for item in first._brai_batched_replies], ['2', '3'])
         self.assertEqual(first._brai_release_updates, [1, 2, 3])
 
+    async def test_batch_retains_external_reply(self):
+        first, second = event(B1, 1), event(B1, 2)
+        first.message_id, second.message_id = '1', '2'
+        second.raw_message = NS(external_reply=NS(message_id=70))
+        self.batch.merge(first, second)
+        self.assertEqual(first._brai_batched_replies, [second])
+
     async def test_text_owner_checked_before_native_merge(self):
         calls=[]
         class Base:
