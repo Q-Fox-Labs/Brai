@@ -1,5 +1,5 @@
-// ABOUTME: Преобразует опубликованные записи назначенных баз Notion в карточки Brai.
-// ABOUTME: Выгрузка раскрывает только связные записи с явным допуском к поставке.
+// ABOUTME: Преобразует заполненные записи назначенных баз Notion в карточки Brai.
+// ABOUTME: Уровень доступа и связи проверяются до включения записи в каталог.
 import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { audienceFor } from './catalog.mjs';
@@ -8,7 +8,6 @@ const sourceKinds = ['component', 'capability', 'scenario', 'article', 'offer'];
 const roles = { Гость: 'guest', Пользователь: 'user', Администратор: 'admin', Создатель: 'creator' };
 const levels = { Welcome: 'welcome', ...roles };
 const modes = { Welcome: 'welcome', 'Личный Hermes': 'personal' };
-const channels = { Telegram: 'telegram', Веб: 'web' };
 const statuses = { Действует: 'current', Устарела: 'retired', Идея: 'idea' };
 const depthNames = { Коротко: 'brief', Подробно: 'detail', 'Технические подробности': 'technical' };
 const notionId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -102,9 +101,9 @@ function recordText(markdown, record, page) {
   const clean = record.kind === 'technical' ? markdown : userMarkdown(markdown);
   const text = descriptions(clean, record.kind);
   const brief = page.properties?.['Коротко'] === undefined ? '' : rich(page, 'Коротко');
-  if (record.kind === 'technical') return { ...text, brief: brief || text.brief };
+  if (record.kind === 'technical') return { ...text, brief: brief || text.brief, detail: clean || brief };
   if (record.kind === 'capability' && record.minimumAccess !== undefined) {
-    return { brief: brief || text.brief, detail: brief ? clean : text.detail || clean, technical: '' };
+    return { brief: brief || text.brief || descriptions(clean, 'article').brief, detail: clean || brief, technical: '' };
   }
   return brief ? { ...text, brief } : text;
 }
@@ -117,11 +116,11 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
   for (const kind of kinds) {
     const id = sources[kind];
     if (!notionId.test(id ?? '')) throw new Error('NOTION_SOURCE_INVALID');
-    for await (const page of notion.pages(id, kind !== 'component')) {
+    for await (const page of notion.pages(id)) {
       if (page.archived || page.in_trash) continue;
-      if (kind !== 'component' && (property(page, 'Публикация', 'status').status?.name !== 'Опубликовано'
-        || property(page, 'В поставку', 'checkbox').checkbox !== true)) continue;
-      rows.push({ kind, page, id: rich(page, 'ID') });
+      const id = rich(page, 'ID');
+      const title = rich(page, 'Название', 'title');
+      if (id && title) rows.push({ kind, page, id, title });
     }
   }
   const pageIds = new Map(rows.map(row => [row.page.id, row.id]));
@@ -132,10 +131,10 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
     return required && ids.some(id => id === undefined) ? null : ids.filter(id => id !== undefined);
   }
   const records = [];
-  for (const { id, kind, page } of rows) {
+  for (const { id, kind, page, title } of rows) {
     let verify = false;
     let markdown;
-    const record = { id, kind, title: rich(page, 'Название', 'title'), status: 'current', roles: [], modes: [],
+    const record = { id, kind, title, status: 'current', roles: [], modes: [],
       channels: [], tools: [], requires: [], optional: [], related: [], text: { brief: '', detail: '', technical: '' } };
     if (kind !== 'component') {
       if (applyAudience(record, page) === false) continue;
@@ -144,17 +143,17 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
       verify = !unchanged || Object.values(page.properties).some(field => field.type === 'relation' && field.has_more);
       markdown = unchanged ? saved.markdown : await notion.markdown(page.id);
       record.text = recordText(publicText(markdown), record, page);
+      if (!record.text.brief) continue;
     }
     if (kind === 'capability' || kind === 'scenario') {
-      record.status = statuses[property(page, 'Статус', 'select').select?.name];
+      const status = property(page, 'Статус', 'select').select;
+      if (status === null) continue;
+      record.status = statuses[status?.name];
       if (!record.status) throw new Error('NOTION_STATUS_INVALID');
     }
     if (kind === 'capability') {
-      record.channels = choices(page, 'Каналы', channels);
-      record.tools = rich(page, 'Требуемые инструменты').split(/[,\s]+/u).filter(Boolean);
       record.requires = await links(page, 'Компонент-владелец', true);
-      if (!record.requires) continue;
-      if (record.requires.length !== 1) throw new Error('NOTION_OWNER_INVALID');
+      if (record.requires?.length !== 1) continue;
       record.optional = await links(page, 'Дополнительные компоненты');
     }
     if (kind === 'scenario') {
@@ -173,7 +172,7 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
     if (kind === 'offer') {
       record.related.push(...await links(page, 'Условия в справке'));
       record.condition = rich(page, 'Уместно когда');
-      if (!record.condition) throw new Error('NOTION_OFFER_INVALID');
+      if (!record.condition) continue;
       const period = property(page, 'Период действия', 'date').date;
       if (period?.start) record.start = period.start;
       if (period?.end) record.end = period.end;
@@ -186,7 +185,7 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
     if (markdown !== undefined) cache.set(page.id, { edited: page.last_edited_time, markdown });
     records.push(record);
   }
-  const capabilities = new Set(records.filter(row => row.kind === 'capability').map(row => row.id));
+  const capabilities = new Map(records.filter(row => row.kind === 'capability').map(row => [row.id, row.status]));
   const withRequirements = records.filter(row => (row.kind !== 'scenario' || row.requires.every(id => capabilities.has(id)))
     && (row.kind !== 'technical' || row.related.every(id => capabilities.has(id))));
   const includedComponents = new Set(withRequirements.filter(row => row.kind === 'capability')
@@ -194,6 +193,8 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
   const included = new Set(withRequirements.filter(row => row.kind !== 'component' || includedComponents.has(row.id)).map(row => row.id));
   const technicalByCapability = new Map();
   for (const row of withRequirements.filter(row => row.kind === 'technical')) {
+    const linkedStatuses = new Set(row.related.map(id => capabilities.get(id)));
+    row.status = ['current', 'idea', 'retired'].find(status => linkedStatuses.has(status));
     for (const id of row.related) {
       const documents = technicalByCapability.get(id) ?? [];
       documents.push(row.id);
@@ -260,13 +261,9 @@ export function notionClient(token, send, wait = sleep) {
   }
   return {
     page: id => request(`pages/${id}`),
-    pages(id, publicationOnly) {
-      const filter = publicationOnly ? { and: [
-        { property: 'Публикация', status: { equals: 'Опубликовано' } },
-        { property: 'В поставку', checkbox: { equals: true } },
-      ] } : undefined;
+    pages(id) {
       return paginate(start_cursor => request(`data_sources/${id}/query`, {
-        method: 'POST', body: JSON.stringify({ filter, start_cursor }),
+        method: 'POST', body: JSON.stringify({ start_cursor }),
       }));
     },
     async relations(id, field) {
@@ -285,7 +282,8 @@ export function notionClient(token, send, wait = sleep) {
     async markIndexed(page, date) {
       if (page.indexedAt === date) return;
       const current = await request(`pages/${page.id}`);
-      if (current.last_edited_time !== page.edited || current.in_trash || current.archived) return;
+      if (current.last_edited_time !== page.edited || current.in_trash || current.archived
+        || current.properties?.['В поиске с']?.type !== 'date') return;
       await request(`pages/${page.id}`, { method: 'PATCH',
         body: JSON.stringify({ properties: { 'В поиске с': { date: { start: date } } } }) });
     },

@@ -156,7 +156,7 @@ test('webhook uses raw signed bytes and coalesces the same pending page', async 
   assert.deepEqual(batches, [['page', 'other']]);
 });
 
-test('Notion export omits drafts, resolves relation IDs and rereads changed pages', async () => {
+test('Notion exports complete records without publication flags and rereads changed pages', async () => {
   const source = '00000000-0000-0000-0000-00000000000';
   const sources = Object.fromEntries(['component', 'capability', 'scenario', 'article', 'offer']
     .map((kind, index) => [kind, source + index]));
@@ -165,13 +165,11 @@ test('Notion export omits drafts, resolves relation IDs and rereads changed page
   const id = (name, value) => ({ Название: property('title', plain(name)), ID: property('rich_text', plain(value)) });
   const owner = { id: 'component-page', properties: id('Аудио', 'audio') };
   const published = { id: 'capability-page', last_edited_time: 'first', properties: {
-    ...id('Распознать речь', 'audio.transcribe'), Публикация: property('status', { name: 'Опубликовано' }),
-    'В поставку': property('checkbox', true), Роли: property('multi_select', [{ name: 'Пользователь' }]),
+    ...id('Распознать речь', 'audio.transcribe'), Роли: property('multi_select', [{ name: 'Пользователь' }]),
     Режимы: property('multi_select', [{ name: 'Личный Hermes' }]), Статус: property('select', { name: 'Действует' }),
-    Каналы: property('multi_select', []), 'Требуемые инструменты': property('rich_text', plain('transcribe')),
     'Компонент-владелец': property('relation', [{ id: owner.id }]), 'Дополнительные компоненты': property('relation', []),
   } };
-  const draft = { id: 'draft', properties: { ...published.properties, Публикация: property('status', { name: 'Черновик' }) } };
+  const draft = { id: 'new-page', properties: { ...published.properties, ID: property('rich_text', []) } };
   let reads = 0;
   let capability = published;
   let latest = published;
@@ -200,7 +198,7 @@ test('Notion export omits drafts, resolves relation IDs and rereads changed page
   assert.equal(reads, 1);
   await exportCatalog(notion, sources, { cache, changed: new Set([published.id]) });
   assert.equal(reads, 2);
-  latest = { ...published, properties: { ...published.properties, Публикация: draft.properties.Публикация } };
+  latest = { ...published, in_trash: true };
   await assert.rejects(exportCatalog(notion, sources, { cache, changed: new Set([published.id]) }), /NOTION_PAGE_CHANGED/);
   capability = latest;
   assert.deepEqual(await exportCatalog(notion, sources, { cache }), []);
@@ -211,13 +209,14 @@ test('Notion export omits drafts, resolves relation IDs and rereads changed page
     + '\n\t## Подсказка\n\tПовторите при необходимости.'
     + '\n## Технические подробности {toggle="true"}\n\tЗакрытый маршрут.\n### Закрытый заголовок\nЗакрытая деталь.'
     + '\n## Проверка\nПроверь итог в чате.';
-  capability = { ...published, properties: { ...published.properties,
+  const { Роли, Режимы, ...properties } = published.properties;
+  capability = { ...published, properties: { ...properties,
     'Минимальный уровень доступа': property('select', { name: 'Администратор' }),
     Коротко: property('rich_text', plain('Распознать запись.')),
   } };
   const privateDoc = { id: 'document-page', properties: {
-    ...id('Маршрут', 'audio.private'), Публикация: published.properties.Публикация,
-    'В поставку': published.properties['В поставку'], Коротко: property('rich_text', plain('Порядок вызова.')),
+    ...id('Маршрут', 'audio.private'), Публикация: property('status', { name: 'Черновик' }),
+    'В поставку': property('checkbox', false), Коротко: property('rich_text', plain('Порядок вызова.')),
     Возможности: property('relation', [{ id: capability.id }]),
   } };
   const upgraded = { async *pages(id) {
@@ -237,8 +236,30 @@ test('Notion export omits drafts, resolves relation IDs and rereads changed page
   assert.deepEqual(migrated[1].related, ['audio.private']);
   assert.deepEqual(migrated[2].roles, ['creator']);
   assert.deepEqual(migrated[2].related, ['audio.transcribe']);
+  assert.deepEqual(migrated[1].channels, []);
+  assert.deepEqual(migrated[1].tools, []);
+  capability.properties.Статус = property('select', { name: 'Идея' });
+  const idea = await compileCatalog(await exportCatalog(upgraded, sources), { model, embed });
+  const creator = createCatalog(idea, { ...personal, role: 'creator' });
+  assert.equal(creator.read({ id: 'audio.private' }), null);
+  assert.equal(creator.read({ id: 'audio.private', status: 'idea' }).text, 'Проверка закрытого вызова.');
   capability.properties['Минимальный уровень доступа'] = property('select', null);
   assert.deepEqual(await exportCatalog(upgraded, sources), []);
+});
+
+test('Notion reads an unfiltered source and tolerates a missing indexing date', async () => {
+  const calls = [];
+  const notion = notionClient('token', async (url, init) => {
+    calls.push({ path: new URL(url).pathname, method: init.method, body: init.body });
+    if (url.endsWith('/query')) return Response.json({ results: [], has_more: false });
+    return Response.json({ id: 'article', last_edited_time: 'first', properties: {} });
+  });
+  for await (const page of notion.pages('source')) assert.fail(`unexpected page ${page.id}`);
+  await notion.markIndexed({ id: 'article', edited: 'first' }, '2026-11-30');
+  assert.deepEqual(calls, [
+    { path: '/v1/data_sources/source/query', method: 'POST', body: '{}' },
+    { path: '/v1/pages/article', method: undefined, body: undefined },
+  ]);
 });
 
 test('candidate is activated only after a registry receipt and the same version is reused', async () => {

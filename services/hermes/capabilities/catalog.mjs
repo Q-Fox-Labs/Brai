@@ -55,7 +55,7 @@ export function audienceFor(minimumAccess) {
 }
 
 function audienceMatches(entry) {
-  if (entry.kind === 'technical' && (entry.minimumAccess !== 'creator' || entry.status !== 'current')) return false;
+  if (entry.kind === 'technical' && entry.minimumAccess !== 'creator') return false;
   if (entry.minimumAccess === undefined) return true;
   if (entry.kind === 'component' || !accessLevels.includes(entry.minimumAccess)) return false;
   const audience = audienceFor(entry.minimumAccess);
