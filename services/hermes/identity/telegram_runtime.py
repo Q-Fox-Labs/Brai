@@ -1201,27 +1201,6 @@ class Resolver:
             text = (text or '') + '\nТип вложения: ' + kind
         return {'target': str(target_id), 'text': text or '', 'refs': refs, 'media': bool(has_media), 'external': False}
 
-    async def _recover_reply_file(self, profile, private, event, reply):
-        """Сохранить доступное старое вложение, если связь с Артефактом не известна ingress."""
-        if not reply or reply['external'] or not reply['media'] or reply['refs']:
-            return None
-        raw = getattr(event, 'raw_message', None)
-        original = getattr(raw, 'reply_to_message', None)
-        author = getattr(original, 'from_user', None)
-        bot_id = getattr(getattr(self.adapter, '_bot', None), 'id', None)
-        if getattr(author, 'is_bot', False) and not (private and bot_id is not None
-                and str(getattr(author, 'id', '')) == str(bot_id)):
-            return None
-        download = getattr(self.adapter, '_download_observed_media', None)
-        if not callable(download):
-            return None
-        status, cached = await download(original, 'replied-to media')
-        path = getattr(cached, 'path', None) if status == 'ok' else None
-        if not isinstance(path, str) or not path.startswith('/'):
-            return None
-        return {'target': reply['target'], 'path': path, 'caption': getattr(original, 'caption', None) or '',
-                'group': str(getattr(original, 'media_group_id', None) or reply['target'])}
-
     async def prepare(self, profile, event):
         async with self.turn_locks.setdefault(profile['uid'], asyncio.Lock()):
             turn = self.turns.get(profile['uid'])
@@ -1298,16 +1277,12 @@ class Resolver:
                   'media_text_inlined', 'reply_to_message_id', 'reply_expected')
         data = {key: getattr(event, key) for key in fields if getattr(event, key, None) is not None}
         reply = self._reply_data(profile, route, private, event)
-        reply_files = []
         if reply is not None:
             data['reply_to_message_id'] = reply['target']
             data['reply_to_text'] = reply['text']
             data['_brai_reply_refs'] = reply['refs']
             data['_brai_reply_has_media'] = reply['media']
             data['_brai_reply_external'] = reply['external']
-            recovered = await self._recover_reply_file(profile, private, event, reply)
-            if recovered:
-                reply_files.append(recovered)
         else:
             data.pop('reply_to_message_id', None)
         extra = []
@@ -1315,9 +1290,6 @@ class Resolver:
             reply = self._reply_data(profile, route, private, item)
             if reply is not None:
                 extra.append({**reply, 'message': str(item.message_id), 'input': getattr(item, 'text', '') or ''})
-                recovered = await self._recover_reply_file(profile, private, item, reply)
-                if recovered:
-                    reply_files.append(recovered)
         if extra:
             data['_brai_batched_reply_contexts'] = extra
         data['delivery_scope'] = turn['id']
@@ -1341,7 +1313,7 @@ class Resolver:
         if any(not isinstance(p, str) or not p.startswith('/') for p in paths):
             raise PermissionError('Only local authenticated media is allowed')
         extra = [i['path'] for i in inputs if i.get('path') not in paths]
-        all_paths = paths + extra + [item['path'] for item in reply_files]
+        all_paths = paths + extra
         if all_paths:
             prepared = await broker_call('ingress.prepare', {'uid': uid, 'turnId': turn['id'], 'paths': all_paths}, timeout=120)
             mapped = prepared.get('paths')
@@ -1350,7 +1322,6 @@ class Resolver:
             replacements = dict(zip(all_paths, mapped))
             data['media_urls'] = [replacements[p] for p in paths]
             data['identity_inputs'] = [{**item, 'path': replacements[item['path']]} for item in inputs]
-            data['_brai_reply_files'] = [{**item, 'path': replacements[item['path']]} for item in reply_files]
         return data
 
     def authorize_delivery(self, profile, action, payload):

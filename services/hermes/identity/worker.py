@@ -1232,31 +1232,8 @@ class Worker:
         batched_replies = event['source'].get('brai_batched_reply_contexts', [])
         if not isinstance(batched_replies, list):
             raise RpcError(-32602, 'Invalid batched replies')
-        reply_files = event['source'].get('brai_reply_files', [])
-        if not isinstance(reply_files, list):
-            raise RpcError(-32602, 'Invalid replied files')
         if getattr(message, 'reply_to_message_id', None) is not None or batched_replies:
             import brai_files
-            targets = {str(message.reply_to_message_id)} if (getattr(message, 'reply_to_message_id', None) is not None
-                       and not event['source'].get('brai_reply_external', False)) else set()
-            targets.update(item.get('target') for item in batched_replies if isinstance(item, dict)
-                           and item.get('external') is False and isinstance(item.get('target'), str))
-            for item in reply_files:
-                if (not isinstance(item, dict) or set(item) != {'target', 'path', 'caption', 'group'}
-                        or any(not isinstance(item[key], str) for key in item)
-                        or item['target'] not in targets or not item['target'].isascii()
-                        or not item['target'].isdecimal() or not item['path'].startswith('/') or not item['group']):
-                    raise RpcError(-32602, 'Invalid replied file')
-                # Already-published files retain their original identity and are never re-ingested.
-                if brai_files.replied_artifacts(message, item['target']):
-                    continue
-                try:
-                    await asyncio.to_thread(brai_files.store().ingest, brai_files.source_of(message),
-                        item['target'] + ':0', item['path'], int(item['target']) * 1000,
-                        item['caption'], item['group'], chat_generation=event.get('chat_generation', 0))
-                except Exception:
-                    # A failed recovery must not prevent the user's text from reaching Hermes.
-                    logging.getLogger(__name__).warning('Replied Telegram file could not be published', exc_info=True)
             def reply_refs(target, refs, external=False):
                 if not isinstance(target, str) or not target.isascii() or not target.isdecimal():
                     raise RpcError(-32602, 'Invalid reply target')
@@ -1270,6 +1247,7 @@ class Worker:
             context = getattr(message, 'reply_to_text', None) or ''
             target = getattr(message, 'reply_to_message_id', None)
             if target is not None:
+                has_context = bool(context)
                 external = event['source'].get('brai_reply_external', False)
                 if type(external) is not bool:
                     raise RpcError(-32602, 'Invalid reply origin')
@@ -1280,8 +1258,8 @@ class Worker:
                     context += ('\n' if context else '') + 'Вложения исходного сообщения: ' + ', '.join('artifact:' + ref for ref in refs)
                 elif event['source'].get('brai_reply_has_media') is True:
                     context += ('\n' if context else '') + 'Файл исходного сообщения недоступен.'
-                elif not context:
-                    context = 'Содержимое исходного сообщения недоступно.'
+                elif not has_context:
+                    context += ('\n' if context else '') + 'Содержимое исходного сообщения недоступно.'
             for item in batched_replies:
                 if (not isinstance(item, dict) or set(item) != {'target', 'text', 'refs', 'media', 'external', 'message', 'input'}
                         or type(item['media']) is not bool

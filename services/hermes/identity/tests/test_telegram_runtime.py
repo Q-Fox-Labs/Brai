@@ -219,24 +219,6 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Выбранная цитата: Выбранная часть', data['reply_to_text'])
         self.assertEqual(data['_brai_reply_refs'], [])
 
-    async def test_old_reply_file_uses_native_download_and_is_not_a_new_attachment(self):
-        download = AsyncMock(return_value=('ok', NS(path='/cache/old.jpg')))
-        resolver = runtime.Resolver(NS(_bot=NS(id=99), _download_observed_media=download), journal=None)
-        self.addCleanup(resolver.ledger.close)
-        old = NS(message_id=17, from_user=NS(id=99, is_bot=True), text=None, caption='Старое фото',
-                 photo=[NS()], media_group_id='album-1')
-        incoming = NS(source=NS(chat_id='123', thread_id=None, chat_type='dm'), text='Исправь фото',
-                      message_id='18', message_type='text', reply_to_message_id='17', media_urls=[],
-                      raw_message=NS(reply_to_message=old))
-        async def broker(name, payload, **kwargs):
-            return {'paths': ['/worker/old.jpg']} if name == 'ingress.prepare' else {}
-        with patch.object(runtime, 'broker_call', side_effect=broker):
-            data = await resolver.prepare(profile(), incoming)
-        download.assert_awaited_once()
-        self.assertEqual(data['media_urls'], [])
-        self.assertEqual(data['_brai_reply_files'], [{'target': '17', 'path': '/worker/old.jpg',
-                                                      'caption': 'Старое фото', 'group': 'album-1'}])
-
     async def test_batched_replies_keep_each_message_and_quote(self):
         resolver = runtime.Resolver(NS(_bot=NS(id=99)), journal=None)
         self.addCleanup(resolver.ledger.close)
