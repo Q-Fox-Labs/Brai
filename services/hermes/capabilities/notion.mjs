@@ -80,7 +80,8 @@ function applyAudience(record, page) {
     || (record.modes.includes('welcome') && record.kind !== 'article')) throw new Error('NOTION_AUDIENCE_INVALID');
 }
 
-function userMarkdown(markdown) {
+/** Убирает старые технические секции из пользовательского текста. */
+export function userMarkdown(markdown) {
   let technical;
   const lines = [];
   for (const line of markdown.split('\n')) {

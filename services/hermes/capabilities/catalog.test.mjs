@@ -99,6 +99,7 @@ test('minimum access and creator-only technical documents are checked in every c
   assert.match(result.entries[0].excerpt, /M4A-marker/);
   assert.deepEqual(creator.read({ id: 'audio.transcribe' }).related, ['audio.private']);
   assert.equal(creator.read({ id: 'audio.private' }).text, 'Схема.\n\nM4A-marker только здесь.');
+  assert.equal(creator.read({ id: 'audio.private', depth: 'technical' }).text, 'Схема.\n\nM4A-marker только здесь.');
   assert.doesNotMatch(JSON.stringify(publicCatalog(pack)), /audio\.private|M4A-marker/);
   const invalid = entries.map(row => row.kind === 'technical' ? { ...row, roles: ['admin', 'creator'] } : row);
   await assert.rejects(compileCatalog(invalid, { model, embed }), /CATALOG_RECORD_INVALID/);

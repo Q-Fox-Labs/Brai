@@ -232,7 +232,7 @@ export function createCatalog(catalog, access, embed) {
     },
     read({ id, depth, status = 'current' }) {
       const entry = entries.get(id);
-      const requested = depth ?? (entry?.kind === 'technical' ? 'detail' : 'brief');
+      const requested = entry?.kind === 'technical' && (depth === undefined || depth === 'technical') ? 'detail' : depth ?? 'brief';
       if (!depths.includes(requested) || (requested === 'technical' && !technicalAccess) || !permitted(entry, status)) return null;
       return { ...describe(entry), text: entry.text[requested],
         requires: entry.requires.filter(id => available(entries.get(id))),
