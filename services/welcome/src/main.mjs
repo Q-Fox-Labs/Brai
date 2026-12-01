@@ -1,6 +1,6 @@
 // ABOUTME: Запускает отдельный защищённый процесс Welcome.
 // ABOUTME: Принимает обновления только от Telegram-входа, проверяет Auth для чтения и записи админки.
-import {readFile} from 'node:fs/promises';
+import {chmod,readFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {Readable} from 'node:stream';
 import {timingSafeEqual} from 'node:crypto';
@@ -50,6 +50,19 @@ async function json(request) {
  const raw=await readBody(request,2*1024*1024);
  try{return JSON.parse(raw.toString());}
  catch{throw Object.assign(Error('INVALID_JSON'),{status:400});}
+}
+async function serveAdmin(req,res){
+ if(req.method!=='POST'||req.url!=='/admin'){res.writeHead(404).end();return;}
+ const origin=req.headers.origin;
+ if(!config.adminOrigins.includes(origin)){res.writeHead(403).end();return;}
+ const body=await json(req);
+ const result=await admin(body.operation,body.input??{},{origin,cookie:req.headers.cookie??''});
+ res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify(result));
+}
+function errorResponse(error,res){
+ if(!res.headersSent)res.writeHead(error.status??503,{'content-type':'application/json'});
+ res.end(JSON.stringify({error:error.status?error.message:'WELCOME_UNAVAILABLE'}));
+ if(!error.status)console.error(JSON.stringify({service:'welcome',error:'DEPENDENCY_OR_STORAGE'}));
 }
 const server=createServer(async (req,res)=>{
  try{
@@ -105,21 +118,22 @@ const server=createServer(async (req,res)=>{
    res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(result));
    return;
   }
-  if(req.method!=='POST'||req.url!=='/admin'){res.writeHead(404).end();return;}
-  const origin=req.headers.origin;
-  if(!config.adminOrigins.includes(origin)){res.writeHead(403).end();return;}
-  const body=await json(req);
-  const result=await admin(body.operation,body.input??{},{origin,cookie:req.headers.cookie??''});
-  res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify(result));
- }catch(error){
-  if(!res.headersSent)res.writeHead(error.status??503,{'content-type':'application/json'});
-  res.end(JSON.stringify({error:error.status?error.message:'WELCOME_UNAVAILABLE'}));
-  if(!error.status)console.error(JSON.stringify({service:'welcome',error:'DEPENDENCY_OR_STORAGE'}));
- }
+  if(config.adminSocket===undefined)await serveAdmin(req,res);
+  else res.writeHead(404).end();
+ }catch(error){errorResponse(error,res);}
 });
+let adminServer;
+if(config.adminSocket!==undefined){
+ if(!/^\/run\/brai-welcome-(?:dev|prod)\/admin\.sock$/u.test(config.adminSocket))throw Error('WELCOME_ADMIN_SOCKET');
+ adminServer=createServer((req,res)=>serveAdmin(req,res).catch(error=>errorResponse(error,res)));
+ await new Promise((resolve,reject)=>adminServer.once('error',reject).listen(config.adminSocket,resolve));
+ await chmod(config.adminSocket,0o660);
+}
 await new Promise((resolve,reject)=>server.once('error',reject).listen(config.port,config.host,resolve));
 for(const event of ['SIGTERM','SIGINT'])process.once(event,async()=>{
- server.closeAllConnections();
- await new Promise(resolve=>server.close(resolve));
+ await Promise.all([server,adminServer].filter(Boolean).map(listener=>{
+  listener.closeAllConnections();
+  return new Promise(resolve=>listener.close(resolve));
+ }));
  await Promise.all([pool.end(),bus.close()]);
 });
