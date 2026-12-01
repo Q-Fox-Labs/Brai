@@ -158,13 +158,14 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
                 self.source, self.message_type = source, message_type
                 self.__dict__.update(kw)
                 self._gateway_accepted = False
-        received_actors = []
+        received_actors, received_events = [], []
         class Base:
             def __init__(self, config, platform):
                 self.config = config
                 self._session_tasks = {}
             async def handle_message(self, event):
                 received_actors.append(event.source._brai_actor_id)
+                received_events.append(event)
                 event._gateway_accepted = True
                 if event.text == '/stop':
                     self._session_tasks['key'].cancel()
@@ -249,6 +250,8 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
         modules['gateway.platforms.event'].MessageEvent = Event
         modules['gateway.platforms.event'].MessageType = MessageType
         modules['gateway.session'].SessionSource = Source
+        artifact = '11111111-1111-4111-8111-111111111111'
+        modules['brai_files'] = SimpleNamespace(replied_artifacts=lambda event, message_id: [artifact])
         with patch.dict(sys.modules, modules), patch.object(Worker, '_startup_gate', active_gate), patch.dict(
                 os.environ, {'BRAI_IDENTITY_MODE': ''}):
             worker = Worker(os.getuid() + 1, 'owner', '123', publish)
@@ -274,6 +277,25 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(started['accepted'])
             self.assertEqual(received_actors[-1], '456')
             self.assertTrue((await worker.dispatch({'source':source, 'text':'steer', 'message_id':'2'}, 'owner'))['accepted'])
+            reply_source = {**source, 'brai_reply_refs': [artifact]}
+            reply = {'source': reply_source, 'text': 'Вопрос', 'message_id': 'reply',
+                     'reply_to_message_id': '17', 'reply_to_text': 'Выбранная цитата'}
+            self.assertTrue((await worker.dispatch(reply, 'owner'))['accepted'])
+            self.assertIn('Выбранная цитата', received_events[-1].reply_to_text)
+            self.assertEqual(received_events[-1].reply_to_text.count(artifact), 1)
+            external = {'source': {**source, 'brai_reply_external': True}, 'text': 'Вопрос', 'message_id': '19',
+                        'reply_to_message_id': '17', 'reply_to_text': 'Выбранная внешняя цитата'}
+            self.assertTrue((await worker.dispatch(external, 'owner'))['accepted'])
+            self.assertIn('Выбранная внешняя цитата', received_events[-1].reply_to_text)
+            self.assertNotIn(artifact, received_events[-1].reply_to_text)
+            later = {'target': '71', 'text': 'Вторая цитата', 'refs': [], 'media': False, 'external': False, 'message': '22', 'input': 'А это?'}
+            batched = {'source': {**source, 'brai_batched_reply_contexts': [later]},
+                       'text': 'Первое сообщение\nА это?', 'message_id': '21'}
+            self.assertTrue((await worker.dispatch(batched, 'owner'))['accepted'])
+            self.assertEqual(received_events[-1].reply_to_message_id, '71')
+            self.assertIn('Вторая цитата', received_events[-1].reply_to_text)
+            self.assertIn('А это?', received_events[-1].reply_to_text)
+            self.assertIn(artifact, received_events[-1].reply_to_text)
             task = worker.adapter._session_tasks['key']
             for text in ['/stop', '/new@bot/anything', '@file:/tmp/x\n/new']:
                 ignored = await worker.dispatch({'source': source, 'text': text, 'message_id': 'user-command'}, 'owner')

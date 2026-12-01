@@ -166,7 +166,7 @@ class AuxiliaryRussianOutputTests(unittest.TestCase):
                            '_resolve_language': lambda home: 'ru', 'DEFAULT_LANGUAGE': 'en',
                            '_load_catalog': lambda lang, home: {'gateway.problem': 'Ошибка: {error}',
                                                                'cli.problem': 'Error: {error}'},
-                           'brand_text': lambda text: text})
+                           'brand_text': lambda text, language: text})
         redact = SimpleNamespace(redact_sensitive_text=lambda text, **kwargs: text.replace('SECRET', '[скрыто]'))
         with patch.dict(sys.modules, {'agent.redact': redact}), self.assertLogs('gateway-error-test', 'WARNING') as logs:
             self.assertIn('отказал в доступе', scope['t']('gateway.problem', error='HTTP 403: Error code: 403'))

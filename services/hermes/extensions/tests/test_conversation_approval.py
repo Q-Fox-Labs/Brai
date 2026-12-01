@@ -47,7 +47,7 @@ def source(owner="alice",thread="trip"):
 def branding_module():
     """Загрузить настоящий чистый formatter из i18n overlay без native зависимостей."""
     lines=(ROOT/"services/hermes/extensions/patches/conversational-approvals.patch").read_text().splitlines()
-    start=lines.index("+def brand_text(text):")
+    start=next(i for i, line in enumerate(lines) if line.startswith("+def brand_text("))
     body=[]
     for line in lines[start:]:
         if not line.startswith("+"):
@@ -161,7 +161,9 @@ class ConsentTests(unittest.TestCase):
 
     def test_branding_preserves_commands_paths_and_links(self):
         text="Hermes Agent готов. `hermes config get model` /opt/hermes/engine https://example.test/Hermes"
-        self.assertEqual(consent.brand_text(text),"Brai готов. `hermes config get model` /opt/hermes/engine https://example.test/Hermes")
+        self.assertEqual(consent.brand_text(text, "ru"),"Ядро Брай готов. `hermes config get model` /opt/hermes/engine https://example.test/Hermes")
+        self.assertEqual(consent.brand_text("Hermes Agent is ready."), "Brai Core is ready.")
+        self.assertEqual(consent.brand_text("ГЕРМЕС", "ru"), "Ядро Брай")
         self.assertEqual(consent.brand_text("Команда: hermes config get model"),"Команда: hermes config get model")
 
     def test_telegram_second_precision_accepts_a_newer_message_id(self):
@@ -332,7 +334,7 @@ class ConsentTests(unittest.TestCase):
         row=self.store.prepare(self.scope,self.descriptor,REVIEW,question)
         event=types.SimpleNamespace(_brai_consent_delivery=(self.db,self.scope.key,"alice"))
         response=consent.brand_response(event,"Hermes Agent: "+question)
-        self.assertEqual(response,"Brai: "+question)
+        self.assertEqual(response,"Ядро Брай: "+question)
         consent.record_delivery(event,response,True,"10")
         self.assertIsNotNone(self.store.query(self.scope.key)["delivered_at"])
 

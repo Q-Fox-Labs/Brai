@@ -77,7 +77,7 @@ class CommandFreeErrorTests(unittest.TestCase):
                           {'Any': Any, 're': re, 'logger': logging.getLogger('command-free-test'),
                            '_current_home': lambda: 'test', '_normalize_lang': lambda lang, home: lang,
                            '_resolve_language': lambda home: 'ru', 'DEFAULT_LANGUAGE': 'en',
-                           '_load_catalog': lambda language, home: values, 'brand_text': lambda text: text})
+                           '_load_catalog': lambda language, home: values, 'brand_text': lambda text, language: text})
         redact = SimpleNamespace(redact_sensitive_text=lambda text, **kwargs: text)
         with patch.dict(sys.modules, {'agent.redact': redact}):
             for field, message in [('error_detail', 'Ошибка HTTP 403. Выполните /retry'),

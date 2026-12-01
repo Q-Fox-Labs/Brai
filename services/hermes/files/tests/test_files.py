@@ -75,6 +75,20 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_replied_artifacts_use_exact_source_without_fetching_bytes(self):
+        path = self.input / 'photo.png'
+        path.write_bytes(b'test image')
+        source = {**self.source, 'account': 'instance-1:'}
+        selected = self.store.ingest(source, '123:0', str(path), group_id='123')
+        self.store.ingest(source, '1234:0', str(path), group_id='1234')
+        self.store.ingest({**source, 'chat': '9'}, '123:0', str(path), group_id='123')
+        event = SimpleNamespace(source=SimpleNamespace(platform='telegram', profile='',
+                                chat_id='1', thread_id='', user_id='2'))
+        before = len(self.backend.calls)
+        self.assertEqual(native.replied_artifacts(event, '123'), [selected['file']['artifactId']])
+        self.assertEqual(len(self.backend.calls), before)
+        self.assertEqual(native.replied_artifacts(event, '12'), [])
+
     def test_schema_creation_rolls_back_on_error_without_weakening_durability(self):
         original = FileStore.db
         @contextmanager

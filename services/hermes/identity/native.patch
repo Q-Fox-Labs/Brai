@@ -272,16 +272,12 @@ diff --git a/agent/redact.py b/agent/redact.py
          return self._extra_bool(
              "observe_unmentioned_group_messages", "TELEGRAM_OBSERVE_UNMENTIONED_GROUP_MESSAGES", "false",
              "ingest_unmentioned_group_messages")
-@@ -6280,6 +6282,12 @@
+@@ -6280,6 +6282,8 @@
          reply_msg = getattr(msg, "reply_to_message", None)
          if reply_msg is None:
              return
 +        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
-+            sender = getattr(msg, "from_user", None)
-+            author = getattr(reply_msg, "from_user", None)
-+            if (not sender or not author or getattr(author, "is_bot", False)
-+                    or str(getattr(sender, "id", "")) != str(getattr(author, "id", ""))):
-+                return
++            return
          status, cached = await self._download_observed_media(reply_msg, "replied-to media")
          if status == "ok":
              self._attach_cached(

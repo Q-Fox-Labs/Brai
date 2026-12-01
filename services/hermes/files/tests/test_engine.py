@@ -633,6 +633,34 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             native.bind_steer_turn(agent, runner, ctx)
         return runner, agent, turn, ctx
 
+    async def test_busy_reply_uses_native_reply_context(self):
+        source = SimpleNamespace(platform='telegram', chat_id='1', thread_id='topic', user_id='2')
+        runner, agent, turn, ctx = self.steering_runner(source)
+        scope = {'Platform': SimpleNamespace(DISCORD='discord')}
+        function('gateway/run_inbound.py', ['_prepend_inbound_reply_context'], scope)
+        runner._prepend_inbound_reply_context = scope['_prepend_inbound_reply_context']
+        event = SimpleNamespace(source=source, message_id='later', text='Что это?', internal=False,
+                                metadata={}, media_urls=[], media_types=[], reply_to_message_id='15',
+                                reply_to_text='Цитата: выбранный текст')
+        try:
+            with patch.dict(sys.modules, {'brai_files': native}):
+                self.assertTrue(await native.steer_active_input(runner, event, 'session'))
+            self.assertIn('Цитата: выбранный текст', agent._pending_steer)
+            self.assertIn('Что это?', agent._pending_steer)
+        finally:
+            native.clear_steer_turn(turn)
+
+    async def test_identity_does_not_download_replied_media_in_native_adapter(self):
+        scope = {'os': os}
+        function('plugins/platforms/telegram/adapter.py', ['_cache_replied_media'], scope)
+        adapter = SimpleNamespace(_download_observed_media=AsyncMock())
+        for bot in (False, True):
+            replied = SimpleNamespace(from_user=SimpleNamespace(id=2, is_bot=bot))
+            incoming = SimpleNamespace(reply_to_message=replied, from_user=SimpleNamespace(id=2))
+            with patch.dict(os.environ, {'BRAI_IDENTITY_MODE': 'telegram'}):
+                await scope['_cache_replied_media'](adapter, incoming, SimpleNamespace())
+        adapter._download_observed_media.assert_not_awaited()
+
     async def _check_busy_entrypoint(self, primary):
         """Проверить поступление текста и файлов в один настоящий steer."""
         event = await self.album_event()

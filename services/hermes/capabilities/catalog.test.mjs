@@ -7,9 +7,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { buildCatalog } from './build.mjs';
-import { compileCatalog, createCatalog, publicCatalog, validateCatalog } from './catalog.mjs';
-import { exportCatalog } from './notion.mjs';
-import { activatePublished } from './publisher.mjs';
+import { audienceFor, compileCatalog, createCatalog, publicCatalog, validateCatalog } from './catalog.mjs';
+import { exportActions, exportCatalog, notionClient } from './notion.mjs';
+import { activatePublished, publishOCI } from './publisher.mjs';
 import { callCapability } from './tooling.mjs';
 import { createRefreshQueue, readNotionEvent } from './webhook.mjs';
 
@@ -18,7 +18,7 @@ const article = (id, kind, title, options = {}) => ({ id, kind, title, status: '
   modes: ['personal'], channels: [], tools: [], requires: [], optional: [], related: [],
   text: { brief: title, detail: '', technical: '' }, ...options });
 const records = [article('audio', 'component', 'Аудио'), article('audio.transcribe', 'capability', 'Распознать речь', {
-  requires: ['audio'], tools: ['transcribe'], text: { brief: 'Текст из звука', detail: 'Обычное вложение.\n\nКонтейнер M4A допустим для длинной записи.',
+  requires: ['audio'], related: ['audio'], tools: ['transcribe'], text: { brief: 'Текст из звука', detail: 'Обычное вложение.\n\nКонтейнер M4A допустим для длинной записи.',
     technical: 'Маршрут выбирает обработчик аудио.' },
 }), article('admin', 'article', 'Администрирование', { roles: ['admin'] }),
 article('meeting', 'scenario', 'Итоги встречи', { requires: ['audio.transcribe'] }),
@@ -41,6 +41,51 @@ test('semantic result points to the matching detail and supports text fallback',
   assert.deepEqual(text.entries.map(hit => hit.id), ['audio.transcribe']);
 });
 
+test('planning actions are compact and stay separate from verified capabilities', async () => {
+  const previous = await compileCatalog(records, { model, embed });
+  const actions = [{ id: 987, title: 'Синхронизировать копии', section: 'Данные', detail: 'Нужны обе версии.' }];
+  const pack = await compileCatalog(records, { model, previous, actions,
+    embed: () => assert.fail('actions do not require vectors') });
+  assert.notEqual(pack.revision, previous.revision);
+  assert.deepEqual(pack.index, previous.index);
+  assert.throws(() => validateCatalog({ ...pack, actions: [{ ...actions[0], detail: 'Подмена' }] }), /CATALOG_INDEX_INVALID/);
+  const call = (name, args, access = personal, data = pack) => callCapability({ name, args, access, read: () => data });
+  assert.equal((await call('capabilities_list', { kind: 'action' })).index, '[Данные]\n987 Синхронизировать копии');
+  assert.equal((await call('capabilities_list', { kind: 'action' }, personal, previous)).index, '');
+  assert.equal((await call('capabilities_list', { kind: 'action' }, { ...personal, mode: 'welcome' })).index, '');
+  assert.deepEqual((await call('capabilities_read', { id: '987' })).entry, actions[0]);
+  assert.equal((await call('capabilities_read', { id: '987' }, { ...personal, role: undefined })).entry, null);
+  assert.equal((await call('capabilities_read', { id: '987' }, personal, publicCatalog(pack))).entry, null);
+  assert.deepEqual((await call('capabilities_search', { query: 'Синхронизировать' })).entries, []);
+});
+
+test('Notion action export keeps titles with empty bodies and verifies edited details before caching', async () => {
+  const source = '00000000-0000-0000-0000-000000000001';
+  const field = (type, value) => ({ type, [type]: value });
+  const page = { id: '00000000-0000-0000-0000-000000000002', last_edited_time: 'initial', properties: {
+    ID: field('number', 987), Действие: field('title', [{ plain_text: 'Синхронизировать копии' }]),
+    Раздел: field('select', { name: 'Данные' }),
+  } };
+  let latest = page;
+  let body = '# Синхронизировать копии';
+  let reads = 0;
+  let duringRead;
+  const notion = { async *pages(id) { assert.equal(id, source); yield latest; },
+    async markdown() { reads++; duringRead?.(); return body; } };
+  const cache = new Map();
+  const first = await exportActions(notion, source, { cache });
+  assert.deepEqual(first.entries, [{ id: 987, title: 'Синхронизировать копии', section: 'Данные', detail: '' }]);
+  assert.deepEqual(await exportActions(notion, source, { cache }), first);
+  assert.equal(reads, 1);
+  latest = { ...page, last_edited_time: 'new' };
+  body = 'Результат и исключения.';
+  duringRead = () => { latest = { ...page, last_edited_time: 'conflicting update' }; };
+  await assert.rejects(exportActions(notion, source, { cache }), /NOTION_PAGE_CHANGED/);
+  assert.equal(cache.get(page.id).edited, 'initial');
+  duringRead = undefined;
+  assert.equal((await exportActions(notion, source, { cache })).entries[0].detail, body);
+});
+
 test('permissions are enforced for search, listing, reading and scenario dependencies', async () => {
   const pack = await compileCatalog(records, { model, embed });
   const unavailable = createCatalog(pack, { ...personal, tools: new Set() });
@@ -57,6 +102,70 @@ test('permissions are enforced for search, listing, reading and scenario depende
   const options = { name: 'capabilities_read', read: () => pack, access: personal };
   await assert.rejects(callCapability({ ...options, args: { id: 'admin', role: 'admin' } }), /INVALID_ARGUMENT/);
   assert.equal((await callCapability({ ...options, args: { id: 'admin' } })).entry, null);
+});
+
+test('minimum access and creator-only technical documents are checked in every catalog operation', async () => {
+  const make = (id, kind, title, minimumAccess, facts = {}) => article(id, kind, title, {
+    minimumAccess, ...audienceFor(minimumAccess), ...facts,
+  });
+  const entries = [
+    make('public', 'article', 'Публичная статья', 'welcome'),
+    make('guest', 'article', 'Личная гостевая статья', 'guest'),
+    make('user', 'article', 'Пользовательская инструкция', 'user'),
+    make('admin.note', 'article', 'Административная инструкция', 'admin'),
+    make('owner.note', 'article', 'Настройка владельца', 'creator'),
+    article('audio', 'component', 'Аудио'),
+    make('audio.transcribe', 'capability', 'Распознавание', 'guest', {
+      requires: ['audio'], related: ['audio.private'], text: { brief: 'Расшифровать', detail: 'Шаги.', technical: '' },
+    }),
+    make('audio.private', 'technical', 'Протокол аудио', 'creator', {
+      related: ['audio.transcribe'],
+      text: { brief: 'Протокол', detail: 'Схема.\n\nM4A-marker только здесь.', technical: '' },
+    }),
+  ];
+  const pack = await compileCatalog(entries, { model, embed });
+  const access = (role, mode = 'personal') => createCatalog(pack, { ...personal, mode, role }, async () => [0, 1]);
+  assert.deepEqual(access(undefined, 'welcome').list().map(row => row.id), ['public']);
+  assert.equal(access('guest').read({ id: 'user' }), null);
+  assert.equal(access('user').read({ id: 'admin.note' }), null);
+  assert.equal(access('admin').read({ id: 'admin.note' }).id, 'admin.note');
+  assert.equal(access('creator').read({ id: 'admin.note' }).id, 'admin.note');
+  assert.equal(access('admin').read({ id: 'owner.note' }), null);
+  for (const role of ['guest', 'user', 'admin']) {
+    const reader = access(role);
+    assert.equal(reader.read({ id: 'audio.private' }), null);
+    assert.deepEqual(reader.list({ kind: 'technical' }), []);
+    assert.deepEqual(reader.read({ id: 'audio.transcribe' }).related, []);
+    assert.ok(!(await reader.search({ query: 'M4A-marker' })).entries.some(row => row.id === 'audio.private'));
+  }
+  const creator = access('creator');
+  const result = await creator.search({ query: 'Поддерживаемые контейнеры' });
+  assert.equal(result.entries[0].id, 'audio.private');
+  assert.match(result.entries[0].excerpt, /M4A-marker/);
+  assert.deepEqual(creator.read({ id: 'audio.transcribe' }).related, ['audio.private']);
+  assert.equal(creator.read({ id: 'audio.private' }).text, 'Схема.\n\nM4A-marker только здесь.');
+  assert.equal(creator.read({ id: 'audio.private', depth: 'technical' }).text, 'Схема.\n\nM4A-marker только здесь.');
+  assert.doesNotMatch(JSON.stringify(publicCatalog(pack)), /audio\.private|M4A-marker/);
+  const invalid = entries.map(row => row.kind === 'technical' ? { ...row, roles: ['admin', 'creator'] } : row);
+  await assert.rejects(compileCatalog(invalid, { model, embed }), /CATALOG_RECORD_INVALID/);
+});
+
+test('Notion rate limits retry the same request after the provider delay', async () => {
+  const attempts = [];
+  const waited = [];
+  const notion = notionClient('test', async (url, input) => {
+    attempts.push({ url, input });
+    return attempts.length === 1
+      ? Response.json({}, { status: 429, headers: { 'Retry-After': '2' } })
+      : Response.json({ id: 'page' });
+  }, delay => waited.push(delay));
+  assert.deepEqual(await notion.page('page'), { id: 'page' });
+  assert.deepEqual(attempts[1], attempts[0]);
+  assert.deepEqual(waited, [2000]);
+  const blocked = notionClient('test', async () => Response.json({
+    additional_data: { rate_limit_reason: 'public_api_request_blocked' },
+  }, { status: 429, headers: { 'Retry-After': '2' } }), () => assert.fail('do not retry an explicit denial'));
+  await assert.rejects(blocked.page('page'), /NOTION_HTTP_429/);
 });
 
 test('a failed refresh preserves the file, a content update only recomputes its vectors', async () => {
@@ -92,7 +201,7 @@ test('webhook uses raw signed bytes and coalesces the same pending page', async 
   assert.deepEqual(batches, [['page', 'other']]);
 });
 
-test('Notion export omits drafts, resolves relation IDs and rereads changed pages', async () => {
+test('Notion exports complete records without publication flags and rereads changed pages', async () => {
   const source = '00000000-0000-0000-0000-00000000000';
   const sources = Object.fromEntries(['component', 'capability', 'scenario', 'article', 'offer']
     .map((kind, index) => [kind, source + index]));
@@ -101,13 +210,11 @@ test('Notion export omits drafts, resolves relation IDs and rereads changed page
   const id = (name, value) => ({ Название: property('title', plain(name)), ID: property('rich_text', plain(value)) });
   const owner = { id: 'component-page', properties: id('Аудио', 'audio') };
   const published = { id: 'capability-page', last_edited_time: 'first', properties: {
-    ...id('Распознать речь', 'audio.transcribe'), Публикация: property('status', { name: 'Опубликовано' }),
-    'В поставку': property('checkbox', true), Роли: property('multi_select', [{ name: 'Пользователь' }]),
+    ...id('Распознать речь', 'audio.transcribe'), Роли: property('multi_select', [{ name: 'Пользователь' }]),
     Режимы: property('multi_select', [{ name: 'Личный Hermes' }]), Статус: property('select', { name: 'Действует' }),
-    Каналы: property('multi_select', []), 'Требуемые инструменты': property('rich_text', plain('transcribe')),
     'Компонент-владелец': property('relation', [{ id: owner.id }]), 'Дополнительные компоненты': property('relation', []),
   } };
-  const draft = { id: 'draft', properties: { ...published.properties, Публикация: property('status', { name: 'Черновик' }) } };
+  const draft = { id: 'new-page', properties: { ...published.properties, ID: property('rich_text', []) } };
   let reads = 0;
   let capability = published;
   let latest = published;
@@ -136,10 +243,68 @@ test('Notion export omits drafts, resolves relation IDs and rereads changed page
   assert.equal(reads, 1);
   await exportCatalog(notion, sources, { cache, changed: new Set([published.id]) });
   assert.equal(reads, 2);
-  latest = { ...published, properties: { ...published.properties, Публикация: draft.properties.Публикация } };
+  latest = { ...published, in_trash: true };
   await assert.rejects(exportCatalog(notion, sources, { cache, changed: new Set([published.id]) }), /NOTION_PAGE_CHANGED/);
   capability = latest;
   assert.deepEqual(await exportCatalog(notion, sources, { cache }), []);
+
+  sources.technical = source + '5';
+  const currentMarkdown = 'Перед началом подготовьте файл.\n\n## Подробно\n\nПришлите запись.'
+    + '\n- Вложенная инструкция\n\t## Технические подробности {color="blue"}\n\tЗакрытый блок.\n\n\tЗакрытая строка.'
+    + '\n\t## Подсказка\n\tПовторите при необходимости.'
+    + '\n## Технические подробности {toggle="true"}\n\tЗакрытый маршрут.\n### Закрытый заголовок\nЗакрытая деталь.'
+    + '\n## Проверка\nПроверь итог в чате.';
+  const { Роли, Режимы, ...properties } = published.properties;
+  capability = { ...published, properties: { ...properties,
+    'Минимальный уровень доступа': property('select', { name: 'Администратор' }),
+    Коротко: property('rich_text', plain('Распознать запись.')),
+  } };
+  const privateDoc = { id: 'document-page', properties: {
+    ...id('Маршрут', 'audio.private'), Публикация: property('status', { name: 'Черновик' }),
+    'В поставку': property('checkbox', false), Коротко: property('rich_text', plain('Порядок вызова.')),
+    Возможности: property('relation', [{ id: capability.id }]),
+  } };
+  const upgraded = { async *pages(id) {
+    if (id === sources.component) yield owner;
+    if (id === sources.capability) yield capability;
+    if (id === sources.technical) yield privateDoc;
+  }, page(id) { return id === capability.id ? capability : privateDoc; },
+  markdown(id) { return id === capability.id ? currentMarkdown : 'Проверка закрытого вызова.'; } };
+  const migrated = await exportCatalog(upgraded, sources);
+  assert.deepEqual(migrated.map(row => row.id), ['audio', 'audio.transcribe', 'audio.private']);
+  assert.deepEqual(migrated[1].roles, ['admin', 'creator']);
+  assert.equal(migrated[1].text.brief, 'Распознать запись.');
+  assert.match(migrated[1].text.detail, /^Перед началом/);
+  assert.match(migrated[1].text.detail, /Проверь итог/);
+  assert.match(migrated[1].text.detail, /Повторите при необходимости/);
+  assert.doesNotMatch(JSON.stringify(migrated[1].text), /Закрыт/);
+  assert.deepEqual(migrated[1].related, ['audio.private']);
+  assert.deepEqual(migrated[2].roles, ['creator']);
+  assert.deepEqual(migrated[2].related, ['audio.transcribe']);
+  assert.deepEqual(migrated[1].channels, []);
+  assert.deepEqual(migrated[1].tools, []);
+  capability.properties.Статус = property('select', { name: 'Идея' });
+  const idea = await compileCatalog(await exportCatalog(upgraded, sources), { model, embed });
+  const creator = createCatalog(idea, { ...personal, role: 'creator' });
+  assert.equal(creator.read({ id: 'audio.private' }), null);
+  assert.equal(creator.read({ id: 'audio.private', status: 'idea' }).text, 'Проверка закрытого вызова.');
+  capability.properties['Минимальный уровень доступа'] = property('select', null);
+  assert.deepEqual(await exportCatalog(upgraded, sources), []);
+});
+
+test('Notion reads an unfiltered source and tolerates a missing indexing date', async () => {
+  const calls = [];
+  const notion = notionClient('token', async (url, init) => {
+    calls.push({ path: new URL(url).pathname, method: init.method, body: init.body });
+    if (url.endsWith('/query')) return Response.json({ results: [], has_more: false });
+    return Response.json({ id: 'article', last_edited_time: 'first', properties: {} });
+  });
+  for await (const page of notion.pages('source')) assert.fail(`unexpected page ${page.id}`);
+  await notion.markIndexed({ id: 'article', edited: 'first' }, '2026-11-30');
+  assert.deepEqual(calls, [
+    { path: '/v1/data_sources/source/query', method: 'POST', body: '{}' },
+    { path: '/v1/pages/article', method: undefined, body: undefined },
+  ]);
 });
 
 test('candidate is activated only after a registry receipt and the same version is reused', async () => {
@@ -147,12 +312,13 @@ test('candidate is activated only after a registry receipt and the same version 
   try {
     const config = { output: join(directory, 'candidate.json'), receiptPath: join(directory, 'receipt.json'),
       repository: 'ghcr.io/example/catalog' };
-    const first = await buildCatalog({ output: config.output, model, readRecords: () => records, embed });
+    const publishable = records.map(entry => ({ ...entry, text: { ...entry.text, technical: '' } }));
+    const first = await buildCatalog({ output: config.output, model, readRecords: () => publishable, embed });
     const publish = async () => `${config.repository}@sha256:${'1'.repeat(64)}`;
     let active;
     const install = async pack => { active = pack.revision; };
     await activatePublished(config, publish, install);
-    const next = records.filter(entry => entry.id !== 'about');
+    const next = publishable.filter(entry => entry.id !== 'about');
     await buildCatalog({ output: config.output, model, readRecords: () => next, embed });
     await assert.rejects(activatePublished(config, async () => { throw new Error('offline'); }, install), /offline/);
     await assert.rejects(activatePublished(config, publish, async () => { throw new Error('unconfirmed'); }), /unconfirmed/);
@@ -163,5 +329,17 @@ test('candidate is activated only after a registry receipt and the same version 
     assert.equal((await activatePublished(config, () => assert.fail('already published'), install)).changed, false);
     const nextTarget = { ...config, installation: { target: 'fixture', scope: 'dev' } };
     assert.equal((await activatePublished(nextTarget, () => assert.fail('already published'), install)).changed, true);
+    await buildCatalog({ output: config.output, model, readRecords: () => records, embed });
+    await assert.rejects(activatePublished(config, () => assert.fail('legacy technical text reached OCI publisher'), install),
+      /CATALOG_PRIVATE_PUBLICATION_UNAVAILABLE/);
+    const creatorDoc = article('audio.private', 'technical', 'Технический запуск', {
+      ...audienceFor('creator'), minimumAccess: 'creator', related: ['audio.transcribe'],
+      text: { brief: 'Протокол', detail: 'Документ для создателя.', technical: '' },
+    });
+    const privateCatalog = await buildCatalog({ output: config.output, model, readRecords: () => [...publishable, creatorDoc], embed });
+    await assert.rejects(activatePublished(config, () => assert.fail('private bytes reached OCI publisher'), install),
+      /CATALOG_PRIVATE_PUBLICATION_UNAVAILABLE/);
+    await assert.rejects(publishOCI(await readFile(config.output), privateCatalog.revision, config.repository, directory),
+      /CATALOG_PRIVATE_PUBLICATION_UNAVAILABLE/);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
