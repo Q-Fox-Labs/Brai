@@ -10,7 +10,7 @@ import {startMcp} from './mcp.js';
 
 type Identity={id:string;profileId:string;role:string;status:string};
 type Binding={userId:string;profileId:string};
-type Dependency={owner:Pool;administrator:Pool;ownerRole:string;databaseURL:string;
+type Dependency={owner:Pool;administrator:Pool;ownerRole:string;databaseURL:string;rolePrefix?:string;
  authorize:(userId:string)=>Promise<Identity|null>; secret:string; grantToken:string; publicOrigin:string};
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const quote=(value:string)=>'"'+value.replaceAll('"','""')+'"';
@@ -29,12 +29,14 @@ export function welcomeOwner(dependency:Dependency) {
  const handles=new Map<string,Promise<Awaited<ReturnType<typeof open>>>>();
  const key=(purpose:string, binding:Binding)=>createHmac('sha256',dependency.secret).update(JSON.stringify([purpose,binding.userId,binding.profileId])).digest('base64url');
  const publicOrigin=new URL(dependency.publicOrigin).origin;
+ const rolePrefix=dependency.rolePrefix??'brai_welcome_';
+ if(rolePrefix!=='brai_welcome_'&&rolePrefix!=='brai_dev_welcome_guest_') throw Error('WELCOME_DIALOGUES_ROLE_PREFIX');
  if(dependency.secret.length<32||dependency.grantToken.length<32||dependency.secret===dependency.grantToken||!publicOrigin.startsWith('http')||!publicOrigin.includes('://')) throw Error('WELCOME_DIALOGUES_CONFIG');
 
  async function open(binding:Binding) {
   const user=await dependency.authorize(binding.userId);
   if(!allowed(user,binding)) throw Error('PERSONAL_AUTH_DENIED');
-  const login='brai_welcome_'+createHash('sha256').update(binding.userId).digest('hex').slice(0,32);
+  const login=rolePrefix+createHash('sha256').update(binding.userId).digest('hex').slice(0,32);
   const credentials=key('postgres',binding);
   const applied=await dependency.administrator.connect();
   try{

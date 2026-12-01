@@ -278,12 +278,16 @@ test('Welcome: два личных MCP, тот же владелец и исто
  const listenPort=await unusedPort();
  const publicOrigin='http://127.0.0.1:'+listenPort;
  const grantToken='welcome-dialogues-fixture-grant-only-test';
- const gateway=welcomeOwner({owner:dialoguesOwner,administrator:root,ownerRole:owner,
+ const startWelcomeGateway=async()=>{
+ const gateway=welcomeOwner({owner:dialoguesOwner,administrator:root,ownerRole:owner,rolePrefix:'brai_dev_welcome_guest_',
   databaseURL:url('welcome_dialogues_fixture',owner),publicOrigin,grantToken,secret:'welcome-fixture-owner-only-secret',
   authorize:async userId=>(await request('identity-get',{userId})).body.user
  });
  await new Promise((done,reject)=>gateway.server.once('error',reject).listen(listenPort,'127.0.0.1',done));
  listeners.push(gateway);
+ return gateway;
+ };
+ const gateway=await startWelcomeGateway();
  const welcomeAuth=authPort({async request(topic,value){
   const reply=await nc.request(topic,Buffer.from(JSON.stringify(value)),{timeout:3000});
   if(reply.headers?.get('Nats-Service-Error-Code'))throw Error('fixture RPC rejected');
@@ -418,8 +422,8 @@ test('Welcome: два личных MCP, тот же владелец и исто
  assert.equal(application.occupation,'Преподаю историю');
  assert.equal(application.purpose,'Подготовка учебных материалов');
  const before=await welcomeAuth.resolve(ingress.telegramId);
- const fetchEndpoint=async()=>{
-  const response=await fetch(publicOrigin+'/endpoint',{method:'POST',headers:{authorization:'Bearer '+grantToken},
+ const fetchEndpoint=async(path='/endpoint')=>{
+  const response=await fetch(publicOrigin+path,{method:'POST',headers:{authorization:'Bearer '+grantToken},
    body:JSON.stringify({userId:before.id,profileId:before.profileId})});
   assert.equal(response.status,200);
   return response.json();
@@ -439,6 +443,10 @@ test('Welcome: два личных MCP, тот же владелец и исто
  assert.equal(after.status,'active');
  assert.equal(await suggest({updateId:titleUpdate}),null);
  assert.deepEqual(await fetchEndpoint(),exactEndpoint);
+ await gateway.close();
+ listeners.splice(listeners.indexOf(gateway),1);
+ await startWelcomeGateway();
+ assert.deepEqual(await fetchEndpoint('/existing-endpoint'),exactEndpoint);
  assert.equal((await operator('applications',{},headers)).items[0].status,'approved');
  assert.deepEqual(await send(null,'pending'),{pass:true});
  assert.deepEqual(await send('Продолжим'),{pass:true});
