@@ -15,6 +15,7 @@ test('после знакомства убирается только приве
  assert.equal(withoutRepeatedGreeting('Привет\nПодать заявку можно в этом чате.'),'Подать заявку можно в этом чате.');
  assert.equal(withoutRepeatedGreeting('Hello! 👋 You can apply here.'),'You can apply here.');
  assert.equal(withoutRepeatedGreeting('**Привет! Подать заявку можно здесь.**'),'**Подать заявку можно здесь.**');
+ assert.equal(withoutRepeatedGreeting('*Приветствую!* Подать заявку можно здесь.'),'Подать заявку можно здесь.');
 });
 
 test('выбывание квоты происходит отдельно для каждого из последних 24 часов',()=>{

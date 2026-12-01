@@ -101,7 +101,7 @@ const NO_DIRECT_REQUEST = new Set(['voice-on','voice-off','referral','apply','qu
 /** Убирает повторное приветствие из начала ответа после знакомства. */
 export function withoutRepeatedGreeting(text) {
  const original=text.trim();
- const opening=/^(?:👋\uFE0F?\s*)?(\*\*|__)?(?:привет|здравствуй(?:те)?|приветствую|добрый (?:день|вечер)|доброе утро|hello|hey|hi|good (?:morning|afternoon|evening))/iu.exec(original);
+ const opening=/^(?:👋\uFE0F?\s*)?(\*\*|__|\*|_)?(?:приветствую|привет|здравствуй(?:те)?|добрый (?:день|вечер)|доброе утро|hello|hey|hi|good (?:morning|afternoon|evening))/iu.exec(original);
  if(!opening)return original;
  const formatting=opening[1]??'';
  let rest=original.slice(opening[0].length);
