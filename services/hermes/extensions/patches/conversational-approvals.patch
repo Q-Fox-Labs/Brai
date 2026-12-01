@@ -7,29 +7,32 @@ diff --git a/agent/i18n.py b/agent/i18n.py
  """Lightweight i18n for Hermes' static user-facing strings (approval prompts, gateway replies, CLI, tips).
 
  Catalogs are flat dotted-key mappings resolved through layers, top first:
-@@ -25,6 +27,17 @@
+@@ -25,6 +27,20 @@
 
  from agent import i18n_layers
  from agent.i18n_languages import language_options
 +
-+def brand_text(text):
-+    """Подставить имя Brai в прозу, сохранив код, URL и технические пути."""
++def brand_text(text, language=None):
++    """Подставить имя ядра в прозу, сохранив код, URL и технические пути."""
 +    import re
 +    if not isinstance(text,str):
 +        return text
 +    protected=re.compile(r"(```[\s\S]*?```|`[^`\n]*`|https?://[^\s<>]+|(?:[A-Za-z]:)?/[^\s<>]+)")
-+    name=re.compile(r"(?<![\w./-])(?:Hermes(?: Agent)?|HERMES(?: AGENT)?|Гермес|ГЕРМЕС)(?![\w./-])")
-+    return "".join(part if protected.fullmatch(part) else name.sub("Brai",part)
++    name=re.compile(r"(?<![\w./-])(?:Hermes(?: Agent)?|HERMES(?: AGENT)?|(?i:Гермес(?:а|у|ом|е)?))(?![\w./-])")
++    if language is None:
++        language = "ru" if re.search(r"[А-Яа-яЁё]", text) else "en"
++    label = "Ядро Брай" if language == "ru" else "Brai Core"
++    return "".join(part if protected.fullmatch(part) else name.sub(label, part)
 +                   for part in protected.split(text))
 +
 
  logger = logging.getLogger(__name__)
 
-@@ -234,6 +247,7 @@
+@@ -234,6 +250,7 @@
      if value is None:
          logger.debug("i18n miss: key=%r lang=%r", key, target)
          value = key
-+    value = brand_text(value)
++    value = brand_text(value, target)
      if not format_kwargs:
          return value
      try:
@@ -402,9 +405,9 @@ diff --git a/hermes_cli/ui_localization.py b/hermes_cli/ui_localization.py
 -        return text
 -    return "".join(part if _ANSI.fullmatch(part) else _plain(part, language)
 -                   for part in _ANSI.split(text))
-+        return brand_text(text)
++        return brand_text(text, language)
 +    return brand_text("".join(part if _ANSI.fullmatch(part) else _plain(part, language)
-+                   for part in _ANSI.split(text)))
++                   for part in _ANSI.split(text)), language)
 diff --git a/run_agent.py b/run_agent.py
 --- a/run_agent.py
 +++ b/run_agent.py
