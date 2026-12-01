@@ -7,6 +7,7 @@ import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {createServer} from 'node:net';
+import {request as requestHttp} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -432,12 +433,21 @@ test('Welcome: два личных MCP, тот же владелец и исто
  assert.equal(application.occupation,'Преподаю историю');
  assert.equal(application.purpose,'Подготовка учебных материалов');
  const before=await welcomeAuth.resolve(ingress.telegramId);
- const fetchEndpoint=async(path='/endpoint')=>{
-  const response=await fetch(publicOrigin+path,{method:'POST',headers:{authorization:'Bearer '+grantToken,connection:'close'},
-   body:JSON.stringify({userId:before.id,profileId:before.profileId})});
-  assert.equal(response.status,200);
-  return response.json();
- };
+ const fetchEndpoint=(path='/endpoint')=>new Promise((resolve,reject)=>{
+  const request=requestHttp(publicOrigin+path,{agent:false,method:'POST',headers:{authorization:'Bearer '+grantToken}},response=>{
+   const chunks=[];
+   response.on('data',chunk=>chunks.push(chunk));
+   response.once('error',reject);
+   response.once('end',()=>{
+    try {
+     assert.equal(response.statusCode,200,`${path} must return the saved binding`);
+     resolve(JSON.parse(Buffer.concat(chunks).toString()));
+    } catch(error){reject(error);}
+   });
+  });
+  request.on('error',error=>reject(Error(`Welcome transport failed on ${path}`,{cause:error})));
+  request.end(JSON.stringify({userId:before.id,profileId:before.profileId}));
+ });
  const exactEndpoint=await fetchEndpoint();
  const decision=await operator('decision',{applicationId:application.id,decision:'approve'},headers);
  const beforeActivation=await send(null,'pending');

@@ -12,7 +12,7 @@
   },
   "dependencies": [{
     "id": "dialogues",
-    "inputs": ["services/dialogues/src/luna.ts", "services/dialogues/src/subscription-luna.ts", "services/dialogues/src/subscription-catalog.ts", "services/dialogues/src/topic-socket.ts", "services/dialogues/src/domain.ts"],
+    "inputs": ["services/dialogues/src/luna.ts", "services/dialogues/src/subscription-luna.ts", "services/dialogues/src/subscription-catalog.ts", "services/dialogues/src/topic-socket.ts", "services/dialogues/src/domain.ts", "services/dialogues/src/welcome-owner.ts", "services/dialogues/src/welcome-entry.ts", "services/dialogues/src/isolation.ts", "services/dialogues/src/migrate.ts"],
     "delivery": ["services/dialogues/dist", "services/dialogues/migrations", "services/dialogues/package.json"]
   }],
   "commands": {

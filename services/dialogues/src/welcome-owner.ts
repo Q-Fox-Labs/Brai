@@ -90,8 +90,8 @@ export function welcomeOwner(dependency:Dependency) {
     const url=publicOrigin+'/mcp/'+value.userId;
     if(req.url==='/existing-endpoint'){
      const mapped=await dependency.owner.query(
-      "SELECT 1 FROM dialogues_access.sys_owner_bindings WHERE user_id=$1 AND profile_id=$2 AND starts_with(login_role,'brai_welcome_') AND enabled",
-      [value.userId,value.profileId]);
+      'SELECT 1 FROM dialogues_access.sys_owner_bindings WHERE user_id=$1 AND profile_id=$2 AND starts_with(login_role,$3) AND enabled',
+      [value.userId,value.profileId,rolePrefix]);
      if(!mapped.rowCount){res.writeHead(404).end();return;}
      const identity=await dependency.authorize(value.userId);
      if(identity?.id!==value.userId||identity.profileId!==value.profileId){res.writeHead(403).end();return;}
