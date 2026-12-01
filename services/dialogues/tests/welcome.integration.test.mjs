@@ -306,7 +306,14 @@ test('Welcome: два личных MCP, тот же владелец и исто
   'Пришли реферальную ссылку':{action:'referral',text:'',valid:false}
  };
  const model={
-  async respond({text}){assert.ok(decisions[text],text);return decisions[text];},
+  async respond({text,context,hasIntroducedItself}){
+   assert.ok(decisions[text],text);
+   if(text==='Тестовый вопрос'){
+    assert.deepEqual(context,[]);
+    assert.equal(hasIntroducedItself,true);
+   }
+   return decisions[text];
+  },
   async suggestTopic(input){
    assert.deepEqual(input,{request:'Тестовый вопрос',icons:['🌿']});
    return {title:'Тестовый вопрос',icon:0};
@@ -349,7 +356,7 @@ test('Welcome: два личных MCP, тот же владелец и исто
    if(!healthy)await delay(100);
   }
   assert.equal(healthy,true,'Welcome HTTP process must start. '+diagnostic);
-  const body=JSON.stringify({...ingress,kind:'text',text:'/start',updateId:String(++update)});
+  const body=JSON.stringify({...ingress,threadId:undefined,kind:'text',text:'/start',updateId:String(++update)});
   const post=authorization=>fetch(originHTTP+'/telegram',{method:'POST',headers:{authorization,'content-type':'application/json'},body});
   assert.equal((await post('Bearer incorrect')).status,401);
   const greeting=await post('Bearer '+token);
@@ -359,7 +366,12 @@ test('Welcome: два личных MCP, тот же владелец и исто
    body:JSON.stringify({operation:'visitors'})});
   assert.equal(visitors.status,200);
   assert.equal((await visitors.json()).items[0].name,ingress.name);
- }else assert.match((await send('/start')).text,/Привет/);
+ }else{
+  const greeting=await send('/start','text',{threadId:'0'});
+  assert.match(greeting.text,/цифровой Джинн/u);
+  assert.ok(greeting.text.includes('[подставь сюда почти любую профессию]'));
+  assert.equal(greeting.voice,false);
+ }
  assert.equal(await suggest(),null);
  const firstReply=await send('Тестовый вопрос');
  assert.equal(firstReply.text,'Ответ справочной для фикстуры');

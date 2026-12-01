@@ -24,11 +24,11 @@ export async function welcomeModel(config) {
    return raw.models.map(item=>({id:item.slug,name:item.display_name??item.slug,
     reasoning:(item.supported_reasoning_levels??[]).map(level=>level.effort).filter(Boolean)}));
   },
-  async respond({text,context,question,settings}){
+  async respond({text,context,question,settings,hasIntroducedItself=false}){
    const capabilities=await welcomeFacts(config.capabilitiesRoot??process.env.WELCOME_CAPABILITIES_ROOT,text);
    const generator=createSubscriptionLuna(config,{model:settings.model,reasoning:settings.reasoning});
    try {
-    return JSON.parse(await generator.structured(JSON.stringify({text,context,question,capabilities}),{instructions,schema:OUTPUT_SCHEMA}));
+    return JSON.parse(await generator.structured(JSON.stringify({text,context,question,capabilities,hasIntroducedItself}),{instructions,schema:OUTPUT_SCHEMA}));
    }finally{await generator.close();}
   },
   async prepareSpeech({text,settings}){

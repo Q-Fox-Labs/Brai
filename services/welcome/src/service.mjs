@@ -6,7 +6,7 @@ import {APPLY_INTRO, applicationClarification, applicationQuestion, charges, COP
 import {capture, copiedApplicationExample, saveDraft, submitApplication, usage, withVisitor} from './storage.mjs';
 import {speechParts} from './speech.mjs';
 
-const initial = /^\/start(?:@[\w]+)?(?:\s|$)/;
+const initial = /^\/start(?:@[A-Za-z0-9_]+)?(?:\s|$)/;
 
 /** Стабильный ключ одной темы Telegram, общий для Welcome и гостевого MCP. */
 export const dialogueId = event => `telegram:${event.botId}:${event.telegramId}:${event.threadId??0}`;
@@ -119,9 +119,17 @@ export function createWelcome(ports) {
      const context=rows.reverse().map(row=>({input:Array.from(row.input).slice(0,1000).join(''),
       answer:Array.from(row.answer).slice(0,1000).join('')}));
      const copied=question&&!turn.image_request&&await copiedApplicationExample(db,visitor.user_id,question,turn.input_text);
-     const parsed=turn.image_request?{action:'image',text:turn.image_request.prompt}:
-      copied?{action:'question',text:COPIED_EXAMPLE,valid:false}:
-      decision(await model.respond({text:turn.input_text,context,question:question&&QUESTIONS[question],settings}),question);
+     let parsed;
+     if(turn.image_request)parsed={action:'image',text:turn.image_request.prompt};
+     else if(copied)parsed={action:'question',text:COPIED_EXAMPLE,valid:false};
+     else{
+      const {rows:[greeting]}=await db.query(`SELECT EXISTS (
+       SELECT 1 FROM welcome.turns WHERE user_id=$1 AND bot_id=$2 AND result IS NOT NULL
+        AND input_text ~ '^/start(@[A-Za-z0-9_]+)?([[:space:]]|$)'
+       ) AS sent`,[visitor.user_id,event.botId]);
+      parsed=decision(await model.respond({text:turn.input_text,context,question:question&&QUESTIONS[question],
+       settings,hasIntroducedItself:greeting.sent}),question);
+     }
      if(parsed.action==='question'&&!hasApplicationAnswer(question,turn.input_text)){
       result=answer(applicationClarification(question,parsed.valid?'':parsed.text,turn.input_text),visitor.voice_enabled);
      }else{
