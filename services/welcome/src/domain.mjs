@@ -100,10 +100,20 @@ const NO_DIRECT_REQUEST = new Set(['voice-on','voice-off','referral','apply','qu
 
 /** Убирает повторное приветствие из начала ответа после знакомства. */
 export function withoutRepeatedGreeting(text) {
- return text.trimStart().replace(
-  /^(?:👋\s*)?(?:\*\*|__)?(?:привет|здравствуй(?:те)?|приветствую|добрый (?:день|вечер)|доброе утро)(?:\*\*|__)?(?:[ \t]*[,!.—–:]+(?:\*\*|__)?|\s*$)\s*/iu,
-  ''
- ).trim();
+ const original=text.trim();
+ const opening=/^(?:👋\uFE0F?\s*)?(\*\*|__)?(?:привет|здравствуй(?:те)?|приветствую|добрый (?:день|вечер)|доброе утро|hello|hey|hi|good (?:morning|afternoon|evening))/iu.exec(original);
+ if(!opening)return original;
+ const formatting=opening[1]??'';
+ let rest=original.slice(opening[0].length);
+ const closedBefore=Boolean(formatting&&rest.startsWith(formatting));
+ if(closedBefore)rest=rest.slice(formatting.length);
+ const separator=/^(?:[ \t]*[,!.…]+|[ \t]*[—–](?=\s|$)|[ \t]*\r?\n|$)/u.exec(rest);
+ if(!separator)return original;
+ rest=rest.slice(separator[0].length).trimStart();
+ const closedAfter=Boolean(formatting&&!closedBefore&&rest.startsWith(formatting));
+ if(closedAfter)rest=rest.slice(formatting.length).trimStart();
+ rest=rest.replace(/^👋\uFE0F?\s*/u,'');
+ return rest&&formatting&&!closedBefore&&!closedAfter ? formatting+rest : rest;
 }
 
 export const OUTPUT_SCHEMA = {

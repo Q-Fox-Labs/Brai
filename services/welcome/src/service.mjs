@@ -129,7 +129,9 @@ export function createWelcome(ports) {
        ) AS sent`,[visitor.user_id,event.botId]);
       parsed=decision(await model.respond({text:turn.input_text,context,question:question&&QUESTIONS[question],
        settings,hasIntroducedItself:greeting.sent}),question);
-      if(greeting.sent&&parsed.action==='answer')parsed={...parsed,text:withoutRepeatedGreeting(parsed.text)};
+      if(greeting.sent&&(parsed.action==='answer'||parsed.action==='question'&&!parsed.valid)){
+       parsed={...parsed,text:withoutRepeatedGreeting(parsed.text)};
+      }
      }
      if(parsed.action==='question'&&!hasApplicationAnswer(question,turn.input_text)){
       result=answer(applicationClarification(question,parsed.valid?'':parsed.text,turn.input_text),visitor.voice_enabled);
