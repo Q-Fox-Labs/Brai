@@ -2,7 +2,7 @@
 // ABOUTME: Сторона модели возвращает только предложение. Сервис проверяет и применяет операции.
 import {randomUUID} from 'node:crypto';
 import {APPLY_INTRO, applicationClarification, applicationQuestion, charges, COPIED_EXAMPLE, decision, DISABLED, GREETING, hasApplicationAnswer, nextQuestion, nextSlot, QUESTIONNAIRE_VERSION,
- QUESTIONS, quotaNotice, referralCode, REJECT_AUDIO, REJECT_FILE} from './domain.mjs';
+ QUESTIONS, quotaNotice, referralCode, REJECT_AUDIO, REJECT_FILE, withoutRepeatedGreeting} from './domain.mjs';
 import {capture, copiedApplicationExample, saveDraft, submitApplication, usage, withVisitor} from './storage.mjs';
 import {speechParts} from './speech.mjs';
 
@@ -129,6 +129,7 @@ export function createWelcome(ports) {
        ) AS sent`,[visitor.user_id,event.botId]);
       parsed=decision(await model.respond({text:turn.input_text,context,question:question&&QUESTIONS[question],
        settings,hasIntroducedItself:greeting.sent}),question);
+      if(greeting.sent&&parsed.action==='answer')parsed={...parsed,text:withoutRepeatedGreeting(parsed.text)};
      }
      if(parsed.action==='question'&&!hasApplicationAnswer(question,turn.input_text)){
       result=answer(applicationClarification(question,parsed.valid?'':parsed.text,turn.input_text),visitor.voice_enabled);

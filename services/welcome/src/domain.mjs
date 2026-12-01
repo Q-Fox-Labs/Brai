@@ -98,6 +98,14 @@ export function applicationClarification(field, explanation, input) {
 export const ACTIONS = ['answer', 'voice-on', 'voice-off', 'referral', 'apply', 'question', 'image'];
 const NO_DIRECT_REQUEST = new Set(['voice-on','voice-off','referral','apply','question']);
 
+/** Убирает повторное приветствие из начала ответа после знакомства. */
+export function withoutRepeatedGreeting(text) {
+ return text.trimStart().replace(
+  /^(?:👋\s*)?(?:\*\*|__)?(?:привет|здравствуй(?:те)?|приветствую|добрый (?:день|вечер)|доброе утро)(?:\*\*|__)?(?:[ \t]*[,!.—–:]+(?:\*\*|__)?|\s*$)\s*/iu,
+  ''
+ ).trim();
+}
+
 export const OUTPUT_SCHEMA = {
  type:'object', additionalProperties:false, required:['action','text','valid'],
  properties:{action:{type:'string',enum:ACTIONS},text:{type:'string'},valid:{type:'boolean'}}

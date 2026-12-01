@@ -2,8 +2,16 @@
 // ABOUTME: Навык модели, Telegram и внешние сервисы не требуются для этих проверок.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {applicationClarification,applicationQuestion,charges,decision,hasApplicationAnswer,isApplicationExample,nextQuestion,nextSlot,QUESTIONNAIRE_VERSION,QUESTIONS,referralCode} from '../src/domain.mjs';
+import {applicationClarification,applicationQuestion,charges,decision,hasApplicationAnswer,isApplicationExample,nextQuestion,nextSlot,QUESTIONNAIRE_VERSION,QUESTIONS,referralCode,withoutRepeatedGreeting} from '../src/domain.mjs';
 import {dialogueId} from '../src/service.mjs';
+
+test('после знакомства убирается только приветствие в начале ответа',()=>{
+ assert.equal(withoutRepeatedGreeting('**Привет!**\n\nОтвет справочной.'),'Ответ справочной.');
+ assert.equal(withoutRepeatedGreeting('👋 Здравствуйте — это справочная.'),'это справочная.');
+ assert.equal(withoutRepeatedGreeting('**Привет**'),'');
+ assert.equal(withoutRepeatedGreeting('Приветственный режим доступен.'),'Приветственный режим доступен.');
+ assert.equal(withoutRepeatedGreeting('«Привет!» — обычное приветствие.'),'«Привет!» — обычное приветствие.');
+});
 
 test('выбывание квоты происходит отдельно для каждого из последних 24 часов',()=>{
  const now=Date.parse('2026-11-28T12:00:00Z');

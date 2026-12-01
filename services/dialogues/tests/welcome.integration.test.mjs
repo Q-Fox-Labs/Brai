@@ -290,7 +290,7 @@ test('Welcome: два личных MCP, тот же владелец и исто
   return JSON.parse(Buffer.from(reply.data).toString());
  }});
  const decisions={
-  'Тестовый вопрос':{action:'answer',text:'Ответ справочной для фикстуры',valid:false},
+  'Тестовый вопрос':{action:'answer',text:'**Привет!** Ответ справочной для фикстуры',valid:false},
   'Второй запрос':{action:'answer',text:'Превышение квоты',valid:false},
   'Только текст':{action:'voice-off',text:'',valid:false},
   'Хочу гостевой доступ':{action:'apply',text:'',valid:false},
