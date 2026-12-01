@@ -6,6 +6,7 @@ import {Readable} from 'node:stream';
 import {timingSafeEqual} from 'node:crypto';
 import pg from 'pg';
 import {welcomeAdmin} from './admin.mjs';
+import {recoverAdminSocket} from './local-admin-socket.mjs';
 import {mediaPorts} from './media.mjs';
 import {welcomeModel} from './model.mjs';
 import {authPort,dialoguesPort,messaging} from './ports.mjs';
@@ -125,6 +126,7 @@ const server=createServer(async (req,res)=>{
 let adminServer;
 if(config.adminSocket!==undefined){
  if(!/^\/run\/brai-welcome-(?:dev|prod)\/admin\.sock$/u.test(config.adminSocket))throw Error('WELCOME_ADMIN_SOCKET');
+ await recoverAdminSocket(config.adminSocket);
  adminServer=createServer((req,res)=>serveAdmin(req,res).catch(error=>errorResponse(error,res)));
  await new Promise((resolve,reject)=>adminServer.once('error',reject).listen(config.adminSocket,resolve));
  await chmod(config.adminSocket,0o660);
