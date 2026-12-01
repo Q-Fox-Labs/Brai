@@ -273,7 +273,17 @@ test('Welcome: два личных MCP, тот же владелец и исто
 
  await root.query('CREATE DATABASE welcome_service_fixture');
  const welcomeDb=sql(url('welcome_service_fixture','welcome_fixture_root'));
- await welcomeDb.query(await readFile(new URL('../../welcome/migrations/001.sql',import.meta.url),'utf8'));
+ const migrateWelcome=()=>promisify(execFile)(process.execPath,
+  [new URL('../../welcome/src/migrate.mjs',import.meta.url).pathname],{env:{
+   WELCOME_MIGRATION_DATABASE_URL:url('welcome_service_fixture','welcome_fixture_root'),
+   WELCOME_DATABASE_ROLE:'welcome_fixture_root',WELCOME_ENABLE_ON_FIRST_INSTALL:'true'
+  }});
+ await migrateWelcome();
+ const readEnabled=async()=>(await welcomeDb.query('SELECT enabled FROM welcome.settings WHERE singleton')).rows[0].enabled;
+ assert.equal(await readEnabled(),true);
+ await welcomeDb.query('UPDATE welcome.settings SET enabled=false WHERE singleton');
+ await migrateWelcome();
+ assert.equal(await readEnabled(),false);
  await welcomeDb.query('UPDATE welcome.settings SET enabled=true,request_limit=1 WHERE singleton');
  const listenPort=await unusedPort();
  const publicOrigin='http://127.0.0.1:'+listenPort;
@@ -423,7 +433,7 @@ test('Welcome: два личных MCP, тот же владелец и исто
  assert.equal(application.purpose,'Подготовка учебных материалов');
  const before=await welcomeAuth.resolve(ingress.telegramId);
  const fetchEndpoint=async(path='/endpoint')=>{
-  const response=await fetch(publicOrigin+path,{method:'POST',headers:{authorization:'Bearer '+grantToken},
+  const response=await fetch(publicOrigin+path,{method:'POST',headers:{authorization:'Bearer '+grantToken,connection:'close'},
    body:JSON.stringify({userId:before.id,profileId:before.profileId})});
   assert.equal(response.status,200);
   return response.json();
