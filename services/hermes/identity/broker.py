@@ -361,8 +361,7 @@ class Broker:
         if user is None:
             return {'state': 'unregistered'}
         if user['status'] != 'active':
-            from .welcome_telegram import welcome_user
-            if welcome_user(user):
+            if user.get('role') == 'welcome' and user.get('status') == 'provisioning':
                 return {'state': 'unregistered'}
             if user.get('role') == 'guest' and user['status'] == 'provisioning':
                 return {'state': 'unregistered', 'welcomePending': True}

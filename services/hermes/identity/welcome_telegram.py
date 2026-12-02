@@ -42,11 +42,6 @@ def dialogue_id(bot, route):
     return None
 
 
-def welcome_user(profile):
-    """Распознать посетителя без предоставления доступа к штатному worker."""
-    return profile.get('role') == 'welcome' and profile.get('status') == 'provisioning'
-
-
 def filtered_payload(update, payload, snapshot):
     """Отбросить вложения и подписи Welcome до записи транспортного журнала."""
     if not enabled() or snapshot.get('state') != 'unregistered':
