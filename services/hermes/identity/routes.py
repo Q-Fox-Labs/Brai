@@ -64,26 +64,26 @@ class RouteLedger:
             values += (int(outgoing),)
         return self.db.execute(query, values).fetchone() is not None
 
-    def stage_topic_name(self, route, profile):
+    def stage_topic_name(self, route, owner):
         """Учитывать подтверждённое Telegram создание только один раз."""
         self.db.execute("INSERT OR IGNORE INTO topic_names VALUES (?,?,?,?,'pending')",
-                        (*route, self.owner(profile)))
+                        (*route, owner))
 
-    def claim_topic_name(self, route, profile):
+    def claim_topic_name(self, route, owner):
         """Первое сообщение подтверждённого владельца занимает попытку."""
         return self.db.execute("UPDATE topic_names SET state='claimed' "
             "WHERE bot=? AND chat=? AND thread=? AND owner=? AND state='pending'",
-            (*route, self.owner(profile))).rowcount == 1
+            (*route, owner)).rowcount == 1
 
-    def topic_name_current(self, route, profile):
+    def topic_name_current(self, route, owner):
         """Проверить, что подтверждённая ручная правка не отменила попытку."""
         return self.db.execute("SELECT 1 FROM topic_names WHERE bot=? AND chat=? AND thread=? "
-            "AND owner=? AND state='claimed'", (*route, self.owner(profile))).fetchone() is not None
+            "AND owner=? AND state='claimed'", (*route, owner)).fetchone() is not None
 
-    def change_topic_name_state(self, route, profile, previous, state):
+    def change_topic_name_state(self, route, owner, previous, state):
         """Записать исход попытки, сохраняя более новую отмену."""
         self.db.execute("UPDATE topic_names SET state=? WHERE bot=? AND chat=? AND thread=? AND owner=? AND state=?",
-                        (state, *route, self.owner(profile), previous))
+                        (state, *route, owner, previous))
 
     def cancel_topic_name(self, route):
         """Сохранить отмену, в том числе доставленную раньше события создания."""

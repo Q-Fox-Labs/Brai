@@ -361,6 +361,10 @@ class Broker:
         if user is None:
             return {'state': 'unregistered'}
         if user['status'] != 'active':
+            if user.get('role') == 'welcome' and user.get('status') == 'provisioning':
+                return {'state': 'unregistered'}
+            if user.get('role') == 'guest' and user['status'] == 'provisioning':
+                return {'state': 'unregistered', 'welcomePending': True}
             return {'state': 'forbidden'}
         matches = [(uid, profile) for uid, profile in self.profiles().items()
                    if profile['userId'] == user['id'] and profile['profileId'] == user['profileId']

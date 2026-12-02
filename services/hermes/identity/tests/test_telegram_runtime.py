@@ -8,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from identity import telegram_runtime as runtime
@@ -18,6 +18,7 @@ from identity.reply_outbox import ReplyOutbox
 from identity.routes import RouteLedger
 from identity.delivery_journal import delivery_id
 from identity.broker import Broker
+from identity import welcome_telegram
 
 
 def profile():
@@ -52,7 +53,7 @@ class TopicNamingTest(unittest.IsolatedAsyncioTestCase):
 
     def update(self, thread, *, chat='123', **fields):
         message = NS(message_id=thread, message_thread_id=thread, is_topic_message=True, **fields)
-        return NS(message=message, effective_chat=NS(id=int(chat),
+        return NS(message=message, effective_message=message, update_id=42, effective_chat=NS(id=int(chat),
                   type='private' if chat == '123' else 'supergroup', is_forum=True))
 
     async def test_one_proposal_per_implicit_topic_without_waiting_for_model(self):
@@ -93,6 +94,54 @@ class TopicNamingTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*self.resolver.topic_tasks)
         self.bot.edit_forum_topic.assert_not_called()
 
+    async def test_welcome_uses_the_recorded_update_once_and_keeps_manual_titles(self):
+        self.assertTrue(self.resolver.observe_welcome_topic(self.update(88,
+            forum_topic_created=NS(is_name_implicit=True))))
+        self.assertTrue(self.resolver.observe_welcome_topic(self.update(89,
+            forum_topic_created=NS(name='Моё название'))))
+        propose = AsyncMock(return_value={'title':'Доступ к Браю','icon':0})
+        with patch.object(runtime, 'suggest_welcome_topic', propose), \
+             patch.object(runtime, 'broker_call', AsyncMock(return_value={'state':'unregistered'})):
+            self.resolver.welcome_topic_input(self.update(89,text='Заданное название'))
+            self.resolver.welcome_topic_input(self.update(88,text='Как получить доступ?'))
+            self.resolver.welcome_topic_input(self.update(88,text='Повтор'))
+            await asyncio.gather(*self.resolver.topic_tasks)
+        propose.assert_awaited_once_with(('11','123','88'),42,['🌿','🐾'])
+        self.bot.edit_forum_topic.assert_awaited_once_with(chat_id=123, message_thread_id=88,
+                                                         name='Доступ к Браю', icon_custom_emoji_id='90')
+
+    async def test_welcome_title_is_cancelled_by_manual_edit_or_guest_provisioning(self):
+        for thread, current, manual in ((88, {'state':'unregistered'}, True),
+                                        (89, {'state':'unregistered','welcomePending':True}, False)):
+            self.resolver.observe_welcome_topic(self.update(thread,
+                forum_topic_created=NS(is_name_implicit=True)))
+
+            async def propose(*_args):
+                if manual:
+                    self.resolver.observe_topic_edit(self.update(thread, forum_topic_edited=NS(name='Моя тема')))
+                return {'title':'Доступ к Браю','icon':0}
+
+            with patch.object(runtime, 'suggest_welcome_topic', propose), \
+                 patch.object(runtime, 'broker_call', AsyncMock(return_value=current)):
+                self.resolver.welcome_topic_input(self.update(thread,text='Как получить доступ?'))
+                await asyncio.gather(*self.resolver.topic_tasks)
+        self.bot.edit_forum_topic.assert_not_awaited()
+
+    async def test_welcome_keeps_first_recorded_topic_input_if_sending_reply_fails(self):
+        update = self.update(88,text='Как получить доступ?')
+        update.effective_user = NS(id=123,full_name='Посетитель')
+        response = NS(raise_for_status=lambda:None,json=lambda:{'text':'Доступ','topicEligible':True})
+        client = AsyncMock()
+        client.__aenter__.return_value.post.return_value = response
+        first_input = Mock()
+        with patch.dict(sys.modules,{'httpx':NS(AsyncClient=lambda **_:client)}), \
+             patch.object(welcome_telegram,'enabled',return_value=True), \
+             patch.object(welcome_telegram,'gateway',return_value=('http://127.0.0.1',{})):
+            with self.assertRaisesRegex(RuntimeError,'delivery unconfirmed'):
+                await welcome_telegram.dispatch(update,self.resolver.adapter,AsyncMock(return_value=False),
+                    on_topic_input=first_input)
+        first_input.assert_called_once_with(update)
+
     async def test_explicit_title_is_exact_and_fenced_to_current_group_turn(self):
         route = ('-124', '88')
         self.resolver.ledger.admit(self.owner, route, {'thread_id': '88'}, '90')
@@ -127,7 +176,154 @@ class TopicNamingTest(unittest.IsolatedAsyncioTestCase):
         self.bot.edit_forum_topic.assert_awaited_once_with(chat_id=123, message_thread_id=77, name='Мой сад')
 
 
+class WelcomeServiceEventTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        errors = NS(BadRequest=ValueError, Forbidden=PermissionError,
+                    RetryAfter=BlockingIOError, TelegramError=ConnectionError)
+        self.enterContext(patch.dict(sys.modules, {'telegram.error':errors}))
+
+    async def test_typing_is_refreshed_in_the_original_topic_until_welcome_replies(self):
+        second = asyncio.Event()
+        calls = []
+
+        async def send_chat_action(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise ConnectionError('transient error')
+            second.set()
+
+        async def post(*args, **kwargs):
+            await asyncio.wait_for(second.wait(), timeout=5)
+            return NS(raise_for_status=lambda:None, json=lambda:{'text':'Ответ'})
+
+        bot = NS(id=11, send_chat_action=AsyncMock(side_effect=send_chat_action))
+        client = AsyncMock()
+        client.__aenter__.return_value.post.side_effect = post
+        update = NS(effective_message=NS(text='Вопрос', is_topic_message=True, message_thread_id=77),
+                    effective_chat=NS(type='private', id=123), effective_user=NS(id=123), update_id=42)
+
+        async def reply(*args, **kwargs):
+            self.assertEqual(len(calls), 2)
+            return True
+
+        with patch.dict(sys.modules, {'httpx':NS(AsyncClient=lambda **_:client)}), \
+             patch.object(welcome_telegram, 'enabled', return_value=True), \
+             patch.object(welcome_telegram, 'gateway', return_value=('http://127.0.0.1', {})):
+            self.assertTrue(await welcome_telegram.dispatch(update, NS(_bot=bot), reply))
+        self.assertEqual(calls, [dict(chat_id=123, action='typing', message_thread_id=77)] * 2)
+
+    async def test_cancelling_the_wait_cancels_an_in_flight_typing_request(self):
+        started, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def send_chat_action(**kwargs):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        async def turn():
+            async with welcome_telegram.typing_while_waiting(NS(send_chat_action=send_chat_action), 123, None):
+                await asyncio.Future()
+
+        task = asyncio.create_task(turn())
+        await asyncio.wait_for(started.wait(), timeout=1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertTrue(cancelled.is_set())
+
+    async def test_service_events_do_not_call_welcome_or_reply(self):
+        chat = NS(id=123,type='private')
+        user = NS(id=123)
+        bot = NS(id=11, send_chat_action=AsyncMock())
+        adapter = NS(_bot=bot)
+        reply = AsyncMock()
+        for fields in ({'forum_topic_created':NS(name='Тема')},
+                       {'forum_topic_closed':NS()}, {'pinned_message':NS()},
+                       {'successful_payment':NS(), 'effective_attachment':NS()}):
+            with self.subTest(fields=fields):
+                update = NS(effective_message=NS(**fields), effective_chat=chat,
+                            effective_user=user, update_id=42)
+                with patch.dict(sys.modules,{'httpx':NS(AsyncClient=Mock())}), \
+                     patch.object(welcome_telegram, 'enabled', return_value=True), \
+                     patch.object(welcome_telegram, 'gateway', side_effect=AssertionError('Unexpected Welcome gateway')) as gateway:
+                    await welcome_telegram.dispatch(update,adapter,reply)
+                gateway.assert_not_called()
+        reply.assert_not_awaited()
+        bot.send_chat_action.assert_not_awaited()
+
+    async def test_service_event_stays_quiet_during_auth_and_topic_failures(self):
+        adapter = NS(_bot=NS(id=11),send=AsyncMock())
+        update = NS(effective_message=NS(forum_topic_created=NS(name='Тема')),
+                    effective_chat=NS(id=123,type='private'),effective_user=NS(id=123),update_id=42)
+        for result in (TimeoutError(), {'state':'forbidden'}, {'state':'unregistered'},
+                       {'state':'unregistered','welcomePending':True}):
+            with self.subTest(result=result):
+                snapshot = {'state':'unregistered'}
+                mirror = NS(snapshot=lambda _key:snapshot,transport=NS(transition=Mock()))
+                resolver = NS(mirror=mirror,observe_welcome_topic=Mock(side_effect=OSError()))
+                with patch.dict(runtime._resolvers,{id(adapter):resolver}), \
+                     patch.object(runtime,'welcome_enabled',return_value=True), \
+                     patch.object(runtime,'broker_call',AsyncMock(side_effect=[result])), \
+                     patch.object(runtime,'dispatch_welcome',AsyncMock()) as dispatch:
+                    self.assertFalse(await runtime.admit_update(update,adapter))
+                dispatch.assert_not_awaited()
+        adapter.send.assert_not_awaited()
+
+    async def test_discarded_file_still_gets_its_refusal_on_replay(self):
+        message = NS(document=NS())
+        update = NS(message=message,effective_message=message,update_id=42,
+                    effective_chat=NS(id=123,type='private'),effective_user=NS(id=123))
+        headers = {'authorization':'Bearer fixture'}
+        response = NS(raise_for_status=lambda:None,json=lambda:{'text':'Файлы недоступны'})
+        client = AsyncMock()
+        client.__aenter__.return_value.post.return_value = response
+        reply = AsyncMock(return_value=True)
+        with patch.object(welcome_telegram,'enabled',return_value=True):
+            for kind in ('document','live_photo'):
+                raw = {'message':{'message_id':42,kind:{'file_id':'example'},'caption':'ignored'}}
+                filtered = welcome_telegram.filtered_payload(update,raw,{'state':'unregistered'})
+                self.assertEqual(filtered,{'message':{'message_id':42,welcome_telegram.IGNORED_FILE:True}})
+            update.effective_message = NS(api_kwargs={welcome_telegram.IGNORED_FILE:True})
+            with patch.dict(sys.modules,{'httpx':NS(AsyncClient=lambda **_:client)}), \
+                 patch.object(welcome_telegram,'gateway',return_value=('http://127.0.0.1',headers)):
+                self.assertTrue(await welcome_telegram.dispatch(update,NS(_bot=NS(id=11)),reply))
+        request = client.__aenter__.return_value.post.await_args.kwargs['json']
+        self.assertEqual(request['kind'],'file')
+        self.assertNotIn('text',request)
+        reply.assert_awaited_once()
+
+
 class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_onboarding_callbacks_do_not_read_a_worker_binding(self):
+        for callback, latest, expected in (('welcome.submit','unregistered','handled'),
+                                            ('welcome.submit:12345678-1234-1234-1234-123456789abc','unregistered','handled'),
+                                            ('welcome.submit','known','blocked'),
+                                            ('native.menu','unregistered','handled')):
+            with self.subTest(callback=callback, latest=latest):
+                resolver = runtime.Resolver(NS(_bot=NS(id=123)))
+                self.addCleanup(resolver.ledger.close)
+                snapshot = {'state':'unregistered'}
+                resolver.mirror = NS(snapshot=lambda key:snapshot,
+                    transport=NS(transition=Mock()), handled=AsyncMock())
+                resolver.interactive_binding = AsyncMock()
+                update = NS(update_id=88, callback_query=NS(data=callback), effective_user=NS(id=42))
+                resolve = AsyncMock(return_value={'state':latest})
+                dispatch = AsyncMock(return_value=False)
+                with patch.object(runtime, 'welcome_enabled', return_value=True), \
+                     patch.object(runtime, 'broker_call', resolve), \
+                     patch.object(runtime, 'dispatch_welcome', dispatch):
+                    self.assertFalse(await resolver.interactive_admit(update))
+                resolver.interactive_binding.assert_not_awaited()
+                self.assertEqual(dispatch.await_count, int(bool(welcome_telegram.application_callback(callback)) and latest == 'unregistered'))
+                if expected == 'blocked':
+                    self.assertEqual(snapshot['state'],'binding_changed')
+                    resolver.mirror.transport.transition.assert_called_once_with(123, 88, 'handing_off', 'blocked')
+                    resolver.mirror.handled.assert_not_awaited()
+                else:
+                    resolver.mirror.handled.assert_awaited_once_with(update)
+
     async def test_reply_preserves_selected_quote_and_saved_artifact(self):
         aid = '11111111-1111-4111-8111-111111111111'
         journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0},

@@ -149,6 +149,9 @@ class Bridge:
             raise ValueError('Event preparation failed')
         data['source'] = source.to_dict()
         data['source']['brai_actor_id'] = str(source.user_id)
+        welcome_dialogue = data.pop('welcome_dialogue_id', None)
+        if welcome_dialogue is not None:
+            data['source']['brai_welcome_dialogue_id'] = welcome_dialogue
         data['source']['brai_reply_refs'] = data.pop('_brai_reply_refs', [])
         data['source']['brai_reply_has_media'] = data.pop('_brai_reply_has_media', False)
         data['source']['brai_reply_external'] = data.pop('_brai_reply_external', False)
