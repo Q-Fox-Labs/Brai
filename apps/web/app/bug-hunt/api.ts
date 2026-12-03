@@ -15,6 +15,7 @@ const messages: Record<string, string> = {
   UNAUTHENTICATED: "Войдите в аккаунт заново.",
   ACCOUNT_CHANGED: "Аккаунт сменился. Откройте раздел заново.",
   MANUAL_DISABLED: "Ручной запуск проверки отключён.",
+  POLICY_FORBIDDEN: "Для вашего аккаунта проверка недоступна.",
   PAUSED: "Проверки приостановлены.",
 };
 

@@ -16,7 +16,7 @@ const v2Mutations=["membership-update","proposal-resolve","classification-overri
 const validators=Object.fromEntries(["report","get","list","review"].map(k=>[k,ajv.getSchema(schema.$id+"#/definitions/"+k)]));
 const v2Validators=Object.fromEntries(v2Operations.map(k=>[k,ajv.getSchema(v2Schema.$id+"#/definitions/"+k)]));
 const headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"};
-const codes=new Set(["INVALID_ARGUMENT","REQUEST_TOO_LARGE","RESULT_TOO_LARGE","UNAUTHENTICATED","FORBIDDEN","NOT_FOUND","IDEMPOTENCY_CONFLICT","REVISION_CONFLICT","BUSY","DATABASE_UNAVAILABLE","DEPENDENCY_UNAVAILABLE","DEADLINE_EXCEEDED","INTERNAL","CURSOR_STALE","INDEX_NOT_READY","PROCESSING_PENDING","POLICY_BLOCKED","BUDGET_EXHAUSTED","MODEL_OUTCOME_UNKNOWN","MANUAL_DISABLED","PAUSED","INVALID_CURSOR","SNAPSHOT_TOO_LARGE"]);
+const codes=new Set(["INVALID_ARGUMENT","REQUEST_TOO_LARGE","RESULT_TOO_LARGE","UNAUTHENTICATED","FORBIDDEN","NOT_FOUND","IDEMPOTENCY_CONFLICT","REVISION_CONFLICT","BUSY","DATABASE_UNAVAILABLE","DEPENDENCY_UNAVAILABLE","DEADLINE_EXCEEDED","INTERNAL","CURSOR_STALE","INDEX_NOT_READY","PROCESSING_PENDING","POLICY_BLOCKED","POLICY_FORBIDDEN","BUDGET_EXHAUSTED","MODEL_OUTCOME_UNKNOWN","MANUAL_DISABLED","PAUSED","INVALID_CURSOR","SNAPSHOT_TOO_LARGE"]);
 /** Выполняет один запрос; неизвестная мутация не получает новый ключ автоматически. */
 export async function bugHuntRequest(request:Request):Promise<Response>{
  let mutation=false,sent=false;
