@@ -15,7 +15,7 @@ const urls=['OWNER','APP'].map(role=>{
 });
 const owner=new Pool({connectionString:urls[0],max:3,connectionTimeoutMillis:2000});
 const app=new Pool({connectionString:urls[1],max:8,connectionTimeoutMillis:2000,statement_timeout:7000});
-const options={installationId:'fixture-installation',cursorKey:'fixture-cursor-key-at-least-32-bytes',maxReports:1000,reportsPerMinute:1000,evidence:async()=>{}};
+const options={installationId:'fixture-installation-'+randomUUID(),cursorKey:'fixture-cursor-key-at-least-32-bytes',maxReports:1000,reportsPerMinute:1000,evidence:async()=>{}};
 const store=createStore(app,options);
 const core=createHandlers({store,evidence:options.evidence});
 const a={ownerId:'fixture-a',actorId:'codex:fixture-a',source:'codex',reviewer:false};
@@ -85,6 +85,21 @@ test('real PostgreSQL acceptance',async t=>{
    assert.equal(ids.length,new Set(ids).size);
    await assert.rejects(invoke('list',b,{cursor:firstPage.next_cursor}),fault('INVALID_ARGUMENT'));
    await assert.rejects(invoke('list',a,{cursor:firstPage.next_cursor,filters:{component_id:'other'}}),fault('INVALID_ARGUMENT'));
+  });
+  await t.test('queue search respects scope, literal titles, UUIDs and cursor filters',async()=>{
+   const own=await invoke('report',a,{...request(),observation:{...observation,title:'Ошибка экспорта 100%'}});
+   const foreign=await invoke('report',b,{...request(),observation:{...observation,title:'Ошибка экспорта 100%'}});
+   const filters={query:'ЭКСПОРТА 100%'};
+   const personal=await invoke('list',a,{filters});
+   assert.deepEqual(personal.items.map(row=>row.id),[own.case_id]);
+   const global=await invoke('list',admin,{filters,limit:1},true);
+   assert.ok(global.next_cursor);
+   const next=await invoke('list',admin,{filters,cursor:global.next_cursor},true);
+   assert.deepEqual(new Set([...global.items,...next.items].map(row=>row.id)),new Set([own.case_id,foreign.case_id]));
+   await assert.rejects(invoke('list',admin,{filters:{query:'другой запрос'},cursor:global.next_cursor},true),fault('INVALID_ARGUMENT'));
+   await assert.rejects(invoke('list',a,{filters},true),fault('FORBIDDEN'));
+   assert.deepEqual((await invoke('list',admin,{filters:{query:foreign.case_id.toUpperCase()}},true)).items.map(row=>row.id),[foreign.case_id]);
+   assert.deepEqual((await invoke('list',admin,{filters:{query:'%_'}},true)).items,[]);
   });
   await t.test('evidence is checked before first acceptance but not before replay',async()=>{
    let allowed=true,calls=0;

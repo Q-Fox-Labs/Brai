@@ -7,14 +7,14 @@ import "./workspace-frame.css";
 
 type Tab = { id: string; label: string; content: ReactNode };
 type Settings = { left: number; right: number; leftOpen: boolean; rightOpen: boolean; tab: string };
-type Props = { section: string; userId: string; title: string; railTitle?: string; railStatus?: ReactNode; rail?: ReactNode; children: ReactNode; tabs?: Tab[]; defaultRightOpen?: boolean; onRightOpen?: () => void; onRightClose?: () => void; openRightSignal?: string | null; externalRightHeader?: boolean };
+type Props = { section: string; userId: string; title: string; railTitle?: string; railStatus?: ReactNode; rail?: ReactNode; children: ReactNode; tabs?: Tab[]; defaultRightOpen?: boolean; onRightOpen?: () => void; onRightClose?: () => void; openRightSignal?: string | null; rightTabOnOpen?: string; rightCloseLabel?: string; externalRightHeader?: boolean };
 const LEFT_MIN = 220, LEFT_MAX = 420, RIGHT_MIN = 320, RIGHT_MAX = 720, CENTER_MIN = 360;
 const RightHeader = createContext<HTMLElement | null>(null);
 export const useWorkspaceRightHeader = () => useContext(RightHeader);
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, Math.max(min, max)));
 
 /** Сохраняет размеры и открытое состояние отдельно для аккаунта и раздела. */
-export default function WorkspaceFrame({ section, userId, title, railTitle, railStatus, rail, children, tabs = [], defaultRightOpen = false, onRightOpen, onRightClose, openRightSignal, externalRightHeader = false }: Props) {
+export default function WorkspaceFrame({ section, userId, title, railTitle, railStatus, rail, children, tabs = [], defaultRightOpen = false, onRightOpen, onRightClose, openRightSignal, rightTabOnOpen, rightCloseLabel = "Закрыть", externalRightHeader = false }: Props) {
  const key = `brai.workspace.${userId}.${section}`;
  const defaults = (): Settings => ({ left: 280, right: 440, leftOpen: !!rail, rightOpen: defaultRightOpen, tab: tabs[0]?.id ?? "" });
  const [settings, setSettings] = useState<Settings>(defaults);
@@ -60,8 +60,8 @@ export default function WorkspaceFrame({ section, userId, title, railTitle, rail
  useEffect(() => { if (rightVisible || temporary === "right") { setEverRight(true); onRightOpenRef.current?.(); } }, [rightVisible, temporary]);
  useEffect(() => {
   if (openRightSignal === undefined) return;
-  setSettings(current => ({ ...current, rightOpen: !!openRightSignal }));
-  if (openRightSignal && width && !rightAvailable) { overlayOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setTemporary("right"); }
+  setSettings(current => ({ ...current, rightOpen: !!openRightSignal, tab: openRightSignal && rightTabOnOpen ? rightTabOnOpen : current.tab }));
+  if (openRightSignal && !rightAvailable) { overlayOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setTemporary("right"); }
   if (!openRightSignal) setTemporary(null);
  }, [openRightSignal]);
  const leftWidth = leftVisible ? clamp(settings.left, LEFT_MIN, Math.min(LEFT_MAX, width - CENTER_MIN - (rightVisible ? RIGHT_MIN : 0))) : 0;
@@ -71,7 +71,7 @@ export default function WorkspaceFrame({ section, userId, title, railTitle, rail
   if (!temporary) return;
   const closeButton = frame.current?.querySelector<HTMLButtonElement>(".workspace-frame-overlay-close");
   requestAnimationFrame(() => closeButton?.focus());
-  const close = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); setTemporary(null); if (temporary === "right") onRightClose?.(); overlayOpener.current?.focus(); } };
+  const close = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); setTemporary(null); if (temporary === "right") onRightClose?.(); overlayOpener.current?.focus(); } };
   document.addEventListener("keydown", close);
   return () => document.removeEventListener("keydown", close);
  }, [temporary]);
@@ -115,7 +115,7 @@ export default function WorkspaceFrame({ section, userId, title, railTitle, rail
    {leftVisible && separator("left", leftWidth)}
    <div className="workspace-frame-center">{children}</div>
    {rightVisible && separator("right", rightWidth)}
-   {!!tabs.length && <aside className={`workspace-frame-right${temporary === "right" ? " workspace-frame-overlay is-right" : ""}`} hidden={!rightVisible && temporary !== "right"}>{temporary === "right" && <><button type="button" className="workspace-frame-overlay-close" onClick={() => { setTemporary(null); onRightClose?.(); overlayOpener.current?.focus(); }}>Закрыть</button>{externalRightHeader ? <div ref={setRightHeader} className="workspace-frame-custom-tabs" /> : tabButtons}</>}{everRight && tabContents}</aside>}
+   {!!tabs.length && <aside className={`workspace-frame-right${temporary === "right" ? " workspace-frame-overlay is-right" : ""}`} hidden={!rightVisible && temporary !== "right"}>{temporary === "right" && <><button type="button" className="workspace-frame-overlay-close" onClick={() => { setTemporary(null); onRightClose?.(); overlayOpener.current?.focus(); }}>{rightCloseLabel}</button>{externalRightHeader ? <div ref={setRightHeader} className="workspace-frame-custom-tabs" /> : tabButtons}</>}{everRight && tabContents}</aside>}
   </div>
  </div></RightHeader.Provider>;
 }

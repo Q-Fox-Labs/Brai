@@ -19,7 +19,7 @@ bug_hunt_list. Help принимает только {}, возвращает п�
 NATS принимает {context,input}. Web context — {kind:"web",headers}; headers
 допускает только cookie, origin, user-agent, sec-fetch-site. Auth session должна
 быть действующей, active, иметь совпадающие user.id/session.userId и будущий
-expiresAt. reviewer=true назначается только текущей роли admin из Auth.
+expiresAt. reviewer=true назначается текущей роли admin или creator из Auth.
 Hermes context — {kind:"hermes",userId,profileId}; передать его может только
 доверенный broker после SO_PEERCRED/UID-проверки. Сервис повторно сверяет Auth,
 active user и profileId. Обычный профиль не получает NATS credentials broker.
@@ -45,6 +45,12 @@ Web самостоятельно проверяет Origin и текущую с�
 | operator-list | тот же list input | отдельный общий список для проверяющего |
 | review | request_id, case_id, expected_revision, review_state, explanation | review_response, только проверяющий |
 | status | {} без context | status_response, только операторский ACL |
+
+В `list` и `operator-list` необязательное поле `filters.query` ищет
+подстроку заголовка или точный ID без учёта регистра. Остальные фильтры
+применяются вместе с запросом. Курсор привязан к области и всем фильтрам.
+Web `get` возвращает поле `investigation` с доступным итогом диагностического
+расследования. Состояние `case.review_state` относится к ручному разбору.
 
 Service name/queue — brai_bug_hunt, версия 1.0.0; PING/INFO/STATS следуют
 NATS Services. PING сам по себе не доказывает готовность БД.

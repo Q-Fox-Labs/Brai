@@ -182,7 +182,7 @@ export function createStore(pool:Pool,options:Options) {
     const {query,...fieldFilters}=filters;
     if(query){
      const parameter="$"+values.push(query);
-     where+=" AND (strpos(lower(title),lower("+parameter+"))>0 OR id::text=lower("+parameter+"))";
+     where+=' AND (strpos(lower(title COLLATE "und-x-icu"),lower('+parameter+' COLLATE "und-x-icu"))>0 OR id::text=lower('+parameter+'))';
     }
     for(const [name,value] of Object.entries(fieldFilters)){
      values.push(value);
