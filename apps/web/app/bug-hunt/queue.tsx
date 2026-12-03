@@ -4,6 +4,7 @@ import { Archive, ArrowDown, Check, ChevronRight, Inbox, RefreshCw, Search, Slid
 import { Button } from "@/components/ui/button";
 import WorkspaceLink from "../shell/workspace-link";
 import type { BugHuntRequest } from "./api";
+import { searchOperatorPage, type QueueFilters } from "./queue-search";
 import { formatDate, mergePage, sources, states, type Coverage, type Page, type ReviewState, type SearchRow, type Summary } from "./model";
 
 type Filter = { component: string; source: string; from: string; to: string };
@@ -46,19 +47,22 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
     setLoading(true);
     setError("");
     if (!isMore) { setPage(null); setCoverage(null); }
-    const parameters = {
+    const parameters: QueueFilters = {
       ...(view && { review_state: view }),
       ...(filters.component && { component_id: filters.component }),
       ...(filters.source && { source: filters.source }),
       ...(filters.from && { registered_from: new Date(filters.from).toISOString() }),
       ...(filters.to && { registered_to: new Date(filters.to).toISOString() }),
-      ...(admin && submitted && { query: submitted }),
     };
     const fullText = !admin && submitted;
     const operation = admin ? "operator-list" : fullText ? "search" : "list";
-    void request<Page<Summary | SearchRow> & { coverage?: Coverage }>(operation, {
-      filters: parameters, limit: 20, ...(isMore && { cursor: more.cursor }), ...(fullText && { query: submitted }),
-    }, controller.signal).then(next => {
+    const selectedCursor = isMore ? more.cursor : null;
+    const response: Promise<Page<Summary | SearchRow> & { coverage?: Coverage }> = admin && submitted
+      ? searchOperatorPage(request, submitted, parameters, selectedCursor, controller.signal)
+      : request(operation, {
+          filters: parameters, limit: 20, ...(selectedCursor && { cursor: selectedCursor }), ...(fullText && { query: submitted }),
+        }, controller.signal);
+    void response.then(next => {
       if (controller.signal.aborted) return;
       setPage(previous => isMore && previous
         ? { ...next, items: mergePage(previous.items, next.items, item => "case_id" in item ? item.case_id : item.id) }

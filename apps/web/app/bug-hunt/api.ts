@@ -20,8 +20,13 @@ const messages: Record<string, string> = {
 };
 
 export class BugHuntError extends Error {
-  constructor(public code: string, public outcome?: string) {
+  readonly code: string;
+  readonly outcome?: string;
+
+  constructor(code: string, outcome?: string) {
     super(messages[code] ?? "Bug Hunt временно недоступен. Попробуйте ещё раз.");
+    this.code = code;
+    this.outcome = outcome;
   }
 }
 

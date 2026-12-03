@@ -46,9 +46,6 @@ Web самостоятельно проверяет Origin и текущую с�
 | review | request_id, case_id, expected_revision, review_state, explanation | review_response, только проверяющий |
 | status | {} без context | status_response, только операторский ACL |
 
-Поле `filters.query` ищет подстроку заголовка или точный ID без учёта регистра.
-Остальные фильтры применяются вместе с поиском.
-
 Service name/queue — brai_bug_hunt, версия 1.0.0; PING/INFO/STATS следуют
 NATS Services. PING сам по себе не доказывает готовность БД.
 Status проверяет schema 1, таблицы, app credentials без owner/superuser прав

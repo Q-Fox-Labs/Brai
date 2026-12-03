@@ -236,12 +236,6 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "query": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 500,
-              "pattern": "^[^\\u0000]*$"
-            },
             "review_state": {
               "enum": [
                 "new",
@@ -368,7 +362,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "state": {"enum": ["pending", "running", "failed", "outcome_unknown", "processed", "unavailable"]},
+        "state": {"enum": ["pending", "running", "failed", "processed", "unavailable"]},
         "applicability": {"enum": ["none", "similar", "exact", "investigated"]},
         "id": {"type": "string", "format": "uuid"},
         "case_id": {"type": "string", "format": "uuid"},

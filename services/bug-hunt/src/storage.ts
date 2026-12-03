@@ -179,12 +179,7 @@ export function createStore(pool:Pool,options:Options) {
     const values:unknown[]=[installationId,p.ownerId,operator,cursor?.at??null,cursor?.id??null];
     let where="installation_id=$1 AND (owner_id=$2 OR $3::boolean) AND ($4::timestamptz IS NULL OR (registered_at,id)<($4::timestamptz,$5::uuid))";
     const fields={review_state:"review_state",component_id:"component_id",source:"source",registered_from:"registered_at >=",registered_to:"registered_at <="};
-    const {query,...fieldFilters}=filters;
-    if(query){
-     const parameter="$"+values.push(query);
-     where+=' AND (strpos(lower(title COLLATE "und-x-icu"),lower('+parameter+' COLLATE "und-x-icu"))>0 OR id::text=lower('+parameter+'))';
-    }
-    for(const [name,value] of Object.entries(fieldFilters)){
+    for(const [name,value] of Object.entries(filters)){
      values.push(value);
      const field=fields[name as keyof typeof fields];
      where+=" AND "+field+(name.startsWith("registered_")?" ":" = ")+"$"+values.length;
