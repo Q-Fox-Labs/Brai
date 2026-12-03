@@ -2,6 +2,7 @@
 // ABOUTME: Показывает управление пользователями и приглашениями администратора.
 // ABOUTME: Данные памяти и чатов запрашиваются только после выбора пользователя.
 import { useEffect, useRef, useState } from "react";
+import WorkspaceLink from "../shell/workspace-link";
 import WorkspaceFrame from "../shell/workspace-frame";
 import { AdminDetail } from "./detail";
 import { AdminPersonalSection } from "./personal";
@@ -126,7 +127,7 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
    {(user.role !== "creator" || actorRole === "creator") && user.lifecycle?.kind === "prepare" && user.lifecycle.state === "failed" && <button type="button" disabled={busy} onClick={() => void access("status-set", { userId: user.id, status: "active" })}>Повторить подготовку</button>}
    {(user.role !== "creator" || actorRole === "creator") && user.lifecycle?.kind === "stop" && user.lifecycle.state === "failed" && <button type="button" disabled={busy} onClick={() => { if (window.confirm("Доступ к боту и сайту будет закрыт. Переписка, память и файлы сохранятся")) void access("users-revoke", { userId: user.id }); }}>Повторить отзыв</button>}
    {(user.role !== "creator" || actorRole === "creator") && <button type="button" onClick={() => void mutate("sessions-revoke", { userId: user.id })}>Завершить сессии</button>}</div></article>; }
- return <WorkspaceFrame section="admin" userId={userId} title={{ users: "Пользователи", data: "Данные", invites: "Приглашения" }[section]} railTitle="Админка" rail={<nav className="admin-section-nav" aria-label="Разделы админки"><button type="button" data-frame-close-rail aria-current={section === "users" ? "page" : undefined} onClick={() => setSection("users")}>Пользователи</button><button type="button" data-frame-close-rail aria-current={section === "data" ? "page" : undefined} onClick={() => setSection("data")}>Данные</button><button type="button" data-frame-close-rail aria-current={section === "invites" ? "page" : undefined} onClick={() => setSection("invites")}>Приглашения</button></nav>}><main className="admin-screen">
+ return <WorkspaceFrame section="admin" userId={userId} title={{ users: "Пользователи", data: "Данные", invites: "Приглашения" }[section]} railTitle="Админка" rail={<nav className="admin-section-nav" aria-label="Разделы админки"><button type="button" data-frame-close-rail aria-current={section === "users" ? "page" : undefined} onClick={() => setSection("users")}>Пользователи</button><button type="button" data-frame-close-rail aria-current={section === "data" ? "page" : undefined} onClick={() => setSection("data")}>Данные</button><button type="button" data-frame-close-rail aria-current={section === "invites" ? "page" : undefined} onClick={() => setSection("invites")}>Приглашения</button><WorkspaceLink href="/admin/bug-hunt">Bug Hunt</WorkspaceLink></nav>}><main className="admin-screen">
   {error && <p role="alert">{error}</p>}
   {loadError && <p role="alert">{loadError}</p>}
   {accessError && <p role="alert">{accessError.message}</p>}

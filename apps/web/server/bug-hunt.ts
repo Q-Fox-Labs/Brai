@@ -27,7 +27,7 @@ export async function bugHuntRequest(request:Request):Promise<Response>{
   const session=await requireSession(request);
   if(request.headers.get("x-brai-user")!==session.user.id)throw new GatewayError(401,"ACCOUNT_CHANGED");
   if(session.user.status!=="active")throw new GatewayError(403,"FORBIDDEN");
-  const reviewer=session.user.role==="admin";
+  const reviewer=session.user.role==="admin"||session.user.role==="creator";
   if((operation==="review"||operation==="operator-list"||v2Mutations.includes(operation)||operation==="verification.review")&&!reviewer)throw new GatewayError(403,"FORBIDDEN");
   if(operation==="capabilities")return Response.json({reviewer},{headers});
   mutation=operation==="report"||operation==="review"||v2Mutations.includes(operation)||["verification.run.request","verification.cancel","verification.review"].includes(operation);

@@ -3,7 +3,7 @@
 // ABOUTME: Сохраняет адрес, Back/Forward и обычное открытие ссылки в новой вкладке.
 import type { ComponentProps, MouseEvent } from "react";
 
-type WorkspacePath = "/" | "/agent" | "/do" | "/alerts" | "/game-core" | "/focus" | "/goals" | "/admin" | "/diary" | "/bug-hunt";
+type WorkspacePath = "/" | "/agent" | "/do" | "/alerts" | "/game-core" | "/focus" | "/goals" | "/admin" | "/admin/bug-hunt" | "/diary" | "/bug-hunt";
 
 /** Меняет адрес рабочего раздела без сетевого перехода; Next синхронизирует usePathname. */
 export function navigateWorkspace(href: WorkspacePath) {

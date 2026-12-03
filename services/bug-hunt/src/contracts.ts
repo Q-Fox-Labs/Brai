@@ -19,7 +19,7 @@ export interface Observation {
 }
 export interface ReportInput {request_id:string;observation:Observation}
 export interface ReviewInput {request_id:string;case_id:string;expected_revision:number;review_state:ReviewState;explanation:string}
-export interface ListInput {cursor?:string;limit?:number;filters?:{review_state?:ReviewState;component_id?:string;source?:Source;registered_from?:string;registered_to?:string}}
+export interface ListInput {cursor?:string;limit?:number;filters?:{query?:string;review_state?:ReviewState;component_id?:string;source?:Source;registered_from?:string;registered_to?:string}}
 export interface GetInput {case_id:string;cursor?:string;limit?:number}
 export const codes = ["INVALID_ARGUMENT","REQUEST_TOO_LARGE","RESULT_TOO_LARGE","UNAUTHENTICATED","FORBIDDEN","NOT_FOUND","IDEMPOTENCY_CONFLICT","REVISION_CONFLICT","BUSY","DATABASE_UNAVAILABLE","DEPENDENCY_UNAVAILABLE","DEADLINE_EXCEEDED","INTERNAL"] as const;
 export type FaultCode = typeof codes[number];
