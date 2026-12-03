@@ -40,17 +40,14 @@ Web самостоятельно проверяет Origin и текущую с�
 | Subject brai.bug_hunt.v1. | Предметный вход | Результат и доступ |
 | --- | --- | --- |
 | report | request_id, observation | report_response, текущий владелец |
-| get | case_id, cursor?, limit? | get_response, владелец или проверяющий |
+| get | case_id, cursor?, limit? | get_response, владелец или проверяющий. Web также получает investigation |
 | list | filters?, cursor?, limit? | list_response, только свои карточки |
 | operator-list | тот же list input | отдельный общий список для проверяющего |
 | review | request_id, case_id, expected_revision, review_state, explanation | review_response, только проверяющий |
 | status | {} без context | status_response, только операторский ACL |
 
-В `list` и `operator-list` необязательное поле `filters.query` ищет
-подстроку заголовка или точный ID без учёта регистра. Остальные фильтры
-применяются вместе с запросом. Курсор привязан к области и всем фильтрам.
-Web `get` возвращает поле `investigation` с доступным итогом диагностического
-расследования. Состояние `case.review_state` относится к ручному разбору.
+Поле `filters.query` ищет подстроку заголовка или точный ID без учёта регистра.
+Остальные фильтры применяются вместе с поиском.
 
 Service name/queue — brai_bug_hunt, версия 1.0.0; PING/INFO/STATS следуют
 NATS Services. PING сам по себе не доказывает готовность БД.
