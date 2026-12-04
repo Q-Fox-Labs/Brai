@@ -72,3 +72,35 @@ test('avatar album preserves offsets, prefers a usable JPEG and distrusts an uns
   assert.deepEqual(await telegramAvatarPhoto(info, invalid, '123', 0), { nextOffset: 1, jpeg: null });
   assert.deepEqual(seen.map(call => call[0]), ['getUserProfilePhotos','getUserProfilePhotos','getUserProfilePhotos','getChat','getUserProfilePhotos']);
 });
+
+
+test('avatar reads recover an interrupted page and download at the same offset', async () => {
+  const offsets = [], calls = [];
+  const info = async (method, id, offset) => {
+    assert.equal(method, 'getUserProfilePhotos');
+    assert.equal(id, '123');
+    offsets.push(offset);
+    if (offsets.length === 1) throw new DOMException('expired', 'TimeoutError');
+    return {total_count: 5, photos: [[{file_id:'portrait', width:640, height:640}]]};
+  };
+  const download = telegramPhotoDownload('fixture', async (url, init) => {
+    calls.push({file: url.endsWith('/getFile'), signal: init.signal});
+    if (url.endsWith('/getFile')) return Response.json({ok:true,result:{file_path:'photos/avatar.jpg'}});
+    if (calls.length === 2) return new Response(null, {status: 502});
+    return new Response(new Uint8Array([255,216,255,217]));
+  });
+  assert.deepEqual(await telegramAvatarPhoto(info, download, '123', 2), {nextOffset:3, jpeg:'/9j/2Q=='});
+  assert.deepEqual(offsets, [2,2]);
+  assert.deepEqual(calls.map(call => call.file), [true,false,true,false]);
+  assert.notEqual(calls[0].signal, calls[2].signal);
+});
+
+test('avatar reads do not repeat after explicit Telegram rate limiting', async () => {
+  let calls = 0;
+  const info = async () => {
+    calls++;
+    throw Object.assign(new Error('metadata unavailable'), {status:429});
+  };
+  await assert.rejects(telegramAvatarPhoto(info, async () => assert.fail('downloaded'), '123', 0), /metadata unavailable/);
+  assert.equal(calls,1);
+});

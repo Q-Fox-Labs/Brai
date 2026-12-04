@@ -16,12 +16,11 @@ from identity.network import MAX_NATIVE_SILENCE_SECONDS
 from identity.tool_client import broker_call
 from files.store import FileError, key
 from files.video_note import VIDEO_NOTE_SIZE
-from .landmarks import RELAY_BODY_BYTES, png_bytes, validate_landmarks
+from .landmarks import PORTRAIT_SIZE, RELAY_BODY_BYTES, png_bytes, validate_landmarks
 
 VERSION = 1
 CHOICE_VERSION = 1
 IMAGE_DECODERS = {'image/jpeg': 'mjpeg', 'image/png': 'png', 'image/webp': 'webp'}
-PORTRAIT_SIZE = 1024
 PHOTO_PROMPT = (
     'Assess this source image for a talking portrait. Accept when a single recognizable '
     'main human, animal or fictional character has a clear head which can be redrawn front-facing. '
@@ -161,16 +160,18 @@ def stylize(data_url):
         'quality': 'medium', 'size': f'{PORTRAIT_SIZE}x{PORTRAIT_SIZE}', 'background': 'opaque',
         'images': [{'image_url': data_url}],
     }, _response_json)
-    encoded = result['data'][0]['b64_json']
     try:
-        raw = png_bytes(encoded)
-    except ValueError:
+        # AIDEV-NOTE: Провайдер может вернуть квадрат другого размера при успешном ответе.
+        raw = png_bytes(result['data'][0]['b64_json'], max_edge=None)
+        resized = subprocess.run(
+            ['/usr/bin/ffmpeg', '-v', 'error', '-xerror', '-f', 'image2pipe',
+             '-c:v', 'png', '-i', 'pipe:0', '-vf', f'scale={PORTRAIT_SIZE}:{PORTRAIT_SIZE}:flags=lanczos',
+             '-frames:v', '1', '-pix_fmt', 'rgb24', '-c:v', 'png', '-f', 'image2pipe', 'pipe:1'],
+            input=raw, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
+        encoded = base64.b64encode(resized.stdout).decode('ascii')
+        png_bytes(encoded)
+    except (ValueError, subprocess.CalledProcessError):
         raise InvalidPortrait('AVATAR_PNG_INVALID') from None
-    decoded = subprocess.run(['/usr/bin/ffmpeg', '-v', 'error', '-xerror', '-f', 'image2pipe',
-                              '-c:v', 'png', '-i', 'pipe:0', '-frames:v', '1', '-f', 'null', '-'],
-                             input=raw, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if decoded.returncode != 0:
-        raise InvalidPortrait('AVATAR_PNG_INVALID')
     return encoded
 
 

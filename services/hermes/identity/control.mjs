@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { once } from 'node:events';
 import { createConnection } from 'node:net';
-import { createTelegramProfiles, telegramAvatarPhoto, telegramPhotoDownload } from './telegram-profiles.mjs';
+import { createTelegramProfiles, telegramAvatarPhoto, telegramPhotoFailure, telegramPhotoDownload } from './telegram-profiles.mjs';
 import { messageColumns, visibleChatMessage, sessionParticipant } from './chat-display.mjs';
 import { createTelegramChatRead } from './telegram-chat-read.mjs';
 
@@ -739,6 +739,10 @@ export async function startControl(config, adapters = {}) {
         : method === 'getUserProfilePhotos' ? { user_id: Number(telegramId), offset, limit: 1 } : {}),
       signal: AbortSignal.timeout(3000),
     });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw Object.assign(new Error('TELEGRAM_METADATA_UNAVAILABLE'), {status: response.status});
+    }
     const value = await response.json();
     if (value?.ok !== true) throw new Error('TELEGRAM_METADATA_UNAVAILABLE');
     return value.result;
@@ -829,7 +833,7 @@ export async function privateCall(runtime, method, params) {
     const before = await binding();
     let photo;
     try { photo = await control.avatarPhoto(params.telegramId, params.offset); }
-    catch { throw new Error('DEPENDENCY_UNAVAILABLE'); }
+    catch (error) { throw new Error(telegramPhotoFailure(error)); }
     if (before !== await binding()) throw new Error('FORBIDDEN');
     return photo;
   }

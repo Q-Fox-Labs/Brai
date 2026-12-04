@@ -5,16 +5,19 @@ from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+from zlib import compress, crc32
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from files.store import FileStore
+from identity.avatar.landmarks import png_bytes
 from identity.avatar.profile_avatar import (AvatarUnavailable, InvalidPortrait, _sse_json, inspect_photo,
-                                            prepare_avatar, select_avatar, validate_landmarks)
+                                            prepare_avatar, select_avatar, stylize, validate_landmarks)
 
 LANDMARKS = {'leftEye': [300, 270, 415, 355], 'rightEye': [585, 270, 700, 355],
              'mouth': [425, 590, 575, 660]}
@@ -57,6 +60,19 @@ class ProfileAvatarTests(unittest.TestCase):
             with self.assertLogs(level='WARNING'), self.assertRaises(AvatarUnavailable):
                 prepare_avatar(files, '123', build=build)
             self.assertEqual(list(files.work.iterdir()), [])
+
+    def test_live_edit_geometry_is_normalized_before_landmark_analysis(self):
+        def chunk(kind, data):
+            return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', crc32(kind + data))
+        input_edge = 1254
+        image = (b'\x89PNG\r\n\x1a\n'
+                 + chunk(b'IHDR', struct.pack('>IIBBBBB', input_edge, input_edge, 8, 2, 0, 0, 0))
+                 + chunk(b'IDAT', compress((b'\0' + b'\x20\x70\xd0' * input_edge) * input_edge))
+                 + chunk(b'IEND', b''))
+        response = {'data': [{'b64_json': base64.b64encode(image).decode()}]}
+        with patch('identity.avatar.profile_avatar._post', return_value=response):
+            output = png_bytes(stylize('data:image/jpeg;base64,fixture'))
+        self.assertEqual(struct.unpack('>II', output[16:24]), (1024, 1024))
 
     def test_landmark_relay_receives_bounded_copies_of_both_images(self):
         source = Path(__file__).resolve().parent.parent / 'avatar' / 'orange.png'

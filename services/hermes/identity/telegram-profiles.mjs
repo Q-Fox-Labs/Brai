@@ -1,4 +1,4 @@
-// ABOUTME: Сохраняет имя, username и маленькую фотографию Telegram один раз на аккаунт.
+// ABOUTME: Читает снимки Telegram и кэширует небольшую фотографию для карточки аккаунта.
 // ABOUTME: Байты доступны только через проверенный административный API; токен не выходит из control.
 import { openSync, closeSync, lstatSync, constants } from 'node:fs';
 import { dirname, isAbsolute } from 'node:path';
@@ -86,15 +86,36 @@ export function createTelegramProfiles({ path, info, download, requireRoot = tru
     },
   };
 }
+/** Преобразовать отказ Telegram в безопасную причину для broker. */
+export function telegramPhotoFailure(error) {
+  const code = error?.cause?.code ?? error?.code;
+  if (error?.name === 'TimeoutError' || ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT',
+    'UND_ERR_BODY_TIMEOUT'].includes(code)) return 'DEADLINE_EXCEEDED';
+  if (['EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'UND_ERR_SOCKET'].includes(code) ||
+      (Number.isInteger(error?.status) && error.status >= 500)) return 'UPSTREAM_UNAVAILABLE';
+  if (error?.status === 429) return 'OVERLOADED';
+  return 'DEPENDENCY_UNAVAILABLE';
+}
+
+async function readAvatarPhoto(read) {
+  try { return await read(); }
+  catch (error) {
+    // AIDEV-NOTE: Повторяем только чтение той же страницы или того же файла.
+    // Новый вызов получает новый сетевой сигнал; Telegram-лимит и отклонённые данные не повторяем.
+    if (!['DEADLINE_EXCEEDED','UPSTREAM_UNAVAILABLE'].includes(telegramPhotoFailure(error))) throw error;
+    return read();
+  }
+}
+
 /** Вернуть один снимок из истории, сохранив порядок Telegram и границы RPC. */
 export async function telegramAvatarPhoto(info, download, telegramId, offset) {
   if (!validId(telegramId) || !Number.isSafeInteger(offset) || offset < 0) throw new Error('INVALID_ARGUMENT');
-  const album = await info('getUserProfilePhotos', telegramId, offset);
+  const album = await readAvatarPhoto(() => info('getUserProfilePhotos', telegramId, offset));
   if (!Number.isSafeInteger(album?.total_count) || album.total_count < 0 ||
       !Array.isArray(album.photos) || album.photos.length > 1) throw new Error('TELEGRAM_METADATA_UNAVAILABLE');
   if (album.photos.length === 0) {
     // AIDEV-NOTE: До знакомства бота пустой список ещё не подтверждает отсутствие фото.
-    const chat = await info('getChat', telegramId);
+    const chat = await readAvatarPhoto(() => info('getChat', telegramId));
     if (String(chat?.id) !== telegramId || chat.type !== 'private') throw new Error('TELEGRAM_METADATA_UNAVAILABLE');
     if (offset < album.total_count) throw new Error('TELEGRAM_METADATA_UNAVAILABLE');
     return { nextOffset: null, jpeg: null };
@@ -114,7 +135,7 @@ export async function telegramAvatarPhoto(info, download, telegramId, offset) {
       ? item : best, null);
   const nextOffset = offset + 1 < album.total_count ? offset + 1 : null;
   if (!size) return { nextOffset, jpeg: null };
-  const bytes = await download(size.file_id, maxBytes);
+  const bytes = await readAvatarPhoto(() => download(size.file_id, maxBytes));
   if (!Buffer.isBuffer(bytes) || bytes.length > maxBytes || bytes.length < 3 ||
       bytes[0] !== 255 || bytes[1] !== 216 || bytes[2] !== 255) return { nextOffset, jpeg: null };
   return { nextOffset, jpeg: bytes.toString('base64') };
@@ -125,11 +146,18 @@ export function telegramPhotoDownload(token, request = fetch) {
   return async (fileId, maxBytes = maxPhoto) => {
     const signal = AbortSignal.timeout(4000);
     const response = await request(`https://api.telegram.org/bot${token}/getFile`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ file_id: fileId }), signal, redirect: 'error' });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw Object.assign(new Error('PHOTO_UNAVAILABLE'), {status: response.status});
+    }
     const file = await response.json();
     const path = file?.result?.file_path;
-    if (!response.ok || file.ok !== true || typeof path !== 'string' || !/^[A-Za-z0-9_/-]+\.(?:jpg|jpeg)$/i.test(path) || path.split('/').includes('..') || file.result.file_size > maxBytes) throw new Error('PHOTO_UNAVAILABLE');
+    if (file.ok !== true || typeof path !== 'string' || !/^[A-Za-z0-9_/-]+\.(?:jpg|jpeg)$/i.test(path) || path.split('/').includes('..') || file.result.file_size > maxBytes) throw new Error('PHOTO_UNAVAILABLE');
     const image = await request(`https://api.telegram.org/file/bot${token}/${path}`, { signal, redirect: 'error' });
-    if (!image.ok || !image.body || Number(image.headers.get('content-length')) > maxBytes) throw new Error('PHOTO_UNAVAILABLE');
+    if (!image.ok || !image.body || Number(image.headers.get('content-length')) > maxBytes) {
+      await image.body?.cancel();
+      throw Object.assign(new Error('PHOTO_UNAVAILABLE'), {status: image.status});
+    }
     const reader = image.body.getReader(), chunks = []; let size = 0;
     try {
       for (;;) {

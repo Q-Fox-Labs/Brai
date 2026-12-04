@@ -6,6 +6,7 @@ from zlib import crc32
 
 # Вместимость существующего модельного relay.
 RELAY_BODY_BYTES = 8 * 1024 * 1024
+PORTRAIT_SIZE = 1024
 
 
 def validate_landmarks(value):
@@ -30,15 +31,15 @@ def validate_landmarks(value):
     return value
 
 
-def png_bytes(encoded):
-    """Проверить формат, правильный квадрат и границу bytes до декодера рендера."""
+def png_bytes(encoded, *, max_edge=PORTRAIT_SIZE):
+    """Проверить квадратный PNG; max_edge=None разрешает нормализацию исходника модели."""
     if not isinstance(encoded, str) or len(encoded) > RELAY_BODY_BYTES:
         raise ValueError('AVATAR_PNG_INVALID')
     raw = base64.b64decode(encoded, validate=True)
     if len(raw) < 24 or raw[:16] != b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR':
         raise ValueError('AVATAR_PNG_INVALID')
     width, height = struct.unpack('>II', raw[16:24])
-    if not 0 < width == height <= 1024:
+    if not 0 < width == height or (max_edge is not None and width > max_edge):
         raise ValueError('AVATAR_PNG_INVALID')
     start, pixels = 8, False
     while start + 12 <= len(raw):
