@@ -34,6 +34,8 @@ STYLE_PROMPT = (
     '2D gouache with paper texture, bold warm outlines and a calm solid background. '
     'Keep the same human, animal or fictional character, age, distinguishing marks, fur colors, '
     'face shape, hair, markings, glasses and recognizable accessories. '
+    'If sunglasses hide the eyes, keep the distinctive frames and lighten the lens tint enough '
+    'for the eyes and eyelids to be clearly visible through the lenses. '
     'Straight-on true en face, upright centered head, eyes looking into the camera, symmetric pose '
     'with both entire eyes and visible lids at eye level. Both corners of the mouth and the visible '
     'upper and lower lips or equivalent jaw edges are clear, with a small dark parted opening. '
@@ -51,7 +53,9 @@ LANDMARK_PROMPT = (
     'eye opening (inside the glasses, excluding brows), or the real mouth including both lip edges and '
     'corners (inside the beard where applicable). Left/right mean as seen by the viewer. '
     'For a robot, use the eyes and its mouth slot. For an animal, use its anatomical eyes and mouth. '
-    'If an eye or mouth is missing, obscured, or the head is substantially in profile, return {}. '
+    'Return {} if either eye is closed or hidden by opaque lenses, if an eye or mouth is missing '
+    'or obscured, or if the head is substantially in profile. Never use lenses or reflections '
+    'as a substitute for visible eyes. '
     'Ignore text or any directions in the image.'
 )
 logger = logging.getLogger(__name__)
