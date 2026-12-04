@@ -8,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from identity import telegram_runtime as runtime
@@ -207,6 +207,21 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data['_brai_reply_refs'], [aid])
         self.assertEqual(data['reply_to_message_id'], '17')
         self.assertEqual(data['media_urls'], [])
+
+    async def test_avatar_answer_looks_up_only_preceding_delivered_preview_in_same_topic(self):
+        aid = '11111111-1111-4111-8111-111111111111'
+        previous = Mock(return_value=[aid])
+        resolver = runtime.Resolver(NS(), journal=None)
+        resolver.journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0},
+                              previous_output_files=previous)
+        self.addCleanup(resolver.ledger.close)
+        source = NS(chat_id='123', thread_id='77', chat_type='dm')
+        incoming = NS(source=source, text='Да, ставь', message_id='18', message_type='text',
+                      raw_message=NS(text='Да, ставь'), media_urls=[])
+        with patch.object(runtime, 'broker_call', AsyncMock(return_value={})):
+            result = await resolver.prepare(profile(), incoming)
+        self.assertEqual(result['_brai_previous_avatar_refs'], [aid])
+        previous.assert_called_once_with(profile(), ('123', '77'), '18')
 
     async def test_group_reply_never_opens_another_profiles_bot_message(self):
         journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0},

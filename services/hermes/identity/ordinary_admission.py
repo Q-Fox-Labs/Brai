@@ -776,12 +776,14 @@ class BatchOwnership:
         key = self.native_text_key(event)
         raw = getattr(event, 'raw_message', None)
         if (raw is None or getattr(raw, 'forward_origin', None) is not None
-                or str(event.source.user_id) != str(event.source.chat_id)
-                or (getattr(event, 'reply_to_message_id', None) is None
-                    and getattr(raw, 'external_reply', None) is None)):
+                or str(event.source.user_id) != str(event.source.chat_id)):
             return key
-        from .avatar.profile_avatar import avatar_action
-        if avatar_action(getattr(raw, 'text', None), has_attachment=True) == ('preview', None):
+        from .avatar.profile_avatar import avatar_action, avatar_followup
+        text = getattr(raw, 'text', None)
+        reply = (getattr(event, 'reply_to_message_id', None) is not None
+                 or getattr(raw, 'external_reply', None) is not None)
+        action = avatar_action(text, has_attachment=reply)
+        if action or avatar_followup(text):
             return f'{key}:avatar-reply:{event.message_id}'
         return key
 

@@ -59,12 +59,12 @@ def mouth_width(audio, rate, fps, frames):
 
 
 class Portrait:
-    """Подготовленные локальные деформации для рта и двух глаз."""
+    """Подготовленные локальные деформации для рта и видимых глаз."""
 
     def __init__(self, image, landmarks):
         self.image = image
         self.mouth = Region(image, landmarks['mouth'])
-        self.eyes = [Region(image, landmarks[name]) for name in ('leftEye', 'rightEye')]
+        self.eyes = [Region(image, box) for box in (landmarks['leftEye'], landmarks['rightEye']) if box is not None]
 
     def frame(self, openness, width, blink):
         """Получить кадр с отдельным движением рта и век."""

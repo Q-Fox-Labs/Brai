@@ -1376,10 +1376,22 @@ class Worker:
         message._brai_identity_inputs = inputs
         if (actor == str(source.chat_id) and os.environ.get('BRAI_VOICE_REPLY_EXPERIMENT') == '1'
                 and event['source'].get('brai_telegram_forwarded', False) is False):
-            from .avatar.profile_avatar import avatar_action
+            from .avatar.profile_avatar import avatar_action, avatar_dialogue_action, avatar_followup
+            text = original if isinstance(original, str) else message.text
             source._brai_avatar_action = avatar_action(
-                original if isinstance(original, str) else message.text,
-                has_attachment=bool(inputs) or source._brai_replied_artifacts is not None)
+                text, has_attachment=bool(inputs) or source._brai_replied_artifacts is not None)
+            refs = ()
+            if source._brai_replied_artifacts is not None:
+                refs = source._brai_replied_artifacts[1]
+            elif getattr(message, 'reply_to_message_id', None) is None:
+                refs = event['source'].get('brai_previous_avatar_refs', ())
+            followup = avatar_followup(text) if source._brai_avatar_action is None and refs else None
+            if followup:
+                from files.native import source_of, store
+                route = source_of(message)
+                source._brai_avatar_action = avatar_dialogue_action(
+                    store(), actor, [route[name] for name in ('account', 'chat', 'thread')],
+                    str(message.message_id), followup, refs)
         if 'voice_retry' in event:
             if event['voice_retry'] is not True or message.message_type != MessageType.VOICE or len(inputs) != 1:
                 raise RpcError(-32602, 'Invalid voice retry')
@@ -1442,7 +1454,7 @@ class Worker:
                             or generation != self.chat_states.get(route, {}).get('generation', 0)):
                         return {'accepted': False, 'turn_id': None}
                 from tools.approval_conversation import gateway_input_prepared
-                reply = await gateway_input_prepared(self.runner, message, message)
+                reply = None if source._brai_avatar_action else await gateway_input_prepared(self.runner, message, message)
                 if (not self.route_allowed(source)
                         or generation != self.chat_states.get(route, {}).get('generation', 0)):
                     return {'accepted': False, 'turn_id': None}

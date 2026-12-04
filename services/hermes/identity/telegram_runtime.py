@@ -1356,6 +1356,18 @@ class Resolver:
             data['_brai_reply_external'] = reply['external']
         else:
             data.pop('reply_to_message_id', None)
+            # AIDEV-NOTE: Короткое «да» относится только к последнему реально показанному файлу.
+            previous_files = getattr(self.journal, 'previous_output_files', None)
+            raw = getattr(event, 'raw_message', None)
+            if (private and callable(previous_files) and raw is not None
+                    and getattr(raw, 'reply_to_message', None) is None
+                    and getattr(raw, 'external_reply', None) is None
+                    and getattr(raw, 'forward_origin', None) is None):
+                from .avatar.profile_avatar import avatar_followup
+                original = getattr(raw, 'text', None) or getattr(raw, 'caption', None)
+                if avatar_followup(original):
+                    data['_brai_previous_avatar_refs'] = await asyncio.to_thread(
+                        previous_files, profile, route, event.message_id)
         extra = []
         for item in getattr(event, '_brai_batched_replies', []):
             reply = self._reply_data(profile, route, private, item)

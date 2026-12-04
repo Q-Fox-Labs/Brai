@@ -17,8 +17,9 @@ from zlib import compress, crc32
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from files.store import FileStore
 from identity.avatar.landmarks import png_bytes
-from identity.avatar.profile_avatar import (AvatarUnavailable, InvalidPortrait, _sse_json, avatar_action, inspect_photo,
-                                            prepare_avatar, select_avatar, stylize, validate_landmarks)
+from identity.avatar.profile_avatar import (AvatarUnavailable, InvalidPortrait, _sse_json, avatar_action,
+                                            build_portrait, inspect_photo, prepare_avatar, select_avatar,
+                                            stylize, validate_landmarks)
 
 LANDMARKS = {'leftEye': [300, 270, 415, 355], 'rightEye': [585, 270, 700, 355],
              'mouth': [425, 590, 575, 660]}
@@ -48,6 +49,15 @@ class ProfileAvatarTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in photo.call_args_list], [0, 1, 2])
         self.assertEqual([c.args[0] for c in edit.call_args_list],
                          ['data:image/jpeg;base64,/9j/portrait', 'data:image/jpeg;base64,/9j/pet'])
+
+    def test_manual_portrait_accepts_source_without_a_face_and_checks_mouth_on_result(self):
+        hidden = {**LANDMARKS, 'leftEye': None, 'rightEye': None}
+        inspect = Mock(return_value=hidden)
+        edit = Mock(return_value='rendered')
+        self.assertEqual(build_portrait('fixture', inspect=inspect, edit=edit, manual=True, style='Акварель'),
+                         {'png': 'rendered', 'landmarks': hidden})
+        edit.assert_called_once_with('fixture', style='Акварель', variation=False)
+        self.assertEqual(inspect.call_args.args[0], ('fixture', 'data:image/png;base64,rendered'))
 
     def test_cannot_decode_one_edit_but_keeps_looking_for_an_older_photo(self):
         photo = Mock(side_effect=[
@@ -121,6 +131,10 @@ class ProfileAvatarTests(unittest.TestCase):
         self.assertIsNone(validate_landmarks({**LANDMARKS, 'mouth': LANDMARKS['leftEye']}))
         self.assertIsNone(validate_landmarks({**LANDMARKS, 'rightEye': [499, 120, -1, 250]}))
         self.assertEqual(validate_landmarks(LANDMARKS), LANDMARKS)
+        hidden = {**LANDMARKS, 'leftEye': None, 'rightEye': None}
+        self.assertEqual(validate_landmarks(hidden), hidden)
+        self.assertIsNone(validate_landmarks({**hidden, 'rightEye': LANDMARKS['rightEye']}))
+        self.assertIsNone(validate_landmarks({**hidden, 'mouth': None}))
 
     def test_eye_and_mouth_change_independently_on_neutral_non_orange_pixels(self):
         if subprocess.run(['/usr/bin/python3', '-B', '-c', 'import cv2, numpy'], capture_output=True).returncode:
@@ -159,6 +173,10 @@ assert np.array_equal(quiet[:100], image[:100])
 assert np.count_nonzero(blink[160:245, 228, 0] < 90) <= 3
 assert np.count_nonzero(quiet[365:435, 320, 0] < 90) <= 4
 assert np.count_nonzero(talk[365:435, 320, 0] < 90) > 24
+hidden = {**json.loads(sys.argv[1]), 'leftEye': None, 'rightEye': None}
+with_glasses = Portrait(image, hidden)
+assert np.array_equal(with_glasses.frame(.8, .78, 1), with_glasses.frame(.8, .78, 0))
+assert np.any(with_glasses.frame(0, 1, 0)[373:430] != with_glasses.frame(.8, .78, 0)[373:430])
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)

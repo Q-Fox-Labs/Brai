@@ -1,6 +1,6 @@
 # ABOUTME: Сохраняет фактические сообщения Telegram отдельно для каждого личного профиля.
 # ABOUTME: Читает только допущенные updates и успешные Bot API receipts; не импортирует ответы модели.
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import wraps
@@ -126,6 +126,21 @@ class IdentityJournal:
             return {**dict(row), 'attachments': json.loads(row['attachments'])}
         finally:
             db.close()
+
+    def previous_output_files(self, profile, route, message_id):
+        """Вернуть доставленные файлы непосредственно перед текущим сообщением темы."""
+        if not str(message_id).isascii() or not str(message_id).isdecimal():
+            return []
+        chat, thread = route
+        thread = '' if str(thread) == '1' else str(thread)
+        with closing(self.database(profile)) as db:
+            row = db.execute(
+                'SELECT direction,attachments,deleted FROM messages WHERE chat=? AND thread=? '
+                'AND CAST(telegram_id AS INTEGER) < ? ORDER BY CAST(telegram_id AS INTEGER) DESC LIMIT 1',
+                (str(chat), thread, int(message_id))).fetchone()
+        if row is None or row['direction'] != 'out' or row['deleted']:
+            return []
+        return [item['artifactId'] for item in json.loads(row['attachments'])]
 
     @staticmethod
     def _chat_state(row):

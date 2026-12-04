@@ -10,17 +10,20 @@ PORTRAIT_SIZE = 1024
 
 
 def validate_landmarks(value):
-    """Принять три непересекающиеся области лица в координатах 0..1000."""
+    """Принять области лица или рот с явно неподвижными глазами."""
     if not isinstance(value, dict) or set(value) != {'leftEye', 'rightEye', 'mouth'}:
         return None
-    for box in value.values():
+    left_eye, right_eye, mouth = (value[name] for name in ('leftEye', 'rightEye', 'mouth'))
+    eyes_hidden = left_eye is None and right_eye is None
+    for box in (mouth,) if eyes_hidden else (left_eye, right_eye, mouth):
         if (not isinstance(box, list) or len(box) != 4
                 or not all(type(coord) is int and 0 < coord < 1000 for coord in box)):
             return None
         left, top, right, bottom = box
         if not (20 <= right - left <= 450 and 12 <= bottom - top <= 240):
             return None
-    left_eye, right_eye, mouth = (value[name] for name in ('leftEye', 'rightEye', 'mouth'))
+    if eyes_hidden:
+        return value
     left_x = (left_eye[0] + left_eye[2]) / 2
     right_x = (right_eye[0] + right_eye[2]) / 2
     mouth_x = (mouth[0] + mouth[2]) / 2

@@ -125,6 +125,10 @@ class JournalTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.journal.replied_message(A, ('123', '78'), '21'))
         self.assertIsNone(self.journal.replied_message(A, ('456', '77'), '21'))
         self.assertIsNone(self.journal.replied_message(B, ('123', '77'), '21'))
+        self.assertEqual(self.journal.previous_output_files(A, ('123', '77'), '22'), ['a'])
+        self.assertEqual(self.journal.previous_output_files(A, ('123', '78'), '22'), [])
+        self.journal.save(A, message(22, text='Другой запрос', is_topic_message=True, message_thread_id=77), 'in')
+        self.assertEqual(self.journal.previous_output_files(A, ('123', '77'), '23'), [])
 
     async def test_video_note_keeps_its_type_and_artifact_reference(self):
         files = [{'file': {'artifactId': 'video-1', 'filename': 'note.mp4', 'mimeType': 'video/mp4'}}]
