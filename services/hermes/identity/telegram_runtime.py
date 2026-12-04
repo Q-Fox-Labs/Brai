@@ -1013,6 +1013,8 @@ class Resolver:
                 return False
             if 'loginDeliveryId' in saved and saved['loginDeliveryId'] != body.get('loginDeliveryId'):
                 return False
+            if 'inputMessageId' in saved and saved['inputMessageId'] != body.get('inputMessageId'):
+                return False
             old_values = dict(saved['payload'])
             old_metadata = old_values.pop('metadata')
             old_thread = str(old_metadata.get('thread_id') or old_metadata.get('message_thread_id')
@@ -1140,11 +1142,13 @@ class Resolver:
             finally:
                 control.deliveries.discard(ident)
         turn = self.turns.get(profile['uid'])
+        original_message = body.get('inputMessageId')
         if (not group_chat_id(route[0]) and turn is not None and turn['route'] == route
-                and request_scope.get() == turn['id']):
+                and request_scope.get() == turn['id']
+                and (not original_message or turn.get('messageId') == original_message)):
             return await self.deliver(profile, profile['userId'], body['action'], payload)
-        if body.get('inputMessageId'):
-            metadata = {**metadata, '_brai_input_message_id': body['inputMessageId']}
+        if original_message:
+            metadata = {**metadata, '_brai_input_message_id': original_message}
         return await self._deliver_route(profile, body['action'], payload, route, metadata, None, current)
 
     async def input_filtered(self, event):

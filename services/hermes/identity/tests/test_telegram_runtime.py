@@ -488,6 +488,28 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outbox.result(ident), {'success': True, 'message_id': '56'})
         resolver._deliver_route.assert_awaited_once()
 
+    async def test_saved_avatar_keeps_original_input_if_another_turn_is_active(self):
+        from identity.scope import request_scope
+        resolver = runtime.Resolver(NS())
+        self.addCleanup(resolver.ledger.close)
+        owner = profile()
+        route = ('123', '77')
+        resolver.ledger.admit(owner, route, {'thread_id': '77'}, '55')
+        resolver.turns[owner['uid']] = {'route': route, 'id': 'turn', 'messageId': '58'}
+        resolver._account = AsyncMock(return_value=owner)
+        resolver._deliver_route = AsyncMock(return_value={'success': True, 'message_id': '59'})
+        resolver.deliver = AsyncMock()
+        body = {'profile': owner, 'action': 'send_file_set', 'generation': 0, 'inputMessageId': '55',
+                'payload': {'chat_id': '123', 'metadata': {'thread_id': '77'}}}
+        token = request_scope.set('turn')
+        try:
+            result = await resolver._deliver_saved_reply(body)
+        finally:
+            request_scope.reset(token)
+        self.assertTrue(result['success'])
+        resolver.deliver.assert_not_called()
+        self.assertEqual(resolver._deliver_route.await_args.args[4]['_brai_input_message_id'], '55')
+
     async def test_startup_hold_defers_durable_recovery(self):
         resolver = runtime.Resolver(NS())
         self.addAsyncCleanup(resolver.close)
