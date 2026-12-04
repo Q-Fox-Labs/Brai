@@ -740,7 +740,7 @@ export async function startControl(config, adapters = {}) {
       signal: AbortSignal.timeout(3000),
     });
     if (!response.ok) {
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => {});
       throw Object.assign(new Error('TELEGRAM_METADATA_UNAVAILABLE'), {status: response.status});
     }
     const value = await response.json();

@@ -88,12 +88,12 @@ export function createTelegramProfiles({ path, info, download, requireRoot = tru
 }
 /** Преобразовать отказ Telegram в безопасную причину для broker. */
 export function telegramPhotoFailure(error) {
+  if (error?.status === 429) return 'OVERLOADED';
   const code = error?.cause?.code ?? error?.code;
   if (error?.name === 'TimeoutError' || ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT',
     'UND_ERR_BODY_TIMEOUT'].includes(code)) return 'DEADLINE_EXCEEDED';
   if (['EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'UND_ERR_SOCKET'].includes(code) ||
       (Number.isInteger(error?.status) && error.status >= 500)) return 'UPSTREAM_UNAVAILABLE';
-  if (error?.status === 429) return 'OVERLOADED';
   return 'DEPENDENCY_UNAVAILABLE';
 }
 
@@ -147,7 +147,7 @@ export function telegramPhotoDownload(token, request = fetch) {
     const signal = AbortSignal.timeout(4000);
     const response = await request(`https://api.telegram.org/bot${token}/getFile`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ file_id: fileId }), signal, redirect: 'error' });
     if (!response.ok) {
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => {});
       throw Object.assign(new Error('PHOTO_UNAVAILABLE'), {status: response.status});
     }
     const file = await response.json();
@@ -155,7 +155,7 @@ export function telegramPhotoDownload(token, request = fetch) {
     if (file.ok !== true || typeof path !== 'string' || !/^[A-Za-z0-9_/-]+\.(?:jpg|jpeg)$/i.test(path) || path.split('/').includes('..') || file.result.file_size > maxBytes) throw new Error('PHOTO_UNAVAILABLE');
     const image = await request(`https://api.telegram.org/file/bot${token}/${path}`, { signal, redirect: 'error' });
     if (!image.ok || !image.body || Number(image.headers.get('content-length')) > maxBytes) {
-      await image.body?.cancel();
+      await image.body?.cancel().catch(() => {});
       throw Object.assign(new Error('PHOTO_UNAVAILABLE'), {status: image.status});
     }
     const reader = image.body.getReader(), chunks = []; let size = 0;

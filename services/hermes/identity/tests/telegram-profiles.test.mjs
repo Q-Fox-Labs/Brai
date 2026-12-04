@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createTelegramProfiles, telegramAvatarPhoto, telegramPhotoDownload } from '../telegram-profiles.mjs';
+import { createTelegramProfiles, telegramAvatarPhoto, telegramPhotoFailure, telegramPhotoDownload } from '../telegram-profiles.mjs';
 function fixture() {
   const root=mkdtempSync(join(tmpdir(),'telegram-profile-'));
   chmodSync(root,0o700);
@@ -103,4 +103,17 @@ test('avatar reads do not repeat after explicit Telegram rate limiting', async (
   };
   await assert.rejects(telegramAvatarPhoto(info, async () => assert.fail('downloaded'), '123', 0), /metadata unavailable/);
   assert.equal(calls,1);
+});
+
+
+test('avatar download retains HTTP 429 when its response stream breaks', async () => {
+  let calls = 0;
+  const info = async () => ({total_count: 1, photos: [[{file_id:'portrait', width:640, height:640}]]});
+  const download = telegramPhotoDownload('fixture', async () => {
+    calls++;
+    const stream = new ReadableStream({start: controller => controller.error(new DOMException('late', 'TimeoutError'))});
+    return new Response(stream, {status:429});
+  });
+  await assert.rejects(telegramAvatarPhoto(info, download, '123', 0), error => telegramPhotoFailure(error) === 'OVERLOADED');
+  assert.equal(calls, 1);
 });
