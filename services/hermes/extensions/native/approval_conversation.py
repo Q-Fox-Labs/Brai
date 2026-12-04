@@ -223,6 +223,11 @@ class Store:
                 return "stale"
             if generation is not None and row["generation"] != generation:
                 return "stale"
+            if (reply_to is not None and row["question_message_id"] is not None
+                    and str(reply_to) not in {row["question_message_id"], row["input_id"]}):
+                if not conn.execute("""SELECT 1 FROM brai_consent_deliveries
+                    WHERE consent_id=? AND message_id=?""", (row["id"],str(reply_to))).fetchone():
+                    return "stale"
             if choice is None:
                 return "ambiguous"
             if not row["delivered_at"] or str(message_id)==row["input_id"]:
@@ -233,11 +238,6 @@ class Store:
                     return "stale"
             elif received_at<=row["delivered_at"]:
                 return "stale"
-            if (reply_to is not None and row["question_message_id"] is not None
-                    and str(reply_to) not in {row["question_message_id"], row["input_id"]}):
-                if not conn.execute("""SELECT 1 FROM brai_consent_deliveries
-                    WHERE consent_id=? AND message_id=?""", (row["id"],str(reply_to))).fetchone():
-                    return "stale"
             count = conn.execute("""UPDATE brai_consent SET status=?,answer_id=?,updated_at=?
                 WHERE id=? AND status='pending' AND answer_id IS NULL""",
                 (choice,str(message_id),time.time(),row["id"])).rowcount

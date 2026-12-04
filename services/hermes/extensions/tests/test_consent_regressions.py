@@ -181,6 +181,11 @@ class ConsentRegressions(unittest.TestCase):
         fixture.consent.gateway_input(runner, event, event)
         self.assertEqual(self.store.query(self.scope.key)['status'], 'pending')
         event.message_id = '22'
+        event.text = 'Переделай в акварели'
+        fixture.consent.gateway_input(runner, event, event)
+        self.assertEqual(self.store.query(self.scope.key)['status'], 'pending')
+        event.message_id = '23'
+        event.text = 'Отмена'
         event.reply_to_message_id = '10'
         fixture.consent.gateway_input(runner, event, event)
         self.assertEqual(self.store.query(self.scope.key)['status'], 'denied')
