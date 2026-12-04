@@ -1368,7 +1368,8 @@ class Worker:
                     or any(key in item and item[key] is not None and not isinstance(item[key], str) for key in ('caption', 'groupId'))):
                 raise RpcError(-32602, 'Invalid input file')
         message._brai_identity_inputs = inputs
-        if actor == str(source.chat_id) and os.environ.get('BRAI_VOICE_REPLY_EXPERIMENT') == '1':
+        if (actor == str(source.chat_id) and os.environ.get('BRAI_VOICE_REPLY_EXPERIMENT') == '1'
+                and event['source'].get('brai_telegram_forwarded', False) is False):
             from .avatar.profile_avatar import avatar_action
             source._brai_avatar_action = avatar_action(
                 original if isinstance(original, str) else message.text, has_attachment=bool(inputs))

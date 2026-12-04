@@ -320,6 +320,10 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
                 del worker.adapter._session_tasks['key']
                 self.assertTrue((await worker.dispatch(avatar, 'owner'))['accepted'])
                 self.assertEqual(received_events[-1].source._brai_avatar_action, ('preview', None))
+                forwarded = {**avatar, 'message_id': '25',
+                             'source': {**avatar['source'], 'brai_telegram_forwarded': True}}
+                self.assertTrue((await worker.dispatch(forwarded, 'owner'))['accepted'])
+                self.assertIsNone(received_events[-1].source._brai_avatar_action)
             receipt = await worker.adapter.send('x', 'text')
             self.assertTrue(receipt.success)
             self.assertEqual(discovery.await_count, 2)
@@ -440,6 +444,12 @@ class TelegramAccountsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([source['chat_id'] for source in calls], ['123', '456'])
         self.assertEqual([source['brai_dialogues_original'] for source in calls],
                          ['Исходный текст 123', 'Исходный текст 456'])
+        self.assertNotIn('brai_telegram_forwarded', calls[-1])
+        await bridges[1].dispatch(SimpleNamespace(
+            source=Source('456'), message_id='2',
+            raw_message=SimpleNamespace(caption='Поставь это фото на кружочек', forward_origin=object())))
+        self.assertEqual(calls[-1]['brai_dialogues_original'], 'Поставь это фото на кружочек')
+        self.assertIs(calls[-1]['brai_telegram_forwarded'], True)
         with self.assertRaises(RpcError):
             await bridges[0].send('send', {'chat_id': '456', 'content': 'wrong account'})
 

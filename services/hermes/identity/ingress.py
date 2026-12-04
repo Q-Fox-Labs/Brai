@@ -163,6 +163,8 @@ class Bridge:
                 original = getattr(raw, 'caption', None)
             # The existing free-form source object is safe for workers that ignore this field.
             data['source']['brai_dialogues_original'] = original if isinstance(original, str) else ''
+            if getattr(raw, 'forward_origin', None) is not None:
+                data['source']['brai_telegram_forwarded'] = True
         # Контекст реплая подготавливает только доверенный prepare_event.
         route = (str(source.chat_id), str(source.thread_id or ''))
         self.routes.add(route)
