@@ -305,6 +305,7 @@ class Worker:
                     for resolved in (result[0], event.source):
                         resolved._brai_actor_id = actor
                         resolved._brai_avatar_action = avatar_action
+                        resolved._brai_replied_artifacts = getattr(source, '_brai_replied_artifacts', None)
                 return result
             runner._hmwa_resolve_session = resolve_preserving_actor
 
@@ -1284,6 +1285,7 @@ class Worker:
         batched_replies = event['source'].get('brai_batched_reply_contexts', [])
         if not isinstance(batched_replies, list):
             raise RpcError(-32602, 'Invalid batched replies')
+        source._brai_replied_artifacts = None
         if getattr(message, 'reply_to_message_id', None) is not None or batched_replies:
             import brai_files
             def reply_refs(target, refs, external=False):
@@ -1291,9 +1293,11 @@ class Worker:
                     raise RpcError(-32602, 'Invalid reply target')
                 if not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs):
                     raise RpcError(-32602, 'Invalid reply references')
+                if external:
+                    return []
                 try:
                     return list(dict.fromkeys(str(uuid.UUID(ref)) for ref in
-                                              [*refs, *([] if external else brai_files.replied_artifacts(message, target))]))
+                                              [*refs, *brai_files.replied_artifacts(message, target)]))
                 except (ValueError, TypeError, AttributeError):
                     raise RpcError(-32602, 'Invalid reply reference') from None
             context = getattr(message, 'reply_to_text', None) or ''
@@ -1306,6 +1310,8 @@ class Worker:
                 if not external or target != '0':
                     context = 'ID исходного сообщения Telegram: ' + str(target) + ('\n' + context if context else '')
                 refs = reply_refs(target, event['source'].get('brai_reply_refs', []), external)
+                if refs or event['source'].get('brai_reply_has_media') is True:
+                    source._brai_replied_artifacts = (str(message.message_id), tuple(refs))
                 if refs:
                     context += ('\n' if context else '') + 'Вложения исходного сообщения: ' + ', '.join('artifact:' + ref for ref in refs)
                 elif event['source'].get('brai_reply_has_media') is True:
@@ -1372,7 +1378,8 @@ class Worker:
                 and event['source'].get('brai_telegram_forwarded', False) is False):
             from .avatar.profile_avatar import avatar_action
             source._brai_avatar_action = avatar_action(
-                original if isinstance(original, str) else message.text, has_attachment=bool(inputs))
+                original if isinstance(original, str) else message.text,
+                has_attachment=bool(inputs) or source._brai_replied_artifacts is not None)
         if 'voice_retry' in event:
             if event['voice_retry'] is not True or message.message_type != MessageType.VOICE or len(inputs) != 1:
                 raise RpcError(-32602, 'Invalid voice retry')
@@ -1421,7 +1428,7 @@ class Worker:
                     running = self.adapter._session_tasks.get(key)
                     if running is not None and not running.done():
                         # AIDEV-NOTE: Durable ingress повторит вход как отдельный ход.
-                        # Перенос steer потерял бы связь запроса с принятым вложением.
+                        # Перенос steer потерял бы связь запроса с выбранным файлом.
                         return {'accepted': False, 'turn_id': None}
                 state = self.chat_states.get(route)
                 if state is not None and state['recoveryBlocked']:

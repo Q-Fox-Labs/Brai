@@ -199,9 +199,10 @@ def avatar_action(text, *, has_attachment=False):
     confirm = re.fullmatch(r'(?:поставь|установи) аватар ([a-f0-9]{8})', text)
     if confirm:
         return 'confirm', confirm[1]
-    if re.fullmatch(r'(?:пожалуйста,? )?(?:(?:можешь|можно) (?:сделать|создать|сгенерировать|стилизовать)'
+    if re.fullmatch(r'(?:(?:пожалуйста,?|давай) )?(?:(?:можешь|можно) (?:сделать|создать|сгенерировать|стилизовать)'
                     r'|сделай|создай|сгенерируй|стилизуй) .{0,110}'
-                    r'аватар(?:ку)? для кружоч(?:ка|ков)(?: .{1,110})?', text):
+                    r'аватар(?:ку)? для (?:кружоч(?:ка|ков)|кружк(?:а|ов)|кругляшки|кругляшек)(?: .{1,110})?',
+                    text):
         return 'preview', None
     photo = r'(?:(?:это )?(?:фото|изображение)|(?:эту )?(?:фотографию|картинку))'
     verb = r'(?:поставь|установи)'
@@ -310,7 +311,7 @@ def confirm_avatar(files, telegram_id, route, code):
         return True
 
 
-def avatar_reply(files, source, request, action, attachments):
+def avatar_reply(files, source, request, action, attachments, *, from_reply=False):
     """Подготовить ответ личного Telegram на доверенный запрос о портрете."""
     telegram_id = source['sender']
     route = [source['account'], source['chat'], source['thread']]
@@ -319,6 +320,11 @@ def avatar_reply(files, source, request, action, attachments):
             if confirm_avatar(files, telegram_id, route, action[1]):
                 return 'Аватар установлен. Следующий кружочек будет с ним.'
             return 'Этот код не подходит. Возьмите код из последнего предпросмотра в этом чате.'
+        if from_reply:
+            if not attachments:
+                return 'Не удалось открыть вложение из сообщения, на которое вы ответили. Приложите фото заново.'
+            if len(attachments) != 1:
+                return 'В выбранном сообщении несколько файлов. Ответьте на сообщение с одной фотографией.'
         preview = preview_avatar(files, telegram_id, route, request, attachments)
         return (f"Вот аватар. Чтобы использовать его в кружочках, напишите «Поставь аватар {preview['code']}»."
                 f"\nMEDIA:artifact:{preview['artifactId']}")

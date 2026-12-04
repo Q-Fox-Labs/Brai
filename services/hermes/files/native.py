@@ -1056,6 +1056,9 @@ def conversation(agent, user_message, task_id=None):
     stream = getattr(agent, 'stream_delta_callback', None)
     interim = getattr(agent, 'interim_assistant_callback', None)
     avatar_request = candidate is not None and 'avatar' in candidate
+    replied_artifacts = getattr(source, '_brai_replied_artifacts', None)
+    reply_ids = (replied_artifacts[1] if inbound is not None and replied_artifacts is not None
+                 and replied_artifacts[0] == str(inbound[1]) else None)
     filtered_stream = _filtered_reply_stream(stream) if candidate is not None and callable(stream) else None
     if avatar_request and callable(stream):
         filtered_stream = lambda *args, **kwargs: None
@@ -1115,6 +1118,12 @@ def conversation(agent, user_message, task_id=None):
             'For terminal omit workdir or use this directory; TMPDIR is set there by the runtime. '
             'This turn-specific directory supersedes generic working/scratch paths in older context. '
             'Publish finished files through the file tools. Do not read another agent workspace.')
+        if reply_ids and not avatar_request:
+            agent.ephemeral_system_prompt += (
+                '\n\n[Выбранные файлы Telegram] Пользователь ответил на сообщение с файлами '
+                + ', '.join('artifact:' + ident for ident in reply_ids)
+                + '. Если просьба относится к этим файлам, используй их через fetch_file или files_get. '
+                  'Проси повторную загрузку только после подтверждения, что нужный файл недоступен.')
         prepared = input_text(user_message, operation)
         archive_input = getattr(source, '_brai_dialogues_input', None) if inbound is not None else None
         if archive_input is not None and os.environ.get('BRAI_DIALOGUES_REQUIRED') == '1':
@@ -1130,7 +1139,11 @@ def conversation(agent, user_message, task_id=None):
         if avatar_request:
             from identity.avatar.profile_avatar import avatar_reply
             request, action = candidate['avatar']
-            reply = avatar_reply(store(), candidate['source'], request, action, _inbound_attachments.get())
+            attachments = _inbound_attachments.get()
+            from_reply = not attachments and reply_ids is not None
+            if from_reply:
+                attachments = [{'artifactId': ident} for ident in reply_ids]
+            reply = avatar_reply(store(), candidate['source'], request, action, attachments, from_reply=from_reply)
             staged = final_text(reply, operation)
             candidate['avatar_result'] = staged
             public = {'text': _public_partial_text(staged)}

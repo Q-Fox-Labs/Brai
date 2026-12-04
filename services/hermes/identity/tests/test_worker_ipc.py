@@ -286,11 +286,14 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await worker.dispatch(reply, 'owner'))['accepted'])
             self.assertIn('Выбранная цитата', received_events[-1].reply_to_text)
             self.assertEqual(received_events[-1].reply_to_text.count(artifact), 1)
-            external = {'source': {**source, 'brai_reply_external': True}, 'text': 'Вопрос', 'message_id': '19',
+            self.assertEqual(received_events[-1].source._brai_replied_artifacts, ('reply', (artifact,)))
+            external = {'source': {**reply_source, 'brai_reply_external': True, 'brai_reply_has_media': True},
+                        'text': 'Вопрос', 'message_id': '19',
                         'reply_to_message_id': '17', 'reply_to_text': 'Выбранная внешняя цитата'}
             self.assertTrue((await worker.dispatch(external, 'owner'))['accepted'])
             self.assertIn('Выбранная внешняя цитата', received_events[-1].reply_to_text)
             self.assertNotIn(artifact, received_events[-1].reply_to_text)
+            self.assertEqual(received_events[-1].source._brai_replied_artifacts, ('19', ()))
             later = {'target': '71', 'text': 'Вторая цитата', 'refs': [], 'media': False, 'external': False, 'message': '22', 'input': 'А это?'}
             batched = {'source': {**source, 'brai_batched_reply_contexts': [later]},
                        'text': 'Первое сообщение\nА это?', 'message_id': '21'}
@@ -299,6 +302,7 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn('Вторая цитата', received_events[-1].reply_to_text)
             self.assertIn('А это?', received_events[-1].reply_to_text)
             self.assertIn(artifact, received_events[-1].reply_to_text)
+            self.assertIsNone(received_events[-1].source._brai_replied_artifacts)
             task = worker.adapter._session_tasks['key']
             for text in ['/stop', '/new@bot/anything', '@file:/tmp/x\n/new']:
                 ignored = await worker.dispatch({'source': source, 'text': text, 'message_id': 'user-command'}, 'owner')
@@ -306,10 +310,9 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(ignored['turn_id'])
                 self.assertIs(worker.adapter._session_tasks['key'], task)
                 self.assertFalse(task.done())
-            avatar = {'source': {**source, 'chat_id': '456',
-                                 'brai_dialogues_original': 'Поставь фото на кружок'},
-                      'text': 'Подпись с принятым вложением', 'message_id': '24',
-                      'identity_inputs': [{'path': '/fixture-profile/photo.jpg', 'itemId': 'photo'}]}
+            avatar = {'source': {**source, 'chat_id': '456', 'brai_reply_has_media': True,
+                                 'brai_dialogues_original': 'Давай сделай аватарку для кругляшки из снимка'},
+                      'text': 'Сделать аватар из реплая', 'message_id': '24', 'reply_to_message_id': '17'}
             with patch.dict(os.environ, {'BRAI_VOICE_REPLY_EXPERIMENT': '1', 'HERMES_HOME': '/fixture-profile'}):
                 before_avatar = len(received_events)
                 deferred = await worker.dispatch(avatar, 'owner')
@@ -320,6 +323,7 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
                 del worker.adapter._session_tasks['key']
                 self.assertTrue((await worker.dispatch(avatar, 'owner'))['accepted'])
                 self.assertEqual(received_events[-1].source._brai_avatar_action, ('preview', None))
+                self.assertEqual(received_events[-1].source._brai_replied_artifacts, ('24', (artifact,)))
                 forwarded = {**avatar, 'message_id': '25',
                              'source': {**avatar['source'], 'brai_telegram_forwarded': True}}
                 self.assertTrue((await worker.dispatch(forwarded, 'owner'))['accepted'])

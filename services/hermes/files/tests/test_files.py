@@ -1411,10 +1411,12 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         account = SimpleNamespace(platform='telegram', profile='', user_id='123',
                                   chat_id='456', thread_id='7', _brai_actor_id='456')
         test_agent = SimpleNamespace(session_id='personal-avatar', ephemeral_system_prompt='')
-        def request(text, message_id, artifacts=()):
-            account._brai_avatar_action = avatar_action(text, has_attachment=bool(artifacts))
+        def request(text, message_id, artifacts=(), reply_ids=None):
+            account._brai_avatar_action = avatar_action(text, has_attachment=bool(artifacts) or reply_ids is not None)
+            account._brai_replied_artifacts = (message_id, reply_ids) if reply_ids is not None else None
             event = SimpleNamespace(source=account)
-            token = native._prepared_inbound.set((native.source_of(event), message_id, 'fixture-admission', artifacts))
+            inbound = (native.source_of(event), message_id, 'fixture-admission', artifacts) if artifacts else None
+            token = native._prepared_inbound.set(inbound)
             try:
                 with native.inbound_handoff(account, message_id), native.conversation(test_agent, text):
                     staged = native.final_text('Щас сделаю', message_id, final_output=True)
@@ -1450,7 +1452,12 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             rejected = request('Поставь это фото на кружочки', '26', attached)
             self.assertIn('оба глаза и рот', rejected)
             self.assertNotIn('MEDIA:', rejected)
-        self.assertEqual(builder.call_count, 2)
+            unavailable = request('Сделай аватар для кружочков', '27', reply_ids=())
+            self.assertIn('Не удалось открыть вложение', unavailable)
+            builder.return_value = portrait
+            output = request('Давай сделай аватарку для кругляшки', '28', reply_ids=(attachment['artifactId'],))
+            self.assertIn('Вот аватар', output)
+        self.assertEqual(builder.call_count, 3)
         self.assertTrue(builder.call_args.args[0].startswith('data:image/jpeg;base64,/9j/'))
         restored = FileStore(self.root / 'restored-avatar', self.cache, self.store.owner, self.backend)
         records = list(self.store.root.glob('avatar-choice-*.json'))
@@ -1462,6 +1469,22 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         automatic.assert_not_called()
         self.assertIsNone(prepare_avatar(restored, '123', build=automatic))
         self.assertNotEqual(preview_id, attachment['artifactId'])
+
+    def test_file_in_reply_is_available_only_in_the_selecting_turn(self):
+        document = self.input / 'report.txt'
+        document.write_text('Проверочный документ')
+        attachment = self.store.resolve(str(document), ['report'])
+        artifact_id = attachment['artifactId']
+        source = SimpleNamespace(platform='telegram', profile='', user_id='2', chat_id='2', thread_id='',
+                                 _brai_replied_artifacts=('11', (artifact_id,)))
+        agent = SimpleNamespace(session_id='reply-files', ephemeral_system_prompt='')
+        before = len(self.backend.calls)
+        with native.inbound_handoff(source, '11'), native.conversation(agent, 'Прочитай этот документ'):
+            self.assertIn('artifact:' + artifact_id, agent.ephemeral_system_prompt)
+            self.assertIn('fetch_file', agent.ephemeral_system_prompt)
+        with native.inbound_handoff(source, '12'), native.conversation(agent, 'Новый вопрос'):
+            self.assertNotIn(artifact_id, agent.ephemeral_system_prompt)
+        self.assertEqual(len(self.backend.calls), before)
 
     async def test_video_notes_keep_order_and_use_telegram_video_note(self):
         audio = self.input / 'speech.ogg'
