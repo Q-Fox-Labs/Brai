@@ -170,6 +170,21 @@ class ConsentRegressions(unittest.TestCase):
         self.assertEqual(self.store.query(self.scope.key)['status'], 'authorized')
         self.assertEqual(self.store.requests(self.scope.key, 'alice')[-1]['text'], 'да')
 
+    def test_quoted_cancel_cannot_cancel_a_different_question(self):
+        from types import SimpleNamespace
+        row = self.prepare()
+        self.store.delivered(row['id'], '10')
+        runner = SimpleNamespace(_session_key_for_source=lambda _: 'session',
+            session_store=SimpleNamespace(_db_for_key=lambda _: self.db))
+        event = SimpleNamespace(source=fixture.source(), internal=False, message_id='21',
+            text='Отмена', timestamp=time.time()+1, reply_to_message_id='20')
+        fixture.consent.gateway_input(runner, event, event)
+        self.assertEqual(self.store.query(self.scope.key)['status'], 'pending')
+        event.message_id = '22'
+        event.reply_to_message_id = '10'
+        fixture.consent.gateway_input(runner, event, event)
+        self.assertEqual(self.store.query(self.scope.key)['status'], 'denied')
+
     def test_voice_answer_cannot_authorize_a_question_created_during_stt(self):
         import asyncio
         from types import SimpleNamespace

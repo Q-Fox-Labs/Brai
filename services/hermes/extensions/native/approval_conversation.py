@@ -672,7 +672,12 @@ def gateway_input(runner, event, original_event, *, text=None, expected_id=None)
     store.record_request(key,owner,event.message_id,text,replace=supplied,generation=generation)
     row=store.query(key)
     command=text.strip().casefold()
-    if command.split(" ",1)[0] in {"/stop","/new","/reset","стоп","отмена"}:
+    reply_to=getattr(event,"reply_to_message_id",None)
+    if reply_to is None:
+        reply_to=getattr(event,"reply_to_id",None)
+    shortcut=command.split(" ",1)[0]
+    # Ответ «Отмена» адресован выбранному сообщению, а не всем согласованиям темы.
+    if shortcut in {"/stop","/new","/reset","стоп"} or shortcut=="отмена" and reply_to is None:
         store.cancel(key,owner)
         return None
     if row and row["owner"]==owner and row["status"]=="pending":
@@ -686,9 +691,6 @@ def gateway_input(runner, event, original_event, *, text=None, expected_id=None)
             timestamp=timestamp.timestamp()
         if not isinstance(timestamp,(int,float)):
             timestamp=time.time()
-        reply_to=getattr(event,"reply_to_message_id",None)
-        if reply_to is None:
-            reply_to=getattr(event,"reply_to_id",None)
         answer=store.answer(key,owner,event.message_id,text,timestamp,reply_to,expected_id=expected_id or row["id"],generation=generation)
         if answer=="authorized":
             return None
