@@ -207,7 +207,7 @@ def avatar_action(text, *, has_attachment=False):
     verb = r'(?:поставь|установи)'
     if has_attachment and re.fullmatch(
             rf'(?:пожалуйста,? )?(?:(?:вот )?{photo} (?:теперь )?{verb}|{verb} {photo}) '
-            r'(?:на|для) (?:кругляшку|кругляшки|кружок|кружочки|кружочка|кружочков)', text):
+            r'(?:на|для) (?:кругляшку|кругляшки|кружок|кружочек|кружочки|кружочка|кружочков)', text):
         return 'preview', None
     return None
 

@@ -26,7 +26,8 @@ LANDMARKS = {'leftEye': [300, 270, 415, 355], 'rightEye': [585, 270, 700, 355],
 
 class ProfileAvatarTests(unittest.TestCase):
     def test_explicit_photo_caption_starts_preview_only_with_an_attachment(self):
-        for request in ('Вот это изображение теперь поставь на кругляшку!', 'Поставь эту картинку на кружочки'):
+        for request in ('Вот это изображение теперь поставь на кругляшку!',
+                        'Поставь эту картинку на кружочки', 'Поставь фото на кружочек'):
             with self.subTest(request=request):
                 self.assertEqual(avatar_action(request, has_attachment=True), ('preview', None))
                 self.assertIsNone(avatar_action(request))
