@@ -1204,12 +1204,14 @@ async def rpc_request(broker, uid, request, *, pid=None):
             except Exception as error:
                 cause = error.__cause__ or error
                 # Только тип и errno: исходный текст может содержать ключ или данные владельца.
+                data = getattr(error, 'diagnostic', None)
+                details = ingress_failure_details(method, params, error)
+                if method == 'telegram.avatar-photo' and isinstance(data, dict):
+                    details.update(safe_failure(**{key: data.get(key) for key in ('reason', 'stage')}))
                 sys.stderr.write(json.dumps({'event': 'identity_request_failed', 'method': method,
                     'error': type(error).__name__, 'cause': type(cause).__name__,
-                    'errno': getattr(cause, 'errno', None),
-                    **ingress_failure_details(method, params, error)}) + '\n')
+                    'errno': getattr(cause, 'errno', None), **details}) + '\n')
                 response = rpc_error(identifier, -32001, 'Request unavailable')
-                data = getattr(error, 'diagnostic', None)
                 response['error']['data'] = (safe_failure(**{k: data.get(k) for k in ('reason', 'stage')})
                     if isinstance(data, dict) else safe_failure(
                         reason='FORBIDDEN' if isinstance(error, PermissionError) else

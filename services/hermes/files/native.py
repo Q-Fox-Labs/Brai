@@ -1047,15 +1047,23 @@ def conversation(agent, user_message, task_id=None):
     if inbound is not None and route and route['platform'] == 'telegram':
         actor = getattr(source, '_brai_actor_id', None) or route['sender']
         candidate = {'source': {**route, 'sender': str(actor)}, 'mode': None, 'previous': previous_candidate}
+        action = getattr(source, '_brai_avatar_action', None)
+        if action is not None and _voice_experiment() and str(actor) == route['chat']:
+            candidate['avatar'] = (str(inbound[1]), action)
     if candidate is not None:
         agent._brai_reply_mode_candidate = candidate
     mode_token = _reply_mode_candidate.set(candidate)
     stream = getattr(agent, 'stream_delta_callback', None)
     interim = getattr(agent, 'interim_assistant_callback', None)
+    avatar_request = candidate is not None and 'avatar' in candidate
     filtered_stream = _filtered_reply_stream(stream) if candidate is not None and callable(stream) else None
+    if avatar_request and callable(stream):
+        filtered_stream = lambda *args, **kwargs: None
     filtered_interim = None
     if candidate is not None and callable(interim):
         def filtered_interim(text, **kwargs):
+            if avatar_request:
+                return None
             visible = _VIDEO_NOTE_MARKER.sub('', _REPLY_ONCE.sub('', _REPLY_MODE.sub('', text)))
             if visible.strip():
                 return interim(visible, **kwargs)
@@ -1101,6 +1109,9 @@ def conversation(agent, user_message, task_id=None):
                     '[[brai_voice_only_text]] и [[/brai_voice_only_text]] перед маркером аудио. '
                     'Текст из этого блока отправится, если озвучка недоступна. '
                     'При сбое озвучки всё равно отправь полный текст.\n')
+        if avatar_request:
+            mode_prompt += ('\n[Avatar request handled by Hermes] Reply briefly with “Готовлю ответ”. '
+                            'Do not invoke tools or create attachments. Hermes processes the request and delivers the result.\n')
         agent.ephemeral_system_prompt = shared_context + (effective_prompt or '') + mode_prompt + (
             '\n\n[Trusted file runtime for this turn] Your temporary working and output directory is '
             + agent._brai_workspace + '. Use relative output paths, or this exact directory. '
@@ -1409,6 +1420,13 @@ def final_text(text, operation, *, final_output=False):
         return text
     text = _public_response_text(text)
     candidate = _reply_mode_candidate.get()
+    if final_output and candidate is not None and 'avatar' in candidate:
+        from identity.avatar.profile_avatar import avatar_reply
+        request, action = candidate['avatar']
+        if 'avatar_result' not in candidate:
+            candidate['avatar_result'] = avatar_reply(store(), candidate['source'], request, action,
+                                                      _inbound_attachments.get())
+        text = candidate['avatar_result']
     limit_speech = candidate is not None and _voice_experiment()
     fallback = []
     if limit_speech:
@@ -1563,11 +1581,8 @@ def _stage_final_text(text, operation, *, limit_speech=False, fallback=()):
             candidate = _reply_mode_candidate.get()
             source = candidate['source'] if candidate is not None else {}
             if _voice_experiment() and source.get('platform') == 'telegram' and source.get('sender') == source.get('chat'):
-                from identity.avatar.profile_avatar import AvatarUnavailable, prepare_avatar
-                try:
-                    avatar = prepare_avatar(files, source['sender'])
-                except AvatarUnavailable:
-                    raise FileError('VIDEO_NOTE_AVATAR_UNAVAILABLE') from None
+                from identity.avatar.profile_avatar import avatar_for_reply
+                avatar = avatar_for_reply(files, source['sender'])
                 if avatar is not None:
                     options['avatar'] = avatar
             videos = render_video_notes(files, audio, operation, **options)

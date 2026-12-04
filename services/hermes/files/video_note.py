@@ -4,6 +4,7 @@
 from pathlib import Path
 import asyncio
 import json
+import logging
 import re
 import subprocess
 import tempfile
@@ -108,8 +109,16 @@ def render_video_notes(files, audio, operation, *, python='/usr/bin/python3', si
                     command = [python, '-B', str(renderer), str(part), '--ffmpeg', '/usr/bin/ffmpeg',
                                '--output', str(output)]
                     portrait = ['--avatar', str(avatar)] if avatar is not None else ['--image', str(asset)]
-                    subprocess.run([*command, *portrait], check=True,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    try:
+                        subprocess.run([*command, *portrait], check=True,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    except subprocess.CalledProcessError:
+                        if avatar is None:
+                            raise
+                        logging.getLogger(__name__).warning('BRAI_PROFILE_AVATAR_RENDER_FAILED')
+                        avatar = None
+                        subprocess.run([*command, '--image', str(asset)], check=True,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     probe = subprocess.run(['/usr/bin/ffprobe', '-v', 'error', '-show_entries',
                                             'format=duration:stream=codec_type,codec_name,width,height',
                                             '-of', 'json', str(output)], check=True,

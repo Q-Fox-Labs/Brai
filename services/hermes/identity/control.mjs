@@ -827,7 +827,9 @@ export async function privateCall(runtime, method, params) {
       return JSON.stringify([user.id, user.profileId, user.role, user.generation]);
     };
     const before = await binding();
-    const photo = await control.avatarPhoto(params.telegramId, params.offset);
+    let photo;
+    try { photo = await control.avatarPhoto(params.telegramId, params.offset); }
+    catch { throw new Error('DEPENDENCY_UNAVAILABLE'); }
     if (before !== await binding()) throw new Error('FORBIDDEN');
     return photo;
   }

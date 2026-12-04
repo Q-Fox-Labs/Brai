@@ -91,6 +91,7 @@ class FileStore:
             db.commit()
             schema = """
                 CREATE TABLE IF NOT EXISTS settings (owner TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS video_avatars (telegram_id TEXT PRIMARY KEY, active TEXT, pending TEXT);
                 CREATE TABLE IF NOT EXISTS items (
                   identity TEXT PRIMARY KEY, group_key TEXT NOT NULL, source TEXT NOT NULL,
                   position INTEGER NOT NULL, caption TEXT NOT NULL, path TEXT NOT NULL,
