@@ -17,7 +17,7 @@ from zlib import compress, crc32
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from files.store import FileStore
 from identity.avatar.landmarks import png_bytes
-from identity.avatar.profile_avatar import (AvatarUnavailable, InvalidPortrait, _sse_json, avatar_action,
+from identity.avatar.profile_avatar import (AvatarUnavailable, InvalidPortrait, _sse_json, avatar_action, avatar_followup,
                                             build_portrait, inspect_photo, prepare_avatar, select_avatar,
                                             stylize, validate_landmarks)
 
@@ -34,6 +34,8 @@ class ProfileAvatarTests(unittest.TestCase):
                 self.assertIsNone(avatar_action(request))
         self.assertIsNone(avatar_action('Ответь кружочком', has_attachment=True))
         self.assertIsNone(avatar_action('Не ставь это фото на кружок', has_attachment=True))
+        self.assertIsNone(avatar_followup('Сделай презентацию в стиле комикса'))
+        self.assertEqual(avatar_followup('Да, поставь'), ('confirm', None))
 
     def test_selection_skips_bad_source_and_unusable_render(self):
         photo = Mock(side_effect=[
@@ -183,8 +185,7 @@ with tempfile.TemporaryDirectory() as directory:
     mp4 = root / 'portrait.mp4'
     png = cv2.imencode('.png', image)[1].tobytes()
     portrait_file = root / 'portrait.json'
-    portrait_file.write_text(json.dumps({'avatar': {
-        'png': base64.b64encode(png).decode(), 'landmarks': json.loads(sys.argv[1])}}))
+    portrait_file.write_text(json.dumps({'avatar': {'png': base64.b64encode(png).decode(), 'landmarks': hidden}}))
     speech = root / 'speech.wav'
     with wave.open(str(speech), 'wb') as track:
         track.setparams((1, 2, 16000, 0, 'NONE', ''))

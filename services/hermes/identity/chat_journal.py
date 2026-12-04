@@ -140,7 +140,8 @@ class IdentityJournal:
                 (str(chat), thread, int(message_id))).fetchone()
         if row is None or row['direction'] != 'out' or row['deleted']:
             return []
-        return [item['artifactId'] for item in json.loads(row['attachments'])]
+        return [item['artifactId'] for item in json.loads(row['attachments'])
+                if isinstance(item, dict) and isinstance(item.get('artifactId'), str)]
 
     @staticmethod
     def _chat_state(row):

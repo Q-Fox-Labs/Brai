@@ -1400,8 +1400,9 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             native._reply_mode_candidate.reset(token)
 
     def test_manual_avatar_uses_only_admitted_attachment_and_requires_matching_confirmation(self):
-        from identity.avatar.profile_avatar import (avatar_action, avatar_dialogue_action, avatar_followup,
-                                                    build_portrait, prepare_avatar, preview_avatar)
+        from identity.avatar.profile_avatar import (_write_choice, avatar_action, avatar_dialogue_action,
+                                                    avatar_followup, build_portrait, confirm_avatar,
+                                                    prepare_avatar, preview_avatar)
         asset = Path(native.__file__).resolve().parent.parent / 'identity' / 'avatar' / 'orange.png'
         image = self.input / 'portrait.png'
         image.write_bytes(asset.read_bytes())
@@ -1486,6 +1487,11 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         automatic.assert_not_called()
         self.assertIsNone(prepare_avatar(restored, '123', build=automatic))
         self.assertNotEqual(second_preview, attachment['artifactId'])
+        active = json.loads(records[0].read_text())['active']
+        legacy = {name: active[name] for name in ('artifactId', 'landmarks', 'route', 'request', 'code')}
+        _write_choice(restored, '456', None, legacy)
+        self.assertTrue(confirm_avatar(restored, '456', legacy['route'], legacy['code']))
+        self.assertEqual(prepare_avatar(restored, '456', build=automatic), rendered)
 
     def test_file_in_reply_is_available_only_in_the_selecting_turn(self):
         document = self.input / 'report.txt'
