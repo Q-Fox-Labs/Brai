@@ -4,6 +4,7 @@ import { Archive, ArrowDown, Check, ChevronRight, Inbox, RefreshCw, Search, Slid
 import { Button } from "@/components/ui/button";
 import WorkspaceLink from "../shell/workspace-link";
 import type { BugHuntRequest } from "./api";
+import { Repeats } from "./repeats";
 import { searchOperatorPage, type QueueFilters } from "./queue-search";
 import { formatDate, mergePage, sources, states, type Coverage, type Page, type ReviewState, type SearchRow, type Summary } from "./model";
 
@@ -42,6 +43,7 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
   const filterCount = Object.values(filters).filter(Boolean).length;
 
   useEffect(() => {
+    if (showGroups) return;
     const controller = new AbortController();
     const isMore = more?.key === requestKey;
     setLoading(true);
@@ -71,24 +73,25 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
     }).catch((failure: Error) => { if (!controller.signal.aborted) setError(failure.message); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [request, admin, view, submitted, filters, reload, refreshed, more, requestKey]);
+  }, [request, admin, view, submitted, filters, reload, refreshed, more, requestKey, showGroups]);
 
   function refresh() { setMore(null); setReload(value => value + 1); }
   function clearFilters() { setDraft(noFilters); setFilters(noFilters); setQuery(""); setSubmitted(""); setMore(null); setFilterError(""); }
   return <main className="bh-queue">
-    <header className="bh-heading">
-      <div>
-        {admin && <WorkspaceLink className="bh-breadcrumb" href="/admin">Админка</WorkspaceLink>}
-        <h1>{admin ? "Bug Hunt" : "Наблюдения"}</h1>
-        <p>{admin ? "Разбор сообщений о сбоях" : "Ваши сообщения о сбоях и результаты разбора"}</p>
-      </div>
-      <Button variant="outline" size="icon" title="Обновить очередь" aria-label="Обновить очередь" disabled={loading} onClick={refresh}><RefreshCw /></Button>
-    </header>
-    <nav className="bh-views" aria-label="Состояние наблюдений">
-      {views.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-pressed={!showGroups && view === id}
-        onClick={() => { if (showGroups) onToggleGroups(); if (view !== id) { setMore(null); setView(id); } }}>{Icon && <Icon aria-hidden="true" />}{label}</button>)}
-      {!admin && <button type="button" aria-pressed={showGroups} onClick={onToggleGroups}>Группы</button>}
-    </nav>
+    {admin ? <header className="bh-heading">
+      <div><WorkspaceLink className="bh-breadcrumb" href="/admin">Админка</WorkspaceLink><h1>Bug Hunt</h1></div>
+    </header> : <h1 className="sr-only">Наблюдения</h1>}
+    <div className="bh-queue-nav">
+      <nav className="bh-views" aria-label="Разделы наблюдений">
+        {views.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-pressed={!showGroups && view === id}
+          onClick={() => { if (showGroups) onToggleGroups(); if (view !== id) { setMore(null); setView(id); } }}>{Icon && <Icon aria-hidden="true" />}{admin && id === "new" ? "К разбору" : label}</button>)}
+        {!admin && <button type="button" aria-pressed={showGroups} onClick={onToggleGroups}>Повторы</button>}
+      </nav>
+      <Button variant="ghost" size="icon" title={showGroups ? "Обновить повторы" : "Обновить очередь"}
+        aria-label={showGroups ? "Обновить повторы" : "Обновить очередь"} disabled={loading && !showGroups} onClick={refresh}><RefreshCw /></Button>
+    </div>
+    {showGroups && <Repeats request={request} refresh={reload} selected={selected} locked={locked} onOpen={onSelect}
+      onShowAll={() => { clearFilters(); setView(""); onToggleGroups(); }} />}
     {!showGroups && <>
       <div className="bh-tools">
         <form className="bh-search" onSubmit={event => {
@@ -133,7 +136,7 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
         {error && <div className="bh-empty"><p className="bh-error" role="alert">{error}</p><Button variant="outline" onClick={refresh}>Загрузить заново</Button></div>}
         {!loading && !error && page?.items.length === 0 && <div className="bh-empty">
           <Inbox aria-hidden="true" />
-          <h2>{filterCount || submitted ? "Ничего не найдено" : view === "new" ? "Новых наблюдений нет" : "Здесь пока пусто"}</h2>
+          <h2>{filterCount || submitted ? "Ничего не найдено" : view === "new" ? admin ? "Очередь разбора пуста" : "Новых наблюдений нет" : "Здесь пока пусто"}</h2>
           {filterCount || submitted ? <Button variant="outline" onClick={clearFilters}>Сбросить поиск и фильтры</Button>
             : view && <Button variant="outline" onClick={() => { setMore(null); setView(""); }}>Все наблюдения</Button>}
         </div>}

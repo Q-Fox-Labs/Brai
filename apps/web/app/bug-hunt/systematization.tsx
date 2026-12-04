@@ -2,12 +2,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { BugHuntError, useBugHuntApi } from "./api";
-import { formatDate, mergePage, type Coverage, type Page } from "./model";
+import { formatDate, mergePage, type Coverage, type Detail, type Page } from "./model";
+import { observationCount, readNamedGroups, type GroupDetail, type NamedGroup } from "./group-list";
 
-type Group = { id: string; revision: number; report_count: number; source_count: number };
-type Member = { case_id: string; title: string; method: string };
-type GroupEvent = { id: string; explanation: string; old_revision: number; new_revision: number; registered_at: string };
-type GroupDetail = Page<Member> & { group: Group; history: Page<GroupEvent> };
+const comparisonFields = [["operation", "Действие"], ["observed", "Что произошло"], ["expected", "Что ожидалось"]] as const;
+
 type Similar = { case_id: string; score: number };
 type Proposal = { id: string; candidate_case_id: string; state: string; score: number };
 type Enrichment = {
@@ -25,10 +24,12 @@ type Enrichment = {
  };
 };
 
-export default function Systematization({ userId, reviewer, caseId, onOpen, onUnauthorized, onPending }: {
- userId: string; reviewer: boolean; caseId: string | null; onOpen: (id: string) => void; onUnauthorized: () => void; onPending?: (pending: boolean) => void;
+export default function Systematization({ userId, reviewer, detail, onOpen, onUnauthorized, onPending }: {
+ userId: string; reviewer: boolean; detail: Detail; onOpen: (id: string) => void; onUnauthorized: () => void; onPending?: (pending: boolean) => void;
 }) {
- const [groupPage, setGroupPage] = useState<Page<Group>>({ items: [], next_cursor: null });
+ const caseId = detail.case.id;
+ const [comparison, setComparison] = useState<{ id: string; candidate: Detail | null } | null>(null);
+ const [groupPage, setGroupPage] = useState<Page<NamedGroup> | null>(null);
  const [groupDetail, setGroupDetail] = useState<GroupDetail | null>(null);
  const [selected, setSelected] = useState<string[]>([]);
  const [enrichment, setEnrichment] = useState<Enrichment | null>(null);
@@ -44,8 +45,7 @@ export default function Systematization({ userId, reviewer, caseId, onOpen, onUn
  const api = useBugHuntApi(userId, onUnauthorized);
  const controller = useRef<AbortController | null>(null);
 
- const groups = groupPage.items;
- const groupsCursor = groupPage.next_cursor;
+ const groupsCursor = groupPage?.next_cursor;
  const group = groupDetail?.group;
  const members = groupDetail?.items ?? [];
  const membersCursor = groupDetail?.next_cursor;
@@ -71,7 +71,7 @@ export default function Systematization({ userId, reviewer, caseId, onOpen, onUn
    if (signal?.aborted) return;
    const error = failure as BugHuntError;
    if (error.code === "CURSOR_STALE") {
-    setGroupPage(current => ({ ...current, next_cursor: null }));
+    setGroupPage(current => current && { ...current, next_cursor: null });
     setGroupDetail(current => current && { ...current, next_cursor: null, history: { ...current.history, next_cursor: null } });
     setSimilarPage(current => current && { ...current, next_cursor: null });
    }
@@ -80,10 +80,13 @@ export default function Systematization({ userId, reviewer, caseId, onOpen, onUn
  }
 
  async function loadGroups(more = false) {
-  const page = await request<Page<Group>>("groups-list", {
-   limit: 50, ...(caseId && { case_id: caseId }), ...(more && groupsCursor && { cursor: groupsCursor }),
-  });
-  setGroupPage(previous => more ? { ...page, items: mergePage(previous.items, page.items, item => item.id) } : page);
+  const signal = controller.current?.signal;
+  if (!signal) return;
+  const page = await readNamedGroups(api, { caseId, cursor: more ? groupsCursor : null, repeats: false, signal });
+  signal.throwIfAborted();
+  setGroupPage(previous => more && previous
+    ? { ...page, items: mergePage(previous.items, page.items, item => item.group.id) }
+    : page);
  }
 
  async function openGroup(id: string, more = false) {
@@ -99,11 +102,13 @@ export default function Systematization({ userId, reviewer, caseId, onOpen, onUn
  }
 
  async function refresh() {
-  await Promise.all([
-   loadGroups(),
-   caseId && request<Enrichment>("enrichment", { case_id: caseId }).then(setEnrichment),
-  ]);
+  const value = await request<Enrichment>("enrichment", { case_id: caseId });
+  const groupId = value.local.group_id;
+  setEnrichment(value);
   setSimilarPage(null);
+  setComparison(null);
+  if (groupId) await openGroup(groupId);
+  else setGroupDetail(null);
  }
 
  useEffect(() => {
@@ -114,7 +119,6 @@ export default function Systematization({ userId, reviewer, caseId, onOpen, onUn
  }, [caseId, userId]);
 
  async function findSimilar(more = false) {
-  if (!caseId) return;
   const page = await request<Page<Similar> & { coverage: Coverage }>("similar", { case_id: caseId, limit: 50, ...(more && similarCursor && { cursor: similarCursor }) });
   setSimilarPage(previous => more && previous ? { ...page, items: mergePage(previous.items, page.items, item => item.case_id) } : page);
  }
@@ -131,8 +135,8 @@ export default function Systematization({ userId, reviewer, caseId, onOpen, onUn
    throw new Error("Исход запроса неизвестен. Повторите тот же запрос для сверки.");
   }
   setPending(null); onPending?.(false); setExplanation("");
+  setGroupPage(null); setCaseTarget(""); setTarget("");
   await refresh();
-  if (group) await openGroup(group.id);
  }
 
  async function revisions(ids: (string | null)[]) {
@@ -152,13 +156,19 @@ export default function Systematization({ userId, reviewer, caseId, onOpen, onUn
  }
 
  async function moveCase(removeExclusion = false) {
-  if (!caseId || !enrichment) return;
+  if (!enrichment) return;
   const origin = enrichment.local.group_id;
   await moveCases([caseId], origin, removeExclusion ? origin : caseTarget || null, !removeExclusion);
  }
 
+ async function compare(id: string) {
+  setComparison({ id, candidate: null });
+  const candidate = await request<Detail>("get", { case_id: id, limit: 1 });
+  setComparison({ id, candidate });
+ }
+
  async function resolve(proposal: Proposal, decision: "accepted" | "rejected") {
-  if (!caseId || !enrichment) return;
+  if (!enrichment) return;
   const candidate = decision === "accepted" ? await request<Enrichment>("enrichment", { case_id: proposal.candidate_case_id }) : null;
   const expected_revisions = candidate ? await revisions([enrichment.local.group_id, candidate.local.group_id]) : [];
   await save("proposal-resolve", { request_id: crypto.randomUUID(), proposal_id: proposal.id, decision, expected_revisions, explanation });
@@ -177,25 +187,104 @@ export default function Systematization({ userId, reviewer, caseId, onOpen, onUn
  const usesMachine=["suspected_type","suspected_impact"].some(key=>machineLabels[key]!==undefined&&enrichment?.override?.labels[key]===undefined);
  const typeLabel=typeof effectiveLabels.suspected_type==="string"?(types[effectiveLabels.suspected_type]??effectiveLabels.suspected_type):"Не указано";
  const impactLabel=typeof effectiveLabels.suspected_impact==="string"?(impacts[effectiveLabels.suspected_impact]??effectiveLabels.suspected_impact):"Не указано";
- const groupName = (id: string) => "Группа " + id.slice(0, 8);
  const explain = reviewer && <label>Объяснение изменения
    <textarea value={explanation} disabled={busy || !!pending} maxLength={4000} onChange={event => setExplanation(event.target.value)} />
  </label>;
- const groupOptions = (except: string | null) => groups.filter(item => item.id !== except).map(item => <option key={item.id} value={item.id}>
-   {groupName(item.id)} · {item.report_count} обр.
- </option>);
- const moreGroups = groupsCursor && <Button variant="outline" disabled={busy || !!pending} onClick={() => void perform(() => loadGroups(true))}>Ещё группы</Button>;
+ const groupOptions = (except: string | null) => groupPage?.items.filter(item => item.group.id !== except).map(({ group, latest }) =>
+  <option key={group.id} value={group.id}>{latest.title} · {observationCount(group.member_count)}</option>
+ );
+ const moreGroups = (!groupPage || groupsCursor) && <Button variant="ghost" disabled={busy || !!pending}
+   onClick={() => void perform(() => loadGroups(!!groupPage))}>
+   {groupPage ? "Ещё группы" : "Загрузить существующие группы"}
+ </Button>;
  return <section className="bh-related" aria-label="Связи и метки наблюдения" aria-busy={busy}>
   <div className="bh-inline-heading">
-   {caseId ? <h3>Связи и метки</h3> : <h2>Мои группы</h2>}
+   <h3>Связи и метки</h3>
    <Button variant="ghost" disabled={busy || !!pending} onClick={() => void perform(refresh)}>Обновить</Button>
   </div>
   {error && <p role="alert" className="bh-error">{error}</p>}
   {pending && <Button disabled={busy} onClick={() => void perform(() => save(pending.operation, pending.input))}>Повторить тот же запрос</Button>}
 
-  {caseId && enrichment && <>
+  {!enrichment && busy && <p role="status" className="bh-muted">Загружаем связи…</p>}
+  {enrichment && <>
+  <section className="bh-related-section">
+   <h3>Повторы в группе</h3>
+   {enrichment && !enrichment.local.group_id && <p className="bh-muted">У этого наблюдения пока нет группы.</p>}
+   {group?.member_count === 1 && <p className="bh-muted">В группе одно наблюдение.</p>}
+   {enrichment?.local.excluded_from_auto && <p className="bh-muted">Автогруппировка отключена для этого наблюдения.</p>}
+   {enrichment && reviewer && <details className="bh-disclosure"><summary>Перенести наблюдение</summary>
+     <label>Куда перенести<select value={caseTarget} disabled={!!pending} onChange={event => setCaseTarget(event.target.value)}>
+       <option value="">В отдельную группу</option>{groupOptions(enrichment.local.group_id)}
+     </select></label>
+     {moreGroups}
+     {explain}
+     <div className="bh-actions">
+       <Button disabled={!allowed} onClick={() => void perform(() => moveCase())}>Перенести</Button>
+       {enrichment.local.excluded_from_auto && <Button variant="outline" disabled={!allowed}
+         onClick={() => void perform(() => moveCase(true))}>Разрешить автогруппировку</Button>}
+     </div>
+   </details>}
+   {group && <section className="bh-related-section">
+    <ul className="bh-related-list">{members.filter(item => item.case_id !== caseId || reviewer && group.member_count > 1).map(item => <li key={item.case_id}>
+      <div className="bh-actions">{reviewer && <input aria-label={"Выбрать " + item.title} type="checkbox" checked={selected.includes(item.case_id)} disabled={!!pending}
+        onChange={event => setSelected(current => event.target.checked ? [...current, item.case_id] : current.filter(id => id !== item.case_id))} />}
+      {item.case_id === caseId ? <span>{item.title} · открыто</span> : <button type="button" disabled={!!pending} onClick={() => onOpen(item.case_id)}>{item.title}</button>}</div>
+      <small>{item.method === "exact" ? "Совпали исходные данные" : "Связано при разборе"}</small>
+    </li>)}</ul>
+    {membersCursor && <Button variant="outline" disabled={busy || !!pending} onClick={() => void perform(() => openGroup(group.id, true))}>Ещё наблюдения</Button>}
+    {reviewer && !!selected.length && <div className="bh-related-section">
+      <label>Куда перенести выбранные наблюдения<select value={target} disabled={!!pending} onChange={event => setTarget(event.target.value)}>
+        <option value="">В отдельную группу</option>{groupOptions(group.id)}
+      </select></label>
+      {moreGroups}
+      {explain}
+      <Button disabled={!allowed || selected.length > 50} onClick={() => void perform(() => moveCases(selected, group.id, target || null, true))}>Перенести выбранные ({selected.length})</Button>
+      {selected.length > 50 && <p className="bh-muted">За один раз можно перенести до 50 наблюдений</p>}
+    </div>}
+    <details className="bh-disclosure"><summary>История изменений группы</summary>
+     {!history.length && <p className="bh-muted">Записей пока нет</p>}
+     <ol className="bh-timeline">{history.map(item => <li key={item.id}>
+       <p className="bh-text">{item.explanation}</p><small>{formatDate(item.registered_at)} · версия {item.old_revision} → {item.new_revision}</small>
+     </li>)}</ol>
+     {historyCursor && <Button variant="outline" disabled={busy || !!pending} onClick={() => void perform(() => loadHistory())}>Ещё записи</Button>}
+    </details>
+   </section>}
+  </section>
+
    <section className="bh-related-section">
-    <h3>Предварительная классификация</h3>
+    <div className="bh-inline-heading"><h3>Похожие наблюдения</h3><Button variant="outline" disabled={busy || !!pending} onClick={() => void perform(() => findSimilar())}>Найти похожие</Button></div>
+    {similarCoverage && <p className="bh-muted">{coverageText(similarCoverage)}</p>}
+    {similarCoverage && !similar.length && <p className="bh-muted">Совпадений пока нет</p>}
+    <ul className="bh-related-list">{similar.map(item => <li key={item.case_id}><button type="button" disabled={!!pending} onClick={() => onOpen(item.case_id)}>{item.case_id}</button><small>Сходство {Math.round(item.score * 100)}%</small></li>)}</ul>
+    {similarCursor && <Button variant="outline" disabled={busy || !!pending} onClick={() => void perform(() => findSimilar(true))}>Ещё похожие</Button>}
+   </section>
+
+   {enrichment.proposals.length > 0 && <section className="bh-related-section">
+     <h3>Предложения о связи</h3>
+     <p className="bh-muted">Проверьте действие и результат, прежде чем связывать наблюдения.</p>
+     <ul className="bh-related-list">{enrichment.proposals.map(item => <li key={item.id}>
+       <span>Сходство текста · {Math.round(item.score * 100)}%</span>
+       <Button variant="outline" disabled={busy || !!pending} onClick={() => {
+        if (comparison?.id === item.candidate_case_id && comparison.candidate) setComparison(null);
+        else void perform(() => compare(item.candidate_case_id));
+       }}>{comparison?.id === item.candidate_case_id && comparison.candidate ? "Свернуть сравнение" : "Сравнить наблюдения"}</Button>
+       {comparison?.id === item.candidate_case_id && <div className="bh-proposal">
+        {comparison.candidate ? <>
+         <Comparison detail={detail} candidate={comparison.candidate} />
+         <Button variant="ghost" disabled={!!pending} onClick={() => onOpen(item.candidate_case_id)}>Открыть предложенное наблюдение</Button>
+         {reviewer && item.state === "pending" && <>
+          {explain}
+          <div className="bh-actions">
+           <Button disabled={!allowed} onClick={() => void perform(() => resolve(item, "accepted"))}>Связать</Button>
+           <Button variant="outline" disabled={!allowed} onClick={() => void perform(() => resolve(item, "rejected"))}>Отклонить связь</Button>
+          </div>
+         </>}
+        </> : busy && <p role="status" className="bh-muted">Загружаем наблюдение…</p>}
+       </div>}
+     </li>)}</ul>
+   </section>}
+   <details className="bh-disclosure">
+    <summary>Предварительные метки и обработка</summary>
     <dl className="bh-facts">
       <div><dt>Предполагаемый тип</dt><dd>{typeLabel}</dd></div>
       <div><dt>Влияние</dt><dd>{impactLabel}</dd></div>
@@ -227,74 +316,23 @@ export default function Systematization({ userId, reviewer, caseId, onOpen, onUn
         labels: { suspected_type: kind, suspected_impact: impact }, explanation,
       }))}>Сохранить метку</Button>
     </details>}
-   </section>
-
-   <section className="bh-related-section">
-    <div className="bh-inline-heading"><h3>Похожие наблюдения</h3><Button variant="outline" disabled={busy || !!pending} onClick={() => void perform(() => findSimilar())}>Найти похожие</Button></div>
-    {similarCoverage && <p className="bh-muted">{coverageText(similarCoverage)}</p>}
-    {similarCoverage && !similar.length && <p className="bh-muted">Совпадений пока нет</p>}
-    <ul className="bh-related-list">{similar.map(item => <li key={item.case_id}><button type="button" disabled={!!pending} onClick={() => onOpen(item.case_id)}>{item.case_id}</button><small>Сходство {Math.round(item.score * 100)}%</small></li>)}</ul>
-    {similarCursor && <Button variant="outline" disabled={busy || !!pending} onClick={() => void perform(() => findSimilar(true))}>Ещё похожие</Button>}
-    {enrichment.proposals.length > 0 && <>
-      <h4>Предложенные связи</h4>
-      {reviewer && enrichment.proposals.some(item => item.state === "pending") && explain}
-      <ul className="bh-related-list">{enrichment.proposals.map(item => <li key={item.id}>
-        <button type="button" disabled={!!pending} onClick={() => onOpen(item.candidate_case_id)}>{item.candidate_case_id}</button>
-        <small>{stateLabel(item.state)} · Сходство {Math.round(item.score * 100)}%</small>
-        {reviewer && item.state === "pending" && <div className="bh-actions"><Button disabled={!allowed} onClick={() => void perform(() => resolve(item, "accepted"))}>Принять</Button><Button variant="outline" disabled={!allowed} onClick={() => void perform(() => resolve(item, "rejected"))}>Отклонить</Button></div>}
-      </li>)}</ul>
-    </>}
-   </section>
+   </details>
   </>}
 
-  <section className="bh-related-section">
-   <h3>{caseId ? "Группы владельца" : "Список групп"}</h3>
-   {caseId && enrichment && <p className="bh-muted">
-     {enrichment.local.group_id ? groupName(enrichment.local.group_id) : "Наблюдение без группы"}
-     {enrichment.local.excluded_from_auto && " · Автогруппировка отключена"}
-   </p>}
-   {caseId && enrichment && reviewer && <details className="bh-disclosure"><summary>Изменить группу наблюдения</summary>
-     <label>Куда перенести<select value={caseTarget} disabled={!!pending} onChange={event => setCaseTarget(event.target.value)}>
-       <option value="">В отдельную группу</option>{groupOptions(enrichment.local.group_id)}
-     </select></label>
-     {explain}
-     <div className="bh-actions">
-       <Button disabled={!allowed} onClick={() => void perform(() => moveCase())}>Перенести</Button>
-       {enrichment.local.excluded_from_auto && <Button variant="outline" disabled={!allowed}
-         onClick={() => void perform(() => moveCase(true))}>Разрешить автогруппировку</Button>}
-     </div>
-   </details>}
-   {!groups.length && !busy && <p className="bh-muted">Групп пока нет</p>}
-   <ul className="bh-related-list">{groups.map(item => <li key={item.id}>
-     <button type="button" disabled={busy || !!pending} aria-pressed={group?.id === item.id} onClick={() => void perform(() => openGroup(item.id))}>{groupName(item.id)}</button>
-     <small>{item.report_count} обращений · {item.source_count} источников</small>
-   </li>)}</ul>
-   {moreGroups}
-   {group && <section className="bh-related-section">
-    <h4>Состав {groupName(group.id).toLowerCase()}</h4>
-    <ul className="bh-related-list">{members.map(item => <li key={item.case_id}>
-      <div className="bh-actions">{reviewer && <input aria-label={"Выбрать " + item.title} type="checkbox" checked={selected.includes(item.case_id)} disabled={!!pending}
-        onChange={event => setSelected(current => event.target.checked ? [...current, item.case_id] : current.filter(id => id !== item.case_id))} />}
-      <button type="button" disabled={!!pending} onClick={() => onOpen(item.case_id)}>{item.title}</button></div>
-      <small>{item.method === "exact" ? "Точное совпадение" : "Добавлено при разборе"}</small>
-    </li>)}</ul>
-    {membersCursor && <Button variant="outline" disabled={busy || !!pending} onClick={() => void perform(() => openGroup(group.id, true))}>Ещё наблюдения</Button>}
-    {reviewer && !!selected.length && <div className="bh-related-section">
-      <label>Куда перенести выбранные наблюдения<select value={target} disabled={!!pending} onChange={event => setTarget(event.target.value)}>
-        <option value="">В отдельную группу</option>{groupOptions(group.id)}
-      </select></label>
-      {explain}
-      <Button disabled={!allowed || selected.length > 50} onClick={() => void perform(() => moveCases(selected, group.id, target || null, true))}>Перенести выбранные ({selected.length})</Button>
-      {selected.length > 50 && <p className="bh-muted">За один раз можно перенести до 50 наблюдений</p>}
-    </div>}
-    <details className="bh-disclosure"><summary>История изменений группы</summary>
-     {!history.length && <p className="bh-muted">Записей пока нет</p>}
-     <ol className="bh-timeline">{history.map(item => <li key={item.id}>
-       <p className="bh-text">{item.explanation}</p><small>{formatDate(item.registered_at)} · версия {item.old_revision} → {item.new_revision}</small>
-     </li>)}</ol>
-     {historyCursor && <Button variant="outline" disabled={busy || !!pending} onClick={() => void perform(() => loadHistory())}>Ещё записи</Button>}
-    </details>
-   </section>}
-  </section>
+
  </section>;
+}
+
+function Comparison({ detail, candidate }: { detail: Detail; candidate: Detail }) {
+ return <div className="bh-proposal-comparison">
+  {[{ label: "Текущее наблюдение", value: detail }, { label: "Предложенное наблюдение", value: candidate }].map(({ label, value }) =>
+   <section key={label} aria-label={label}>
+    <p className="bh-muted">{label}</p>
+    <h4>{value.case.title}</h4>
+    <dl>{comparisonFields.map(([key, name]) => value.report.observation[key] &&
+     <div key={key}><dt>{name}</dt><dd className="bh-text">{value.report.observation[key]}</dd></div>
+    )}</dl>
+   </section>
+  )}
+ </div>;
 }

@@ -1,5 +1,5 @@
 // ABOUTME: Показывает исходное наблюдение, происхождение и доступные файлы.
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Clipboard, Download, FileText, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatDate, sources, states, type Detail } from "./model";
@@ -11,8 +11,8 @@ const metadata = [
   ["conversation_ref", "Ссылка на диалог"], ["supersedes_report_id", "Предыдущее наблюдение"],
 ];
 const diagnosticStates: Record<string, string> = {
-  pending: "Ожидает разбора", running: "В работе", failed: "Не завершено",
-  outcome_unknown: "Исход неизвестен", unavailable: "Недоступно",
+  pending: "Расследование ещё не началось", running: "Расследование идёт", failed: "Расследование прервалось",
+  outcome_unknown: "Итог расследования пока неизвестен", unavailable: "Результат расследования недоступен",
 };
 const verdicts: Record<string, string> = {
   confirmed: "Дефект подтверждён", expected_behavior: "Ожидаемое поведение",
@@ -23,10 +23,18 @@ const adviceLabels: Record<string, string> = { correct_path: "Как выпол�
 export function Diagnosis({ detail, onSelect }: { detail: Detail; onSelect: (id: string) => void }) {
   const diagnosis = detail.investigation;
   const result = diagnosis?.result;
-  return <section className="bh-card-section" aria-label="Диагностическое расследование">
-    <h3>Диагностическое расследование</h3>
+  const lastReview = detail.reviews.items[0];
+  const status = diagnosis?.state === "pending" && detail.case.review_state !== "new"
+    ? "Для текущей версии наблюдения вывода нет"
+    : diagnosticStates[diagnosis?.state ?? ""] ?? "Пока нет вывода";
+  return <section className="bh-card-section" aria-label="Результат расследования">
+    <h3>Результат расследования</h3>
+    {lastReview && <div className="bh-last-review">
+      <h4>Последнее решение проверяющего</h4>
+      <p className="bh-text">{lastReview.explanation}</p>
+    </div>}
     {diagnosis?.case_id && diagnosis.applicability === "similar" && <div className="bh-diagnosis">
-      <p>Есть разбор похожего наблюдения.</p>
+      <p>Есть разбор похожего наблюдения. Сверьте условия, прежде чем использовать его вывод.</p>
       <Button variant="outline" onClick={() => onSelect(diagnosis.case_id!)}>Открыть связанное наблюдение</Button>
     </div>}
     {result ? <div className="bh-diagnosis">
@@ -43,7 +51,7 @@ export function Diagnosis({ detail, onSelect }: { detail: Detail; onSelect: (id:
           <p className="bh-text">{item.fact}</p><small>{item.source} · {formatDate(item.observed_at)}</small>
         </li>)}</ul>
       </details>
-    </div> : diagnosis?.applicability !== "similar" && <p className="bh-muted">{diagnosticStates[diagnosis?.state ?? ""] ?? "Вывода пока нет"}</p>}
+    </div> : diagnosis?.applicability !== "similar" && <p className="bh-muted">{status}</p>}
   </section>;
 }
 
@@ -54,8 +62,8 @@ export function CardReference({ detail }: { detail: Detail }) {
   </header>;
 }
 
-export function Observation({ detail, userId, reload, refreshing, admin }: {
-  detail: Detail; userId: string; reload: () => void; refreshing: boolean; admin: boolean;
+export function Observation({ detail, userId, reload, refreshing, admin, diagnosis }: {
+  detail: Detail; userId: string; reload: () => void; refreshing: boolean; admin: boolean; diagnosis: ReactNode;
 }) {
   const [copyStatus, setCopyStatus] = useState("");
   const card = detail.case;
@@ -80,6 +88,7 @@ export function Observation({ detail, userId, reload, refreshing, admin }: {
         </div>
       </div>
     </header>
+    {diagnosis}
     <section className="bh-card-section bh-comparison" aria-label="Результат наблюдения">
       <div><h3>Что произошло</h3><p className="bh-text">{observation.observed}</p></div>
       <div><h3>Что ожидалось</h3><p className="bh-text">{observation.expected}</p></div>

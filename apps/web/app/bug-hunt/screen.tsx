@@ -2,7 +2,7 @@
 // ABOUTME: Объединяет очередь и карточку Bug Hunt в общей рабочей оболочке Brai.
 import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Archive, Check, RotateCcw } from "lucide-react";
+import { Archive, ArrowLeft, ArrowRight, Check, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import WorkspaceFrame from "../shell/workspace-frame";
 import { BugHuntError, useBugHuntApi } from "./api";
@@ -14,7 +14,7 @@ import Verification from "./verification";
 import "./styles.css";
 
 const choices = {
-  triaged: { label: "Отметить разобранным", icon: Check, explanation: "Что выяснили по этому наблюдению?" },
+  triaged: { label: "Сохранить разбор", icon: Check, explanation: "Что вы выяснили и что нужно сделать дальше?" },
   archived: { label: "В архив", icon: Archive, explanation: "Почему наблюдение можно убрать из очереди?" },
   new: { label: "Вернуть в работу", icon: RotateCcw, explanation: "Почему наблюдение нужно разобрать снова?" },
 };
@@ -40,6 +40,7 @@ export default function BugHuntScreen({ userId, onUnauthorized, admin = false }:
   const [selected, setSelected] = useState<string | null>(null);
   const [opened, setOpened] = useState<string | null>(null);
   const [openCount, setOpenCount] = useState(0);
+  const [panel, setPanel] = useState("observation");
   const [detail, setDetail] = useState<Detail | null>(null);
   const [detailError, setDetailError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -51,6 +52,7 @@ export default function BugHuntScreen({ userId, onUnauthorized, admin = false }:
   const [pending, setPending] = useState<Decision | null>(null);
   const [decisionError, setDecisionError] = useState("");
   const [notice, setNotice] = useState("");
+  const [reviewed, setReviewed] = useState(false);
   const cardRequest = useRef<AbortController | null>(null);
   const lifetime = useRef<AbortController | null>(null);
   const writing = useRef(false);
@@ -106,6 +108,12 @@ export default function BugHuntScreen({ userId, onUnauthorized, admin = false }:
     return () => cardRequest.current?.abort();
   }, [selected, request, admin, reviewer]);
 
+  function openPanel(id: string, tab: string) {
+    setPanel(tab);
+    setOpened(id);
+    setOpenCount(value => value + 1);
+  }
+
   function select(id: string) {
     if (selected !== id) {
       if (verificationPending || relatedPending) return;
@@ -115,14 +123,14 @@ export default function BugHuntScreen({ userId, onUnauthorized, admin = false }:
         return;
       }
       cardRequest.current?.abort();
-      setDetail(null); setDetailError(""); setDecision(null); setNotice(""); setSelected(id);
+      setDetail(null); setDetailError(""); setDecision(null); setNotice(""); setReviewed(false); setSelected(id);
     }
-    setOpened(id);
-    setOpenCount(value => value + 1);
+    if (!opened) { setReviewed(false); setNotice(""); }
+    openPanel(id, "observation");
   }
 
   function beginDecision(target: ReviewState) {
-    setDecision(target); setExplanation(""); setDecisionError(""); setNotice("");
+    setDecision(target); setExplanation(""); setDecisionError(""); setNotice(""); setReviewed(false);
   }
 
   function recordPending(input: Decision | null) {
@@ -146,7 +154,7 @@ export default function BugHuntScreen({ userId, onUnauthorized, admin = false }:
     try {
       await request("review", input, controller.signal);
       if (controller.signal.aborted) return;
-      recordPending(null); setDecision(null); setNotice("Решение сохранено");
+      recordPending(null); setDecision(null); setNotice("Решение сохранено"); setReviewed(true);
       setRefreshed(value => value + 1);
       await loadDetail(input.case_id);
     } catch (failure) {
@@ -178,40 +186,44 @@ export default function BugHuntScreen({ userId, onUnauthorized, admin = false }:
   const targets: ReviewState[] = current?.case.review_state === "new" ? ["triaged", "archived"]
     : current?.case.review_state === "triaged" ? ["archived"] : ["new"];
   const decisionStillAvailable = !decision || targets.includes(decision);
-  const reviewActions = canDecide && <div className="bh-review-bar">
+  const reviewActions = canDecide && <section className="bh-review-bar" aria-label="Решение проверяющего">
+    <h3>Решение проверяющего</h3>
     <div className="bh-actions">
       {pending ? <Button onClick={() => setDecision(pending.review_state)}>Уточнить решение</Button>
+        : reviewed ? <Button onClick={() => setOpened(null)}><ArrowLeft aria-hidden="true" />К очереди</Button>
         : targets.map(target => {
           const action = choices[target];
-          return <Button key={target} variant={target === "archived" ? "outline" : "default"} disabled={submitting || loading || !!detailError} onClick={() => beginDecision(target)}>
+          return <Button key={target} variant={target === "archived" ? "outline" : "default"} disabled={submitting || loading || !!detailError || verificationPending || relatedPending} onClick={() => beginDecision(target)}>
             <action.icon aria-hidden="true" />{action.label}
           </Button>;
         })}
     </div>
     {notice && <p className="bh-muted" role="status">{notice}</p>}
     {detailError && <p role="alert" className="bh-error">{detailError}</p>}
-  </div>;
+  </section>;
 
   return <>
-    <WorkspaceFrame section={admin ? "admin-bug-hunt" : "bug-hunt"} userId={userId} title={admin ? "Администрирование" : "Наблюдения о сбоях"}
-      rightCloseLabel="К очереди" rightTabOnOpen={verificationPending || relatedPending ? undefined : "observation"} openRightSignal={opened ? opened + ":" + openCount : null} onRightClose={() => setOpened(null)}
+    <WorkspaceFrame section={admin ? "admin-bug-hunt" : "bug-hunt"} userId={userId} title={admin ? "Bug Hunt" : "Наблюдения о сбоях"}
+      rightCloseLabel="Закрыть карточку" rightTabOnOpen={verificationPending || relatedPending ? undefined : panel} openRightSignal={opened ? opened + ":" + openCount : null} onRightClose={() => setOpened(null)}
       tabs={selected ? [
-        { id: "observation", label: "Карточка", content: current ? <article className="bh-card" key={current.case.id}>
-          <Observation detail={current} userId={userId} admin={admin} refreshing={loading} reload={() => void loadDetail(current.case.id)} />
+        { id: "observation", label: "Обзор", content: current ? <article className="bh-card" key={current.case.id}>
+          <Observation detail={current} userId={userId} admin={admin} refreshing={loading} reload={() => void loadDetail(current.case.id)}
+            diagnosis={<Diagnosis detail={current} onSelect={select} />} />
+          <div className="bh-card-section bh-card-path">
+            <Button variant="ghost" onClick={() => openPanel(current.case.id, "related")}>Связанные наблюдения <ArrowRight aria-hidden="true" /></Button>
+            {current.case.owner_id === userId && <Button variant="ghost" onClick={() => openPanel(current.case.id, "diagnostic")}>Проверка воспроизведения <ArrowRight aria-hidden="true" /></Button>}
+          </div>
           {reviewActions}
         </article> : cardFallback },
-        { id: "diagnostic", label: "Диагностика", content: current ? <div className="bh-card" key={current.case.id}>
-          <CardReference detail={current} />
-          <Diagnosis detail={current} onSelect={select} />
-          {current.case.owner_id === userId
-            ? <Verification request={request} caseId={current.case.id} reviewer={admin && reviewer} onPending={setVerificationPending} />
-            : <section className="bh-card-section"><h3>Проверка воспроизведения</h3>
-                <p className="bh-muted">Ход проверки и её материалы видит владелец наблюдения.</p>
-              </section>}
-        </div> : cardFallback },
+        ...(current?.case.owner_id === userId ? [{
+          id: "diagnostic", label: "Проверка", content: <div className="bh-card" key={current.case.id}>
+            <CardReference detail={current} />
+            <Verification request={request} caseId={current.case.id} reviewer={admin && reviewer} onPending={setVerificationPending} />
+          </div>,
+        }] : []),
         { id: "related", label: "Связи", content: current ? <div className="bh-card" key={current.case.id}>
           <CardReference detail={current} />
-          <Systematization userId={userId} reviewer={admin && reviewer} caseId={current.case.id} onOpen={select} onUnauthorized={onUnauthorized} onPending={setRelatedPending} />
+          <Systematization userId={userId} reviewer={admin && reviewer} detail={current} onOpen={select} onUnauthorized={onUnauthorized} onPending={setRelatedPending} />
         </div> : cardFallback },
         { id: "history", label: "История", content: current ? <div className="bh-card">
           <CardReference detail={current} />
@@ -223,8 +235,8 @@ export default function BugHuntScreen({ userId, onUnauthorized, admin = false }:
         {rightsError ? <><p className="bh-error" role="alert">{rightsError}</p><Button variant="outline" onClick={() => setRightsCheck(value => value + 1)}>Проверить доступ</Button></>
           : <p role="status">Проверяем доступ к очереди…</p>}
       </main> : <>
+        {admin && notice && !opened && <p className="bh-queue-notice" role="status">{notice}</p>}
         <Queue admin={admin} request={request} selected={selected} onSelect={select} locked={verificationPending || relatedPending} refreshed={refreshed} showGroups={groups} onToggleGroups={() => showGroups(value => !value)} />
-        {groups && <div className="bh-personal-groups"><Systematization userId={userId} reviewer={false} caseId={null} onOpen={select} onUnauthorized={onUnauthorized} /></div>}
       </>}
     </WorkspaceFrame>
     <Dialog.Root open={decision !== null} onOpenChange={open => { if (!open && !submitting) setDecision(null); }}>
