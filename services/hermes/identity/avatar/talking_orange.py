@@ -22,6 +22,7 @@
 import argparse
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -282,8 +283,12 @@ def main():
     ffmpeg = find_ffmpeg(args.ffmpeg)
     portrait = None
     if args.avatar:
-        from landmarks import png_bytes, validate_landmarks
-        from portrait_motion import Portrait, mouth_width
+        if not __package__:
+            # AIDEV-NOTE: PYTHONSAFEPATH исключает каталог скрипта. Для прямого
+            # запуска добавляем только корень доверенного пакета рендерера.
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from identity.avatar.landmarks import png_bytes, validate_landmarks
+        from identity.avatar.portrait_motion import Portrait, mouth_width
         with open(args.avatar, "rb") as handle:
             avatar = json.load(handle)["avatar"]
         landmark = validate_landmarks(avatar["landmarks"])

@@ -4,6 +4,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -117,17 +118,21 @@ class ProfileAvatarTests(unittest.TestCase):
             self.skipTest('Системный OpenCV рендерера отсутствует')
         program = """
 import base64
+from contextlib import nullcontext
 import json
 import math
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import wave
 
 import cv2
 import numpy as np
+from files.video_note import render_video_notes
 from identity.avatar.portrait_motion import Portrait
 image = np.full((640, 640, 3), 206, np.uint8)
 cv2.ellipse(image, (228, 202), (34, 25), 0, 0, 360, (32,32,32), -1)
@@ -158,16 +163,28 @@ with tempfile.TemporaryDirectory() as directory:
         track.setparams((1, 2, 16000, 0, 'NONE', ''))
         track.writeframes(b''.join(struct.pack('<h', int(11000 * math.sin(i / 9) * math.sin(i / 8000) ** 2))
                                    for i in range(16000)))
-    script = Path('identity/avatar/talking_orange.py')
-    subprocess.run([sys.executable, '-B', script, speech, '--avatar', portrait_file, '--output', mp4],
-                   capture_output=True, check=True)
+    def publish_video(path, identity):
+        shutil.copyfile(path, mp4)
+        return {'artifactId': 'test-video'}
+
+    files = SimpleNamespace(
+        work=root, checked=lambda value: value, lock=lambda _: nullcontext(),
+        materialize=lambda *_: nullcontext([{'localPath': str(speech)}]), resolve=publish_video)
+    result = render_video_notes(files, {'artifactId': 'test-speech', 'mimeType': 'audio/wav'},
+                                'protected-render', single=True, avatar=portrait_file)
+    assert result == [{'artifactId': 'test-video'}]
     metadata = json.loads(subprocess.check_output(
         ['/usr/bin/ffprobe', '-v', 'error', '-show_entries', 'stream=codec_name,width,height', '-of', 'json', mp4]))
     assert metadata['streams'] == [{'codec_name': 'h264', 'width': 640, 'height': 640}, {'codec_name': 'aac'}]
+    frame = subprocess.check_output(['/usr/bin/ffmpeg','-v','error','-i',mp4,'-frames:v','1',
+                                     '-f','rawvideo','-pix_fmt','bgr24','pipe:1'])
+    actual = np.frombuffer(frame, dtype=np.uint8).reshape(image.shape)
+    assert np.mean(np.abs(actual.astype(np.int16) - image.astype(np.int16))) < 8
 """
         root = Path(__file__).resolve().parents[2]
+        env = {**os.environ, 'PYTHONPATH': str(root), 'PYTHONSAFEPATH': '1', 'PYTHONNOUSERSITE': '1'}
         subprocess.run(['/usr/bin/python3', '-B', '-c', program, json.dumps(LANDMARKS)],
-                       cwd=root, check=True)
+                       cwd='/tmp', env=env, check=True)
 
 
 if __name__ == '__main__':
