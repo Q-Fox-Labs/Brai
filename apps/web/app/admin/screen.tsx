@@ -156,6 +156,9 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
   requestsRef.current = next; setRequests(next);
   try { sessionStorage.setItem(REQUESTS_KEY, JSON.stringify(next)); } catch { /* Проверка доступна в открытой админке. */ }
  }
+ function awaiting(requestId: string) {
+  return requestsRef.current.some(item => item.requestId === requestId);
+ }
  function settleRequest(requestId: string) {
   saveRequests(requestsRef.current.filter(item => item.requestId !== requestId));
  }
@@ -208,7 +211,7 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
   for (const record of records) {
    try {
     const result = await call<AccessResult>("users-operation-get", { requestId: record.requestId });
-    if (result.operation && !inProgress(result.operation) && requestsRef.current.some(item => item.requestId === record.requestId)) {
+    if (result.operation && !inProgress(result.operation) && awaiting(record.requestId)) {
      settleRequest(record.requestId); setNotice(accessNotice(result.operation));
     }
    } catch { /* Сохраняем исходный запрос до следующей проверки. */ }
@@ -235,19 +238,30 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
 
  async function send(record: RequestRecord) {
   const { operation, ...input } = record;
-  const result = await call<AccessResult>(operation, input, true).catch((failure: unknown) => {
+  if (!awaiting(record.requestId)) return;
+  let result: AccessResult;
+  try { result = await call<AccessResult>(operation, input, true); }
+  catch (failure) {
+   if (!awaiting(record.requestId)) {
+    if (operation === "users-add") { setAddOpen(false); setTelegramId(""); }
+    return;
+   }
    if (failure instanceof AdminError && Object.hasOwn(definiteErrors, failure.code)) settleRequest(record.requestId);
    throw failure;
-  });
-  if (!inProgress(result.operation)) settleRequest(record.requestId);
+  }
   if (operation === "users-add") { setAddOpen(false); setTelegramId(""); }
+  if (!awaiting(record.requestId)) return;
+  if (!inProgress(result.operation)) settleRequest(record.requestId);
   setNotice(accessNotice(result.operation));
   await loadUsers();
  }
 
  async function retryRequest(record: RequestRecord) {
   await write(async () => {
-   const status = await call<AccessResult>("users-operation-get", { requestId: record.requestId });
+   let status: AccessResult;
+   try { status = await call<AccessResult>("users-operation-get", { requestId: record.requestId }); }
+   catch (failure) { if (awaiting(record.requestId)) throw failure; return; }
+   if (!awaiting(record.requestId)) return;
    if (status.operation) {
     if (!inProgress(status.operation)) settleRequest(record.requestId);
     setNotice(accessNotice(status.operation)); await loadUsers(); return;
@@ -271,7 +285,7 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
    catch (failure) {
     if (failure instanceof AdminError && Object.hasOwn(definiteErrors, failure.code)) throw failure;
     if (operation === "users-add") setAddOpen(false);
-    if (!requestsRef.current.some(item => item.requestId === record.requestId)) return;
+    if (!awaiting(record.requestId)) return;
     setNotice({ message: "Результат запроса пока неизвестен. Статус можно проверить в списке пользователей.", error: true });
     await reconcile([record]);
    }
