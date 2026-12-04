@@ -1592,6 +1592,57 @@
       ]
     },
     {
+      "name": "telegram.avatar-photo",
+      "description": "DEV: прочитать один доступный JPEG по смещению после сверки UID и Telegram-привязки. Сбой не означает отсутствие снимка.",
+      "params": [
+        {
+          "name": "telegramId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,15}$"
+          }
+        },
+        {
+          "name": "offset",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "nextOffset",
+            "jpeg"
+          ],
+          "properties": {
+            "nextOffset": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "jpeg": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "contentEncoding": "base64",
+              "contentMediaType": "image/jpeg"
+            }
+          }
+        }
+      },
+      "paramStructure": "by-name"
+    },
+    {
       "name": "telegram.accounts",
       "description": "Read only the authenticated owner’s current Auth bindings. Telegram labels may be current, last known, or unavailable.",
       "paramStructure": "by-name",

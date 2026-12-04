@@ -128,6 +128,58 @@ class TopicNamingTest(unittest.IsolatedAsyncioTestCase):
 
 
 class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_welcome_reserves_first_video_only_after_rechecking_personal_route(self):
+        resolver = runtime.Resolver(NS())
+        resolver.journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0})
+        self.addCleanup(resolver.ledger.close)
+        owner = {**profile(), 'role': 'user', 'generation': 1}
+        asset = '11111111-1111-4111-8111-111111111111'
+        peer_call = AsyncMock(return_value={'artifactId': asset})
+        resolver._account_bridge = lambda _owner: NS(connect=AsyncMock(return_value=NS(call=peer_call)))
+        resolver._account = AsyncMock(return_value=owner)
+
+        async def deliver(binding, method, payload, route, metadata, turn, current, *, before_send, require_reply):
+            self.assertEqual(route, ('123', '7'))
+            self.assertEqual(metadata, {'message_thread_id': 7})
+            self.assertEqual(payload['items'][0]['presentation'], 'video_note')
+            self.assertEqual(payload['items'][0]['artifact'], {'artifact_id': asset})
+            self.assertEqual(payload['reply_to'], '42')
+            self.assertFalse(resolver.ledger.welcome_claimed(owner, '123'))
+            await before_send()
+            self.assertTrue(resolver.ledger.welcome_claimed(owner, '123'))
+
+        resolver._deliver_route = AsyncMock(side_effect=deliver)
+        with patch.dict(runtime.os.environ, {'BRAI_IDENTITY_INSTANCE': 'dev'}):
+            message = NS(message_id=42, message_thread_id=7)
+            resolver.schedule_welcome(owner, message)
+            resolver.schedule_welcome(owner, message)
+            await asyncio.gather(*resolver.welcome_tasks.values())
+            resolver.schedule_welcome(owner, message)
+        resolver._deliver_route.assert_awaited_once()
+        peer_call.assert_awaited_once()
+        self.assertEqual(resolver._account.await_count, 2)
+
+    async def test_welcome_does_not_claim_or_send_after_binding_changes(self):
+        resolver = runtime.Resolver(NS())
+        resolver.journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0})
+        self.addCleanup(resolver.ledger.close)
+        owner = {**profile(), 'role': 'user', 'generation': 1}
+        asset = '11111111-1111-4111-8111-111111111111'
+        peer_call = AsyncMock(return_value={'artifactId': asset})
+        resolver._account_bridge = lambda _owner: NS(connect=AsyncMock(return_value=NS(call=peer_call)))
+        resolver._account = AsyncMock(side_effect=[owner, {**owner, 'generation': 2}])
+        transmitted = []
+
+        async def deliver(*args, before_send, **kwargs):
+            await before_send()
+            transmitted.append(True)
+
+        resolver._deliver_route = deliver
+        with self.assertLogs(runtime._logger, level='WARNING'):
+            await resolver._welcome_video(owner, ('123',''), '42')
+        self.assertFalse(transmitted)
+        self.assertFalse(resolver.ledger.welcome_claimed(owner, '123'))
+
     async def test_reply_preserves_selected_quote_and_saved_artifact(self):
         aid = '11111111-1111-4111-8111-111111111111'
         journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0},

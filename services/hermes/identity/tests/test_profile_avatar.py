@@ -1,0 +1,119 @@
+# ABOUTME: Проверяет подбор, кэш и движение на синтетическом профиле.
+# ABOUTME: Не читает Telegram, авторизацию провайдера и данные реальных пользователей.
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from files.store import FileStore
+from identity.avatar.profile_avatar import _sse_json, prepare_avatar, select_avatar, validate_landmarks
+
+LANDMARKS = {'leftEye': [300, 270, 415, 355], 'rightEye': [585, 270, 700, 355],
+             'mouth': [425, 590, 575, 660]}
+
+
+class ProfileAvatarTests(unittest.TestCase):
+    def test_selection_skips_bad_source_and_unusable_render(self):
+        photo = Mock(side_effect=[
+            {'jpeg': '/9j/preview', 'nextOffset': 1},
+            {'jpeg': '/9j/portrait', 'nextOffset': 2},
+            {'jpeg': '/9j/pet', 'nextOffset': None},
+        ])
+        edit = Mock(side_effect=['image-with-turned-head', 'image-with-clear-mouth'])
+        inspect = Mock(side_effect=[{'suitable': False}, {'suitable': True}, {},
+                                   {'suitable': True}, LANDMARKS])
+        avatar = select_avatar('123', photo=photo, inspect=inspect, edit=edit)
+        self.assertEqual(avatar, {'png': 'image-with-clear-mouth', 'landmarks': LANDMARKS})
+        self.assertEqual([c.args[0] for c in photo.call_args_list], [0, 1, 2])
+        self.assertEqual([c.args[0] for c in edit.call_args_list],
+                         ['data:image/jpeg;base64,/9j/portrait', 'data:image/jpeg;base64,/9j/pet'])
+
+    def test_empty_and_transient_error_have_different_lifetimes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = FileStore(root / 'state', root / 'cache', 'test-owner', None)
+            build = Mock(side_effect=[ConnectionError('safe fixture'), None])
+            with self.assertLogs(level='WARNING'):
+                self.assertIsNone(prepare_avatar(files, '123', build=build))
+            self.assertEqual(list(files.work.iterdir()), [])
+            with ThreadPoolExecutor() as executor:
+                self.assertEqual(list(executor.map(
+                    lambda _: prepare_avatar(files, '123', build=build), range(4))), [None] * 4)
+            self.assertEqual(build.call_count, 2)
+            self.assertEqual(len(list(files.work.iterdir())), 1)
+            other = Mock(return_value=None)
+            self.assertIsNone(prepare_avatar(files, '456', remember_empty=False, build=other))
+            self.assertEqual(len(list(files.work.iterdir())), 1)
+
+    def test_sse_requires_completion_and_rejects_bad_geometry(self):
+        delta = b'data: {"type":"response.output_text.delta","delta":"{\\"suitable\\":true}"}\n\n'
+        self.assertEqual(_sse_json(BytesIO(delta + b'data: {"type":"response.completed"}\n')), {'suitable': True})
+        with self.assertRaises(ValueError):
+            _sse_json(BytesIO(delta))
+        self.assertIsNone(validate_landmarks({**LANDMARKS, 'mouth': LANDMARKS['leftEye']}))
+        self.assertIsNone(validate_landmarks({**LANDMARKS, 'rightEye': [499, 120, -1, 250]}))
+        self.assertEqual(validate_landmarks(LANDMARKS), LANDMARKS)
+
+    def test_eye_and_mouth_change_independently_on_neutral_non_orange_pixels(self):
+        if subprocess.run(['/usr/bin/python3', '-B', '-c', 'import cv2, numpy'], capture_output=True).returncode:
+            self.skipTest('Системный OpenCV рендерера отсутствует')
+        program = """
+import base64
+import json
+import math
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import wave
+
+import cv2
+import numpy as np
+from identity.avatar.portrait_motion import Portrait
+image = np.full((640, 640, 3), 206, np.uint8)
+cv2.ellipse(image, (228, 202), (34, 25), 0, 0, 360, (32,32,32), -1)
+cv2.ellipse(image, (411, 202), (34, 25), 0, 0, 360, (32,32,32), -1)
+cv2.ellipse(image, (320, 400), (44, 20), 0, 0, 360, (23,23,23), -1)
+portrait = Portrait(image, json.loads(sys.argv[1]))
+quiet = portrait.frame(0, 1, 0)
+talk = portrait.frame(.8, .78, 0)
+blink = portrait.frame(0, 1, 1)
+assert np.any(quiet[373:430, 250:390] != talk[373:430, 250:390])
+assert np.array_equal(quiet[:260], talk[:260])
+assert np.any(quiet[175:235, 175:280] != blink[175:235, 175:280])
+assert np.array_equal(quiet[360:], blink[360:])
+assert np.array_equal(quiet[:100], image[:100])
+
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    mp4 = root / 'portrait.mp4'
+    png = cv2.imencode('.png', image)[1].tobytes()
+    portrait_file = root / 'portrait.json'
+    portrait_file.write_text(json.dumps({'avatar': {
+        'png': base64.b64encode(png).decode(), 'landmarks': json.loads(sys.argv[1])}}))
+    speech = root / 'speech.wav'
+    with wave.open(str(speech), 'wb') as track:
+        track.setparams((1, 2, 16000, 0, 'NONE', ''))
+        track.writeframes(b''.join(struct.pack('<h', int(11000 * math.sin(i / 9) * math.sin(i / 8000) ** 2))
+                                   for i in range(16000)))
+    script = Path('identity/avatar/talking_orange.py')
+    subprocess.run([sys.executable, '-B', script, speech, '--avatar', portrait_file, '--output', mp4],
+                   capture_output=True, check=True)
+    metadata = json.loads(subprocess.check_output(
+        ['/usr/bin/ffprobe', '-v', 'error', '-show_entries', 'stream=codec_name,width,height', '-of', 'json', mp4]))
+    assert metadata['streams'] == [{'codec_name': 'h264', 'width': 640, 'height': 640}, {'codec_name': 'aac'}]
+"""
+        root = Path(__file__).resolve().parents[2]
+        subprocess.run(['/usr/bin/python3', '-B', '-c', program, json.dumps(LANDMARKS)],
+                       cwd=root, check=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1078,8 +1078,7 @@ def conversation(agent, user_message, task_id=None):
             mode = _effective_reply_mode(candidate['source'])
             candidate['current'] = mode
             descriptions = {'voice': 'обычное голосовое', 'off': 'только текст',
-                            'video_note': ('текст и кружочек с апельсином'
-                                           if _voice_experiment() else 'кружочек с апельсином')}
+                            'video_note': ('текст и кружочек' if _voice_experiment() else 'кружочек')}
             current = descriptions.get(mode, 'определяется историей беседы')
             mode_prompt = (
                 '\n\n[Формат ответа текущей беседы] Сейчас: ' + current + '. '
@@ -1560,8 +1559,15 @@ def _stage_final_text(text, operation, *, limit_speech=False, fallback=()):
                     raise FileError('REPLY_AUDIO_UNAVAILABLE') from error
                 raise
         try:
-            videos = (render_video_notes(files, audio, operation, single=True) if limit_speech
-                      else render_video_notes(files, audio, operation))
+            options = {'single': True} if limit_speech else {}
+            candidate = _reply_mode_candidate.get()
+            source = candidate['source'] if candidate is not None else {}
+            if _voice_experiment() and source.get('platform') == 'telegram' and source.get('sender') == source.get('chat'):
+                from identity.avatar.profile_avatar import prepare_avatar
+                avatar = prepare_avatar(files, source['sender'])
+                if avatar is not None:
+                    options['avatar'] = avatar
+            videos = render_video_notes(files, audio, operation, **options)
         except FileMaterializationError as error:
             if limit_speech:
                 raise FileError('REPLY_AUDIO_UNAVAILABLE') from error

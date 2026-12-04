@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createTelegramProfiles, telegramPhotoDownload } from '../telegram-profiles.mjs';
+import { createTelegramProfiles, telegramAvatarPhoto, telegramPhotoDownload } from '../telegram-profiles.mjs';
 function fixture() {
   const root=mkdtempSync(join(tmpdir(),'telegram-profile-'));
   chmodSync(root,0o700);
@@ -47,4 +47,26 @@ test('photo download stops at the byte limit and rejects external paths and redi
   await assert.rejects(telegramPhotoDownload('fixture',request)('small'),/PHOTO_TOO_LARGE/);
   assert.ok(reads<5);assert.equal(cancelled,true);
   await assert.rejects(telegramPhotoDownload('fixture',async()=>Response.json({ok:true,result:{file_path:'https://foreign.test/a.jpg'}}))('small'),/PHOTO_UNAVAILABLE/);
+});
+
+test('avatar album preserves offsets, prefers a usable JPEG and distrusts an unseen empty chat', async () => {
+  const seen = [];
+  const info = async (method, id, offset) => {
+    seen.push([method, id, offset]);
+    if (method === 'getChat') throw new Error('unseen');
+    if (offset === 2) return { total_count: 0, photos: [] };
+    return { total_count: 2, photos: [[
+      { file_id: 'thumbnail', width: 80, height: 80 },
+      { file_id: 'avatar', width: 640, height: 640 },
+      { file_id: 'original', width: 1024, height: 1024 },
+    ]] };
+  };
+  const download = async file => {
+    assert.equal(file, 'avatar');
+    return Buffer.from([255, 216, 255, 217]);
+  };
+  assert.deepEqual(await telegramAvatarPhoto(info, download, '123', 0), { nextOffset: 1, jpeg: '/9j/2Q==' });
+  assert.deepEqual(await telegramAvatarPhoto(info, download, '123', 1), { nextOffset: null, jpeg: '/9j/2Q==' });
+  await assert.rejects(telegramAvatarPhoto(info, download, '123', 2), /unseen/);
+  assert.deepEqual(seen.map(call => call[0]), ['getUserProfilePhotos','getUserProfilePhotos','getUserProfilePhotos','getChat']);
 });

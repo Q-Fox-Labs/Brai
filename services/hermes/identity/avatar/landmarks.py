@@ -1,0 +1,42 @@
+# ABOUTME: Проверяет формат подготовленного портрета и ориентиров лица.
+# ABOUTME: Общие проверки для модельного ответа, кэша и локального рендера.
+import base64
+import struct
+
+# Вместимость существующего модельного relay.
+RELAY_BODY_BYTES = 8 * 1024 * 1024
+
+
+def validate_landmarks(value):
+    """Принять три непересекающиеся области лица в координатах 0..1000."""
+    if not isinstance(value, dict) or set(value) != {'leftEye', 'rightEye', 'mouth'}:
+        return None
+    for box in value.values():
+        if (not isinstance(box, list) or len(box) != 4
+                or not all(type(coord) is int and 0 < coord < 1000 for coord in box)):
+            return None
+        left, top, right, bottom = box
+        if not (20 <= right - left <= 450 and 12 <= bottom - top <= 240):
+            return None
+    left_eye, right_eye, mouth = (value[name] for name in ('leftEye', 'rightEye', 'mouth'))
+    left_x = (left_eye[0] + left_eye[2]) / 2
+    right_x = (right_eye[0] + right_eye[2]) / 2
+    mouth_x = (mouth[0] + mouth[2]) / 2
+    if (left_eye[2] >= right_eye[0] or not left_x < mouth_x < right_x
+            or mouth[1] <= max(left_eye[3], right_eye[3])
+            or abs(left_eye[1] + left_eye[3] - right_eye[1] - right_eye[3]) > right_x - left_x):
+        return None
+    return value
+
+
+def png_bytes(encoded):
+    """Проверить формат, правильный квадрат и границу bytes до декодера рендера."""
+    if not isinstance(encoded, str) or len(encoded) > RELAY_BODY_BYTES:
+        raise ValueError('AVATAR_PNG_INVALID')
+    raw = base64.b64decode(encoded, validate=True)
+    if len(raw) < 24 or raw[:16] != b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR':
+        raise ValueError('AVATAR_PNG_INVALID')
+    width, height = struct.unpack('>II', raw[16:24])
+    if not 0 < width == height <= 1024:
+        raise ValueError('AVATAR_PNG_INVALID')
+    return raw

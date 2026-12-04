@@ -108,8 +108,8 @@ export async function telegramAvatarPhoto(info, download, telegramId, offset) {
   // Один base64 JPEG с запасом укладывается в существующую границу 2 МиБ JSON-RPC.
   const maxBytes = 1024 * 1024;
   const supported = sizes.filter(size => size.file_size === undefined || size.file_size <= maxBytes);
-  const preferred = supported.filter(size => Math.max(size.width, size.height) <= 800);
-  const size = (preferred.length ? preferred : supported.slice().reverse())
+  const preferred = supported.filter(size => Math.max(size.width, size.height) <= 640);
+  const size = (preferred.length ? preferred : supported)
     .reduce((best, item) => best === null || (preferred.length ? item.width > best.width : item.width < best.width)
       ? item : best, null);
   const nextOffset = offset + 1 < album.total_count ? offset + 1 : null;

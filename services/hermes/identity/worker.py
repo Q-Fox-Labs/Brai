@@ -70,6 +70,7 @@ class Worker:
         self.delivery_journal = None
         self.delivery_lock = asyncio.Lock()
         self.output_lock = asyncio.Lock()
+        self.avatar_tasks = {}
         from .release_native import NativeRelease
         self.release = NativeRelease(self)
 
@@ -144,6 +145,7 @@ class Worker:
 
         peer = Peer(reader, writer, {'health': check_health, 'dispatch': primary(self.dispatch),
                     'dispatch.status': primary(self.dispatch_status), 'outbox.flush': primary(self.flush_outputs),
+                    'avatar.welcome': primary(self.welcome_video_note),
                     'operator.assignment': primary(self.run_operator_assignment),
                     'operator.assignment.cancel': primary(self.cancel_operator_assignment),
                     'cancel': primary(self.cancel), 'interactive': primary(self.interactive),
@@ -888,6 +890,45 @@ class Worker:
         self.tools_ready = True
         self.operational.set()
 
+    async def welcome_video_note(self, owner, telegram_id, thread, message_id):
+        """Подготовить один личный приветственный кружочек для доверенного ingress."""
+        if owner != self.user_id or not all(
+                isinstance(value, str) and value.isascii() and value.isdecimal() and int(value) > 0
+                for value in (telegram_id, message_id)) or (thread and (
+                    not isinstance(thread, str) or not thread.isascii() or not thread.isdecimal() or int(thread) <= 0)):
+            raise RpcError(-32602, 'Invalid welcome route')
+        if os.environ.get('BRAI_VOICE_REPLY_EXPERIMENT') != '1':
+            return {'artifactId': None}
+        await self.ensure_user_policy()
+        import brai_files
+        from .avatar.profile_avatar import welcome_clip
+        files = brai_files.store()
+        route = {'platform': 'telegram', 'account': files.account + ':',
+                 'chat': telegram_id, 'sender': telegram_id, 'thread': thread}
+        if files.reply_mode(route, experiment=True) not in (None, 'video_note'):
+            return {'artifactId': None}
+        artifact = await asyncio.to_thread(welcome_clip, files, telegram_id, thread, message_id)
+        return {'artifactId': artifact}
+
+    def _warm_avatar(self, actor):
+        """Найти аватар параллельно запуску профиля, без ожидания при приёме текста."""
+        if os.environ.get('BRAI_VOICE_REPLY_EXPERIMENT') != '1' or actor in self.avatar_tasks:
+            return
+        async def warm():
+            import brai_files
+            from .avatar.profile_avatar import prepare_avatar
+            await asyncio.to_thread(prepare_avatar, brai_files.store(), actor, remember_empty=False)
+
+        task = asyncio.create_task(warm())
+        self.avatar_tasks[actor] = task
+
+        def completed(done):
+            if self.avatar_tasks.get(actor) is done:
+                self.avatar_tasks.pop(actor, None)
+            if not done.cancelled() and done.exception() is not None:
+                logging.getLogger(__name__).warning('BRAI_PROFILE_AVATAR_WARMUP_FAILED')
+        task.add_done_callback(completed)
+
     async def _activate_user_startup(self, runner, adapter, expected):
         """Владеть ожиданием Auth и восстановлением; stop_runtime отменяет весь этап."""
         from .native_policy import principal, activate_deferred_startup
@@ -914,6 +955,8 @@ class Worker:
                 if current != expected:
                     raise PermissionError('Runtime preparation changed')
                 break
+            if not any(route[0] == self.telegram_id for route in self.chat_states):
+                self._warm_avatar(self.telegram_id)
             if self.release.cold_start:
                 if self.cold_recovery_task is not None:
                     raise RuntimeError('Previous cold recovery is still owned')
@@ -1376,6 +1419,10 @@ class Worker:
                         or generation != self.chat_states.get(route, {}).get('generation', 0)):
                     return {'accepted': False, 'turn_id': None}
                 if reply is None:
+                    if route[0] == actor and os.environ.get('BRAI_VOICE_REPLY_EXPERIMENT') == '1':
+                        import brai_files
+                        if brai_files.reply_mode_for_event(message) == 'video_note':
+                            self._warm_avatar(actor)
                     await self.adapter.handle_message(message)
                 else:
                     if reply:

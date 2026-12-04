@@ -179,7 +179,7 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         second = SimpleNamespace(session_id='new-session', ephemeral_system_prompt='')
         with patch.object(native, 'commit_inbound'), native.inbound_handoff(source, '2'):
             with native.conversation(second, 'Следующий вопрос'):
-                self.assertIn('Сейчас: кружочек с апельсином', second.ephemeral_system_prompt)
+                self.assertIn('Сейчас: кружочек', second.ephemeral_system_prompt)
                 output = native.final_text('[[brai_reply_mode:voice]]\nГотово', 'turn-2')
             native.result_envelope({'final_response': output}, second)
         self.assertEqual(restarted.reply_mode(route), 'voice')
@@ -197,11 +197,11 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(native, 'commit_inbound'), native.inbound_handoff(second, '2'):
             with native.conversation(agent, 'Вопрос'):
                 self.assertIn('Сейчас: определяется историей беседы', agent.ephemeral_system_prompt)
-                self.assertNotIn('Сейчас: кружочек с апельсином', agent.ephemeral_system_prompt)
+                self.assertNotIn('Сейчас: кружочек', agent.ephemeral_system_prompt)
             native.result_envelope({'final_response': 'Ответ'}, agent)
         with patch.object(native, 'commit_inbound'), native.inbound_handoff(first, '3'):
             with native.conversation(agent, 'Вопрос'):
-                self.assertIn('Сейчас: кружочек с апельсином', agent.ephemeral_system_prompt)
+                self.assertIn('Сейчас: кружочек', agent.ephemeral_system_prompt)
             native.result_envelope({'final_response': 'Ответ'}, agent)
 
     def test_failed_or_cancelled_turn_does_not_change_reply_mode(self):

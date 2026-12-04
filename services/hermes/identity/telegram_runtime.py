@@ -243,7 +243,8 @@ async def admit_update(update, adapter):
                     state = resolver.journal.chat_state(profile, route)
                     text = ('Бот на связи. Ответы в этом диалоге сейчас приостановлены.' if state['paused']
                             else 'Здравствуйте! Я Brai. Напишите, с чем помочь — можно прислать текст, фото, голосовое сообщение или файл.')
-                    await _control_reply(adapter, telegram, message, text)
+                    if await _control_reply(adapter, telegram, message, text) and private and not state['paused']:
+                        resolver.schedule_welcome(profile, message)
                     return False
                 if not resolver.journal.chat_admission(profile, route, str(message.message_id)):
                     return False
@@ -269,9 +270,11 @@ async def admit_update(update, adapter):
     invitation = re.fullmatch(r'/start(?:@[A-Za-z0-9_]+)?\s+(?:invite_)?([A-Za-z0-9_-]{16,128})', raw.strip())
     if private and invitation:
         try:
-            await broker_call('identity.invite-redeem', {'telegramId': telegram, 'code': invitation[1],
+            invited_profile = await broker_call('identity.invite-redeem', {'telegramId': telegram, 'code': invitation[1],
                 'name': str(getattr(user, 'full_name', '') or 'Пользователь')[:120]}, timeout=700)
-            await _control_reply(adapter, telegram, message, 'Профиль готов. Администраторы этого сервиса могут просматривать вашу переписку, память и файлы. Напишите, с чем помочь. Для входа на сайт попросите меня прислать код.')
+            sent = await _control_reply(adapter, telegram, message, 'Профиль готов. Администраторы этого сервиса могут просматривать вашу переписку, память и файлы. Напишите, с чем помочь. Для входа на сайт попросите меня прислать код.')
+            if sent and resolver is not None:
+                resolver.schedule_welcome(invited_profile, message)
         except Exception:
             if snapshot is not None:
                 snapshot['state'] = 'outcome_unknown'
@@ -363,6 +366,7 @@ class Resolver:
         self.retired = False
         self.topic_names = self.topic_rename = None
         self.topic_tasks = set()
+        self.welcome_tasks = {}
         self.topic_locks = WeakValueDictionary()
 
     def enable_topic_naming(self, names, rename):
@@ -662,9 +666,10 @@ class Resolver:
         if self.closed:
             return
         self.closed = True
-        for task in self.topic_tasks:
+        tasks = (*self.topic_tasks, *self.welcome_tasks.values())
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(*self.topic_tasks, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         if self.journal is not None and self.journal.restore is not None:
             self.journal.restore()
         if _resolvers.get(id(self.adapter)) is self:
@@ -685,6 +690,71 @@ class Resolver:
         await asyncio.gather(*(bridge.task for bridge in self.bridges.values()
                                if bridge.task is not None), return_exceptions=True)
         self.ledger.close()
+
+    def schedule_welcome(self, profile, message):
+        """Начать одно личное видео после текстового приветствия DEV."""
+        if (self.closed or self.journal is None or os.environ.get('BRAI_IDENTITY_INSTANCE') != 'dev'
+                or not isinstance(profile, dict)):
+            return
+        chat = str(profile['telegramId'])
+        thread = str(getattr(message, 'message_thread_id', None) or '')
+        message_id = str(getattr(message, 'message_id', ''))
+        if (not re.fullmatch(r'[1-9][0-9]{0,15}', chat)
+                or not re.fullmatch(r'[1-9][0-9]*', message_id)
+                or thread and not re.fullmatch(r'[1-9][0-9]*', thread)):
+            return
+        key = (self.ledger.owner(profile), chat)
+        try:
+            if key in self.welcome_tasks or self.ledger.welcome_claimed(profile, chat):
+                return
+        except sqlite3.Error:
+            _logger.warning('BRAI_AVATAR_WELCOME_STATE_UNAVAILABLE')
+            return
+        task = asyncio.create_task(self._welcome_video(profile, (chat, thread), message_id))
+        self.welcome_tasks[key] = task
+        task.add_done_callback(lambda _: self.welcome_tasks.pop(key, None))
+
+    async def _welcome_video(self, profile, route, message_id):
+        """Готовить медиа в личном worker, повторно проверить Auth прямо перед сетью."""
+        chat, thread = route
+        journal_route = (chat, '' if thread == '1' else thread)
+        try:
+            state = self.journal.chat_state(profile, journal_route)
+            generation = state['generation']
+
+            def current():
+                latest = self.journal.chat_state(profile, journal_route)
+                if self.closed or self._startup_held() or latest['paused'] or latest['generation'] != generation:
+                    raise PermissionError('Welcome route unavailable')
+            current.generation = generation
+
+            async def authorize():
+                active = await self._account(profile, chat)
+                if any(active.get(key) != profile.get(key) for key in ('role', 'generation')):
+                    raise PermissionError('Welcome binding changed')
+                current()
+
+            await authorize()
+            peer = await self._account_bridge(profile).connect()
+            result = await peer.call('avatar.welcome', {'owner': profile['userId'], 'telegram_id': chat,
+                              'thread': journal_route[1], 'message_id': message_id}, timeout=1800)
+            avatar_id = result.get('artifactId')
+            if avatar_id is None:
+                return
+
+            async def before_send():
+                await authorize()
+                if not self.ledger.claim_welcome(profile, chat):
+                    raise PermissionError('Welcome already attempted')
+
+            payload = {'chat_id': chat, 'kind': 'single', 'fallback': False,
+                       'items': [{'artifact': {'artifact_id': avatar_id}, 'caption': '', 'presentation': 'video_note'}],
+                       'reply_to': message_id}
+            metadata = {'message_thread_id': int(thread)} if thread else {}
+            await self._deliver_route(profile, 'send_file_set', payload, route, metadata, None, current,
+                                      before_send=before_send, require_reply=False)
+        except Exception as error:
+            _logger.warning('BRAI_AVATAR_WELCOME_UNAVAILABLE error=%s', type(error).__name__)
 
     def _startup_held(self):
         operation = os.environ.get('BRAI_IDENTITY_RELEASE_HOLD_OPERATION')
