@@ -323,6 +323,7 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
                 del worker.adapter._session_tasks['key']
                 self.assertTrue((await worker.dispatch(avatar, 'owner'))['accepted'])
                 self.assertEqual(received_events[-1].source._brai_avatar_action, ('preview', None))
+                self.assertIs(received_events[-1]._brai_consent_prepared, True)
                 self.assertEqual(received_events[-1].source._brai_replied_artifacts, ('24', (artifact,)))
                 forwarded = {**avatar, 'message_id': '25',
                              'source': {**avatar['source'], 'brai_telegram_forwarded': True}}

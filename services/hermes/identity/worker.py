@@ -1454,7 +1454,12 @@ class Worker:
                             or generation != self.chat_states.get(route, {}).get('generation', 0)):
                         return {'accepted': False, 'turn_id': None}
                 from tools.approval_conversation import gateway_input_prepared
-                reply = None if source._brai_avatar_action else await gateway_input_prepared(self.runner, message, message)
+                if source._brai_avatar_action:
+                    # AIDEV-NOTE: Native вызывает подготовку согласований повторно перед запуском.
+                    message._brai_consent_prepared = True
+                    reply = None
+                else:
+                    reply = await gateway_input_prepared(self.runner, message, message)
                 if (not self.route_allowed(source)
                         or generation != self.chat_states.get(route, {}).get('generation', 0)):
                     return {'accepted': False, 'turn_id': None}
