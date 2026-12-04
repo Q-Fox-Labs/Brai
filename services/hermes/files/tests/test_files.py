@@ -1447,12 +1447,15 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn('Аватар установлен', request('Поставь аватар ' + code, '25'))
         builder.assert_called_once()
         self.assertTrue(builder.call_args.args[0].startswith('data:image/jpeg;base64,/9j/'))
-        restarted = FileStore(self.store.root, self.cache, self.store.owner, self.backend)
+        restored = FileStore(self.root / 'restored-avatar', self.cache, self.store.owner, self.backend)
+        records = list(self.store.root.glob('avatar-choice-*.json'))
+        self.assertEqual(len(records), 1)
+        shutil.copy2(records[0], restored.root / records[0].name)
         automatic = Mock(return_value=None)
-        rendered = prepare_avatar(restarted, '456', build=automatic)
+        rendered = prepare_avatar(restored, '456', build=automatic)
         self.assertEqual(json.loads(rendered.read_text())['avatar'], portrait)
         automatic.assert_not_called()
-        self.assertIsNone(prepare_avatar(restarted, '123', build=automatic))
+        self.assertIsNone(prepare_avatar(restored, '123', build=automatic))
         self.assertNotEqual(preview_id, attachment['artifactId'])
 
     async def test_video_notes_keep_order_and_use_telegram_video_note(self):

@@ -1,5 +1,5 @@
 # ABOUTME: Подбирает и стилизует Telegram-аватар в личном процессе Hermes.
-# ABOUTME: Хранит выбор пользователя в SQLite, изображение в Artifacts и локальный кэш для рендера.
+# ABOUTME: Хранит выбор пользователя в состоянии профиля, изображение в Artifacts и локальный кэш для рендера.
 import base64
 import http.client
 import json
@@ -19,6 +19,7 @@ from files.video_note import VIDEO_NOTE_SIZE
 from .landmarks import RELAY_BODY_BYTES, png_bytes, validate_landmarks
 
 VERSION = 1
+CHOICE_VERSION = 1
 IMAGE_DECODERS = {'image/jpeg': 'mjpeg', 'image/png': 'png', 'image/webp': 'webp'}
 PORTRAIT_SIZE = 1024
 PHOTO_PROMPT = (
@@ -200,17 +201,59 @@ def avatar_action(text):
     return None
 
 
+def _record(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), 'rb') as stream:
+        raw = stream.read(RELAY_BODY_BYTES + 1)
+    if len(raw) > RELAY_BODY_BYTES:
+        raise ValueError('AVATAR_RECORD_TOO_LARGE')
+    return json.loads(raw)
+
+
+def _write_record(path, value, *, durable=False):
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.avatar-', delete=False) as stream:
+        temp = stream.name
+        try:
+            stream.write(json.dumps(value).encode())
+            if durable:
+                stream.flush()
+                os.fsync(stream.fileno())
+            stream.close()
+            os.replace(temp, path)
+            if durable:
+                directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+        finally:
+            if os.path.exists(temp):
+                os.unlink(temp)
+
+
+def _choice_path(files, telegram_id):
+    return files.root / ('avatar-choice-' + key([files.owner, telegram_id]) + '.json')
+
+
 def _avatar_choice(files, telegram_id):
-    with files.db() as db:
-        row = db.execute('SELECT active,pending FROM video_avatars WHERE telegram_id=?', (telegram_id,)).fetchone()
-        return tuple(json.loads(value) if value is not None else None for value in row) if row else (None, None)
+    try:
+        value = _record(_choice_path(files, telegram_id))
+    except FileNotFoundError:
+        return None, None
+    if not isinstance(value, dict) or set(value) != {'version', 'active', 'pending'} or value['version'] != CHOICE_VERSION:
+        raise ValueError('AVATAR_CHOICE_INVALID')
+    return value['active'], value['pending']
+
+
+def _write_choice(files, telegram_id, active, pending):
+    _write_record(_choice_path(files, telegram_id),
+                  {'version': CHOICE_VERSION, 'active': active, 'pending': pending}, durable=True)
 
 
 def preview_avatar(files, telegram_id, route, request, attachments, *, build=build_portrait):
     """Опубликовать один предпросмотр владельца, сохранив независимый текущий выбор."""
     lock = ['video-avatar-choice', telegram_id]
     with files.lock(lock):
-        _, pending = _avatar_choice(files, telegram_id)
+        active, pending = _avatar_choice(files, telegram_id)
         if pending is not None and pending['route'] == route and pending['request'] == request:
             return pending
         if len(attachments) != 1:
@@ -236,10 +279,7 @@ def preview_avatar(files, telegram_id, route, request, attachments, *, build=bui
             image = files.resolve(str(path), scope)
             pending = {'artifactId': image['artifactId'], 'landmarks': portrait['landmarks'],
                        'route': route, 'request': request, 'code': code}
-            with files.db() as db:
-                db.execute('INSERT INTO video_avatars(telegram_id,pending) VALUES (?,?) '
-                           'ON CONFLICT(telegram_id) DO UPDATE SET pending=excluded.pending',
-                           (telegram_id, json.dumps(pending)))
+            _write_choice(files, telegram_id, active, pending)
             return pending
         finally:
             # AIDEV-NOTE: FileStore сохраняет байты при неизвестном исходе публикации.
@@ -255,8 +295,7 @@ def confirm_avatar(files, telegram_id, route, code):
         if not pending or (pending['route'], pending['code']) != (route, code):
             return False
         files.fetch(pending['artifactId'])
-        with files.db() as db:
-            db.execute('UPDATE video_avatars SET active=pending,pending=NULL WHERE telegram_id=?', (telegram_id,))
+        _write_choice(files, telegram_id, pending, None)
         return True
 
 
@@ -318,11 +357,7 @@ def select_avatar(telegram_id, *, photo=None, inspect=inspect_photo, edit=styliz
 
 def _cached(path):
     try:
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), 'rb') as stream:
-            raw = stream.read(RELAY_BODY_BYTES + 1)
-        if len(raw) > RELAY_BODY_BYTES:
-            return False
-        stored = json.loads(raw)
+        stored = _record(path)
         if stored.get('version') == VERSION and set(stored) == {'version', 'avatar'}:
             value = stored['avatar']
             if value is None:
@@ -361,15 +396,7 @@ def prepare_avatar(files, telegram_id, *, remember_empty=True, build=select_avat
                     raise ValueError('AVATAR_ARTIFACT_INVALID')
             if avatar is None and not remember_empty:
                 return None
-            with tempfile.NamedTemporaryFile(dir=files.work, prefix='.avatar-', delete=False) as stream:
-                temp = stream.name
-                try:
-                    stream.write(json.dumps({'version': VERSION, 'avatar': avatar}).encode())
-                    stream.close()
-                    os.replace(temp, path)
-                finally:
-                    if os.path.exists(temp):
-                        os.unlink(temp)
+            _write_record(path, {'version': VERSION, 'avatar': avatar})
             return path if avatar is not None else None
     except (FileError, OSError, ValueError, KeyError, IndexError, TypeError,
             sqlite3.Error, http.client.HTTPException) as error:
