@@ -1109,9 +1109,6 @@ def conversation(agent, user_message, task_id=None):
                     '[[brai_voice_only_text]] и [[/brai_voice_only_text]] перед маркером аудио. '
                     'Текст из этого блока отправится, если озвучка недоступна. '
                     'При сбое озвучки всё равно отправь полный текст.\n')
-        if avatar_request:
-            mode_prompt += ('\n[Avatar request handled by Hermes] Reply briefly with “Готовлю ответ”. '
-                            'Do not invoke tools or create attachments. Hermes processes the request and delivers the result.\n')
         agent.ephemeral_system_prompt = shared_context + (effective_prompt or '') + mode_prompt + (
             '\n\n[Trusted file runtime for this turn] Your temporary working and output directory is '
             + agent._brai_workspace + '. Use relative output paths, or this exact directory. '
@@ -1130,6 +1127,23 @@ def conversation(agent, user_message, task_id=None):
         inbound = _inbound.get()
         if inbound is not None:
             commit_inbound(*inbound)
+        if avatar_request:
+            from identity.avatar.profile_avatar import avatar_reply
+            request, action = candidate['avatar']
+            reply = avatar_reply(store(), candidate['source'], request, action, _inbound_attachments.get())
+            staged = final_text(reply, operation)
+            candidate['avatar_result'] = staged
+            public = {'text': _public_partial_text(staged)}
+            if not isinstance(staged, _AttachmentFailureText) and '\nMEDIA:artifact:' in reply:
+                public['source'] = {'kind': 'telegram',
+                                    'attachments': [{'artifactId': reply.rsplit(':', 1)[1]}]}
+            agent.ephemeral_system_prompt += (
+                '\n\n[Результат операции с аватаром от Hermes] Обработку и подготовку вложения выполнил Hermes. '
+                'Выполни обычный input и finish Диалогов, если они подключены. '
+                'Используй text дословно и передай source в finish, если он указан. '
+                'Верни только text. Вложение отправит Hermes. '
+                'Голосовые и другие инструменты для этой операции не нужны. Результат: '
+                + json.dumps(public, ensure_ascii=False))
         # AIDEV-NOTE: Worker наследует владельца, но не право повторного приёма.
         admission_token = _inbound.set(None)
         source_token = _conversation_source.set(source)
@@ -1420,13 +1434,12 @@ def final_text(text, operation, *, final_output=False):
         return text
     text = _public_response_text(text)
     candidate = _reply_mode_candidate.get()
-    if final_output and candidate is not None and 'avatar' in candidate:
-        from identity.avatar.profile_avatar import avatar_reply
-        request, action = candidate['avatar']
-        if 'avatar_result' not in candidate:
-            candidate['avatar_result'] = avatar_reply(store(), candidate['source'], request, action,
-                                                      _inbound_attachments.get())
-        text = candidate['avatar_result']
+    if final_output and candidate is not None and 'avatar_result' in candidate:
+        staged = candidate['avatar_result']
+        outcome = _attachment_outcome.get()
+        if outcome is not None:
+            outcome['failed'] = isinstance(staged, _AttachmentFailureText)
+        return staged
     limit_speech = candidate is not None and _voice_experiment()
     fallback = []
     if limit_speech:

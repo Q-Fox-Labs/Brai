@@ -150,7 +150,9 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
                 self.thread_id = None
             @classmethod
             def from_dict(cls, value):
-                return cls(value['user_id'])
+                source = cls(value['user_id'])
+                source.chat_id = value['chat_id']
+                return source
             def to_dict(self):
                 return {'user_id':self.user_id, 'platform':'telegram', 'chat_id':'x'}
         class Event:
@@ -251,7 +253,8 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
         modules['gateway.platforms.event'].MessageType = MessageType
         modules['gateway.session'].SessionSource = Source
         artifact = '11111111-1111-4111-8111-111111111111'
-        modules['brai_files'] = SimpleNamespace(replied_artifacts=lambda event, message_id: [artifact])
+        modules['brai_files'] = SimpleNamespace(replied_artifacts=lambda event, message_id: [artifact],
+                                               reply_mode_for_event=lambda event: None)
         with patch.dict(sys.modules, modules), patch.object(Worker, '_startup_gate', active_gate), patch.dict(
                 os.environ, {'BRAI_IDENTITY_MODE': ''}):
             worker = Worker(os.getuid() + 1, 'owner', '123', publish)
@@ -303,8 +306,19 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(ignored['turn_id'])
                 self.assertIs(worker.adapter._session_tasks['key'], task)
                 self.assertFalse(task.done())
-            self.assertEqual((await worker.cancel('2', 'owner'))['state'], 'not_running')
-            self.assertEqual((await worker.cancel(started['turn_id'], 'owner'))['state'], 'stopped')
+            avatar = {'source': {**source, 'chat_id': '456',
+                                 'brai_dialogues_original': 'Сделай аватар для кружочков'},
+                      'text': 'Подпись с принятым вложением', 'message_id': '24'}
+            with patch.dict(os.environ, {'BRAI_VOICE_REPLY_EXPERIMENT': '1'}):
+                before_avatar = len(received_events)
+                deferred = await worker.dispatch(avatar, 'owner')
+                self.assertEqual(deferred, {'accepted': False, 'turn_id': None})
+                self.assertEqual(len(received_events), before_avatar)
+                self.assertEqual((await worker.cancel('2', 'owner'))['state'], 'not_running')
+                self.assertEqual((await worker.cancel(started['turn_id'], 'owner'))['state'], 'stopped')
+                del worker.adapter._session_tasks['key']
+                self.assertTrue((await worker.dispatch(avatar, 'owner'))['accepted'])
+                self.assertEqual(received_events[-1].source._brai_avatar_action, ('preview', None))
             receipt = await worker.adapter.send('x', 'text')
             self.assertTrue(receipt.success)
             self.assertEqual(discovery.await_count, 2)

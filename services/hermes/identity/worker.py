@@ -1341,6 +1341,7 @@ class Worker:
                     pass
                 else:
                     source._brai_dialogues_input = (str(archive_id), original)
+        source._brai_avatar_action = None
         if actor == str(source.chat_id) and os.environ.get('BRAI_VOICE_REPLY_EXPERIMENT') == '1':
             from .avatar.profile_avatar import avatar_action
             source._brai_avatar_action = avatar_action(original if isinstance(original, str) else message.text)
@@ -1414,6 +1415,12 @@ class Worker:
                 if (not self.route_allowed(source)
                         or generation != self.chat_states.get(route, {}).get('generation', 0)):
                     return {'accepted': False, 'turn_id': None}
+                if source._brai_avatar_action:
+                    running = self.adapter._session_tasks.get(key)
+                    if running is not None and not running.done():
+                        # AIDEV-NOTE: Durable ingress повторит вход как отдельный ход.
+                        # Перенос steer потерял бы связь запроса с принятым вложением.
+                        return {'accepted': False, 'turn_id': None}
                 state = self.chat_states.get(route)
                 if state is not None and state['recoveryBlocked']:
                     # AIDEV-NOTE: После restart native иначе добавляет к новому input

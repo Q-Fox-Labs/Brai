@@ -1417,7 +1417,13 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             token = native._prepared_inbound.set((native.source_of(event), message_id, 'fixture-admission', artifacts))
             try:
                 with native.inbound_handoff(account, message_id), native.conversation(test_agent, text):
-                    return native.final_text('Щас сделаю', message_id, final_output=True)
+                    staged = native.final_text('Щас сделаю', message_id, final_output=True)
+                    if account._brai_avatar_action:
+                        prompt = test_agent.ephemeral_system_prompt
+                        self.assertIn('input и finish Диалогов', prompt)
+                        self.assertIn(json.dumps(native._public_partial_text(staged), ensure_ascii=False), prompt)
+                        self.assertNotIn('MEDIA:artifact:', prompt)
+                    return staged
             finally:
                 native._prepared_inbound.reset(token)
         builder = Mock(spec=build_portrait, return_value=portrait)
