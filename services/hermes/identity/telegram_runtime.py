@@ -697,7 +697,7 @@ class Resolver:
                 or not isinstance(profile, dict)):
             return
         chat = str(profile['telegramId'])
-        thread = str(getattr(message, 'message_thread_id', None) or '')
+        thread = message_thread(getattr(message, 'chat', None), message)
         message_id = str(getattr(message, 'message_id', ''))
         if (not re.fullmatch(r'[1-9][0-9]{0,15}', chat)
                 or not re.fullmatch(r'[1-9][0-9]*', message_id)
@@ -717,13 +717,14 @@ class Resolver:
     async def _welcome_video(self, profile, route, message_id):
         """Готовить медиа в личном worker, повторно проверить Auth прямо перед сетью."""
         chat, thread = route
-        journal_route = (chat, '' if thread == '1' else thread)
+        thread = '' if thread == '1' else thread
+        route = (chat, thread)
         try:
-            state = self.journal.chat_state(profile, journal_route)
+            state = self.journal.chat_state(profile, route)
             generation = state['generation']
 
             def current():
-                latest = self.journal.chat_state(profile, journal_route)
+                latest = self.journal.chat_state(profile, route)
                 if self.closed or self._startup_held() or latest['paused'] or latest['generation'] != generation:
                     raise PermissionError('Welcome route unavailable')
             current.generation = generation
@@ -735,9 +736,9 @@ class Resolver:
                 current()
 
             await authorize()
-            peer = await self._account_bridge(profile).connect()
+            peer = await self._bridge(profile).connect()
             result = await peer.call('avatar.welcome', {'owner': profile['userId'], 'telegram_id': chat,
-                              'thread': journal_route[1], 'message_id': message_id}, timeout=1800)
+                              'thread': thread, 'message_id': message_id}, timeout=1800)
             avatar_id = result.get('artifactId')
             if avatar_id is None:
                 return
@@ -752,7 +753,7 @@ class Resolver:
                        'reply_to': message_id}
             metadata = {'message_thread_id': int(thread)} if thread else {}
             await self._deliver_route(profile, 'send_file_set', payload, route, metadata, None, current,
-                                      before_send=before_send, require_reply=False)
+                                      before_send=before_send)
         except Exception as error:
             _logger.warning('BRAI_AVATAR_WELCOME_UNAVAILABLE error=%s', type(error).__name__)
 

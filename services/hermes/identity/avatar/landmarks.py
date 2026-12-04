@@ -2,6 +2,7 @@
 # ABOUTME: Общие проверки для модельного ответа, кэша и локального рендера.
 import base64
 import struct
+from zlib import crc32
 
 # Вместимость существующего модельного relay.
 RELAY_BODY_BYTES = 8 * 1024 * 1024
@@ -39,4 +40,16 @@ def png_bytes(encoded):
     width, height = struct.unpack('>II', raw[16:24])
     if not 0 < width == height <= 1024:
         raise ValueError('AVATAR_PNG_INVALID')
-    return raw
+    start, pixels = 8, False
+    while start + 12 <= len(raw):
+        length = struct.unpack_from('>I', raw, start)[0]
+        kind = raw[start + 4:start + 8]
+        end = start + 8 + length
+        if end + 4 > len(raw) or crc32(raw[start + 4:end]) != struct.unpack_from('>I', raw, end)[0]:
+            break
+        if kind == b'IDAT' and length:
+            pixels = True
+        if kind == b'IEND' and length == 0 and pixels and end + 4 == len(raw):
+            return raw
+        start = end + 4
+    raise ValueError('AVATAR_PNG_INVALID')

@@ -68,5 +68,7 @@ test('avatar album preserves offsets, prefers a usable JPEG and distrusts an uns
   assert.deepEqual(await telegramAvatarPhoto(info, download, '123', 0), { nextOffset: 1, jpeg: '/9j/2Q==' });
   assert.deepEqual(await telegramAvatarPhoto(info, download, '123', 1), { nextOffset: null, jpeg: '/9j/2Q==' });
   await assert.rejects(telegramAvatarPhoto(info, download, '123', 2), /unseen/);
-  assert.deepEqual(seen.map(call => call[0]), ['getUserProfilePhotos','getUserProfilePhotos','getUserProfilePhotos','getChat']);
+  const invalid = async () => Buffer.from('fixture but not JPEG');
+  assert.deepEqual(await telegramAvatarPhoto(info, invalid, '123', 0), { nextOffset: 1, jpeg: null });
+  assert.deepEqual(seen.map(call => call[0]), ['getUserProfilePhotos','getUserProfilePhotos','getUserProfilePhotos','getChat','getUserProfilePhotos']);
 });

@@ -130,17 +130,24 @@ class TopicNamingTest(unittest.IsolatedAsyncioTestCase):
 class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_welcome_reserves_first_video_only_after_rechecking_personal_route(self):
         resolver = runtime.Resolver(NS())
-        resolver.journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0})
+        resolver.journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0},
+                              routes={}, chat_states=lambda owner: [], chat_admission=lambda *args: True,
+                              chat_started=lambda *args: None)
         self.addCleanup(resolver.ledger.close)
         owner = {**profile(), 'role': 'user', 'generation': 1}
         asset = '11111111-1111-4111-8111-111111111111'
         peer_call = AsyncMock(return_value={'artifactId': asset})
-        resolver._account_bridge = lambda _owner: NS(connect=AsyncMock(return_value=NS(call=peer_call)))
         resolver._account = AsyncMock(return_value=owner)
 
-        async def deliver(binding, method, payload, route, metadata, turn, current, *, before_send, require_reply):
-            self.assertEqual(route, ('123', '7'))
-            self.assertEqual(metadata, {'message_thread_id': 7})
+        async def connect(bridge):
+            self.assertTrue(bridge.require_scope)
+            self.assertEqual(await bridge.read_chat_states(owner['userId']),
+                             {'owner': owner['userId'], 'routes': []})
+            return NS(call=peer_call)
+
+        async def deliver(binding, method, payload, route, metadata, turn, current, *, before_send):
+            self.assertEqual(route, ('123', ''))
+            self.assertEqual(metadata, {})
             self.assertEqual(payload['items'][0]['presentation'], 'video_note')
             self.assertEqual(payload['items'][0]['artifact'], {'artifact_id': asset})
             self.assertEqual(payload['reply_to'], '42')
@@ -149,8 +156,9 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(resolver.ledger.welcome_claimed(owner, '123'))
 
         resolver._deliver_route = AsyncMock(side_effect=deliver)
-        with patch.dict(runtime.os.environ, {'BRAI_IDENTITY_INSTANCE': 'dev'}):
-            message = NS(message_id=42, message_thread_id=7)
+        with patch.dict(runtime.os.environ, {'BRAI_IDENTITY_INSTANCE': 'dev'}), \
+                patch.object(runtime.Bridge, 'connect', connect):
+            message = NS(message_id=42, message_thread_id=1, is_topic_message=True)
             resolver.schedule_welcome(owner, message)
             resolver.schedule_welcome(owner, message)
             await asyncio.gather(*resolver.welcome_tasks.values())
@@ -166,7 +174,7 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
         owner = {**profile(), 'role': 'user', 'generation': 1}
         asset = '11111111-1111-4111-8111-111111111111'
         peer_call = AsyncMock(return_value={'artifactId': asset})
-        resolver._account_bridge = lambda _owner: NS(connect=AsyncMock(return_value=NS(call=peer_call)))
+        resolver._bridge = lambda _owner: NS(connect=AsyncMock(return_value=NS(call=peer_call)))
         resolver._account = AsyncMock(side_effect=[owner, {**owner, 'generation': 2}])
         transmitted = []
 

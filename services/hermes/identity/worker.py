@@ -882,11 +882,13 @@ class Worker:
             if registry.get_entry('mcp__brai__create_text_file') is None or not catalog_permitted('mcp__brai__create_text_file') or catalog_permitted('terminal') or catalog_permitted('mcp__brai__brai_login'):
                 raise RpcError(-32603, 'Worker role policy unavailable')
         if os.environ.get('BRAI_IDENTITY_MODE') == 'worker':
-            from .native_policy import has_deferred_startup, prepared_principal
-            if has_deferred_startup(runner) and self.policy_task is None:
+            from .native_policy import has_deferred_startup, prepared_principal, started_in_provisioning
+            deferred = has_deferred_startup(runner)
+            prewarm = started_in_provisioning() and os.environ.get('BRAI_VOICE_REPLY_EXPERIMENT') == '1'
+            if (deferred or prewarm) and self.policy_task is None:
                 self.policy_ready.clear()
                 self.policy_task = asyncio.create_task(self._activate_user_startup(
-                    runner, self.adapter, prepared_principal()))
+                    runner, self.adapter, prepared_principal(), prewarm=prewarm, deferred=deferred))
         self.tools_ready = True
         self.operational.set()
 
@@ -916,8 +918,11 @@ class Worker:
             return
         async def warm():
             import brai_files
-            from .avatar.profile_avatar import prepare_avatar
-            await asyncio.to_thread(prepare_avatar, brai_files.store(), actor, remember_empty=False)
+            from .avatar.profile_avatar import AvatarUnavailable, prepare_avatar
+            try:
+                await asyncio.to_thread(prepare_avatar, brai_files.store(), actor, remember_empty=False)
+            except AvatarUnavailable:
+                return
 
         task = asyncio.create_task(warm())
         self.avatar_tasks[actor] = task
@@ -929,7 +934,7 @@ class Worker:
                 logging.getLogger(__name__).warning('BRAI_PROFILE_AVATAR_WARMUP_FAILED')
         task.add_done_callback(completed)
 
-    async def _activate_user_startup(self, runner, adapter, expected):
+    async def _activate_user_startup(self, runner, adapter, expected, *, prewarm=False, deferred=True):
         """Владеть ожиданием Auth и восстановлением; stop_runtime отменяет весь этап."""
         from .native_policy import principal, activate_deferred_startup
         def alive():
@@ -955,8 +960,10 @@ class Worker:
                 if current != expected:
                     raise PermissionError('Runtime preparation changed')
                 break
-            if not any(route[0] == self.telegram_id for route in self.chat_states):
+            if prewarm:
                 self._warm_avatar(self.telegram_id)
+            if not deferred:
+                return
             if self.release.cold_start:
                 if self.cold_recovery_task is not None:
                     raise RuntimeError('Previous cold recovery is still owned')

@@ -69,8 +69,8 @@ class Portrait:
     def frame(self, openness, width, blink):
         """Получить кадр с отдельным движением рта и век."""
         image = self.image.copy()
-        self.mouth.apply(image, .31 + 1.31 * openness, 1 + (width - 1) * openness)
+        self.mouth.apply(image, .06 + 1.56 * openness, 1 + (width - 1) * openness)
         if blink > .01:
             for eye in self.eyes:
-                eye.apply(image, 1 - .69 * blink)
+                eye.apply(image, 1 - .97 * blink)
         return image

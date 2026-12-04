@@ -12,7 +12,7 @@ from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from files.store import FileStore
-from identity.avatar.profile_avatar import _sse_json, prepare_avatar, select_avatar, validate_landmarks
+from identity.avatar.profile_avatar import AvatarUnavailable, InvalidPortrait, _sse_json, prepare_avatar, select_avatar, validate_landmarks
 
 LANDMARKS = {'leftEye': [300, 270, 415, 355], 'rightEye': [585, 270, 700, 355],
              'mouth': [425, 590, 575, 660]}
@@ -34,13 +34,24 @@ class ProfileAvatarTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in edit.call_args_list],
                          ['data:image/jpeg;base64,/9j/portrait', 'data:image/jpeg;base64,/9j/pet'])
 
+    def test_cannot_decode_one_edit_but_keeps_looking_for_an_older_photo(self):
+        photo = Mock(side_effect=[
+            {'jpeg': '/9j/faces', 'nextOffset': 1},
+            {'jpeg': '/9j/older', 'nextOffset': None},
+        ])
+        edit = Mock(side_effect=[InvalidPortrait('fixture'), 'validPNG'])
+        inspect = Mock(side_effect=[{'suitable': True}, {'suitable': True}, LANDMARKS])
+        self.assertEqual(select_avatar('123', photo=photo, edit=edit, inspect=inspect),
+                         {'png': 'validPNG', 'landmarks': LANDMARKS})
+        self.assertEqual(edit.call_count, 2)
+
     def test_empty_and_transient_error_have_different_lifetimes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             files = FileStore(root / 'state', root / 'cache', 'test-owner', None)
             build = Mock(side_effect=[ConnectionError('safe fixture'), None])
-            with self.assertLogs(level='WARNING'):
-                self.assertIsNone(prepare_avatar(files, '123', build=build))
+            with self.assertLogs(level='WARNING'), self.assertRaises(AvatarUnavailable):
+                prepare_avatar(files, '123', build=build)
             self.assertEqual(list(files.work.iterdir()), [])
             with ThreadPoolExecutor() as executor:
                 self.assertEqual(list(executor.map(
@@ -90,6 +101,9 @@ assert np.array_equal(quiet[:260], talk[:260])
 assert np.any(quiet[175:235, 175:280] != blink[175:235, 175:280])
 assert np.array_equal(quiet[360:], blink[360:])
 assert np.array_equal(quiet[:100], image[:100])
+assert np.count_nonzero(blink[160:245, 228, 0] < 90) <= 3
+assert np.count_nonzero(quiet[365:435, 320, 0] < 90) <= 4
+assert np.count_nonzero(talk[365:435, 320, 0] < 90) > 24
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)

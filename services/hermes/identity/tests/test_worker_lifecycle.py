@@ -398,6 +398,22 @@ class LifecycleTest(unittest.IsolatedAsyncioTestCase):
                 server.close()
                 await server.wait_closed()
 
+    async def test_worker_warms_avatar_after_activation_only_for_provisioning(self):
+        import identity.native_policy as policy
+        worker = Worker(os.getuid() + 1, 'owner', '123', AsyncMock())
+        worker.runner, worker.adapter = NS(), NS()
+        expected = {'role': 'guest', 'generation': 1}
+        workers = []
+        worker._warm_avatar = lambda actor: workers.append(actor)
+        with patch.object(policy, 'principal', return_value=expected), \
+                patch.object(policy, 'activate_deferred_startup', new=AsyncMock()) as deferred:
+            await worker._activate_user_startup(worker.runner, worker.adapter, expected, deferred=False)
+            self.assertEqual(workers, [])
+            await worker._activate_user_startup(worker.runner, worker.adapter, expected,
+                                                prewarm=True, deferred=False)
+            self.assertEqual(workers, ['123'])
+            deferred.assert_not_awaited()
+
     async def test_failed_owned_recovery_notifies_waiter_and_keeps_gate_closed(self):
         import identity.native_policy as policy
         worker = Worker(os.getuid() + 1, 'owner', '123', AsyncMock())

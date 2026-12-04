@@ -1352,6 +1352,37 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(adapter._bot.captions, [None, '1'])
         self.assertEqual(adapter._bot.bytes, [b'fixture-0', b'fixture-1'])
 
+    def test_first_personal_reply_uses_verified_actor_and_keeps_text_on_avatar_failure(self):
+        from identity.avatar.profile_avatar import AvatarUnavailable
+        audio = self.input / 'personal-speech.ogg'
+        audio.write_bytes(b'OggS speech')
+        video = self.input / 'personal-reply.mp4'
+        video.write_bytes(b'fixture MP4')
+        output = self.store.resolve(str(video), ['personal-video-test'])
+        actor = {'platform': 'telegram', 'chat': '456', 'sender': '456', 'thread': '7'}
+        candidate = {'source': actor, 'mode': None, 'current': 'video_note'}
+        avatar = self.store.work / 'fixture-avatar.json'
+        token = native._reply_mode_candidate.set(candidate)
+        try:
+            text = f'Первый ответ\n[[audio_as_video_note]]\nMEDIA:{audio}'
+            with patch.object(native, '_voice_experiment', return_value=True), \
+                    patch('identity.avatar.profile_avatar.prepare_avatar', return_value=avatar) as prepare, \
+                    patch('files.video_note.render_video_notes', return_value=[output]) as render:
+                staged = native.final_text(text, 'personal-first')
+                prepare.assert_called_once_with(self.store, '456')
+                self.assertEqual(render.call_args.kwargs, {'single': True, 'avatar': avatar})
+                self.assertIn('MEDIA:', staged)
+                self.assertIn('Первый ответ', staged)
+            with patch.object(native, '_voice_experiment', return_value=True), \
+                    patch('identity.avatar.profile_avatar.prepare_avatar', side_effect=AvatarUnavailable), \
+                    patch('files.video_note.render_video_notes') as render:
+                staged = native.final_text(text, 'personal-transient')
+                render.assert_not_called()
+                self.assertNotIn('MEDIA:', staged)
+                self.assertIn('Первый ответ', staged)
+        finally:
+            native._reply_mode_candidate.reset(token)
+
     async def test_video_notes_keep_order_and_use_telegram_video_note(self):
         audio = self.input / 'speech.ogg'
         audio.write_bytes(b'OggS speech')

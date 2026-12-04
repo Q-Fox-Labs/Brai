@@ -116,7 +116,7 @@ export async function telegramAvatarPhoto(info, download, telegramId, offset) {
   if (!size) return { nextOffset, jpeg: null };
   const bytes = await download(size.file_id, maxBytes);
   if (!Buffer.isBuffer(bytes) || bytes.length > maxBytes || bytes.length < 3 ||
-      bytes[0] !== 255 || bytes[1] !== 216 || bytes[2] !== 255) throw new Error('INVALID_PHOTO');
+      bytes[0] !== 255 || bytes[1] !== 216 || bytes[2] !== 255) return { nextOffset, jpeg: null };
   return { nextOffset, jpeg: bytes.toString('base64') };
 }
 

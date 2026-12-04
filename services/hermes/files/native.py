@@ -1563,8 +1563,11 @@ def _stage_final_text(text, operation, *, limit_speech=False, fallback=()):
             candidate = _reply_mode_candidate.get()
             source = candidate['source'] if candidate is not None else {}
             if _voice_experiment() and source.get('platform') == 'telegram' and source.get('sender') == source.get('chat'):
-                from identity.avatar.profile_avatar import prepare_avatar
-                avatar = prepare_avatar(files, source['sender'])
+                from identity.avatar.profile_avatar import AvatarUnavailable, prepare_avatar
+                try:
+                    avatar = prepare_avatar(files, source['sender'])
+                except AvatarUnavailable:
+                    raise FileError('VIDEO_NOTE_AVATAR_UNAVAILABLE') from None
                 if avatar is not None:
                     options['avatar'] = avatar
             videos = render_video_notes(files, audio, operation, **options)
