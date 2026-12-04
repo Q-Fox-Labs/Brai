@@ -86,7 +86,41 @@ export function createTelegramProfiles({ path, info, download, requireRoot = tru
     },
   };
 }
-/** Скачать только маленький JPEG Telegram с ограничением на фактически прочитанные байты. */
+/** Вернуть один снимок из истории, сохранив порядок Telegram и границы RPC. */
+export async function telegramAvatarPhoto(info, download, telegramId, offset) {
+  if (!validId(telegramId) || !Number.isSafeInteger(offset) || offset < 0) throw new Error('INVALID_ARGUMENT');
+  const album = await info('getUserProfilePhotos', telegramId, offset);
+  if (!Number.isSafeInteger(album?.total_count) || album.total_count < 0 ||
+      !Array.isArray(album.photos) || album.photos.length > 1) throw new Error('TELEGRAM_METADATA_UNAVAILABLE');
+  if (album.photos.length === 0) {
+    // AIDEV-NOTE: До знакомства бота пустой список ещё не подтверждает отсутствие фото.
+    const chat = await info('getChat', telegramId);
+    if (String(chat?.id) !== telegramId || chat.type !== 'private') throw new Error('TELEGRAM_METADATA_UNAVAILABLE');
+    if (offset < album.total_count) throw new Error('TELEGRAM_METADATA_UNAVAILABLE');
+    return { nextOffset: null, jpeg: null };
+  }
+  const sizes = album.photos[0];
+  if (!Array.isArray(sizes) || !sizes.length ||
+      sizes.some(size => typeof size?.file_id !== 'string' ||
+        !Number.isSafeInteger(size.width) || size.width <= 0 || !Number.isSafeInteger(size.height) || size.height <= 0)) {
+    throw new Error('TELEGRAM_METADATA_UNAVAILABLE');
+  }
+  // Один base64 JPEG с запасом укладывается в существующую границу 2 МиБ JSON-RPC.
+  const maxBytes = 1024 * 1024;
+  const supported = sizes.filter(size => size.file_size === undefined || size.file_size <= maxBytes);
+  const preferred = supported.filter(size => Math.max(size.width, size.height) <= 800);
+  const size = (preferred.length ? preferred : supported.slice().reverse())
+    .reduce((best, item) => best === null || (preferred.length ? item.width > best.width : item.width < best.width)
+      ? item : best, null);
+  const nextOffset = offset + 1 < album.total_count ? offset + 1 : null;
+  if (!size) return { nextOffset, jpeg: null };
+  const bytes = await download(size.file_id, maxBytes);
+  if (!Buffer.isBuffer(bytes) || bytes.length > maxBytes || bytes.length < 3 ||
+      bytes[0] !== 255 || bytes[1] !== 216 || bytes[2] !== 255) throw new Error('INVALID_PHOTO');
+  return { nextOffset, jpeg: bytes.toString('base64') };
+}
+
+/** Скачать только JPEG Telegram с ограничением на фактически прочитанные байты. */
 export function telegramPhotoDownload(token, request = fetch) {
   return async (fileId, maxBytes = maxPhoto) => {
     const signal = AbortSignal.timeout(4000);

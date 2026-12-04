@@ -856,6 +856,14 @@ class Broker:
             if any(current[key] != profile[key] for key in ('role','generation')):
                 raise PermissionError('Access changed')
             return result
+        if method == 'telegram.avatar-photo':
+            if self.config.get('registryPath') != '/etc/brai-dev/identity/registry.json':
+                raise PermissionError('DEV avatar unavailable')
+            photo = await self.control.call(method, {**params, 'uid': peer_uid})
+            current = await self.authorize(peer_uid)
+            if any(current.get(key) != profile.get(key) for key in ('userId', 'profileId', 'generation')):
+                raise PermissionError('Avatar binding changed')
+            return photo
         if method == 'telegram.accounts' and not params:
             scope = {'uid': peer_uid}
             if request_turn and request_turn.get('privateChat'):
@@ -1090,6 +1098,7 @@ PARAMETERS = {
     'files.list': (set(), {'limit', 'offset'}),
     'files.prepare': ({'mode', 'items'}, set()),
     'login.send': (set(), set()),
+    'telegram.avatar-photo': ({'telegramId', 'offset'}, set()),
     'telegram.accounts': (set(), set()),
     'telegram.link': (set(), {'message', 'confirmation'}),
     'telegram.unlink': ({'target'}, {'confirmation'}),
