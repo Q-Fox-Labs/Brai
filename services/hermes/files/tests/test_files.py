@@ -1413,6 +1413,7 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         account = SimpleNamespace(platform='telegram', profile='', user_id='123',
                                   chat_id='456', thread_id='7', _brai_actor_id='456')
         test_agent = SimpleNamespace(session_id='personal-avatar', ephemeral_system_prompt='')
+        delivered = {}
         def request(text, message_id, artifacts=(), reply_ids=None, viewed=()):
             account._brai_avatar_action = avatar_action(text, has_attachment=bool(artifacts) or reply_ids is not None)
             account._brai_replied_artifacts = (message_id, reply_ids) if reply_ids is not None else None
@@ -1420,9 +1421,10 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             route = native.source_of(event)
             followup = avatar_followup(text)
             if not account._brai_avatar_action and followup:
+                references = [delivered[value] for value in (viewed or reply_ids or ())]
                 account._brai_avatar_action = avatar_dialogue_action(
                     self.store, '456', [route[name] for name in ('account', 'chat', 'thread')],
-                    message_id, followup, viewed or reply_ids)
+                    message_id, followup, references)
             inbound = (route, message_id, 'fixture-admission', artifacts) if artifacts else None
             token = native._prepared_inbound.set(inbound)
             try:
@@ -1439,27 +1441,32 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         builder = Mock(spec=build_portrait, return_value=portrait)
         def preview(*args, **kwargs):
             return preview_avatar(*args, **kwargs, build=builder)
-        def preview_id(output):
+        def preview_id(output, request_id):
             path = next(json.loads(line.removeprefix('MEDIA:')) for line in output.splitlines() if line.startswith('MEDIA:'))
             items, _ = native.output_items([path])
             self.assertEqual([item['presentation'] for item in items], ['photo'])
-            return items[0]['file']['artifactId']
+            ident = items[0]['file']['artifactId']
+            delivered[ident] = {'artifactId': ident, 'inputMessageId': request_id}
+            return ident
         with patch.object(native, '_voice_experiment', return_value=True), \
                 patch.object(native, 'commit_inbound'), patch('identity.avatar.profile_avatar.preview_avatar', side_effect=preview):
             attached = [{'artifactId': attachment['artifactId']}]
             output = request('Поставь эту фотографию на кружочки в стиле Акварель', '21', attached)
             self.assertIn('Подходит такой аватар или переделать?', output)
             self.assertNotIn('код', output)
-            first_preview = preview_id(output)
+            first_preview = preview_id(output, '21')
             self.assertIsNone(prepare_avatar(self.store, '456', build=Mock(return_value=None)))
             account.thread_id = '8'
             self.assertEqual(request('Да', '22', viewed=(first_preview,)), 'Щас сделаю')
             account.thread_id = '7'
             self.assertEqual(request('Да', '23'), 'Щас сделаю')
             revised = request('Переделай в стиле Пиксель-арт', '24', reply_ids=(first_preview,))
-            second_preview = preview_id(revised)
+            second_preview = preview_id(revised, '24')
             self.assertNotEqual(first_preview, second_preview)
             self.assertEqual(request('Да', '25', viewed=(first_preview,)), 'Щас сделаю')
+            delivered[second_preview]['inputMessageId'] = '25'
+            self.assertEqual(request('Да', '26', viewed=(second_preview,)), 'Щас сделаю')
+            delivered[second_preview]['inputMessageId'] = '24'
             self.assertIn('Аватар установлен', request('Да, ставь', '26', viewed=(second_preview,)))
             self.assertIn('Аватар установлен', request('Да, ставь', '26', viewed=(second_preview,)))
             builder.return_value = None
@@ -1470,7 +1477,7 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn('Не удалось открыть вложение', unavailable)
             builder.return_value = portrait
             output = request('Давай сделай аватарку для кругляшки', '29', reply_ids=(attachment['artifactId'],))
-            self.assertIn('оставлю прежний аватар', request('Нет', '30', viewed=(preview_id(output),)))
+            self.assertIn('оставлю прежний аватар', request('Нет', '30', viewed=(preview_id(output, '29'),)))
         self.assertEqual(builder.call_count, 4)
         first, revision = builder.call_args_list[:2]
         self.assertEqual(first.args, revision.args)

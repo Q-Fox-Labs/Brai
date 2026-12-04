@@ -127,21 +127,35 @@ class IdentityJournal:
         finally:
             db.close()
 
-    def previous_output_files(self, profile, route, message_id):
-        """Вернуть доставленные файлы непосредственно перед текущим сообщением темы."""
+    def avatar_output_files(self, profile, route, message_id, *, selected=None):
+        """Вернуть файлы выбранного или последнего доставленного сообщения темы."""
         if not str(message_id).isascii() or not str(message_id).isdecimal():
             return []
         chat, thread = route
         thread = '' if str(thread) == '1' else str(thread)
         with closing(self.database(profile)) as db:
-            row = db.execute(
-                'SELECT direction,attachments,deleted FROM messages WHERE chat=? AND thread=? '
-                'AND CAST(telegram_id AS INTEGER) < ? ORDER BY CAST(telegram_id AS INTEGER) DESC LIMIT 1',
-                (str(chat), thread, int(message_id))).fetchone()
-        if row is None or row['direction'] != 'out' or row['deleted']:
-            return []
-        return [item['artifactId'] for item in json.loads(row['attachments'])
-                if isinstance(item, dict) and isinstance(item.get('artifactId'), str)]
+            query = 'SELECT telegram_id,direction,attachments,deleted FROM messages WHERE chat=? AND thread=? '
+            if selected is not None:
+                row = db.execute(query + 'AND telegram_id=?', (str(chat), thread, str(selected))).fetchone()
+            else:
+                row = db.execute(query + 'AND CAST(telegram_id AS INTEGER) < ? '
+                                 'ORDER BY CAST(telegram_id AS INTEGER) DESC LIMIT 1',
+                                 (str(chat), thread, int(message_id))).fetchone()
+            if row is None or row['direction'] != 'out' or row['deleted']:
+                return []
+            references = [{'artifactId': item['artifactId'], 'inputMessageId': item.get('inputMessageId')}
+                          for item in json.loads(row['attachments'])
+                          if isinstance(item, dict) and isinstance(item.get('artifactId'), str)]
+            legacy = [item for item in references if not item['inputMessageId']]
+            if legacy:
+                prior = db.execute(
+                    "SELECT telegram_id FROM messages WHERE chat=? AND thread=? AND direction='in' "
+                    "AND CAST(telegram_id AS INTEGER) < ? ORDER BY CAST(telegram_id AS INTEGER) DESC LIMIT 1",
+                    (str(chat), thread, int(row['telegram_id']))).fetchone()
+                if prior:
+                    for item in legacy:
+                        item['legacyInputMessageId'] = prior['telegram_id']
+            return references
 
     @staticmethod
     def _chat_state(row):
@@ -391,9 +405,9 @@ class IdentityJournal:
             db.close()
 
     @contextmanager
-    def scope(self, profile, files=(), thread=''):
+    def scope(self, profile, files=(), thread='', *, input_message_id=None):
         """Связать receipt с проверенным владельцем и упорядоченными готовыми файлами."""
-        token = _scope.set((self, profile, [item['file'] for item in files], set(), str(thread or '')))
+        token = _scope.set((self, profile, [item['file'] for item in files], set(), str(thread or ''), input_message_id))
         try:
             yield
         finally:
@@ -442,7 +456,8 @@ class IdentityJournal:
                         if media and active and active[0] is self and active[2]:
                             key = (chat, str(message.message_id))
                             if key not in active[3]:
-                                refs = [active[2].pop(0)]
+                                file = active[2].pop(0)
+                                refs = [{**file, 'inputMessageId': active[5]}] if active[5] else [file]
                                 active[3].add(key)
                         self.save(profile, message, 'out', refs=refs)
                 except Exception:

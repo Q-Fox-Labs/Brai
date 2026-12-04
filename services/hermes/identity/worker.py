@@ -1380,11 +1380,7 @@ class Worker:
             text = original if isinstance(original, str) else message.text
             source._brai_avatar_action = avatar_action(
                 text, has_attachment=bool(inputs) or source._brai_replied_artifacts is not None)
-            refs = ()
-            if source._brai_replied_artifacts is not None:
-                refs = source._brai_replied_artifacts[1]
-            elif getattr(message, 'reply_to_message_id', None) is None:
-                refs = event['source'].get('brai_previous_avatar_refs', ())
+            refs = event['source'].get('brai_previous_avatar_refs', ())
             followup = avatar_followup(text) if source._brai_avatar_action is None and refs else None
             if followup:
                 from files.native import source_of, store

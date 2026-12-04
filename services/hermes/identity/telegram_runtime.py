@@ -942,6 +942,8 @@ class Resolver:
             self.ledger.record(profile, route, anchor, outgoing=False)
             values['reply_to'] = anchor
         body = {'profile': profile, 'action': action, 'payload': values, 'generation': source['chat_generation']}
+        if action in ('send_file_set', 'send_image_file') and original.get('message_id'):
+            body['inputMessageId'] = str(original['message_id'])
         return body, {'auth': auth, 'source': source, 'original': original, 'grouped': grouped, 'route': route,
                       'metadata': metadata, 'values': values, 'anchor': anchor}
 
@@ -1141,6 +1143,8 @@ class Resolver:
         if (not group_chat_id(route[0]) and turn is not None and turn['route'] == route
                 and request_scope.get() == turn['id']):
             return await self.deliver(profile, profile['userId'], body['action'], payload)
+        if body.get('inputMessageId'):
+            metadata = {**metadata, '_brai_input_message_id': body['inputMessageId']}
         return await self._deliver_route(profile, body['action'], payload, route, metadata, None, current)
 
     async def input_filtered(self, event):
@@ -1356,18 +1360,15 @@ class Resolver:
             data['_brai_reply_external'] = reply['external']
         else:
             data.pop('reply_to_message_id', None)
-            # AIDEV-NOTE: Короткое «да» относится только к последнему реально показанному файлу.
-            previous_files = getattr(self.journal, 'previous_output_files', None)
-            raw = getattr(event, 'raw_message', None)
-            if (private and callable(previous_files) and raw is not None
-                    and getattr(raw, 'reply_to_message', None) is None
-                    and getattr(raw, 'external_reply', None) is None
-                    and getattr(raw, 'forward_origin', None) is None):
-                from .avatar.profile_avatar import avatar_followup
-                original = getattr(raw, 'text', None) or getattr(raw, 'caption', None)
-                if avatar_followup(original):
-                    data['_brai_previous_avatar_refs'] = await asyncio.to_thread(
-                        previous_files, profile, route, event.message_id)
+        avatar_files = getattr(self.journal, 'avatar_output_files', None)
+        raw = getattr(event, 'raw_message', None)
+        if private and callable(avatar_files) and raw is not None and getattr(raw, 'forward_origin', None) is None:
+            from .avatar.profile_avatar import avatar_followup
+            original = getattr(raw, 'text', None) or getattr(raw, 'caption', None)
+            if avatar_followup(original) and (reply is not None and not reply['external']
+                    or getattr(raw, 'reply_to_message', None) is None and getattr(raw, 'external_reply', None) is None):
+                data['_brai_previous_avatar_refs'] = await asyncio.to_thread(
+                    avatar_files, profile, route, event.message_id, selected=reply['target'] if reply else None)
         extra = []
         for item in getattr(event, '_brai_batched_replies', []):
             reply = self._reply_data(profile, route, private, item)
@@ -1593,7 +1594,10 @@ class Resolver:
 
                     parameters.update(before_retry=check_retry, topic_anchor=anchor)
                 try:
-                    with self.journal.scope(profile, prepared, route[1]) if self.journal is not None else nullcontext():
+                    original_message = turn.get('messageId') if turn else metadata.get('_brai_input_message_id')
+                    scope = (self.journal.scope(profile, prepared, route[1], input_message_id=original_message)
+                             if self.journal is not None else nullcontext())
+                    with scope:
                         ids = await telegram_sender(self.adapter, payload['chat_id'], metadata, kind, prepared,
                                                     fallback, reply_to=payload.get('reply_to'), **parameters)
                 except Exception as error:

@@ -179,6 +179,8 @@ hidden = {**json.loads(sys.argv[1]), 'leftEye': None, 'rightEye': None}
 with_glasses = Portrait(image, hidden)
 assert np.array_equal(with_glasses.frame(.8, .78, 1), with_glasses.frame(.8, .78, 0))
 assert np.any(with_glasses.frame(0, 1, 0)[373:430] != with_glasses.frame(.8, .78, 0)[373:430])
+wide_mouth = Portrait(image, {**hidden, 'mouth': [200, 425, 650, 665]})
+assert np.array_equal(wide_mouth.frame(.8, .78, 1)[:272], image[:272])
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)

@@ -7,7 +7,7 @@ import cv2
 class Region:
     """Локальное поле деформации, плавно стремящееся к нулю за пределами детали."""
 
-    def __init__(self, frame, box):
+    def __init__(self, frame, box, *, freeze_above=False):
         height, width = frame.shape[:2]
         x0, y0, x1, y1 = [coord * size / 1000 for coord, size in zip(box, (width, height, width, height))]
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
@@ -19,6 +19,7 @@ class Region:
         self.y, self.x = np.mgrid[:bottom - top, :right - left].astype(np.float32)
         self.dx, self.dy = self.x - (cx - left), self.y - (cy - top)
         self.rx, self.ry = rx, ry
+        self.upper_weight = np.clip((self.dy + ry) / ry, 0, 1) if freeze_above else 1
 
     @staticmethod
     def _map_axis(delta, cross, half, cross_extent, scale):
@@ -34,6 +35,8 @@ class Region:
         """Изменить форму детали, совместив границы с остальным изображением."""
         dx = self._map_axis(self.dx, self.dy, self.rx, 2.2 * self.ry, horizontal)
         dy = self._map_axis(self.dy, self.dx, self.ry, 2.2 * self.rx, vertical)
+        dx *= self.upper_weight
+        dy *= self.upper_weight
         changed = (dx != 0) | (dy != 0)
         frame[self.roi][changed] = cv2.remap(self.original, self.x + dx, self.y + dy, cv2.INTER_LINEAR,
                                              borderMode=cv2.BORDER_REPLICATE)[changed]
@@ -63,8 +66,8 @@ class Portrait:
 
     def __init__(self, image, landmarks):
         self.image = image
-        self.mouth = Region(image, landmarks['mouth'])
         self.eyes = [Region(image, box) for box in (landmarks['leftEye'], landmarks['rightEye']) if box is not None]
+        self.mouth = Region(image, landmarks['mouth'], freeze_above=not self.eyes)
 
     def frame(self, openness, width, blink):
         """Получить кадр с отдельным движением рта и век."""

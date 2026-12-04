@@ -210,18 +210,19 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_avatar_answer_looks_up_only_preceding_delivered_preview_in_same_topic(self):
         aid = '11111111-1111-4111-8111-111111111111'
-        previous = Mock(return_value=[aid])
+        refs = [{'artifactId': aid, 'inputMessageId': '15'}]
+        previous = Mock(return_value=refs)
         resolver = runtime.Resolver(NS(), journal=None)
         resolver.journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0},
-                              previous_output_files=previous)
+                              avatar_output_files=previous)
         self.addCleanup(resolver.ledger.close)
         source = NS(chat_id='123', thread_id='77', chat_type='dm')
         incoming = NS(source=source, text='Да, ставь', message_id='18', message_type='text',
                       raw_message=NS(text='Да, ставь'), media_urls=[])
         with patch.object(runtime, 'broker_call', AsyncMock(return_value={})):
             result = await resolver.prepare(profile(), incoming)
-        self.assertEqual(result['_brai_previous_avatar_refs'], [aid])
-        previous.assert_called_once_with(profile(), ('123', '77'), '18')
+        self.assertEqual(result['_brai_previous_avatar_refs'], refs)
+        previous.assert_called_once_with(profile(), ('123', '77'), '18', selected=None)
 
     async def test_group_reply_never_opens_another_profiles_bot_message(self):
         journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0},
