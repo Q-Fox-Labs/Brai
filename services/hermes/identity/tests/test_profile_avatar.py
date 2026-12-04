@@ -1,5 +1,6 @@
 # ABOUTME: Проверяет подбор, кэш и движение на синтетическом профиле.
 # ABOUTME: Не читает Telegram, авторизацию провайдера и данные реальных пользователей.
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 import json
@@ -8,11 +9,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from files.store import FileStore
-from identity.avatar.profile_avatar import AvatarUnavailable, InvalidPortrait, _sse_json, prepare_avatar, select_avatar, validate_landmarks
+from identity.avatar.profile_avatar import (AvatarUnavailable, InvalidPortrait, _sse_json, inspect_photo,
+                                            prepare_avatar, select_avatar, validate_landmarks)
 
 LANDMARKS = {'leftEye': [300, 270, 415, 355], 'rightEye': [585, 270, 700, 355],
              'mouth': [425, 590, 575, 660]}
@@ -44,6 +46,29 @@ class ProfileAvatarTests(unittest.TestCase):
         self.assertEqual(select_avatar('123', photo=photo, edit=edit, inspect=inspect),
                          {'png': 'validPNG', 'landmarks': LANDMARKS})
         self.assertEqual(edit.call_count, 2)
+
+    def test_invalid_provider_image_does_not_create_an_empty_cache_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = FileStore(root / 'state', root / 'cache', 'test-owner', None)
+            build = lambda telegram_id: select_avatar(
+                telegram_id, photo=Mock(return_value={'jpeg': '/9j/upload', 'nextOffset': None}),
+                inspect=Mock(return_value={'suitable': True}), edit=Mock(side_effect=InvalidPortrait('fixture')))
+            with self.assertLogs(level='WARNING'), self.assertRaises(AvatarUnavailable):
+                prepare_avatar(files, '123', build=build)
+            self.assertEqual(list(files.work.iterdir()), [])
+
+    def test_landmark_relay_receives_bounded_copies_of_both_images(self):
+        source = Path(__file__).resolve().parent.parent / 'avatar' / 'orange.png'
+        data_url = 'data:image/png;base64,' + base64.b64encode(source.read_bytes()).decode()
+        with patch('identity.avatar.profile_avatar._post', return_value=LANDMARKS) as relay:
+            self.assertEqual(inspect_photo((data_url, data_url), 'fixture'), LANDMARKS)
+        parts = relay.call_args.args[1]['input'][0]['content']
+        images = [part['image_url'] for part in parts if part['type'] == 'input_image']
+        self.assertEqual(len(images), 2)
+        for image in images:
+            self.assertTrue(image.startswith('data:image/jpeg;base64,/9j/'))
+            self.assertLess(len(image), len(data_url))
 
     def test_empty_and_transient_error_have_different_lifetimes(self):
         with tempfile.TemporaryDirectory() as directory:

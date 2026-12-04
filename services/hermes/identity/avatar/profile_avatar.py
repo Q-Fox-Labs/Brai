@@ -110,10 +110,31 @@ def _sse_json(response):
     raise ValueError('AVATAR_PROVIDER_RESPONSE_INCOMPLETE')
 
 
+def _vision_image(image):
+    mime, data = image.removeprefix('data:').split(';base64,', 1)
+    decoder = {'image/jpeg': 'mjpeg', 'image/png': 'png', 'image/webp': 'webp'}[mime]
+    try:
+        result = subprocess.run(
+            ['/usr/bin/ffmpeg', '-v', 'error', '-xerror', '-max_pixels', '40000000', '-threads', '1',
+             '-filter_threads', '1', '-f', 'image2pipe', '-c:v', decoder, '-i', 'pipe:0',
+             '-vf', 'scale=640:640:force_original_aspect_ratio=decrease', '-frames:v', '1',
+             '-c:v', 'mjpeg', '-q:v', '3', '-f', 'image2pipe', 'pipe:1'],
+            input=base64.b64decode(data, validate=True), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            check=True, timeout=15)
+    except (subprocess.SubprocessError, ValueError):
+        raise InvalidPortrait('AVATAR_VISION_IMAGE_INVALID') from None
+    if not result.stdout.startswith(b'\xff\xd8\xff') or len(result.stdout) > 1024**2:
+        raise InvalidPortrait('AVATAR_VISION_IMAGE_INVALID')
+    return 'data:image/jpeg;base64,' + base64.b64encode(result.stdout).decode('ascii')
+
+
 def inspect_photo(images, prompt):
     """Получить оценку или ориентиры через действующий модельный relay профиля."""
     if isinstance(images, str):
         images = (images,)
+    else:
+        # AIDEV-NOTE: Два оригинала вместе могут превысить 8 МиБ на модельном relay.
+        images = tuple(_vision_image(image) for image in images)
     return _post('/model/v1/responses', {
         'model': 'gpt-6.1-terra', 'stream': True, 'store': False,
         'instructions': 'Inspect the given image and return only the requested JSON object.',
@@ -152,10 +173,7 @@ def build_portrait(source, *, inspect=inspect_photo, edit=stylize):
         return None
     if selection != {'suitable': True}:
         raise ValueError('AVATAR_PROVIDER_RESPONSE_INVALID')
-    try:
-        image = edit(source)
-    except InvalidPortrait:
-        return None
+    image = edit(source)
     pose = validate_landmarks(inspect((source, 'data:image/png;base64,' + image), LANDMARK_PROMPT))
     return {'png': image, 'landmarks': pose} if pose is not None else None
 
@@ -260,6 +278,7 @@ def select_avatar(telegram_id, *, photo=None, inspect=inspect_photo, edit=styliz
     if photo is None:
         photo = lambda offset: broker_call('telegram.avatar-photo', {'telegramId': telegram_id, 'offset': offset})
     offset = 0
+    invalid_edit = None
     while True:
         candidate = photo(offset)
         if not isinstance(candidate, dict) or set(candidate) != {'nextOffset', 'jpeg'}:
@@ -269,11 +288,17 @@ def select_avatar(telegram_id, *, photo=None, inspect=inspect_photo, edit=styliz
             if not isinstance(encoded, str) or not encoded.startswith('/9j/'):
                 raise ValueError('AVATAR_TELEGRAM_RESPONSE_INVALID')
             source = 'data:image/jpeg;base64,' + encoded
-            portrait = build_portrait(source, inspect=inspect, edit=edit)
-            if portrait is not None:
-                return portrait
+            try:
+                portrait = build_portrait(source, inspect=inspect, edit=edit)
+            except InvalidPortrait as error:
+                invalid_edit = error
+            else:
+                if portrait is not None:
+                    return portrait
         following = candidate['nextOffset']
         if following is None:
+            if invalid_edit is not None:
+                raise invalid_edit
             return None
         if type(following) is not int or following != offset + 1:
             raise ValueError('AVATAR_TELEGRAM_RESPONSE_INVALID')
