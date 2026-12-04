@@ -15,11 +15,12 @@ import tempfile
 from identity.network import MAX_NATIVE_SILENCE_SECONDS
 from identity.tool_client import broker_call
 from files.store import FileError, key
+from files.video_note import VIDEO_NOTE_SIZE
 from .landmarks import RELAY_BODY_BYTES, png_bytes, validate_landmarks
 
 VERSION = 1
-UPLOAD_MIMES = {'image/jpeg', 'image/png', 'image/webp'}
-MAX_UPLOAD_BYTES = 4 * 1024**2
+IMAGE_DECODERS = {'image/jpeg': 'mjpeg', 'image/png': 'png', 'image/webp': 'webp'}
+PORTRAIT_SIZE = 1024
 PHOTO_PROMPT = (
     'Assess this source image for a talking portrait. Accept when a single recognizable '
     'main human, animal or fictional character has a clear head which can be redrawn front-facing. '
@@ -65,9 +66,12 @@ class InvalidPortrait(ValueError):
 
 
 def _post(path, payload, parse, *, sse=False):
+    body = json.dumps(payload).encode()
+    if len(body) > RELAY_BODY_BYTES:
+        raise ValueError('AVATAR_PROVIDER_REQUEST_TOO_LARGE')
     conn = http.client.HTTPConnection('127.0.0.1', 18080, timeout=MAX_NATIVE_SILENCE_SECONDS)
     try:
-        conn.request('POST', path, json.dumps(payload).encode(), {
+        conn.request('POST', path, body, {
             'Content-Type': 'application/json',
             'Accept': 'text/event-stream' if sse else 'application/json',
         })
@@ -110,22 +114,25 @@ def _sse_json(response):
     raise ValueError('AVATAR_PROVIDER_RESPONSE_INCOMPLETE')
 
 
-def _vision_image(image):
-    mime, data = image.removeprefix('data:').split(';base64,', 1)
-    decoder = {'image/jpeg': 'mjpeg', 'image/png': 'png', 'image/webp': 'webp'}[mime]
+def _model_image(source, edge, *, raw=None):
     try:
         result = subprocess.run(
-            ['/usr/bin/ffmpeg', '-v', 'error', '-xerror', '-max_pixels', '40000000', '-threads', '1',
-             '-filter_threads', '1', '-f', 'image2pipe', '-c:v', decoder, '-i', 'pipe:0',
-             '-vf', 'scale=640:640:force_original_aspect_ratio=decrease', '-frames:v', '1',
+            ['/usr/bin/ffmpeg', '-v', 'error', '-xerror', *source,
+             '-vf', f'scale={edge}:{edge}:force_original_aspect_ratio=decrease', '-frames:v', '1',
              '-c:v', 'mjpeg', '-q:v', '3', '-f', 'image2pipe', 'pipe:1'],
-            input=base64.b64decode(data, validate=True), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            check=True, timeout=15)
-    except (subprocess.SubprocessError, ValueError):
+            input=raw, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
+    except subprocess.CalledProcessError:
         raise InvalidPortrait('AVATAR_VISION_IMAGE_INVALID') from None
-    if not result.stdout.startswith(b'\xff\xd8\xff') or len(result.stdout) > 1024**2:
+    if not result.stdout.startswith(b'\xff\xd8\xff'):
         raise InvalidPortrait('AVATAR_VISION_IMAGE_INVALID')
     return 'data:image/jpeg;base64,' + base64.b64encode(result.stdout).decode('ascii')
+
+
+def _vision_image(image):
+    mime, data = image.removeprefix('data:').split(';base64,', 1)
+    decoder = IMAGE_DECODERS[mime]
+    return _model_image(['-f', 'image2pipe', '-c:v', decoder, '-i', 'pipe:0'],
+                        VIDEO_NOTE_SIZE, raw=base64.b64decode(data, validate=True))
 
 
 def inspect_photo(images, prompt):
@@ -150,7 +157,7 @@ def stylize(data_url):
     """Перерисовать подходящую фотографию установленным GPT Image 2."""
     result = _post('/image/images/edits', {
         'model': 'gpt-image-2', 'prompt': STYLE_PROMPT, 'n': 1,
-        'quality': 'medium', 'size': '1024x1024', 'background': 'opaque',
+        'quality': 'medium', 'size': f'{PORTRAIT_SIZE}x{PORTRAIT_SIZE}', 'background': 'opaque',
         'images': [{'image_url': data_url}],
     }, _response_json)
     encoded = result['data'][0]['b64_json']
@@ -209,11 +216,15 @@ def preview_avatar(files, telegram_id, route, request, attachments, *, build=bui
         if len(attachments) != 1:
             raise InvalidPortrait('AVATAR_UPLOAD_ONE_IMAGE')
         incoming = files.fetch(attachments[0]['artifactId'])
-        if incoming['mimeType'] not in UPLOAD_MIMES or not 0 < incoming['sizeBytes'] <= MAX_UPLOAD_BYTES:
+        decoder = IMAGE_DECODERS.get(incoming['mimeType'])
+        if decoder is None or incoming['sizeBytes'] == 0:
             raise InvalidPortrait('AVATAR_UPLOAD_FORMAT')
         with files.materialize([files.checked(incoming)], [lock, 'source', route, request]) as sources:
-            raw = Path(sources[0]['localPath']).read_bytes()
-            source = 'data:' + incoming['mimeType'] + ';base64,' + base64.b64encode(raw).decode('ascii')
+            try:
+                source = _model_image(['-f', 'image2pipe', '-c:v', decoder, '-i', sources[0]['localPath']],
+                                      PORTRAIT_SIZE)
+            except InvalidPortrait:
+                raise InvalidPortrait('AVATAR_UPLOAD_FORMAT') from None
         portrait = build(source)
         if portrait is None:
             raise InvalidPortrait('AVATAR_UPLOAD_UNSUITABLE')
@@ -264,7 +275,7 @@ def avatar_reply(files, source, request, action, attachments):
     except InvalidPortrait as error:
         return {
             'AVATAR_UPLOAD_ONE_IMAGE': 'Пришлите одно изображение с подписью «Сделай аватар для кружочков».',
-            'AVATAR_UPLOAD_FORMAT': 'Пришлите изображение JPEG, PNG или WebP размером до 4 МБ.',
+            'AVATAR_UPLOAD_FORMAT': 'Пришлите читаемое изображение JPEG, PNG или WebP.',
             'AVATAR_UPLOAD_UNSUITABLE': 'На этом изображении не удалось подготовить глаза и рот для анимации. Пришлите другой кадр с хорошо видимым лицом или мордой.',
         }.get(str(error), 'Сейчас не удалось подготовить аватар. Попробуйте ещё раз.')
     except (FileError, OSError, ValueError, KeyError, IndexError, TypeError,
