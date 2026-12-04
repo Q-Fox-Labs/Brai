@@ -10,6 +10,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 import time
@@ -146,15 +147,23 @@ class IdentityJournal:
             references = [{'artifactId': item['artifactId'], 'inputMessageId': item.get('inputMessageId')}
                           for item in json.loads(row['attachments'])
                           if isinstance(item, dict) and isinstance(item.get('artifactId'), str)]
-            legacy = [item for item in references if not item['inputMessageId']]
-            if legacy:
+            if references:
                 prior = db.execute(
-                    "SELECT telegram_id FROM messages WHERE chat=? AND thread=? AND direction='in' "
+                    'SELECT direction,text,deleted FROM messages WHERE chat=? AND thread=? '
                     "AND CAST(telegram_id AS INTEGER) < ? ORDER BY CAST(telegram_id AS INTEGER) DESC LIMIT 1",
                     (str(chat), thread, int(row['telegram_id']))).fetchone()
-                if prior:
-                    for item in legacy:
-                        item['legacyInputMessageId'] = prior['telegram_id']
+                if prior and prior['direction'] == 'out' and not prior['deleted']:
+                    from .avatar.profile_avatar import AVATAR_PREVIEW_QUESTION
+                    if prior['text'] == AVATAR_PREVIEW_QUESTION:
+                        for item in references:
+                            item['avatarOffer'] = True
+                    else:
+                        code = re.fullmatch(r'Вот аватар\. Чтобы использовать его в кружочках, '
+                                            r'напишите «Поставь аватар ([0-9a-f]{8})»\.', prior['text'])
+                        if code:
+                            for item in references:
+                                if not item['inputMessageId']:
+                                    item['legacyApprovalCode'] = code[1]
             return references
 
     @staticmethod

@@ -133,6 +133,17 @@ class JournalTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.journal.avatar_output_files(A, ('123', '77'), '23', selected='21'),
                          [{'artifactId': 'a', 'inputMessageId': '17'}])
 
+    async def test_legacy_avatar_uses_its_delivery_prompt_and_ignores_a_resent_file(self):
+        caption = 'Вот аватар. Чтобы использовать его в кружочках, напишите «Поставь аватар 1234abcd».'
+        self.journal.save(A, message(20, text=caption), 'out')
+        refs = [{'artifactId': 'a'}]
+        self.journal.save(A, message(21, photo=True), 'out', refs=refs)
+        self.assertEqual(self.journal.avatar_output_files(A, ('123', ''), '22'),
+                         [{'artifactId': 'a', 'inputMessageId': None, 'legacyApprovalCode': '1234abcd'}])
+        self.journal.save(A, message(22, photo=True), 'out', refs=refs)
+        self.assertEqual(self.journal.avatar_output_files(A, ('123', ''), '23'),
+                         [{'artifactId': 'a', 'inputMessageId': None}])
+
     async def test_video_note_keeps_its_type_and_artifact_reference(self):
         files = [{'file': {'artifactId': 'video-1', 'filename': 'note.mp4', 'mimeType': 'video/mp4'}}]
         self.bot.next = [message(23, video_note=True)]

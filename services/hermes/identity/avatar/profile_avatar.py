@@ -20,6 +20,7 @@ from .landmarks import PORTRAIT_SIZE, RELAY_BODY_BYTES, png_bytes, validate_land
 
 VERSION = 1
 CHOICE_VERSION = 1
+AVATAR_PREVIEW_QUESTION = 'Подходит такой аватар или переделать?'
 IMAGE_DECODERS = {'image/jpeg': 'mjpeg', 'image/png': 'png', 'image/webp': 'webp'}
 PHOTO_PROMPT = (
     'Assess this source image for a talking portrait. Accept when a single recognizable '
@@ -270,13 +271,16 @@ def avatar_dialogue_action(files, sender, route, request, followup, references):
         return avatar and avatar['route'] == route and any(
             isinstance(ref, dict) and ref.get('artifactId') == avatar['artifactId']
             and (ref.get('inputMessageId') == avatar['request'] or
-                 'sourceArtifactId' not in avatar and ref.get('legacyInputMessageId') == avatar['request'])
+                 'sourceArtifactId' not in avatar and ref.get('legacyApprovalCode') == avatar['code'])
             for ref in references)
 
     if selected(pending):
         return kind, pending['artifactId'], style
     if kind == 'confirm' and selected(active) and active.get('confirmationRequest') == request:
         return kind, active['artifactId'], style
+    if any(isinstance(ref, dict) and (ref.get('avatarOffer') is True or ref.get('legacyApprovalCode'))
+           for ref in references):
+        return 'stale', None
     return None
 
 
@@ -409,6 +413,8 @@ def avatar_reply(files, source, request, action, attachments, *, from_reply=Fals
     telegram_id = source['sender']
     route = [source['account'], source['chat'], source['thread']]
     try:
+        if action[0] == 'stale':
+            return 'Этот вариант уже сменился. Ответьте на актуальный предпросмотр.'
         if action[0] == 'confirm':
             if confirm_avatar(files, telegram_id, route, action[1], request=request if len(action) == 3 else None):
                 return 'Аватар установлен. Следующий кружочек будет с ним.'
@@ -425,7 +431,7 @@ def avatar_reply(files, source, request, action, attachments, *, from_reply=Fals
         style = action[2] if action[0] == 'revise' else action[1]
         preview = preview_avatar(files, telegram_id, route, request, attachments,
                                  style=style, revise=action[1] if action[0] == 'revise' else None)
-        return f"Подходит такой аватар или переделать?\nMEDIA:artifact:{preview['artifactId']}"
+        return f"{AVATAR_PREVIEW_QUESTION}\nMEDIA:artifact:{preview['artifactId']}"
     except InvalidPortrait as error:
         return {
             'AVATAR_UPLOAD_ONE_IMAGE': 'Приложите одно изображение и попросите сделать из него аватар для кружочков.',

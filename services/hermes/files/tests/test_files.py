@@ -1464,6 +1464,8 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             second_preview = preview_id(revised, '24')
             self.assertNotEqual(first_preview, second_preview)
             self.assertEqual(request('Да', '25', viewed=(first_preview,)), 'Щас сделаю')
+            delivered[first_preview]['avatarOffer'] = True
+            self.assertIn('вариант уже сменился', request('Отмена', '25', reply_ids=(first_preview,)))
             delivered[second_preview]['inputMessageId'] = '25'
             self.assertEqual(request('Да', '26', viewed=(second_preview,)), 'Щас сделаю')
             delivered[second_preview]['inputMessageId'] = '24'
