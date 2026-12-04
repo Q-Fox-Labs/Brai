@@ -763,12 +763,27 @@ class BatchOwnership:
     def __init__(self, adapter, mirror):
         self.adapter = adapter
         self.mirror = mirror
+        self.native_text_key = getattr(adapter, '_text_batch_key', None)
         self.tasks = {}
         self.task_inputs = {}
         mirror.pending_input = self.has_input
         self.detached = {}
         self.unknown = {}
         self.poisoned = False
+
+    def text_key(self, event):
+        """Сохранять отдельный вход для предпросмотра аватара по реплаю."""
+        key = self.native_text_key(event)
+        raw = getattr(event, 'raw_message', None)
+        if (raw is None or getattr(raw, 'forward_origin', None) is not None
+                or str(event.source.user_id) != str(event.source.chat_id)
+                or (getattr(event, 'reply_to_message_id', None) is None
+                    and getattr(raw, 'external_reply', None) is None)):
+            return key
+        from .avatar.profile_avatar import avatar_action
+        if avatar_action(getattr(raw, 'text', None), has_attachment=True) == ('preview', None):
+            return f'{key}:avatar-reply:{event.message_id}'
+        return key
 
     def has_input(self, key):
         """Удерживать вход и после снятия batch с timer, пока его native dispatch не завершён."""

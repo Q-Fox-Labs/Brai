@@ -422,6 +422,7 @@ def register(ctx, *, build_resolver=None, admit_update=None, topic_names=None, t
                      '_brai_identity_disposition': mirror.finish,
                      '_brai_identity_duplicate': mirror.duplicate,
                      '_brai_identity_tag_event': batch.tag,
+                     '_text_batch_key': batch.text_key,
                      '_brai_identity_text_batch': batch.text,
                      '_brai_identity_merge_batch': batch.merge,
                      '_brai_identity_track_batch': batch.track,
