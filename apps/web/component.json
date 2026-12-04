@@ -29,6 +29,8 @@
       "apps/web/app/account.tsx",
       "apps/web/app/admin/access-panel.tsx",
       "apps/web/app/admin/data-browser.tsx",
+      "apps/web/app/admin/screen.tsx",
+      "apps/web/app/admin/styles.css",
       "apps/web/app/admin/personal.tsx",
       "apps/web/server/admin-personal.ts",
       "apps/web/app/agent/activities.css",

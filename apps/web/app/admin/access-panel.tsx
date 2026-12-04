@@ -6,12 +6,30 @@ import { Button } from "@/components/ui/button";
 
 export type Role = "creator" | "admin" | "user" | "guest";
 export type Operation = { id: string; requestId: string; kind: "prepare" | "stop"; state: "pending" | "running" | "succeeded" | "failed" | "cancelled" };
-export type User = { id: string; name: string; role: Role; status: "active" | "blocked" | "provisioning"; telegramId: string | null; telegramIds?: string[]; profileId: string | null; lifecycle?: Operation | null };
+export type TelegramProfile = { telegramId: string; name: string; username: string | null; avatar: string | null };
+export type User = { id: string; name: string; role: Role; status: "active" | "blocked" | "provisioning"; telegramId: string | null; telegramIds?: string[]; profileId: string | null; lifecycle?: Operation | null; profiles?: TelegramProfile[] };
 
 export const ROLE_NAMES: Record<Role, string> = { creator: "Создатель", admin: "Администратор", user: "Пользователь", guest: "Гость" };
 export const inProgress = (operation?: Operation | null) => operation?.state === "pending" || operation?.state === "running";
-export const userName = (user: User) => user.name?.trim() || "Пользователь";
+export function userName(user: User) {
+ const name = user.name?.trim();
+ if (name && name.toLocaleLowerCase("ru") !== "пользователь") return name;
+ const profile = user.profiles?.find(item => item.name) ?? user.profiles?.find(item => item.username);
+ return profile?.name || (profile?.username ? "@" + profile.username : "Аккаунт без имени");
+}
 export const telegramContacts = (user: User) => user.telegramIds ?? (user.telegramId ? [user.telegramId] : []);
+
+export function AccountAvatar({ user }: { user: User }) {
+ const avatar = user.profiles?.find(profile => profile.avatar)?.avatar;
+ const [failed, setFailed] = useState<string | null>(null);
+ const name = userName(user);
+ const initials = name === "Аккаунт без имени" ? "?" : name.replace(/^@/, "").split(/\s+/u).slice(0, 2).map(part => part[0]).join("").toLocaleUpperCase("ru");
+ return <span className="admin-avatar" aria-hidden="true">
+  {avatar && failed !== avatar
+   ? <img src={avatar} alt="" width={40} height={40} loading="lazy" onError={() => setFailed(avatar)} />
+   : initials}
+ </span>;
+}
 
 export function AccessStatus({ user }: { user: User }) {
  const operation = user.lifecycle;
@@ -32,16 +50,26 @@ export function AccessPanel({ user, actorRole, busy, onData, onRole, onRestore, 
 }) {
  const [role, setRole] = useState(user.role);
  const contacts = telegramContacts(user);
+ const profiles = user.profiles ?? [];
  const mayEdit = actorRole === "creator" || user.role !== "creator";
  const preparingFailed = user.lifecycle?.kind === "prepare" && user.lifecycle.state === "failed";
  const stoppingFailed = user.lifecycle?.kind === "stop" && user.lifecycle.state === "failed";
  const waiting = inProgress(user.lifecycle);
  return <article className="admin-access">
-  <header><h2>{userName(user)}</h2><AccessStatus user={user} /></header>
+  <header><AccountAvatar user={user} /><div><h2>{userName(user)}</h2><AccessStatus user={user} /></div></header>
   <dl className="admin-account-facts">
-   <div><dt>Telegram ID</dt><dd>{contacts.length ? contacts.join(", ") : "Telegram не подключён"}</dd></div>
    <div><dt>Текущая роль</dt><dd>{ROLE_NAMES[user.role]}</dd></div>
   </dl>
+  <section className="admin-linked" aria-label="Связанные аккаунты Telegram">
+   <h3>Telegram</h3>
+   {contacts.length ? <ul>{contacts.map(id => {
+    const profile = profiles.find(current => current.telegramId === id);
+    return <li key={id}><span>{profile?.name || (profile?.username ? "@" + profile.username : "Имя недоступно")}</span>
+     {profile?.name && profile.username && <small>@{profile.username}</small>}
+     <small>Telegram ID {id}</small>
+    </li>;
+   })}</ul> : <p className="admin-muted">Telegram не подключён.</p>}
+  </section>
   <Button variant="outline" onClick={onData}>Открыть данные <ArrowUpRight aria-hidden="true" /></Button>
   {mayEdit && <section className="admin-access-actions" aria-label="Действия с доступом">
    <form onSubmit={event => { event.preventDefault(); if (role !== user.role) onRole(role); }}>
