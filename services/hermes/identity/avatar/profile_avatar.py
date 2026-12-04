@@ -187,7 +187,7 @@ def build_portrait(source, *, inspect=inspect_photo, edit=stylize):
     return {'png': image, 'landmarks': pose} if pose is not None else None
 
 
-def avatar_action(text):
+def avatar_action(text, *, has_attachment=False):
     """Распознать явный запрос из сообщения пользователя или точный код подтверждения."""
     if not isinstance(text, str):
         return None
@@ -198,6 +198,12 @@ def avatar_action(text):
     if re.fullmatch(r'(?:пожалуйста,? )?(?:(?:можешь|можно) (?:сделать|создать|сгенерировать|стилизовать)'
                     r'|сделай|создай|сгенерируй|стилизуй) .{0,110}'
                     r'аватар(?:ку)? для кружоч(?:ка|ков)(?: .{1,110})?', text):
+        return 'preview', None
+    photo = r'(?:(?:это )?(?:фото|изображение)|(?:эту )?(?:фотографию|картинку))'
+    verb = r'(?:поставь|установи)'
+    if has_attachment and re.fullmatch(
+            rf'(?:пожалуйста,? )?(?:(?:вот )?{photo} (?:теперь )?{verb}|{verb} {photo}) '
+            r'(?:на|для) (?:кругляшку|кругляшки|кружок|кружочки|кружочка|кружочков)', text):
         return 'preview', None
     return None
 
@@ -314,9 +320,10 @@ def avatar_reply(files, source, request, action, attachments):
                 f"\nMEDIA:artifact:{preview['artifactId']}")
     except InvalidPortrait as error:
         return {
-            'AVATAR_UPLOAD_ONE_IMAGE': 'Пришлите одно изображение с подписью «Сделай аватар для кружочков».',
+            'AVATAR_UPLOAD_ONE_IMAGE': 'Приложите одно изображение и попросите сделать из него аватар для кружочков.',
             'AVATAR_UPLOAD_FORMAT': 'Пришлите читаемое изображение JPEG, PNG или WebP.',
-            'AVATAR_UPLOAD_UNSUITABLE': 'На этом изображении не удалось подготовить глаза и рот для анимации. Пришлите другой кадр с хорошо видимым лицом или мордой.',
+            'AVATAR_UPLOAD_UNSUITABLE': 'На этом изображении не удалось подготовить глаза и рот для анимации. '
+                                       'Пришлите кадр, где хорошо видны оба глаза и рот.',
         }.get(str(error), 'Сейчас не удалось подготовить аватар. Попробуйте ещё раз.')
     except (FileError, OSError, ValueError, KeyError, IndexError, TypeError,
             sqlite3.Error, http.client.HTTPException) as error:

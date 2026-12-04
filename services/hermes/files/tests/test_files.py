@@ -1412,7 +1412,7 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
                                   chat_id='456', thread_id='7', _brai_actor_id='456')
         test_agent = SimpleNamespace(session_id='personal-avatar', ephemeral_system_prompt='')
         def request(text, message_id, artifacts=()):
-            account._brai_avatar_action = avatar_action(text)
+            account._brai_avatar_action = avatar_action(text, has_attachment=bool(artifacts))
             event = SimpleNamespace(source=account)
             token = native._prepared_inbound.set((native.source_of(event), message_id, 'fixture-admission', artifacts))
             try:
@@ -1431,7 +1431,8 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             return preview_avatar(*args, build=builder)
         with patch.object(native, '_voice_experiment', return_value=True), \
                 patch.object(native, 'commit_inbound'), patch('identity.avatar.profile_avatar.preview_avatar', side_effect=preview):
-            output = request('Сделай из этого аватар для кружочков', '21', [{'artifactId': attachment['artifactId']}])
+            attached = [{'artifactId': attachment['artifactId']}]
+            output = request('Вот эту фотографию теперь поставь на кругляшку', '21', attached)
             self.assertIn('Вот аватар', output)
             path = next(json.loads(line.removeprefix('MEDIA:')) for line in output.splitlines() if line.startswith('MEDIA:'))
             items, _ = native.output_items([path])
@@ -1445,7 +1446,11 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request('«Поставь аватар ' + code + '»', '23'), 'Щас сделаю')
             self.assertIn('Аватар установлен', request('Поставь аватар ' + code, '24'))
             self.assertIn('Аватар установлен', request('Поставь аватар ' + code, '25'))
-        builder.assert_called_once()
+            builder.return_value = None
+            rejected = request('Поставь это фото на кружочки', '26', attached)
+            self.assertIn('оба глаза и рот', rejected)
+            self.assertNotIn('MEDIA:', rejected)
+        self.assertEqual(builder.call_count, 2)
         self.assertTrue(builder.call_args.args[0].startswith('data:image/jpeg;base64,/9j/'))
         restored = FileStore(self.root / 'restored-avatar', self.cache, self.store.owner, self.backend)
         records = list(self.store.root.glob('avatar-choice-*.json'))

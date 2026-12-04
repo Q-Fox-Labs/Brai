@@ -17,7 +17,7 @@ from zlib import compress, crc32
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from files.store import FileStore
 from identity.avatar.landmarks import png_bytes
-from identity.avatar.profile_avatar import (AvatarUnavailable, InvalidPortrait, _sse_json, inspect_photo,
+from identity.avatar.profile_avatar import (AvatarUnavailable, InvalidPortrait, _sse_json, avatar_action, inspect_photo,
                                             prepare_avatar, select_avatar, stylize, validate_landmarks)
 
 LANDMARKS = {'leftEye': [300, 270, 415, 355], 'rightEye': [585, 270, 700, 355],
@@ -25,6 +25,14 @@ LANDMARKS = {'leftEye': [300, 270, 415, 355], 'rightEye': [585, 270, 700, 355],
 
 
 class ProfileAvatarTests(unittest.TestCase):
+    def test_explicit_photo_caption_starts_preview_only_with_an_attachment(self):
+        for request in ('Вот это изображение теперь поставь на кругляшку!', 'Поставь эту картинку на кружочки'):
+            with self.subTest(request=request):
+                self.assertEqual(avatar_action(request, has_attachment=True), ('preview', None))
+                self.assertIsNone(avatar_action(request))
+        self.assertIsNone(avatar_action('Ответь кружочком', has_attachment=True))
+        self.assertIsNone(avatar_action('Не ставь это фото на кружок', has_attachment=True))
+
     def test_selection_skips_bad_source_and_unusable_render(self):
         photo = Mock(side_effect=[
             {'jpeg': '/9j/preview', 'nextOffset': 1},

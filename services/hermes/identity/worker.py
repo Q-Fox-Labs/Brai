@@ -1342,9 +1342,6 @@ class Worker:
                 else:
                     source._brai_dialogues_input = (str(archive_id), original)
         source._brai_avatar_action = None
-        if actor == str(source.chat_id) and os.environ.get('BRAI_VOICE_REPLY_EXPERIMENT') == '1':
-            from .avatar.profile_avatar import avatar_action
-            source._brai_avatar_action = avatar_action(original if isinstance(original, str) else message.text)
         from .scope import input_delivery
         message._brai_identity_input_id = input_delivery.get()
         message._brai_input_delivery_id = message._brai_identity_input_id
@@ -1371,6 +1368,10 @@ class Worker:
                     or any(key in item and item[key] is not None and not isinstance(item[key], str) for key in ('caption', 'groupId'))):
                 raise RpcError(-32602, 'Invalid input file')
         message._brai_identity_inputs = inputs
+        if actor == str(source.chat_id) and os.environ.get('BRAI_VOICE_REPLY_EXPERIMENT') == '1':
+            from .avatar.profile_avatar import avatar_action
+            source._brai_avatar_action = avatar_action(
+                original if isinstance(original, str) else message.text, has_attachment=bool(inputs))
         if 'voice_retry' in event:
             if event['voice_retry'] is not True or message.message_type != MessageType.VOICE or len(inputs) != 1:
                 raise RpcError(-32602, 'Invalid voice retry')

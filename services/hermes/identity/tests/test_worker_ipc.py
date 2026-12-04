@@ -307,9 +307,10 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(worker.adapter._session_tasks['key'], task)
                 self.assertFalse(task.done())
             avatar = {'source': {**source, 'chat_id': '456',
-                                 'brai_dialogues_original': 'Сделай аватар для кружочков'},
-                      'text': 'Подпись с принятым вложением', 'message_id': '24'}
-            with patch.dict(os.environ, {'BRAI_VOICE_REPLY_EXPERIMENT': '1'}):
+                                 'brai_dialogues_original': 'Поставь фото на кружок'},
+                      'text': 'Подпись с принятым вложением', 'message_id': '24',
+                      'identity_inputs': [{'path': '/fixture-profile/photo.jpg', 'itemId': 'photo'}]}
+            with patch.dict(os.environ, {'BRAI_VOICE_REPLY_EXPERIMENT': '1', 'HERMES_HOME': '/fixture-profile'}):
                 before_avatar = len(received_events)
                 deferred = await worker.dispatch(avatar, 'owner')
                 self.assertEqual(deferred, {'accepted': False, 'turn_id': None})
