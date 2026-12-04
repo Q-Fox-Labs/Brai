@@ -11,19 +11,22 @@ export type User = { id: string; name: string; role: Role; status: "active" | "b
 
 export const ROLE_NAMES: Record<Role, string> = { creator: "Создатель", admin: "Администратор", user: "Пользователь", guest: "Гость" };
 export const inProgress = (operation?: Operation | null) => operation?.state === "pending" || operation?.state === "running";
+const primaryTelegramProfile = (user: User) =>
+ user.profiles?.find(item => item.name) ?? user.profiles?.find(item => item.username);
+
 export function userName(user: User) {
  const name = user.name?.trim();
  if (name && name.toLocaleLowerCase("ru") !== "пользователь") return name;
- const profile = user.profiles?.find(item => item.name) ?? user.profiles?.find(item => item.username);
+ const profile = primaryTelegramProfile(user);
  return profile?.name || (profile?.username ? "@" + profile.username : "Аккаунт без имени");
 }
 export const telegramContacts = (user: User) => user.telegramIds ?? (user.telegramId ? [user.telegramId] : []);
 
 export function AccountAvatar({ user }: { user: User }) {
- const avatar = user.profiles?.find(profile => profile.avatar)?.avatar;
+ const avatar = primaryTelegramProfile(user)?.avatar;
  const [failed, setFailed] = useState<string | null>(null);
  const name = userName(user);
- const initials = name === "Аккаунт без имени" ? "?" : name.replace(/^@/, "").split(/\s+/u).slice(0, 2).map(part => part[0]).join("").toLocaleUpperCase("ru");
+ const initials = name === "Аккаунт без имени" ? "?" : name.replace(/^@/, "").split(/\s+/u).slice(0, 2).map(part => Array.from(part)[0]).join("").toLocaleUpperCase("ru");
  return <span className="admin-avatar" aria-hidden="true">
   {avatar && failed !== avatar
    ? <img src={avatar} alt="" width={40} height={40} loading="lazy" onError={() => setFailed(avatar)} />

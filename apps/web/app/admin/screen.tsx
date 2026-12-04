@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowUpRight, ChevronRight, Search, UserPlus, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { readAdminOwners } from "../agent/admin-chat-client";
 import WorkspaceLink from "../shell/workspace-link";
 import WorkspaceFrame from "../shell/workspace-frame";
 import { AccessPanel, AccessStatus, AccountAvatar, ConfirmAdminAction, inProgress, ROLE_NAMES, telegramContacts, userName, type Operation, type Role, type TelegramProfile, type User } from "./access-panel";
@@ -31,6 +32,7 @@ const definiteErrors: Record<string, string> = {
  ROLE_CONFLICT: "Для этого Telegram-аккаунта уже назначена другая роль.",
  NOT_FOUND: "Запись больше недоступна. Обновите список.",
  INVALID_ROLE: "Выберите доступную роль.",
+ REQUEST_CONFLICT: "Этот запрос уже использован. Обновите список и проверьте доступ.",
 };
 class AdminError extends Error {
  constructor(readonly code: string, write: boolean) {
@@ -48,6 +50,12 @@ async function call<T = unknown>(operation: string, input: Record<string, string
 }
 const message = (failure: unknown) => failure instanceof Error ? failure.message : "Не удалось выполнить действие.";
 const profileKey = (user: User) => JSON.stringify([user.id, user.profileId, [...telegramContacts(user)].sort()]);
+function accessNotice(operation?: Operation | null): Notice {
+ if (operation?.state === "failed") return { message: "Операция завершилась с ошибкой. Состояние показано в карточке.", error: true };
+ if (operation?.state === "cancelled") return { message: "Запрос отменён. Проверьте текущее состояние доступа.", error: true };
+ return { message: inProgress(operation) ? "Запрос принят. Состояние доступа обновится после обработки." : "Изменение принято." };
+}
+
 const inviteStatus = (invite: Invite) => invite.revokedAt ? "Отозвано" : invite.consumedAt ? "Использовано" : Date.parse(invite.expiresAt) <= Date.now() ? "Истекло" : "Действует";
 
 function UserDirectory({ users, actorId, selected, loading, onSelect, onAdd, onReload, onRetry, requests, busy, issue, onRefreshNames }: {
@@ -57,13 +65,15 @@ function UserDirectory({ users, actorId, selected, loading, onSelect, onAdd, onR
  const [query, setQuery] = useState("");
  const [filter, setFilter] = useState<keyof typeof filters>("available");
  const term = query.trim().toLocaleLowerCase("ru").replace(/^@/, "");
- const items = users.filter(user => {
-  const matchesFilter = filter === "all" || (user.status === "blocked") === (filter === "revoked");
+ const candidates = users.filter(user => filter === "all" || (user.status === "blocked") === (filter === "revoked"));
+ const items = candidates.filter(user => {
   const identity = [userName(user), ...telegramContacts(user), ...(user.profiles ?? []).flatMap(item => [item.name, item.username])];
-  return matchesFilter && (!term || identity.some(value => value?.toLocaleLowerCase("ru").includes(term)));
+  return !term || identity.some(value => value?.toLocaleLowerCase("ru").includes(term));
  });
- const profileUnavailable = users.some(user => telegramContacts(user).length &&
-  user.profiles && !user.profiles.some(item => item.name || item.username));
+ const namesLoading = candidates.some(user => user.profiles === undefined);
+ const profileUnavailable = candidates.some(user => user.profiles && telegramContacts(user).some(id =>
+  !user.profiles?.some(item => item.telegramId === id && (item.name || item.username))));
+
 
  return <section className="admin-section">
   <header className="admin-section-heading">
@@ -91,19 +101,21 @@ function UserDirectory({ users, actorId, selected, loading, onSelect, onAdd, onR
      const labels = profiles.map(profile => [profile.name && profile.name !== userName(user) && profile.name,
       profile.username && `@${profile.username}` !== userName(user) && `@${profile.username}`].filter(Boolean).join(" ")).filter(Boolean);
      const contacts = telegramContacts(user);
-     const subtitle = labels.length ? [...new Set(labels)].join(" · ") : contacts.length ? (user.profiles ?
-       `Telegram ID ${contacts.join(", ")}` : "Загружаем имя Telegram…") : "Telegram не подключён";
+     const unavailable = contacts.filter(id => !profiles.some(profile => profile.telegramId === id && (profile.name || profile.username)));
+     const secondary = !contacts.length ? "Telegram не подключён" : user.profiles === undefined ? "Загружаем имя Telegram…" :
+      unavailable.length ? `Имя недоступно · Telegram ID ${unavailable.join(", ")}` : "";
+     const subtitle = [...new Set(labels), secondary].filter(Boolean).join(" · ");
      return <li key={user.id}><button type="button" className="admin-directory-row" aria-current={user.id === selected ? "true" : undefined} onClick={() => onSelect(user.id)}>
       <span className="admin-identity"><AccountAvatar user={user} /><span>
        <strong>{userName(user)}{user.id === actorId && <small className="admin-self">Вы</small>}</strong>
-       <span className="admin-contact">{subtitle}</span>
+       {subtitle && <span className="admin-contact">{subtitle}</span>}
       </span></span>
       <span className="admin-role">{ROLE_NAMES[user.role]}</span><AccessStatus user={user} /><ChevronRight className="admin-row-arrow" aria-hidden="true" />
      </button></li>;
     })}</ul>
    </div>
    {profileUnavailable && <Button variant="ghost" onClick={onRefreshNames}>Обновить имена Telegram</Button>}
-  </> : !issue && <div className="admin-empty-panel">
+  </> : term && namesLoading ? <p className="admin-muted" role="status">Проверяем имена и ники Telegram…</p> : !issue && <div className="admin-empty-panel">
    <Users aria-hidden="true" /><h2>{term ? "Никого не нашли" : filter === "revoked" ? "Отозванных аккаунтов нет" : "Пользователей пока нет"}</h2>
    {term ? <Button variant="outline" onClick={() => setQuery("")}>Очистить поиск</Button> :
     filter === "revoked" ? <Button variant="outline" onClick={() => setFilter("all")}>Все пользователи</Button> : null}
@@ -178,17 +190,14 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
   const controller = new AbortController();
   const targets = JSON.parse(profileTargets) as [string, string, string[]][];
   setProfiles(previous => Object.fromEntries(targets.filter(([, key]) => Object.hasOwn(previous, key)).map(([, key]) => [key, previous[key]])));
-  void (async () => {
-   for (const [id, key, contacts] of targets) {
-    if (controller.signal.aborted) return;
-    let matches: TelegramProfile[] = [];
-    try {
-     const { profiles: available } = await call<{ profiles: TelegramProfile[] }>("user-telegram-profiles", { userId: id }, false, controller.signal);
-     matches = available.filter(profile => contacts.includes(profile.telegramId));
-    } catch { /* Сбой подписи Telegram не закрывает каталог. */ }
-    if (!controller.signal.aborted) setProfiles(previous => ({ ...previous, [key]: matches }));
-   }
-  })();
+  void readAdminOwners(targets, controller.signal, async ([id, key, contacts]) => {
+   let matches: TelegramProfile[] = [];
+   try {
+    const { profiles: available } = await call<{ profiles: TelegramProfile[] }>("user-telegram-profiles", { userId: id }, false, controller.signal);
+    matches = available.filter(profile => contacts.includes(profile.telegramId));
+   } catch { /* Сбой подписи Telegram не закрывает каталог. */ }
+   if (!controller.signal.aborted) setProfiles(previous => ({ ...previous, [key]: matches }));
+  });
   return () => controller.abort();
  }, [profileTargets, profileReload, userId]);
 
@@ -196,7 +205,9 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
   for (const record of records) {
    try {
     const result = await call<AccessResult>("users-operation-get", { requestId: record.requestId });
-    if (result.operation && !inProgress(result.operation)) settleRequest(record.requestId);
+    if (result.operation && !inProgress(result.operation) && requestsRef.current.some(item => item.requestId === record.requestId)) {
+     settleRequest(record.requestId); setNotice(accessNotice(result.operation));
+    }
    } catch { /* Сохраняем исходный запрос до следующей проверки. */ }
   }
   await loadUsers();
@@ -224,15 +235,17 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
   const result = await call<AccessResult>(operation, input, true);
   if (!inProgress(result.operation)) settleRequest(record.requestId);
   if (operation === "users-add") { setAddOpen(false); setTelegramId(""); }
-  if (result.operation?.state === "failed") setNotice({ message: "Операция завершилась с ошибкой. Состояние показано в карточке.", error: true });
-  else setNotice({ message: inProgress(result.operation) ? "Запрос принят. Состояние доступа обновится после обработки." : "Изменение принято." });
+  setNotice(accessNotice(result.operation));
   await loadUsers();
  }
 
  async function retryRequest(record: RequestRecord) {
   await write(async () => {
    const status = await call<AccessResult>("users-operation-get", { requestId: record.requestId });
-   if (status.operation) { await reconcile([record]); return; }
+   if (status.operation) {
+    if (!inProgress(status.operation)) settleRequest(record.requestId);
+    setNotice(accessNotice(status.operation)); await loadUsers(); return;
+   }
    await send(record);
   });
  }
@@ -266,10 +279,18 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
 
  const directory = users.map(user => ({
   ...user, profiles: profiles[profileKey(user)] ?? (user.profileId && telegramContacts(user).length ? undefined : []),
- })).sort((a, b) => Number(b.id === userId) - Number(a.id === userId) || userName(a).localeCompare(userName(b), "ru"));
+ })).sort((a, b) => Number(b.id === userId) - Number(a.id === userId) ||
+  Number(userName(a) === "Аккаунт без имени") - Number(userName(b) === "Аккаунт без имени") ||
+  userName(a).localeCompare(userName(b), "ru"));
  const active = directory.find(user => user.id === accessId);
  const dataUser = directory.find(user => user.id === dataId);
  const dataName = dataId === ARCHIVE_TARGET ? "Архив до разделения" : dataUser && userName(dataUser);
+ const confirmIdentity = confirm && [
+  userName(confirm.user),
+  confirm.user.profiles?.find(item => item.username)?.username
+   ? `@${confirm.user.profiles.find(item => item.username)!.username}` : null,
+  telegramContacts(confirm.user).length ? `Telegram ID ${telegramContacts(confirm.user).join(", ")}` : `ID аккаунта ${confirm.user.id}`,
+ ].filter(Boolean).join(" · ");
  const feedback = notice && <p className="admin-notice" role={notice.error ? "alert" : "status"}>{notice.message}</p>;
 
  return <WorkspaceFrame section="admin" title="Админка" userId={userId}
@@ -294,7 +315,7 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
     onSelect={id => { setNotice(null); setAccessId(id); setPanelSignal(value => value + 1); }}
     onAdd={() => { setNotice(null); setAccessId(null); setAddOpen(true); }}
     onReload={() => void loadUsers()} onRetry={record => void retryRequest(record)} requests={requests} busy={busy} issue={usersError}
-    onRefreshNames={() => setProfileReload(value => value + 1)} />}
+    onRefreshNames={() => { setProfiles({}); setProfileReload(value => value + 1); }} />}
    {section === "data" && <section className="admin-section">
     <header className="admin-section-heading"><h1>Данные</h1></header>
     <label className="admin-source-picker">Источник<select value={dataId} onChange={event => setDataId(event.target.value)}>
@@ -368,8 +389,8 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
   </Dialog.Root>
   {confirm && <ConfirmAdminAction
    title={confirm.operation === "users-revoke" ? "Отозвать доступ" : "Завершить сессии"}
-   description={confirm.operation === "users-revoke" ? `Бот и сайт станут недоступны для «${userName(confirm.user)}». Переписка, память и файлы сохранятся.`
-    : `«${userName(confirm.user)}» выйдет из всех веб-сессий. При следующем входе понадобится код.`}
+   description={confirm.operation === "users-revoke" ? `Бот и сайт станут недоступны для «${confirmIdentity}». Переписка, память и файлы сохранятся.`
+    : `«${confirmIdentity}» выйдет из всех веб-сессий. При следующем входе понадобится код.`}
    label={confirm.operation === "users-revoke" ? "Отозвать доступ" : "Завершить сессии"}
    busy={busy} onClose={() => setConfirm(null)} onConfirm={() => {
     const { operation, user } = confirm; setConfirm(null);
