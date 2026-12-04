@@ -117,7 +117,10 @@ function UserDirectory({ users, actorId, selected, loading, onSelect, onAdd, onR
    {profileUnavailable && <Button variant="ghost" onClick={onRefreshNames}>Обновить имена Telegram</Button>}
   </> : term && namesLoading ? <p className="admin-muted" role="status">Проверяем имена и ники Telegram…</p> : !issue && <div className="admin-empty-panel">
    <Users aria-hidden="true" /><h2>{term ? "Никого не нашли" : filter === "revoked" ? "Отозванных аккаунтов нет" : "Пользователей пока нет"}</h2>
-   {term ? <Button variant="outline" onClick={() => setQuery("")}>Очистить поиск</Button> :
+   {term ? <div className="admin-form-line">
+    <Button variant="outline" onClick={() => setQuery("")}>Очистить поиск</Button>
+    {profileUnavailable && <Button variant="ghost" onClick={onRefreshNames}>Обновить имена Telegram</Button>}
+   </div> :
     filter === "revoked" ? <Button variant="outline" onClick={() => setFilter("all")}>Все пользователи</Button> : null}
   </div>}
  </section>;
@@ -232,7 +235,10 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
 
  async function send(record: RequestRecord) {
   const { operation, ...input } = record;
-  const result = await call<AccessResult>(operation, input, true);
+  const result = await call<AccessResult>(operation, input, true).catch((failure: unknown) => {
+   if (failure instanceof AdminError && Object.hasOwn(definiteErrors, failure.code)) settleRequest(record.requestId);
+   throw failure;
+  });
   if (!inProgress(result.operation)) settleRequest(record.requestId);
   if (operation === "users-add") { setAddOpen(false); setTelegramId(""); }
   setNotice(accessNotice(result.operation));
@@ -263,10 +269,9 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
    saveRequests([...requestsRef.current, record]);
    try { await send(record); }
    catch (failure) {
-    if (failure instanceof AdminError && Object.hasOwn(definiteErrors, failure.code)) {
-     settleRequest(record.requestId); throw failure;
-    }
+    if (failure instanceof AdminError && Object.hasOwn(definiteErrors, failure.code)) throw failure;
     if (operation === "users-add") setAddOpen(false);
+    if (!requestsRef.current.some(item => item.requestId === record.requestId)) return;
     setNotice({ message: "Результат запроса пока неизвестен. Статус можно проверить в списке пользователей.", error: true });
     await reconcile([record]);
    }

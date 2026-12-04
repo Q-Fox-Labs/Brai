@@ -88,6 +88,7 @@
 .admin-state[data-tone="pending"] { color: var(--admin-wait); }
 .admin-state[data-tone="failed"] { color: var(--admin-danger); }
 
+.workspace-frame:has(.admin-screen) .workspace-frame-right { background: var(--admin-panel); }
 .admin-access { display: grid; gap: 18px; padding: 20px 22px 44px; background: var(--admin-panel); overflow-wrap: anywhere; }
 .admin-access header { display: flex; align-items: start; gap: 11px; }
 .admin-access header .admin-avatar { height: 40px; width: 40px; }
