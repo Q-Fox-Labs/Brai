@@ -245,8 +245,10 @@
   .bh-row-meta { grid-template-columns: auto; gap: 4px; justify-items: end; }
 }
 @container (width < 450px) {
-  .bh-queue-nav { padding-inline: 12px 8px; }
-  .bh-views { gap: 12px; }
+  .bh-queue-nav { align-items: start; padding-inline: 12px 8px; }
+  .bh-queue-nav > button { margin-top: 4px; }
+  .bh-views { flex-wrap: wrap; gap: 0 12px; overflow: visible; }
+  .bh-views button { padding-block: 9px 7px; }
   .bh-views svg { display: none; }
   .bh-filter-form { margin-inline: 16px; }
   .bh-list > li > button { gap: 8px; grid-template-columns: minmax(0, 1fr) auto; }

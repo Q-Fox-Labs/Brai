@@ -121,7 +121,8 @@ export default function Systematization({ userId, reviewer, detail, onOpen, onUn
   const groupId = value.local.group_id;
   setEnrichment(value);
   setGroupDetail(previous => previous?.group.id === groupId ? previous : null);
-  setSelected([]); setTarget("");
+  setOtherAudit(previous => previous?.id === groupId ? null : previous);
+  setSelected([]); setTarget(""); setCaseTarget("");
   setSimilarPage(null);
   setComparison(null);
   if (groupId) await openGroup(groupId);
@@ -232,6 +233,30 @@ export default function Systematization({ userId, reviewer, detail, onOpen, onUn
 
   {!enrichment && busy && <p role="status" className="bh-muted">Загружаем связи…</p>}
   {enrichment && <>
+   {enrichment.proposals.length > 0 && <section className="bh-related-section">
+     <h3>Предложенные связи</h3>
+     <p className="bh-muted">Проверьте действие и результат, прежде чем связывать наблюдения.</p>
+     <ul className="bh-related-list">{enrichment.proposals.map(item => <li key={item.id}>
+       <span>Сходство текста · {Math.round(item.score * 100)}%</span>
+       <Button variant="outline" disabled={busy || !!pending} onClick={() => {
+        if (comparison?.source === "proposal" && comparison.id === item.candidate_case_id && comparison.candidate) setComparison(null);
+        else void perform(() => compare(item.candidate_case_id, "proposal"));
+       }}>{comparison?.source === "proposal" && comparison.id === item.candidate_case_id && comparison.candidate ? "Свернуть сравнение" : "Сравнить наблюдения"}</Button>
+       {comparison?.source === "proposal" && comparison.id === item.candidate_case_id && <div className="bh-proposal">
+        {comparison.candidate ? <>
+         <Comparison detail={detail} candidate={comparison.candidate} />
+         <Button variant="ghost" disabled={!!pending} onClick={() => onOpen(item.candidate_case_id)}>Открыть предложенное наблюдение</Button>
+         {reviewer && item.state === "pending" && <>
+          {explain}
+          <div className="bh-actions">
+           <Button disabled={!allowed} onClick={() => void perform(() => resolve(item, "accepted"))}>Связать</Button>
+           <Button variant="outline" disabled={!allowed} onClick={() => void perform(() => resolve(item, "rejected"))}>Отклонить связь</Button>
+          </div>
+         </>}
+        </> : busy && <p role="status" className="bh-muted">Загружаем наблюдение…</p>}
+       </div>}
+     </li>)}</ul>
+   </section>}
   <section className="bh-related-section">
    <h3>Повторы в группе</h3>
    {groupId && !group && !busy && <p className="bh-muted">Чтобы увидеть состав группы, обновите связи.</p>}
@@ -309,30 +334,6 @@ export default function Systematization({ userId, reviewer, detail, onOpen, onUn
     {similarCursor && <Button variant="outline" disabled={busy || !!pending} onClick={() => void perform(() => findSimilar(true))}>Ещё похожие</Button>}
    </section>
 
-   {enrichment.proposals.length > 0 && <section className="bh-related-section">
-     <h3>Предложения о связи</h3>
-     <p className="bh-muted">Проверьте действие и результат, прежде чем связывать наблюдения.</p>
-     <ul className="bh-related-list">{enrichment.proposals.map(item => <li key={item.id}>
-       <span>Сходство текста · {Math.round(item.score * 100)}%</span>
-       <Button variant="outline" disabled={busy || !!pending} onClick={() => {
-        if (comparison?.source === "proposal" && comparison.id === item.candidate_case_id && comparison.candidate) setComparison(null);
-        else void perform(() => compare(item.candidate_case_id, "proposal"));
-       }}>{comparison?.source === "proposal" && comparison.id === item.candidate_case_id && comparison.candidate ? "Свернуть сравнение" : "Сравнить наблюдения"}</Button>
-       {comparison?.source === "proposal" && comparison.id === item.candidate_case_id && <div className="bh-proposal">
-        {comparison.candidate ? <>
-         <Comparison detail={detail} candidate={comparison.candidate} />
-         <Button variant="ghost" disabled={!!pending} onClick={() => onOpen(item.candidate_case_id)}>Открыть предложенное наблюдение</Button>
-         {reviewer && item.state === "pending" && <>
-          {explain}
-          <div className="bh-actions">
-           <Button disabled={!allowed} onClick={() => void perform(() => resolve(item, "accepted"))}>Связать</Button>
-           <Button variant="outline" disabled={!allowed} onClick={() => void perform(() => resolve(item, "rejected"))}>Отклонить связь</Button>
-          </div>
-         </>}
-        </> : busy && <p role="status" className="bh-muted">Загружаем наблюдение…</p>}
-       </div>}
-     </li>)}</ul>
-   </section>}
    <details className="bh-disclosure">
     <summary>Предварительные метки и обработка</summary>
     <dl className="bh-facts">
@@ -384,7 +385,11 @@ function GroupAudit({ items }: { items: GroupHistory[] }) {
 function Comparison({ detail, candidate, candidateLabel = "Предложенное наблюдение" }: {
  detail: Detail; candidate: Detail; candidateLabel?: string;
 }) {
- return <div className="bh-proposal-comparison">
+ const comparison = useRef<HTMLDivElement>(null);
+ useEffect(() => {
+  comparison.current?.scrollIntoView({ block: "nearest" });
+ }, [candidate.case.id]);
+ return <div className="bh-proposal-comparison" ref={comparison}>
   {[{ label: "Текущее наблюдение", value: detail }, { label: candidateLabel, value: candidate }].map(({ label, value }) =>
    <section key={label} aria-label={label}>
     <p className="bh-muted">{label}</p>
