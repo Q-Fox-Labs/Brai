@@ -51,7 +51,7 @@ export function Diagnosis({ detail, onSelect }: { detail: Detail; onSelect: (id:
           <p className="bh-text">{item.fact}</p><small>{item.source} · {formatDate(item.observed_at)}</small>
         </li>)}</ul>
       </details>
-    </div> : diagnosis?.applicability !== "similar" && <p className="bh-muted">{status}</p>}
+    </div> : <p className="bh-muted">{status}</p>}
   </section>;
 }
 

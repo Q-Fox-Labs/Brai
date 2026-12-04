@@ -4,8 +4,8 @@ import { test } from "node:test";
 import { BugHuntError, type BugHuntRequest } from "../app/bug-hunt/api.ts";
 import { observationCount, readNamedGroups, type Group, type GroupMember } from "../app/bug-hunt/group-list.ts";
 
-const singleton: Group = { id: "single", revision: 1, member_count: 1 };
-const repeat: Group = { id: "repeat", revision: 3, member_count: 2 };
+const singleton: Group = { id: "single", revision: 1, member_count: 1, created_at: "2026-12-04T11:00:00Z" };
+const repeat: Group = { ...singleton, id: "repeat", revision: 3, member_count: 2 };
 const member: GroupMember = {
   case_id: "download", title: "Скачивание большого файла обрывается", method: "exact", registered_at: "2026-12-04T11:00:00Z",
 };
@@ -22,7 +22,7 @@ test("the personal repeats view skips singleton pages without requesting their m
     return { group: repeat, items: [member] } as T;
   };
   const result = await readNamedGroups(request, { repeats: true, signal: new AbortController().signal });
-  assert.deepEqual(result, { items: [{ group: repeat, latest: member }], next_cursor: "third" });
+  assert.deepEqual(result, { items: [{ group: repeat, title: member.title, lastObserved: member.registered_at }], next_cursor: "third" });
   assert.deepEqual(calls, [
     ["groups-list", {}],
     ["groups-list", { cursor: "second" }],
@@ -40,7 +40,19 @@ test("transfer choices retain visible singleton groups and omit a vanished group
     return { group: singleton, items: [member] } as T;
   };
   assert.deepEqual(await readNamedGroups(request, { caseId: "source", repeats: false, signal: new AbortController().signal }),
-    { items: [{ group: singleton, latest: member }], next_cursor: null });
+    { items: [{ group: singleton, title: member.title, lastObserved: member.registered_at }], next_cursor: null });
+});
+
+test("groups with no remaining observations stay accessible for audit", async () => {
+  const empty = { ...singleton, member_count: 0 };
+  const request: BugHuntRequest = async <T>(operation: string) => (operation === "groups-list"
+    ? { items: [empty], next_cursor: null }
+    : { group: empty, items: [] }) as T;
+  const signal = new AbortController().signal;
+  assert.deepEqual(await readNamedGroups(request, { repeats: true, signal }), { items: [], next_cursor: null });
+  const result = await readNamedGroups(request, { caseId: "source", repeats: false, signal });
+  assert.equal(result.items[0].group.id, empty.id);
+  assert.match(result.items[0].title, /^Группа от /);
 });
 
 test("observation counts use Russian singular and plural forms", () => {

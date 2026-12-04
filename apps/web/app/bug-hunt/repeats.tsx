@@ -69,7 +69,7 @@ function RepeatRow({ item, request, open, selected, onToggle, locked, onOpen }: 
   return <li className="bh-repeat" data-expanded={open}>
     <button className="bh-repeat-toggle" type="button" aria-expanded={open} aria-controls={id} onClick={onToggle}>
       <Layers aria-hidden="true" className="bh-repeat-layer" />
-      <span><strong>{item.latest.title}</strong><time dateTime={item.latest.registered_at}>Последнее · {formatDate(item.latest.registered_at, true)}</time></span>
+      <span><strong>{item.title}</strong>{item.lastObserved && <time dateTime={item.lastObserved}>Последнее · {formatDate(item.lastObserved, true)}</time>}</span>
       <small>{observationCount(item.group.member_count)}</small>
       <ChevronRight className="bh-repeat-chevron" aria-hidden="true" />
     </button>

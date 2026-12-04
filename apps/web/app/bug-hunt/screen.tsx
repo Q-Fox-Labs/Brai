@@ -129,6 +129,11 @@ export default function BugHuntScreen({ userId, onUnauthorized, admin = false }:
     openPanel(id, "observation");
   }
 
+  function returnToQueue() {
+    setOpened(null);
+    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('.bh-views button[aria-pressed="true"]')?.focus());
+  }
+
   function beginDecision(target: ReviewState) {
     setDecision(target); setExplanation(""); setDecisionError(""); setNotice(""); setReviewed(false);
   }
@@ -190,13 +195,13 @@ export default function BugHuntScreen({ userId, onUnauthorized, admin = false }:
     <h3>Решение проверяющего</h3>
     <div className="bh-actions">
       {pending ? <Button onClick={() => setDecision(pending.review_state)}>Уточнить решение</Button>
-        : reviewed ? <Button onClick={() => setOpened(null)}><ArrowLeft aria-hidden="true" />К очереди</Button>
         : targets.map(target => {
           const action = choices[target];
           return <Button key={target} variant={target === "archived" ? "outline" : "default"} disabled={submitting || loading || !!detailError || verificationPending || relatedPending} onClick={() => beginDecision(target)}>
             <action.icon aria-hidden="true" />{action.label}
           </Button>;
         })}
+      {reviewed && <Button variant="ghost" onClick={returnToQueue}><ArrowLeft aria-hidden="true" />К очереди</Button>}
     </div>
     {notice && <p className="bh-muted" role="status">{notice}</p>}
     {detailError && <p role="alert" className="bh-error">{detailError}</p>}
@@ -204,7 +209,7 @@ export default function BugHuntScreen({ userId, onUnauthorized, admin = false }:
 
   return <>
     <WorkspaceFrame section={admin ? "admin-bug-hunt" : "bug-hunt"} userId={userId} title={admin ? "Bug Hunt" : "Наблюдения о сбоях"}
-      rightCloseLabel="Закрыть карточку" rightTabOnOpen={verificationPending || relatedPending ? undefined : panel} openRightSignal={opened ? opened + ":" + openCount : null} onRightClose={() => setOpened(null)}
+      rightCloseLabel="Закрыть карточку" rightTabOnOpen={verificationPending || relatedPending ? undefined : panel} openRightSignal={opened ? opened + ":" + openCount : null} onRightClose={returnToQueue}
       tabs={selected ? [
         { id: "observation", label: "Обзор", content: current ? <article className="bh-card" key={current.case.id}>
           <Observation detail={current} userId={userId} admin={admin} refreshing={loading} reload={() => void loadDetail(current.case.id)}

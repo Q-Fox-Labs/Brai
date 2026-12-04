@@ -2,7 +2,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Archive, ArrowDown, Check, ChevronRight, Inbox, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import WorkspaceLink from "../shell/workspace-link";
 import type { BugHuntRequest } from "./api";
 import { Repeats } from "./repeats";
 import { searchOperatorPage, type QueueFilters } from "./queue-search";
@@ -78,14 +77,12 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
   function refresh() { setMore(null); setReload(value => value + 1); }
   function clearFilters() { setDraft(noFilters); setFilters(noFilters); setQuery(""); setSubmitted(""); setMore(null); setFilterError(""); }
   return <main className="bh-queue">
-    {admin ? <header className="bh-heading">
-      <div><WorkspaceLink className="bh-breadcrumb" href="/admin">Админка</WorkspaceLink><h1>Bug Hunt</h1></div>
-    </header> : <h1 className="sr-only">Наблюдения</h1>}
+    <h1 className="sr-only">{admin ? "Bug Hunt" : "Наблюдения"}</h1>
     <div className="bh-queue-nav">
       <nav className="bh-views" aria-label="Разделы наблюдений">
         {views.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-pressed={!showGroups && view === id}
           onClick={() => { if (showGroups) onToggleGroups(); if (view !== id) { setMore(null); setView(id); } }}>{Icon && <Icon aria-hidden="true" />}{admin && id === "new" ? "К разбору" : label}</button>)}
-        {!admin && <button type="button" aria-pressed={showGroups} onClick={onToggleGroups}>Повторы</button>}
+        {!admin && <button type="button" aria-pressed={showGroups} onClick={() => { if (!showGroups) onToggleGroups(); }}>Повторы</button>}
       </nav>
       <Button variant="ghost" size="icon" title={showGroups ? "Обновить повторы" : "Обновить очередь"}
         aria-label={showGroups ? "Обновить повторы" : "Обновить очередь"} disabled={loading && !showGroups} onClick={refresh}><RefreshCw /></Button>

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { BugHuntError, useBugHuntApi } from "./api";
 import { formatDate, mergePage, type Coverage, type Detail, type Page } from "./model";
-import { observationCount, readNamedGroups, type GroupDetail, type NamedGroup } from "./group-list";
+import { observationCount, readNamedGroups, type GroupDetail, type GroupHistory, type NamedGroup } from "./group-list";
 
 const comparisonFields = [["operation", "Действие"], ["observed", "Что произошло"], ["expected", "Что ожидалось"]] as const;
 
@@ -28,8 +28,9 @@ export default function Systematization({ userId, reviewer, detail, onOpen, onUn
  userId: string; reviewer: boolean; detail: Detail; onOpen: (id: string) => void; onUnauthorized: () => void; onPending?: (pending: boolean) => void;
 }) {
  const caseId = detail.case.id;
- const [comparison, setComparison] = useState<{ id: string; candidate: Detail | null } | null>(null);
+ const [comparison, setComparison] = useState<{ id: string; source: "search" | "proposal"; candidate: Detail | null } | null>(null);
  const [groupPage, setGroupPage] = useState<Page<NamedGroup> | null>(null);
+ const [otherAudit, setOtherAudit] = useState<{ id: string; history: Page<GroupHistory> | null } | null>(null);
  const [groupDetail, setGroupDetail] = useState<GroupDetail | null>(null);
  const [selected, setSelected] = useState<string[]>([]);
  const [enrichment, setEnrichment] = useState<Enrichment | null>(null);
@@ -46,11 +47,13 @@ export default function Systematization({ userId, reviewer, detail, onOpen, onUn
  const controller = useRef<AbortController | null>(null);
 
  const groupsCursor = groupPage?.next_cursor;
- const group = groupDetail?.group;
- const members = groupDetail?.items ?? [];
- const membersCursor = groupDetail?.next_cursor;
- const history = groupDetail?.history.items ?? [];
- const historyCursor = groupDetail?.history.next_cursor;
+ const groupId = enrichment?.local.group_id;
+ const currentGroup = groupDetail?.group.id === groupId ? groupDetail : null;
+ const group = currentGroup?.group;
+ const members = currentGroup?.items ?? [];
+ const membersCursor = currentGroup?.next_cursor;
+ const history = currentGroup?.history.items ?? [];
+ const historyCursor = currentGroup?.history.next_cursor;
  const similar = similarPage?.items ?? [];
  const similarCursor = similarPage?.next_cursor;
  const similarCoverage = similarPage?.coverage;
@@ -73,6 +76,7 @@ export default function Systematization({ userId, reviewer, detail, onOpen, onUn
    if (error.code === "CURSOR_STALE") {
     setGroupPage(current => current && { ...current, next_cursor: null });
     setGroupDetail(current => current && { ...current, next_cursor: null, history: { ...current.history, next_cursor: null } });
+    setOtherAudit(current => current?.history ? { ...current, history: { ...current.history, next_cursor: null } } : current);
     setSimilarPage(current => current && { ...current, next_cursor: null });
    }
    setError(error.message);
@@ -101,14 +105,26 @@ export default function Systematization({ userId, reviewer, detail, onOpen, onUn
   setGroupDetail(previous => previous && { ...previous, history: { ...page.history, items: mergePage(previous.history.items, page.history.items, item => item.id) } });
  }
 
+ async function openOtherAudit(id: string, cursor?: string | null) {
+  if (!cursor) setOtherAudit({ id, history: null });
+  const page = await request<GroupDetail>("groups-get", {
+   group_id: id, limit: 1, ...(cursor && { history_cursor: cursor }),
+  });
+  setOtherAudit(previous => ({
+   id, history: cursor && previous?.history
+    ? { ...page.history, items: mergePage(previous.history.items, page.history.items, item => item.id) } : page.history,
+  }));
+ }
+
  async function refresh() {
   const value = await request<Enrichment>("enrichment", { case_id: caseId });
   const groupId = value.local.group_id;
   setEnrichment(value);
+  setGroupDetail(previous => previous?.group.id === groupId ? previous : null);
+  setSelected([]); setTarget("");
   setSimilarPage(null);
   setComparison(null);
   if (groupId) await openGroup(groupId);
-  else setGroupDetail(null);
  }
 
  useEffect(() => {
@@ -135,7 +151,10 @@ export default function Systematization({ userId, reviewer, detail, onOpen, onUn
    throw new Error("Исход запроса неизвестен. Повторите тот же запрос для сверки.");
   }
   setPending(null); onPending?.(false); setExplanation("");
-  setGroupPage(null); setCaseTarget(""); setTarget("");
+  setGroupPage(null); setOtherAudit(null); setCaseTarget(""); setTarget("");
+  if (operation === "membership-update" || operation === "proposal-resolve") {
+   setGroupDetail(null); setSelected([]); setComparison(null);
+  }
   await refresh();
  }
 
@@ -161,10 +180,10 @@ export default function Systematization({ userId, reviewer, detail, onOpen, onUn
   await moveCases([caseId], origin, removeExclusion ? origin : caseTarget || null, !removeExclusion);
  }
 
- async function compare(id: string) {
-  setComparison({ id, candidate: null });
+ async function compare(id: string, source: "search" | "proposal") {
+  setComparison({ id, source, candidate: null });
   const candidate = await request<Detail>("get", { case_id: id, limit: 1 });
-  setComparison({ id, candidate });
+  setComparison({ id, source, candidate });
  }
 
  async function resolve(proposal: Proposal, decision: "accepted" | "rejected") {
@@ -190,9 +209,15 @@ export default function Systematization({ userId, reviewer, detail, onOpen, onUn
  const explain = reviewer && <label>Объяснение изменения
    <textarea value={explanation} disabled={busy || !!pending} maxLength={4000} onChange={event => setExplanation(event.target.value)} />
  </label>;
- const groupOptions = (except: string | null) => groupPage?.items.filter(item => item.group.id !== except).map(({ group, latest }) =>
-  <option key={group.id} value={group.id}>{latest.title} · {observationCount(group.member_count)}</option>
- );
+ const groupOptions = (except: string | null | undefined) => {
+  const options = groupPage?.items.filter(item => item.group.id !== except).map(({ group, title, lastObserved }) => ({
+   id: group.id,
+   label: [title, observationCount(group.member_count), lastObserved && formatDate(lastObserved)].filter(Boolean).join(" · "),
+  })) ?? [];
+  return options.map(({ id, label }) => <option key={id} value={id}>
+   {options.some(other => other.id !== id && other.label === label) ? `${label} · ${id.slice(0, 8)}` : label}
+  </option>);
+ };
  const moreGroups = (!groupPage || groupsCursor) && <Button variant="ghost" disabled={busy || !!pending}
    onClick={() => void perform(() => loadGroups(!!groupPage))}>
    {groupPage ? "Ещё группы" : "Загрузить существующие группы"}
@@ -209,7 +234,8 @@ export default function Systematization({ userId, reviewer, detail, onOpen, onUn
   {enrichment && <>
   <section className="bh-related-section">
    <h3>Повторы в группе</h3>
-   {enrichment && !enrichment.local.group_id && <p className="bh-muted">У этого наблюдения пока нет группы.</p>}
+   {groupId && !group && !busy && <p className="bh-muted">Чтобы увидеть состав группы, обновите связи.</p>}
+   {!groupId && <p className="bh-muted">У этого наблюдения пока нет группы.</p>}
    {group?.member_count === 1 && <p className="bh-muted">В группе одно наблюдение.</p>}
    {enrichment?.local.excluded_from_auto && <p className="bh-muted">Автогруппировка отключена для этого наблюдения.</p>}
    {enrichment && reviewer && <details className="bh-disclosure"><summary>Перенести наблюдение</summary>
@@ -229,7 +255,7 @@ export default function Systematization({ userId, reviewer, detail, onOpen, onUn
       <div className="bh-actions">{reviewer && <input aria-label={"Выбрать " + item.title} type="checkbox" checked={selected.includes(item.case_id)} disabled={!!pending}
         onChange={event => setSelected(current => event.target.checked ? [...current, item.case_id] : current.filter(id => id !== item.case_id))} />}
       {item.case_id === caseId ? <span>{item.title} · открыто</span> : <button type="button" disabled={!!pending} onClick={() => onOpen(item.case_id)}>{item.title}</button>}</div>
-      <small>{item.method === "exact" ? "Совпали исходные данные" : "Связано при разборе"}</small>
+      <small>{item.method === "exact" ? "Точное совпадение по признакам сбоя" : "Связано при разборе"}</small>
     </li>)}</ul>
     {membersCursor && <Button variant="outline" disabled={busy || !!pending} onClick={() => void perform(() => openGroup(group.id, true))}>Ещё наблюдения</Button>}
     {reviewer && !!selected.length && <div className="bh-related-section">
@@ -242,20 +268,44 @@ export default function Systematization({ userId, reviewer, detail, onOpen, onUn
       {selected.length > 50 && <p className="bh-muted">За один раз можно перенести до 50 наблюдений</p>}
     </div>}
     <details className="bh-disclosure"><summary>История изменений группы</summary>
-     {!history.length && <p className="bh-muted">Записей пока нет</p>}
-     <ol className="bh-timeline">{history.map(item => <li key={item.id}>
-       <p className="bh-text">{item.explanation}</p><small>{formatDate(item.registered_at)} · версия {item.old_revision} → {item.new_revision}</small>
-     </li>)}</ol>
+     <GroupAudit items={history} />
      {historyCursor && <Button variant="outline" disabled={busy || !!pending} onClick={() => void perform(() => loadHistory())}>Ещё записи</Button>}
     </details>
    </section>}
+   <details className="bh-disclosure"><summary>История других групп</summary>
+    {moreGroups}
+    {groupPage && <label>Группа<select value={otherAudit?.id ?? ""} disabled={busy || !!pending} onChange={event => {
+     const id = event.target.value;
+     if (id) void perform(() => openOtherAudit(id));
+     else setOtherAudit(null);
+    }}><option value="">Выберите группу</option>{groupOptions(groupId)}</select></label>}
+    {groupPage && !groupPage.next_cursor && !groupPage.items.some(item => item.group.id !== groupId) &&
+     <p className="bh-muted">Других групп нет.</p>}
+    {otherAudit?.history && <>
+     <GroupAudit items={otherAudit.history.items} />
+     {otherAudit.history.next_cursor && <Button variant="outline" disabled={busy || !!pending}
+      onClick={() => void perform(() => openOtherAudit(otherAudit.id, otherAudit.history?.next_cursor))}>Ещё записи о группе</Button>}
+    </>}
+    {otherAudit && !otherAudit.history && !busy && <Button variant="outline" disabled={!!pending}
+     onClick={() => void perform(() => openOtherAudit(otherAudit.id))}>Повторить загрузку истории</Button>}
+   </details>
   </section>
 
    <section className="bh-related-section">
     <div className="bh-inline-heading"><h3>Похожие наблюдения</h3><Button variant="outline" disabled={busy || !!pending} onClick={() => void perform(() => findSimilar())}>Найти похожие</Button></div>
     {similarCoverage && <p className="bh-muted">{coverageText(similarCoverage)}</p>}
     {similarCoverage && !similar.length && <p className="bh-muted">Совпадений пока нет</p>}
-    <ul className="bh-related-list">{similar.map(item => <li key={item.case_id}><button type="button" disabled={!!pending} onClick={() => onOpen(item.case_id)}>{item.case_id}</button><small>Сходство {Math.round(item.score * 100)}%</small></li>)}</ul>
+    <ul className="bh-related-list">{similar.map(item => <li key={item.case_id}>
+     <span>Сходство текста · {Math.round(item.score * 100)}%</span>
+     <Button variant="outline" disabled={busy || !!pending} onClick={() => {
+      if (comparison?.source === "search" && comparison.id === item.case_id && comparison.candidate) setComparison(null);
+      else void perform(() => compare(item.case_id, "search"));
+     }}>{comparison?.source === "search" && comparison.id === item.case_id && comparison.candidate ? "Свернуть сравнение" : "Сравнить наблюдения"}</Button>
+     {comparison?.source === "search" && comparison.id === item.case_id && comparison.candidate && <div className="bh-proposal">
+      <Comparison detail={detail} candidate={comparison.candidate} candidateLabel="Похожее наблюдение" />
+      <Button variant="ghost" disabled={!!pending} onClick={() => onOpen(item.case_id)}>Открыть похожее наблюдение</Button>
+     </div>}
+    </li>)}</ul>
     {similarCursor && <Button variant="outline" disabled={busy || !!pending} onClick={() => void perform(() => findSimilar(true))}>Ещё похожие</Button>}
    </section>
 
@@ -265,10 +315,10 @@ export default function Systematization({ userId, reviewer, detail, onOpen, onUn
      <ul className="bh-related-list">{enrichment.proposals.map(item => <li key={item.id}>
        <span>Сходство текста · {Math.round(item.score * 100)}%</span>
        <Button variant="outline" disabled={busy || !!pending} onClick={() => {
-        if (comparison?.id === item.candidate_case_id && comparison.candidate) setComparison(null);
-        else void perform(() => compare(item.candidate_case_id));
-       }}>{comparison?.id === item.candidate_case_id && comparison.candidate ? "Свернуть сравнение" : "Сравнить наблюдения"}</Button>
-       {comparison?.id === item.candidate_case_id && <div className="bh-proposal">
+        if (comparison?.source === "proposal" && comparison.id === item.candidate_case_id && comparison.candidate) setComparison(null);
+        else void perform(() => compare(item.candidate_case_id, "proposal"));
+       }}>{comparison?.source === "proposal" && comparison.id === item.candidate_case_id && comparison.candidate ? "Свернуть сравнение" : "Сравнить наблюдения"}</Button>
+       {comparison?.source === "proposal" && comparison.id === item.candidate_case_id && <div className="bh-proposal">
         {comparison.candidate ? <>
          <Comparison detail={detail} candidate={comparison.candidate} />
          <Button variant="ghost" disabled={!!pending} onClick={() => onOpen(item.candidate_case_id)}>Открыть предложенное наблюдение</Button>
@@ -323,9 +373,19 @@ export default function Systematization({ userId, reviewer, detail, onOpen, onUn
  </section>;
 }
 
-function Comparison({ detail, candidate }: { detail: Detail; candidate: Detail }) {
+function GroupAudit({ items }: { items: GroupHistory[] }) {
+ if (!items.length) return <p className="bh-muted">Записей пока нет</p>;
+ return <ol className="bh-timeline">{items.map(item => <li key={item.id}>
+  <p className="bh-text">{item.explanation}</p>
+  <small>{formatDate(item.registered_at)} · версия {item.old_revision} → {item.new_revision}</small>
+ </li>)}</ol>;
+}
+
+function Comparison({ detail, candidate, candidateLabel = "Предложенное наблюдение" }: {
+ detail: Detail; candidate: Detail; candidateLabel?: string;
+}) {
  return <div className="bh-proposal-comparison">
-  {[{ label: "Текущее наблюдение", value: detail }, { label: "Предложенное наблюдение", value: candidate }].map(({ label, value }) =>
+  {[{ label: "Текущее наблюдение", value: detail }, { label: candidateLabel, value: candidate }].map(({ label, value }) =>
    <section key={label} aria-label={label}>
     <p className="bh-muted">{label}</p>
     <h4>{value.case.title}</h4>
