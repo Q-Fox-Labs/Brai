@@ -27,6 +27,8 @@
       "apps/web/app/(workspace)/layout.tsx",
       "apps/web/app/(workspace)/page.tsx",
       "apps/web/app/account.tsx",
+      "apps/web/app/admin/access-panel.tsx",
+      "apps/web/app/admin/data-browser.tsx",
       "apps/web/app/admin/personal.tsx",
       "apps/web/server/admin-personal.ts",
       "apps/web/app/agent/activities.css",
