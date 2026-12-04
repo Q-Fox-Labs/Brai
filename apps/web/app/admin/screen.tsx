@@ -246,8 +246,13 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
     if (operation === "users-add") { setAddOpen(false); setTelegramId(""); }
     return;
    }
-   if (failure instanceof AdminError && Object.hasOwn(definiteErrors, failure.code)) settleRequest(record.requestId);
-   throw failure;
+   if (failure instanceof AdminError && Object.hasOwn(definiteErrors, failure.code)) {
+    settleRequest(record.requestId); setNotice({ message: failure.message, error: true }); return;
+   }
+   if (operation === "users-add") setAddOpen(false);
+   setNotice({ message: "Результат запроса пока неизвестен. Статус можно проверить в списке пользователей.", error: true });
+   await reconcile([record]);
+   return;
   }
   if (operation === "users-add") { setAddOpen(false); setTelegramId(""); }
   if (!awaiting(record.requestId)) return;
@@ -257,10 +262,14 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
  }
 
  async function retryRequest(record: RequestRecord) {
+  if (!awaiting(record.requestId)) return;
   await write(async () => {
    let status: AccessResult;
    try { status = await call<AccessResult>("users-operation-get", { requestId: record.requestId }); }
-   catch (failure) { if (awaiting(record.requestId)) throw failure; return; }
+   catch (failure) {
+    if (awaiting(record.requestId)) setNotice({ message: message(failure), error: true });
+    return;
+   }
    if (!awaiting(record.requestId)) return;
    if (status.operation) {
     if (!inProgress(status.operation)) settleRequest(record.requestId);
@@ -281,14 +290,7 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
   await write(async () => {
    const record = { requestId: crypto.randomUUID(), operation, ...input };
    saveRequests([...requestsRef.current, record]);
-   try { await send(record); }
-   catch (failure) {
-    if (failure instanceof AdminError && Object.hasOwn(definiteErrors, failure.code)) throw failure;
-    if (operation === "users-add") setAddOpen(false);
-    if (!awaiting(record.requestId)) return;
-    setNotice({ message: "Результат запроса пока неизвестен. Статус можно проверить в списке пользователей.", error: true });
-    await reconcile([record]);
-   }
+   await send(record);
   });
  }
 
