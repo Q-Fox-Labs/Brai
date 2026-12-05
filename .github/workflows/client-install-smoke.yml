@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment: stock-prod-clean-install
     env:
-      STOCK_ADMIN_SHA: a62c6f4d5681ef4c687effd421fb20b06107d67f
+      STOCK_ADMIN_SHA: d0a48975754b7db91a8710e4e0e977fa4daced7f
       STOCK_TRIAL: ${{ github.event.head_commit.message == 'Verify clean Dialogues installation' && 'dialogues' || 'full' }}
       STOCK_ANSIBLE_CORE: '2.21.6'
       STOCK_ANSIBLE_POSIX: '2.2.2'
@@ -313,7 +313,7 @@ jobs:
                     printf '\n--- LOCAL AI LOG ---\n'
                     sudo -n docker logs --tail 120 "$local_ai" 2>&1 || true
                     printf '\n--- GIGAAM STARTUP PROBE ---\n'
-                    sudo -n docker exec -i "$local_ai" /usr/local/bin/node --input-type=module <<'STARTUP' || true
+                    sudo -n docker exec -i "$local_ai" /usr/local/bin/node --input-type=module <<'STARTUP' 2>&1 || true
           import { spawnSync } from 'node:child_process';
           import { mkdtempSync, rmSync } from 'node:fs';
           import { tmpdir } from 'node:os';
