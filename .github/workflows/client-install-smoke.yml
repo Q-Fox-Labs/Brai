@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment: stock-prod-clean-install
     env:
-      STOCK_ADMIN_SHA: f9b265def79bc82b349fbdd740c66e633835c187
+      STOCK_ADMIN_SHA: 974e4cb98d965b5f3cfb5f43c63a946e4dee7957
       STOCK_TRIAL: ${{ github.event.head_commit.message == 'Verify clean Dialogues installation' && 'dialogues' || 'full' }}
       STOCK_ANSIBLE_CORE: '2.21.6'
       STOCK_ANSIBLE_POSIX: '2.2.2'
@@ -312,6 +312,52 @@ jobs:
                   if sudo -n docker inspect --format '{{json .State}}' "$local_ai" 2>/dev/null; then
                     printf '\n--- LOCAL AI LOG ---\n'
                     sudo -n docker logs --tail 120 "$local_ai" 2>&1 || true
+                    printf '\n--- GIGAAM STARTUP PROBE ---\n'
+                    sudo -n docker exec -i "$local_ai" /usr/local/bin/node --input-type=module <<'STARTUP' || true
+          import { spawnSync } from 'node:child_process';
+          import { mkdtempSync, rmSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join } from 'node:path';
+
+          const config = JSON.parse(process.env.LOCAL_AI_CONFIG_JSON);
+          const profile = config.runtime.gigaam_pytorch;
+          const tmp = mkdtempSync(join(tmpdir(), 'brai-ci-gigaam-'));
+          try {
+            const inherited = ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'LC_CTYPE'];
+            const env = Object.fromEntries(inherited
+              .filter(name => process.env[name] !== undefined)
+              .map(name => [name, process.env[name]]));
+            const code = [
+              'import sys, traceback',
+              'from pathlib import Path',
+              'sys.path.insert(0, str(Path.cwd() / "runners" / "gigaam"))',
+              'stage = "runner-import"',
+              'try:',
+              '    from runner import _load_model, configure_local_vad',
+              '    stage = "model-load"',
+              '    model = _load_model(Path(sys.argv[1]), int(sys.argv[3]))',
+              '    stage = "vad-load"',
+              '    configure_local_vad(model, Path(sys.argv[2]))',
+              'except Exception:',
+              '    print("GigaAM startup:", stage, file=sys.stderr)',
+              '    traceback.print_exc()',
+              '    raise SystemExit(1)',
+              'print("GigaAM startup: ready")',
+            ].join('\n');
+            const result = spawnSync(profile.executable, ['-c', code,
+              config.installer.seedDirectories.gigaam_pytorch,
+              profile.vadModelPath, String(profile.threads)], {
+              cwd: profile.cwd, timeout: profile.startupTimeoutMs,
+              env: {...env, ...profile.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp},
+              encoding: 'utf8',
+            });
+            console.log(JSON.stringify({status: result.status, signal: result.signal, error: result.error?.code}));
+            process.stdout.write((result.stdout ?? '').slice(-1500));
+            process.stderr.write((result.stderr ?? '').slice(-5500));
+          } finally {
+            rmSync(tmp, {recursive: true, force: true});
+          }
+          STARTUP
                     printf '\n--- LOCAL AI DOWNLOAD PROBE ---\n'
                     sudo -n docker exec -i "$local_ai" node --input-type=module - 2>&1 <<'PROBE' || true
           const base = 'https://huggingface.co/ai-sage/GigaAM-v3/resolve/cec030b4c4f35d928e4a9044a3bdb29ebd499fac/';
@@ -417,7 +463,23 @@ jobs:
           fi
           probe=$(sudo -n -u "$owner" mktemp -d /var/lib/brai/hermes/workspace/brai-ci-speech.XXXXXXXX)
           espeak-ng -v ru -s 135 -w "$work/input.wav" 'Сегодня хорошая погода'
-          sudo -n install -m 0600 -o "$owner" -g "$owner" "$work/input.wav" "$probe/input.wav"
+          python3 - "$work/input.wav" "$work/long.wav" <<'WAV'
+          import sys
+          import wave
+
+          with wave.open(sys.argv[1], 'rb') as audio:
+              channels = audio.getnchannels()
+              width = audio.getsampwidth()
+              rate = audio.getframerate()
+              phrase = audio.readframes(audio.getnframes()) + bytes(channels * width * (rate // 3))
+          repeats = 1 + 32 * channels * width * rate // len(phrase)
+          with wave.open(sys.argv[2], 'wb') as audio:
+              audio.setnchannels(channels)
+              audio.setsampwidth(width)
+              audio.setframerate(rate)
+              audio.writeframes(phrase * repeats)
+          WAV
+          sudo -n install -m 0600 -o "$owner" -g "$owner" "$work/input.wav" "$work/long.wav" "$probe/"
           # The loopback test origin has this runner's private Caddy CA.
           sudo -n docker exec caddy cat /data/caddy/pki/authorities/local/root.crt > "$work/fixture-ca.pem"
           openssl x509 -in "$work/fixture-ca.pem" -checkend 0 -noout
@@ -437,7 +499,7 @@ jobs:
           cat > "$work/transcription-probe.mjs" <<'NODE'
           import { dirname, join } from 'node:path';
           import { pathToFileURL } from 'node:url';
-          const [entrypoint, input, output] = process.argv.slice(2);
+          const [entrypoint, input, output, longInput, longOutput] = process.argv.slice(2);
           const runtimeFile = name => pathToFileURL(join(dirname(entrypoint), name)).href;
           const safeCode = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,48}$/.test(value) ? value : null;
           const taskStates = ['accepted', 'dispatching', 'running', 'succeeded', 'failed', 'outcome_unknown', 'cancelled'];
@@ -451,7 +513,7 @@ jobs:
             const { startBraiTools } = await import(runtimeFile('runtime.mjs'));
             const config = await loadConfig();
             runtime = await startBraiTools(config);
-            phase = 'transcribe';
+            phase = 'transcribe-short';
             const traced = {
               async call(name, input, signal) {
                 try {
@@ -470,6 +532,8 @@ jobs:
               },
             };
             await transcribeFile(config, traced, {input, output});
+            phase = 'transcribe-long';
+            await transcribeFile(config, traced, {input: longInput, output: longOutput});
           } catch (error) {
             console.error(JSON.stringify({phase, code: safeCode(error?.code) ?? 'HERMES_TRANSCRIPTION_FAILED'}));
             process.exitCode = 1;
@@ -491,10 +555,12 @@ jobs:
              --setenv="NODE_EXTRA_CA_CERTS=$probe/fixture-ca.pem" \
              /usr/local/bin/node --experimental-import-meta-resolve --import "$probe/publisher-ca.mjs" \
              "$probe/transcription-probe.mjs" /opt/brai-codeworks/prod-hermes/services/hermes/transcribe.mjs \
-             "$probe/input.wav" "$probe/output.txt" >> "$work/verify.log" 2>&1
+             "$probe/input.wav" "$probe/output.txt" "$probe/long.wav" "$probe/long.txt" \
+             >> "$work/verify.log" 2>&1
           sudo -n -u "$owner" grep -Eiq 'погод' "$probe/output.txt"
+          sudo -n -u "$owner" grep -Eiq 'погод' "$probe/long.txt"
           sudo -n -u "$owner" rm -rf -- "$probe"
-          printf '%s\n' 'Hermes file transcription through Local AI returned the expected synthetic speech.'
+          printf '%s\n' 'Hermes returned the expected text for short audio and for long audio through VAD.'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: failure() && steps.installer.outcome == 'failure'
         with:
