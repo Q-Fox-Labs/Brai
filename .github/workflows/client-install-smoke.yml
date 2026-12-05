@@ -22,8 +22,8 @@ jobs:
     runs-on: ubuntu-24.04
     environment: stock-prod-clean-install
     env:
-      STOCK_ADMIN_SHA: 06f5ea4c6f970faff7e8c35e655a810a65e05ae5
-      STOCK_PATCH_SHA256: a5bd65e764073da2164ce9cb448607cd0762c982211d1cd3d3759c8c4d6ec354
+      STOCK_ADMIN_SHA: 13d05882633fb254eed7aea73fde4cdc37d0b063
+      STOCK_TRIAL: ${{ github.event.head_commit.message == 'Verify clean Dialogues installation' && 'dialogues' || 'full' }}
       STOCK_ANSIBLE_CORE: '2.21.6'
       STOCK_ANSIBLE_POSIX: '2.2.2'
     steps:
@@ -33,23 +33,47 @@ jobs:
           ssh-key: ${{ secrets.STOCK_PROD_ADMIN_READ_KEY }}
           ref: ${{ env.STOCK_ADMIN_SHA }}
           persist-credentials: false
-      - name: Apply the verified private Admin candidate
+      - name: Confirm the canonical Admin revision
         shell: bash
-        env:
-          STOCK_ADMIN_PATCH: ${{ secrets.STOCK_PROD_ADMIN_PATCH }}
+        run: test "$(git rev-parse HEAD)" = "$STOCK_ADMIN_SHA"
+      - name: Check out the isolated test harness
+        if: env.STOCK_TRIAL == 'dialogues'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: test-harness
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        if: env.STOCK_TRIAL == 'dialogues'
+        with:
+          node-version: '24.22.1'
+      - name: Start and verify published client Dialogues with an empty PostgreSQL database
+        if: env.STOCK_TRIAL == 'dialogues'
+        shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$STOCK_ADMIN_SHA"
-          test -n "$STOCK_ADMIN_PATCH"
-          umask 077
-          patch_file=$(mktemp "$RUNNER_TEMP/admin-candidate.XXXXXXXX")
-          trap 'rm -f -- "$patch_file"' EXIT
-          printf '%s' "$STOCK_ADMIN_PATCH" | base64 --decode | gzip --decompress > "$patch_file"
-          unset STOCK_ADMIN_PATCH
-          printf '%s  %s\n' "$STOCK_PATCH_SHA256" "$patch_file" | sha256sum --check --status
-          git apply --check --whitespace=error "$patch_file"
-          git apply --whitespace=error "$patch_file"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test ! -e /var/lib/brai-install/owner.json
+          sudo useradd --create-home --user-group agent
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends acl postgresql-16
+          fixture=$(mktemp -d "$RUNNER_TEMP/dialogues.XXXXXXXX")
+          container=
+          cleanup() {
+            if [[ -n "$container" ]]; then docker rm "$container" >/dev/null; fi
+            sudo rm -rf -- "$fixture"
+          }
+          trap cleanup EXIT
+          chmod 0755 "$fixture"
+          install -d -m 0755 "$fixture/image/payload"
+          files="$PWD/ansible/client/roles/brai_install/files"
+          reference=$(jq -er .artifact.reference "$files/dialogues-artifact.json")
+          docker pull "$reference"
+          container=$(docker create --entrypoint /not-executed "$reference")
+          docker cp "$container:/payload/." "$fixture/image/payload"
+          sudo -n /usr/bin/python3 -I -B "$PWD/test-harness/.github/workflows/stock-dialogues-probe.py" \
+            "$fixture" "$files" "$(command -v node)"
       - name: Install Ansible and its ACL module, then check protected YAML
+        if: env.STOCK_TRIAL == 'full'
         shell: bash
         run: |
           set -euo pipefail
@@ -65,6 +89,7 @@ jobs:
             -m unittest discover -s ansible/roles/fresh_install/tests -p test_protected_bundle.py -v
           "$venv/bin/ansible-playbook" --version | sed -n '1p'
       - name: Prepare Ubuntu for the documented client bootstrap
+        if: env.STOCK_TRIAL == 'full'
         shell: bash
         run: |
           set -euo pipefail
@@ -139,7 +164,7 @@ jobs:
             "$chrome" --headless=new --no-first-run --disable-background-networking \
             --user-data-dir="$profile" --dump-dom about:blank
       - name: Run the stock client PROD installer
-        if: github.event.head_commit.message != 'Probe native Chrome prerequisites'
+        if: env.STOCK_TRIAL == 'full' && github.event.head_commit.message != 'Probe native Chrome prerequisites'
         id: installer
         shell: bash
         env:
@@ -227,6 +252,9 @@ jobs:
                   print(code)
           ' || true
                   done
+                  printf '\n--- CLIENT DIALOGUES DIAGNOSTICS ---\n'
+                  sudo -n systemctl show brai-client-dialogues.service --property=Id,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,NRestarts || true
+                  sudo -n journalctl --unit brai-client-dialogues.service --lines 80 --no-pager || true
                   printf '\n--- BRAI AGENT DEPENDENCIES ---\n'
                   sudo -n systemctl show codex-native-agent.service --property=ActiveState,SubState,Result,ExecMainStatus || true
                   sudo -n -u agent timeout 30 /usr/local/bin/node --input-type=module 2>/dev/null <<'AGENT_DIAG' || true
