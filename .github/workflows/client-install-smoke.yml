@@ -218,7 +218,7 @@ jobs:
                   printf '\n--- COMPOSE SERVICE STATE ---\n'
                   sudo -n docker ps --all --format '{{.Names}} {{.Status}}' || true
                   printf '\n--- CONTAINER STARTUP DIAGNOSTICS ---\n'
-                  for container in caddy brai-transcription-production supabase-storage supabase-pooler realtime-dev.supabase-realtime supabase-db brai-hermes-production-memos; do
+                  for container in nats caddy brai-transcription-production supabase-storage supabase-pooler realtime-dev.supabase-realtime supabase-db brai-hermes-production-memos; do
                     printf 'Container %s\n' "$container"
                     sudo -n docker inspect --format '{{json .State}}' "$container" || true
                     sudo -n docker logs --tail 80 "$container" 2>&1 || true
