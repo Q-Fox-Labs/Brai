@@ -425,7 +425,7 @@ jobs:
           cat > "$work/publisher-ca.mjs" <<'NODE'
           import { realpathSync } from 'node:fs';
           import { pathToFileURL } from 'node:url';
-          const transcribe = pathToFileURL(realpathSync(process.argv[1])).href;
+          const transcribe = pathToFileURL(realpathSync(process.argv[2])).href;
           const transport = import.meta.resolve('@modelcontextprotocol/sdk/client/stdio.js', transcribe);
           const { DEFAULT_INHERITED_ENV_VARS } = await import(transport);
           // Give the unmodified publisher the same CA as this one Hermes test process.
@@ -434,6 +434,50 @@ jobs:
           }
           NODE
           sudo -n install -m 0644 "$work/publisher-ca.mjs" "$probe/publisher-ca.mjs"
+          cat > "$work/transcription-probe.mjs" <<'NODE'
+          import { dirname, join } from 'node:path';
+          import { pathToFileURL } from 'node:url';
+          const [entrypoint, input, output] = process.argv.slice(2);
+          const runtimeFile = name => pathToFileURL(join(dirname(entrypoint), name)).href;
+          const safeCode = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,48}$/.test(value) ? value : null;
+          const taskStates = ['accepted', 'dispatching', 'running', 'succeeded', 'failed', 'outcome_unknown', 'cancelled'];
+          const resultStates = ['not_ready', 'available', 'delivery_unknown', 'lost', 'expired'];
+          const state = (value, allowed) => allowed.includes(value) ? value : null;
+          let runtime;
+          let phase = 'startup';
+          try {
+            const { transcribeFile } = await import(pathToFileURL(entrypoint));
+            const { loadConfig } = await import(runtimeFile('config.mjs'));
+            const { startBraiTools } = await import(runtimeFile('runtime.mjs'));
+            const config = await loadConfig();
+            runtime = await startBraiTools(config);
+            phase = 'transcribe';
+            const traced = {
+              async call(name, input, signal) {
+                try {
+                  const response = await runtime.call(name, input, signal);
+                  console.error(JSON.stringify({
+                    stage: name, success: true, artifact: Boolean(response?.artifactId),
+                    request: Boolean(response?.request), taskState: state(response?.request?.taskState, taskStates),
+                    resultState: state(response?.request?.resultState ?? response?.state, resultStates),
+                    code: safeCode(response?.request?.errorCode ?? response?.errorCode),
+                  }));
+                  return response;
+                } catch (error) {
+                  console.error(JSON.stringify({stage: name, success: false, code: safeCode(error?.code)}));
+                  throw error;
+                }
+              },
+            };
+            await transcribeFile(config, traced, {input, output});
+          } catch (error) {
+            console.error(JSON.stringify({phase, code: safeCode(error?.code) ?? 'HERMES_TRANSCRIPTION_FAILED'}));
+            process.exitCode = 1;
+          } finally {
+            await runtime?.close();
+          }
+          NODE
+          sudo -n install -m 0644 "$work/transcription-probe.mjs" "$probe/transcription-probe.mjs"
           NODE_EXTRA_CA_CERTS="$work/fixture-ca.pem" /usr/local/bin/node --input-type=module - <<'NODE'
           const response = await fetch('https://brai-ci.localhost/api/timer');
           if (response.status !== 401) throw new Error('RUNNER_NODE_TLS_PROBE_FAILED');
@@ -446,8 +490,8 @@ jobs:
              --setenv=BRAI_HERMES_OWNER_ID=brai-ci-check \
              --setenv="NODE_EXTRA_CA_CERTS=$probe/fixture-ca.pem" \
              /usr/local/bin/node --experimental-import-meta-resolve --import "$probe/publisher-ca.mjs" \
-             /opt/brai-codeworks/prod-hermes/services/hermes/transcribe.mjs \
-             --input "$probe/input.wav" --output "$probe/output.txt" >> "$work/verify.log" 2>&1
+             "$probe/transcription-probe.mjs" /opt/brai-codeworks/prod-hermes/services/hermes/transcribe.mjs \
+             "$probe/input.wav" "$probe/output.txt" >> "$work/verify.log" 2>&1
           sudo -n -u "$owner" grep -Eiq 'погод' "$probe/output.txt"
           sudo -n -u "$owner" rm -rf -- "$probe"
           printf '%s\n' 'Hermes file transcription through Local AI returned the expected synthetic speech.'
