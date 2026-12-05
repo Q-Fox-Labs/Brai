@@ -59,6 +59,7 @@ with tempfile.TemporaryDirectory(prefix='brai-dialogues-fresh-') as tmp:
         psql(sql)
         parent = root / 'brai'
         parent.mkdir(mode=0o750)
+        run(['/usr/bin/setfacl', '-b', str(parent)])
         dialogues.CONFIG = parent / 'dialogues'
         dialogues.TOKEN = dialogues.CONFIG / 'mcp-token'
         dialogues.CONFIG.mkdir(mode=0o750)
@@ -88,7 +89,10 @@ with tempfile.TemporaryDirectory(prefix='brai-dialogues-fresh-') as tmp:
         }
         command = as_agent + [node, directory / 'dist/main.js']
         before = run(command, env=env, optional=True)
-        assert before.returncode == 1 and 'EACCES' in before.stderr
+        if before.returncode != 1 or 'EACCES' not in before.stderr:
+            flags = [word for word in ('EACCES', 'ENOENT', 'MODULE_NOT_FOUND', 'Permission denied',
+                                       'failed to execute', 'STARTUP_FAILED') if word in before.stderr]
+            raise RuntimeError(f'Expected startup to be denied by the parent ACL: rc={before.returncode}, indicators={flags}')
         core = SimpleNamespace(run=run)
         assert dialogues.allow_token_access(core)
         assert not dialogues.allow_token_access(core)
