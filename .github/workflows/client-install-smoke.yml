@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment: stock-prod-clean-install
     env:
-      STOCK_ADMIN_SHA: 974e4cb98d965b5f3cfb5f43c63a946e4dee7957
+      STOCK_ADMIN_SHA: a62c6f4d5681ef4c687effd421fb20b06107d67f
       STOCK_TRIAL: ${{ github.event.head_commit.message == 'Verify clean Dialogues installation' && 'dialogues' || 'full' }}
       STOCK_ANSIBLE_CORE: '2.21.6'
       STOCK_ANSIBLE_POSIX: '2.2.2'
