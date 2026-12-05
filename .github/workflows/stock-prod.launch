@@ -1,1 +1,1 @@
-Run full stock PROD installation with NATS-parsed isolated inputs
+Verify full stock PROD and the real speech pipeline using the runner-local CA

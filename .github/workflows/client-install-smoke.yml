@@ -418,12 +418,35 @@ jobs:
           probe=$(sudo -n -u "$owner" mktemp -d /var/lib/brai/hermes/workspace/brai-ci-speech.XXXXXXXX)
           espeak-ng -v ru -s 135 -w "$work/input.wav" 'Сегодня хорошая погода'
           sudo -n install -m 0600 -o "$owner" -g "$owner" "$work/input.wav" "$probe/input.wav"
+          # The loopback test origin has this runner's private Caddy CA.
+          sudo -n docker exec caddy cat /data/caddy/pki/authorities/local/root.crt > "$work/fixture-ca.pem"
+          openssl x509 -in "$work/fixture-ca.pem" -checkend 0 -noout
+          sudo -n install -m 0644 "$work/fixture-ca.pem" "$probe/fixture-ca.pem"
+          cat > "$work/publisher-ca.mjs" <<'NODE'
+          import { realpathSync } from 'node:fs';
+          import { pathToFileURL } from 'node:url';
+          const transcribe = pathToFileURL(realpathSync(process.argv[1])).href;
+          const transport = import.meta.resolve('@modelcontextprotocol/sdk/client/stdio.js', transcribe);
+          const { DEFAULT_INHERITED_ENV_VARS } = await import(transport);
+          // Give the unmodified publisher the same CA as this one Hermes test process.
+          if (!DEFAULT_INHERITED_ENV_VARS.includes('NODE_EXTRA_CA_CERTS')) {
+            DEFAULT_INHERITED_ENV_VARS.push('NODE_EXTRA_CA_CERTS');
+          }
+          NODE
+          sudo -n install -m 0644 "$work/publisher-ca.mjs" "$probe/publisher-ca.mjs"
+          NODE_EXTRA_CA_CERTS="$work/fixture-ca.pem" /usr/local/bin/node --input-type=module - <<'NODE'
+          const response = await fetch('https://brai-ci.localhost/api/timer');
+          if (response.status !== 401) throw new Error('RUNNER_NODE_TLS_PROBE_FAILED');
+          console.log('Node confirmed the isolated HTTPS origin with this runner’s Caddy CA.');
+          NODE
           sudo -n systemd-run --wait --collect --quiet --pipe \
              --property="User=$owner" --property="Group=$owner" \
              --property=EnvironmentFile=/etc/brai/hermes/runtime.env \
              --setenv=BRAI_HERMES_CONFIG=/etc/brai/hermes/tools.json \
              --setenv=BRAI_HERMES_OWNER_ID=brai-ci-check \
-             /usr/local/bin/node /opt/brai-codeworks/prod-hermes/services/hermes/transcribe.mjs \
+             --setenv="NODE_EXTRA_CA_CERTS=$probe/fixture-ca.pem" \
+             /usr/local/bin/node --experimental-import-meta-resolve --import "$probe/publisher-ca.mjs" \
+             /opt/brai-codeworks/prod-hermes/services/hermes/transcribe.mjs \
              --input "$probe/input.wav" --output "$probe/output.txt" >> "$work/verify.log" 2>&1
           sudo -n -u "$owner" grep -Eiq 'погод' "$probe/output.txt"
           sudo -n -u "$owner" rm -rf -- "$probe"
