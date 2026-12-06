@@ -1507,8 +1507,12 @@ class Resolver:
         all_paths = paths + extra
         if all_paths:
             names = {item['path']: item['filename'] for item in inputs if 'filename' in item}
-            prepared = await broker_call('ingress.prepare', {'uid': uid, 'turnId': turn['id'], 'paths': all_paths,
-                **({'filenames': [names.get(path) for path in all_paths]} if names else {})}, timeout=120)
+            params = {'uid': uid, 'turnId': turn['id'], 'paths': all_paths}
+            method = 'ingress.prepare'
+            if names:
+                method = 'ingress.prepare-named'
+                params['filenames'] = [names.get(path) for path in all_paths]
+            prepared = await broker_call(method, params, timeout=120)
             mapped = prepared.get('paths')
             if not isinstance(mapped, list) or len(mapped) != len(all_paths):
                 raise ValueError('Media preparation failed')

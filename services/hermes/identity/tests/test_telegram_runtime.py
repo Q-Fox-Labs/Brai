@@ -1357,6 +1357,20 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['media_urls'], ['/user/a'])
         self.assertEqual(result['identity_inputs'], [{'path':'/user/a','itemId':'55:0','caption':'hello','groupId':'album'}])
 
+    async def test_named_media_uses_the_additive_preparation_method(self):
+        incoming = event()
+        incoming._brai_identity_inputs[0]['filename'] = 'Исходное фото.png'
+        async def broker(method, params, **_):
+            if method == 'ingress.admit':
+                return {}
+            self.assertEqual(method, 'ingress.prepare-named')
+            self.assertEqual(params['paths'], ['/ingress/a'])
+            self.assertEqual(params['filenames'], ['Исходное фото.png'])
+            return {'paths': ['/user/Исходное фото.png']}
+        with patch.object(runtime, 'broker_call', broker):
+            result = await runtime.Resolver(NS()).prepare(profile(), incoming)
+        self.assertEqual(result['media_urls'], ['/user/Исходное фото.png'])
+
     async def test_response_cannot_cross_to_another_account_of_same_owner(self):
         adapter = NS(send=AsyncMock(return_value={'success': True}))
         resolver = runtime.Resolver(adapter)

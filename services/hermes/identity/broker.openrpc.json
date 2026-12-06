@@ -615,20 +615,6 @@
               "pattern": "^/"
             }
           }
-        },
-        {
-          "name": "filenames",
-          "required": false,
-          "schema": {
-            "type": "array",
-            "maxItems": 100,
-            "items": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          }
         }
       ],
       "result": {
@@ -1415,23 +1401,6 @@
           "schema": {
             "type": "integer",
             "minimum": 0
-          }
-        },
-        {
-          "name": "filename",
-          "required": false,
-          "schema": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 1024
-          }
-        },
-        {
-          "name": "sha256",
-          "required": false,
-          "schema": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
           }
         }
       ],
@@ -2247,13 +2216,6 @@
               "screenshot"
             ]
           }
-        },
-        {
-          "name": "title",
-          "required": false,
-          "schema": {
-            "type": "string"
-          }
         }
       ],
       "result": {
@@ -2415,6 +2377,153 @@
         {
           "code": -32001,
           "message": "Access denied or admission unavailable"
+        }
+      ]
+    },
+    {
+      "name": "ingress.prepare-named",
+      "description": "Trusted ingress-only. Copy stable files owned by ingressUid from configured ingressReadRoots into selected owner home/media. Paths must belong to the registered uid/turnId; worker cannot call.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "uid",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        {
+          "name": "turnId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        {
+          "name": "paths",
+          "required": true,
+          "schema": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "pattern": "^/"
+            }
+          }
+        },
+        {
+          "name": "filenames",
+          "required": true,
+          "schema": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object",
+          "required": [
+            "paths"
+          ],
+          "properties": {
+            "paths": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "string",
+                "pattern": "^/"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/ParseError"
+        },
+        {
+          "$ref": "#/components/errors/InvalidRequest"
+        },
+        {
+          "$ref": "#/components/errors/MethodNotFound"
+        },
+        {
+          "$ref": "#/components/errors/InvalidParams"
+        },
+        {
+          "$ref": "#/components/errors/Unavailable"
+        }
+      ]
+    },
+    {
+      "name": "generated.begin-named",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "kind",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "image",
+              "audio",
+              "screenshot"
+            ]
+          }
+        },
+        {
+          "name": "title",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "ticket": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "ticket",
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/ParseError"
+        },
+        {
+          "$ref": "#/components/errors/InvalidRequest"
+        },
+        {
+          "$ref": "#/components/errors/MethodNotFound"
+        },
+        {
+          "$ref": "#/components/errors/InvalidParams"
+        },
+        {
+          "$ref": "#/components/errors/Unavailable"
         }
       ]
     }

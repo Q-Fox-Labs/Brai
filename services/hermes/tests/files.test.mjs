@@ -25,9 +25,30 @@ test('file get/list use owner schemas and hide owner/internal addresses', async 
   const listed = await fileMetadata('files_list', {}, owner, request, fail);
   assert.equal(listed.items[0].ownerId, undefined);
   assert.deepEqual(calls[1].payload.filter, { ownerId: owner, status: 'ready' });
-  await fileMetadata('files_list', { filename: artifact.filename, sha256: artifact.sha256 }, owner, request, fail);
-  assert.deepEqual(calls[2].payload.filter, { ownerId: owner, status: 'ready', filename: artifact.filename, sha256: artifact.sha256 });
   await assert.rejects(fileMetadata('files_get', { artifactId: id }, 'another-owner', request, fail), /FORBIDDEN/);
+});
+
+test('filtered file lists compare exact names and digests across owner pages', async () => {
+  const args = { filename: artifact.filename, sha256: artifact.sha256, limit: 1 };
+  const items = [{ ...artifact, sha256: 'b'.repeat(64) }, { ...artifact, filename: 'copy.png' }, artifact];
+  const request = async (subject, payload) => {
+    assert.equal(subject, subjects.list);
+    assert.deepEqual(payload.filter, { ownerId: owner, status: 'ready' });
+    return { items: [items[payload.offset]], total: items.length, limit: 1, offset: payload.offset,
+      sort: 'createdAt', order: 'desc' };
+  };
+  const first = await fileMetadata('files_list', args, owner, request, fail);
+  assert.deepEqual(first.items, []);
+  assert.equal(first.nextOffset, 1);
+  const second = await fileMetadata('files_list', { ...args, offset: first.nextOffset }, owner, request, fail);
+  assert.deepEqual(second.items, []);
+  assert.equal(second.nextOffset, 2);
+  const third = await fileMetadata('files_list', { ...args, offset: second.nextOffset }, owner, request, fail);
+  assert.equal(third.items[0].artifactId, id);
+  assert.equal(third.nextOffset, null);
+  await assert.rejects(fileMetadata('files_list', args, 'another-owner',
+    async () => ({ items: [artifact], total: 1, limit: 1, offset: 0, sort: 'createdAt', order: 'desc' }),
+    fail), /FORBIDDEN/);
 });
 
 test('file sets preserve order, duplicates, captions and an explicit delivery mode', async () => {

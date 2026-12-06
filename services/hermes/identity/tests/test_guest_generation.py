@@ -83,8 +83,10 @@ class GuestBindingsTest(unittest.TestCase):
             'tools': toolpkg, 'tools.tts_tool': tts, 'tools.browser_tool': browser,
             'tools.tts_text_normalize': normalize})
         self.modules.start()
+        self.title = None
         install(role=lambda: self.user_role, allowed=lambda name: self.name == name,
                 operation=lambda: 'op', broker_call=self.broker, resolve_artifact=self.resolve,
+                title=lambda: self.title,
                 trusted_tts=trusted_silero('/opt/brai-profile/runtime'))
         self.config = {'type': 'command', 'command': 'PYTHONPATH=/opt/brai-profile/runtime/services/hermes /usr/bin/python3 '
                        '-s -P -B -m identity.synthesize --input {input_path} --output {output_path}',
@@ -96,7 +98,7 @@ class GuestBindingsTest(unittest.TestCase):
 
     def broker(self, method, params):
         self.calls.append((method, dict(params)))
-        if method == 'generated.begin':
+        if method in ('generated.begin', 'generated.begin-named'):
             ticket = str(len(self.issued))
             folder = self.root / ticket
             folder.mkdir()
@@ -122,6 +124,12 @@ class GuestBindingsTest(unittest.TestCase):
         with self.assertRaises(PermissionError): self.provider.save_url('url')
         self.user_role = 'user'
         self.assertEqual(self.provider.save_bytes('other', b'x', prefix='x', extension='x').read_bytes(), b'x')
+
+    def test_named_generation_uses_the_additive_method(self):
+        self.title = 'Семейный ужин'
+        self.provider.save_b64('generated/images', base64.b64encode(b'png').decode(),
+                               prefix='x', extension='png')
+        self.assertEqual(self.calls[0], ('generated.begin-named', {'kind': 'image', 'title': self.title}))
 
     def test_tts_single_actual_seam_and_rejections(self):
         self.name = 'text_to_speech'

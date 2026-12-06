@@ -675,7 +675,8 @@ class Broker:
                         return await self.resolve(str(params['telegramId']))
                     await asyncio.sleep(2)
                 raise TimeoutError('Invitation provisioning pending')
-        if method in ('ingress.admit', 'ingress.status', 'ingress.close', 'ingress.prepare', 'ingress.artifact') and ingress:
+        if method in ('ingress.admit', 'ingress.status', 'ingress.close',
+                      'ingress.prepare', 'ingress.prepare-named', 'ingress.artifact') and ingress:
             if method == 'ingress.admit':
                 profile = await self.resolve(params.get('telegramId'))
                 if params.get('expectedUid', profile['uid']) != profile['uid']:
@@ -753,9 +754,11 @@ class Broker:
             origin = await self.resolve(str(turn['telegramId']))
             if origin['uid'] != uid or origin['profileId'] != profile['profileId']:
                 raise PermissionError('Telegram account binding changed')
+            if method == 'ingress.prepare-named':
+                return await self.files.prepare_ingress(uid, profile, params['paths'], params['filenames'])
             if method == 'ingress.prepare':
-                if 'filenames' in params:
-                    return await self.files.prepare_ingress(uid, profile, params['paths'], params['filenames'])
+                if set(params) != {'uid', 'turnId', 'paths'}:
+                    raise ValueError('Invalid ingress preparation')
                 return await self.files.prepare_ingress(uid, profile, params['paths'])
             if method == 'ingress.artifact':
                 if set(params) != {'uid', 'turnId', 'artifactId'}:
@@ -836,10 +839,10 @@ class Broker:
             return {'allowed': allowed, 'role': profile['role'], 'generation': profile['generation']}
         if profile['role'] == 'guest' and method in ('login.send','telegram.accounts','telegram.link','telegram.unlink','artifacts.publish'):
             raise PermissionError('Role denied')
-        if method in ('generated.begin','generated.finish','generated.abort'):
+        if method in ('generated.begin', 'generated.begin-named', 'generated.finish', 'generated.abort'):
             if profile['role'] != 'guest':
                 raise PermissionError('Generation port unavailable')
-            action = getattr(self.generated,method.split('.')[1])
+            action = getattr(self.generated, method.split('.')[1].removesuffix('-named'))
             return await action(peer_uid,profile,params)
         if method == 'files.create-text':
             result = await self.files.create_text(peer_uid, profile, params)
@@ -1072,7 +1075,8 @@ PARAMETERS = {
     'ingress.login-receipt': ({'uid', 'telegramId', 'chatId', 'deliveryId'}, {'inputId'}),
     'ingress.bind-delivery': ({'uid', 'turnId', 'inputId', 'deliveryId'}, set()),
     'ingress.close': ({'uid', 'turnId'}, {'questionMessageId', 'inputId', 'accountOfferId'}),
-    'ingress.prepare': ({'uid', 'turnId', 'paths'}, {'filenames'}),
+    'ingress.prepare': ({'uid', 'turnId', 'paths'}, set()),
+    'ingress.prepare-named': ({'uid', 'turnId', 'paths', 'filenames'}, set()),
     'ingress.artifact': ({'uid', 'turnId', 'artifactId'}, set()),
     'ingress.open-artifact': ({'uid', 'artifactId'}, {'turnId', 'inputId'}),
     'dev.release': ({'action'}, {'requestId','sourceSha','expectedBase','operationId'}),
@@ -1080,7 +1084,8 @@ PARAMETERS = {
     'permissions.get': (set(), set()),
     'native.authorize': ({'name'}, set()),
     'native.catalog': ({'name'}, set()),
-    'generated.begin': ({'kind'}, {'title'}),
+    'generated.begin': ({'kind'}, set()),
+    'generated.begin-named': ({'kind', 'title'}, set()),
     'generated.finish': ({'ticket','sizeBytes','sha256'}, set()),
     'generated.abort': ({'ticket'}, set()),
     'files.create-text': ({'filename','content','requestId'}, set()),
@@ -1099,7 +1104,7 @@ PARAMETERS = {
     'files.fetch': ({'artifactId'}, set()),
     'artifacts.fetch': ({'artifactId'}, set()),
     'files.get': ({'artifactId'}, set()),
-    'files.list': (set(), {'limit', 'offset', 'filename', 'sha256'}),
+    'files.list': (set(), {'limit', 'offset'}),
     'files.prepare': ({'mode', 'items'}, set()),
     'login.send': (set(), set()),
     'telegram.avatar-photo': ({'telegramId', 'offset'}, set()),

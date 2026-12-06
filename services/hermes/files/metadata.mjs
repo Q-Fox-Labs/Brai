@@ -13,7 +13,7 @@ export const fileMetadataTools = [
     },
   } },
   { name: 'files_get', description: 'Метаданные пользовательского артефакта текущего владельца.', inputSchema: { type: 'object', additionalProperties: false, required: ['artifactId'], properties: { artifactId: { type: 'string', format: 'uuid' } } } },
-  { name: 'files_list', description: 'Список готовых пользовательских файлов текущего владельца; байты получать fetch_file.', inputSchema: { type: 'object', additionalProperties: false, properties: {
+  { name: 'files_list', description: 'Метаданные готовых файлов владельца. filename и sha256 точно сопоставляют записи на странице. Продолжай с nextOffset, пока он задан.', inputSchema: { type: 'object', additionalProperties: false, properties: {
     limit: { type: 'integer', minimum: 1 }, offset: { type: 'integer', minimum: 0 },
     filename: { type: 'string', minLength: 1, maxLength: 1024 },
     sha256: { type: 'string', pattern: '^[0-9a-f]{64}$' },
@@ -32,10 +32,10 @@ export async function fileMetadata(name, args, ownerId, request, fail, signal) {
     return { fileSet: args, files, deliveryMarker: 'BRAI_FILES:' + JSON.stringify(args) };
   }
   const operation = name === 'files_get' ? 'get' : 'list';
-  const payload = operation === 'get' ? args : { filter: { ownerId, status: 'ready',
-    ...(args.filename === undefined ? {} : { filename: args.filename }),
-    ...(args.sha256 === undefined ? {} : { sha256: args.sha256 }),
-  }, sort: 'createdAt', order: 'desc', limit: args.limit ?? 100, offset: args.offset ?? 0 };
+  const payload = operation === 'get' ? args : {
+    filter: { ownerId, status: 'ready' }, sort: 'createdAt', order: 'desc',
+    limit: args.limit ?? 100, offset: args.offset ?? 0,
+  };
   if (!validateRequest(subjects[operation], payload)) throw fail('INVALID_ARGUMENT');
   const value = await request(subjects[operation], payload, signal);
   if (!validateResponse(subjects[operation], value)) throw fail('INVALID_UPSTREAM_RESPONSE');
@@ -44,5 +44,11 @@ export async function fileMetadata(name, args, ownerId, request, fail, signal) {
   if (operation === 'get' && value.artifactId.toLowerCase() !== args.artifactId.toLowerCase()) throw fail('INVALID_UPSTREAM_RESPONSE');
   // Внутренние HTTP адреса и owner остаются у адаптера, а не у модели.
   const visible = ({ ownerId, internalUrl, ...item }) => item;
-  return operation === 'get' ? visible(value) : { ...value, items: items.map(visible) };
+  if (operation === 'get') return visible(value);
+  if (args.filename === undefined && args.sha256 === undefined) return { ...value, items: items.map(visible) };
+  const matched = items.filter(item =>
+    (args.filename === undefined || item.filename === args.filename) &&
+    (args.sha256 === undefined || item.sha256 === args.sha256));
+  const next = value.offset + items.length;
+  return { ...value, items: matched.map(visible), nextOffset: items.length && next < value.total ? next : null };
 }

@@ -43,11 +43,6 @@ function session(client:PoolClient,timeout:number,onFailure:()=>void):StoreSessi
     async list(input:ListInput){
       const values:unknown[]=[input.filter.ownerId];let where="owner_id=$1";
       for(const [field,column] of [["kind","kind"],["status","status"],["source","source"]] as const)if(input.filter[field]!==undefined){values.push(input.filter[field]);where+=` AND ${column}=$${values.length}`;}
-      for(const field of ["filename","sha256"] as const) {
-        if(input.filter[field]===undefined)continue;
-        values.push(input.filter[field]);
-        where+=` AND document->'artifact'->>'${field}'=$${values.length}`;
-      }
       const column=input.sort==="sizeBytes"?"size_bytes":"created_at",order=input.order==="asc"?"ASC":"DESC";
       // AIDEV-NOTE: Снимок связывает total и страницу при конкурентных изменениях.
       await query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");

@@ -43,7 +43,10 @@ def install(*, role, allowed, operation, broker_call, resolve_artifact, trusted_
 
     def begin(kind):
         label = title()
-        value = broker_call('generated.begin', {'kind': kind, **({'title': label} if isinstance(label, str) else {})})
+        if isinstance(label, str):
+            value = broker_call('generated.begin-named', {'kind': kind, 'title': label})
+        else:
+            value = broker_call('generated.begin', {'kind': kind})
         if not isinstance(value, dict) or set(value) != {'ticket', 'path'}:
             raise PermissionError('Invalid generation ticket')
         return value

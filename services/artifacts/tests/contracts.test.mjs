@@ -82,8 +82,6 @@ test('history references use owner/project/thread scope without requiring unknow
 test('list uses stable sort keys; writes and direct successful payloads match subject schemas', () => {
   const list = { filter: { ownerId: 'owner-1', status: 'ready' }, sort: 'sizeBytes', order: 'desc', limit: 20, offset: 0 };
   assert.equal(validateRequest(subjects.list, list), true);
-  assert.equal(validateRequest(subjects.list, { ...list, filter: { ...list.filter, filename: 'фото_brai.png', sha256: 'a'.repeat(64) } }), true);
-  assert.equal(validateRequest(subjects.list, { ...list, filter: { ...list.filter, sha256: 'not-a-hash' } }), false);
   assert.equal(validateRequest(subjects.list, { ...list, sort: 'filename' }), false);
   assert.equal(validateRequest(subjects.delete, { requestId: 'delete-1', artifactId: id }), true);
   assert.equal(validateRequest(subjects.relationAdd, { requestId: 'rel-1', modelArtifactId: id, originalArtifactId: id }), true);
