@@ -754,8 +754,8 @@ class Broker:
             if origin['uid'] != uid or origin['profileId'] != profile['profileId']:
                 raise PermissionError('Telegram account binding changed')
             if method == 'ingress.prepare':
-                if set(params) != {'uid', 'turnId', 'paths'}:
-                    raise ValueError('Invalid ingress preparation')
+                if 'filenames' in params:
+                    return await self.files.prepare_ingress(uid, profile, params['paths'], params['filenames'])
                 return await self.files.prepare_ingress(uid, profile, params['paths'])
             if method == 'ingress.artifact':
                 if set(params) != {'uid', 'turnId', 'artifactId'}:
@@ -1072,7 +1072,7 @@ PARAMETERS = {
     'ingress.login-receipt': ({'uid', 'telegramId', 'chatId', 'deliveryId'}, {'inputId'}),
     'ingress.bind-delivery': ({'uid', 'turnId', 'inputId', 'deliveryId'}, set()),
     'ingress.close': ({'uid', 'turnId'}, {'questionMessageId', 'inputId', 'accountOfferId'}),
-    'ingress.prepare': ({'uid', 'turnId', 'paths'}, set()),
+    'ingress.prepare': ({'uid', 'turnId', 'paths'}, {'filenames'}),
     'ingress.artifact': ({'uid', 'turnId', 'artifactId'}, set()),
     'ingress.open-artifact': ({'uid', 'artifactId'}, {'turnId', 'inputId'}),
     'dev.release': ({'action'}, {'requestId','sourceSha','expectedBase','operationId'}),
@@ -1080,7 +1080,7 @@ PARAMETERS = {
     'permissions.get': (set(), set()),
     'native.authorize': ({'name'}, set()),
     'native.catalog': ({'name'}, set()),
-    'generated.begin': ({'kind'}, set()),
+    'generated.begin': ({'kind'}, {'title'}),
     'generated.finish': ({'ticket','sizeBytes','sha256'}, set()),
     'generated.abort': ({'ticket'}, set()),
     'files.create-text': ({'filename','content','requestId'}, set()),
@@ -1099,7 +1099,7 @@ PARAMETERS = {
     'files.fetch': ({'artifactId'}, set()),
     'artifacts.fetch': ({'artifactId'}, set()),
     'files.get': ({'artifactId'}, set()),
-    'files.list': (set(), {'limit', 'offset'}),
+    'files.list': (set(), {'limit', 'offset', 'filename', 'sha256'}),
     'files.prepare': ({'mode', 'items'}, set()),
     'login.send': (set(), set()),
     'telegram.avatar-photo': ({'telegramId', 'offset'}, set()),

@@ -18,12 +18,16 @@ import uuid
 import time
 import tempfile
 from urllib.parse import unquote, urlparse
-from .store import FileStore, FileError, FileMaterializationError, canonical, key, deliver, workspace_in_use
+from .store import FileStore, FileError, FileMaterializationError, canonical, key, deliver, workspace_in_use, generated_filename
 
 _store = None
 _telegram_observer = None
 _recovery_targets = {}
 _operation = ContextVar('brai_file_operation', default=None)
+_generated_title = ContextVar('brai_generated_title', default=None)
+_GENERATED_NAMES = {'image_generate': 'image', 'video_generate': 'video', 'text_to_speech': 'audio',
+                    'browser_screenshot': 'screenshot', 'browser_vision': 'screenshot'}
+_GENERATED_TITLE_FIELD = 'artifact_title'
 _sending = ContextVar('brai_file_sending', default=False)
 _inbound = ContextVar('brai_file_inbound', default=None)
 _conversation_source = ContextVar('brai_file_conversation_source', default=None)
@@ -1276,7 +1280,38 @@ def before_tool(name, args, **ids):
     return args
 
 
-def _publish_tool_output(name, path, identity, operation):
+def generated_tool_definition(definition):
+    """Показать имя результата в схеме генераторов, которые публикует файловый адаптер."""
+    function = definition['function']
+    if function['name'] not in _GENERATED_NAMES:
+        return definition
+    parameters = function['parameters']
+    title = {'type': 'string', 'description': 'Короткое название результата без суффикса и расширения. Язык из USER.md, иначе язык запроса.'}
+    return {**definition, 'function': {**function, 'parameters': {
+        **parameters, 'properties': {**parameters.get('properties', {}), _GENERATED_TITLE_FIELD: title},
+    }}}
+
+
+@contextmanager
+def generation_arguments(name, args):
+    """Передать подпись файловому адаптеру, исключив её из аргументов провайдера."""
+    if name not in _GENERATED_NAMES or _GENERATED_TITLE_FIELD not in args:
+        yield args
+        return
+    args = dict(args)
+    token = _generated_title.set(args.pop(_GENERATED_TITLE_FIELD))
+    try:
+        yield args
+    finally:
+        _generated_title.reset(token)
+
+
+def current_generated_title():
+    """Вернуть название активного вызова для штатного гостевого publisher."""
+    return _generated_title.get()
+
+
+def _publish_tool_output(name, path, identity, operation, title):
     """Перенести точный native выход в workspace, сохранив прежний RPC публикации."""
     source_path = Path(path)
     roots = {
@@ -1287,8 +1322,8 @@ def _publish_tool_output(name, path, identity, operation):
         'browser_vision': ('cache/screenshots', 'browser_screenshots'),
         'computer_use': ('cache/images', 'image_cache'),
     }
-    # Старые экземпляры уже разрешают эти каталоги; их маршрут сохраняется.
-    if any(source_path.resolve().is_relative_to(root) for root in store().read_roots):
+    # Гость получает уже опубликованный файл из своего results; повторно не сохраняем.
+    if source_path.parent.parent == store().cache:
         return resolve(path, identity)
     from hermes_constants import get_hermes_home
     home = Path(get_hermes_home())
@@ -1301,7 +1336,10 @@ def _publish_tool_output(name, path, identity, operation):
     folder = None
     try:
         folder = Path(tempfile.mkdtemp(prefix='generated-', dir=store().workspace(operation)))
-        staged = folder / source_path.name
+        fallback = _GENERATED_NAMES.get(name)
+        extension = source_path.suffix
+        staged = folder / (generated_filename(title, extension, fallback)
+                           if fallback and re.fullmatch(r'\.[A-Za-z0-9]+', extension) else source_path.name)
         target = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         try:
             copy_fd(source, target)
@@ -1349,7 +1387,8 @@ def after_tool(name, args, result, **ids):
 
     def publish(path, field):
         if path not in outputs:
-            outputs[path] = _publish_tool_output(name, path, ['output', operation, field, path], operation[0])
+            outputs[path] = _publish_tool_output(name, path, ['output', operation, field, path], operation[0],
+                                                     args.get(_GENERATED_TITLE_FIELD))
         return outputs[path]
 
     def visit(value):

@@ -475,7 +475,7 @@ def install(*, cold_start=False):
         from .guest_generation import install as install_generation, trusted_silero
         install_generation(role=lambda: _role, allowed=lambda name: current_tool() == name,
             operation=lambda: brai_files.operation_for({}), broker_call=broker_call,
-            resolve_artifact=brai_files.resolve_artifact,
+            resolve_artifact=brai_files.resolve_artifact, title=brai_files.current_generated_title,
             trusted_tts=trusted_silero('/opt/brai-profile/runtime'))
 
     _installed = True

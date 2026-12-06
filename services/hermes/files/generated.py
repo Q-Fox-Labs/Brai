@@ -10,6 +10,7 @@ import tempfile
 import time
 
 from .identity import MAX_FILE, copy_fd, open_directory
+from .store import generated_filename
 
 NAMES = {'image': 'image.png', 'audio': 'audio.ogg', 'screenshot': 'screenshot.png'}
 
@@ -58,7 +59,9 @@ class GeneratedFiles:
                 self._clean(ticket)
 
     async def begin(self, uid, profile, params):
-        if set(params) != {'kind'} or params['kind'] not in NAMES or profile.get('role') != 'guest':
+        if ({'kind'} - set(params) or set(params) - {'kind', 'title'} or params['kind'] not in NAMES
+                or profile.get('role') != 'guest'
+                or ('title' in params and not isinstance(params['title'], str))):
             raise PermissionError('Generation denied')
         if await self.authorize(uid) != profile:
             raise PermissionError('Principal changed')
@@ -80,7 +83,8 @@ class GeneratedFiles:
                 key = secrets.token_urlsafe(32)
                 name = NAMES[params['kind']]
                 self.tickets[key] = {'uid': uid, 'profile': dict(profile), 'parent': parent,
-                    'dir': directory, 'folder': folder, 'name': name, 'expires': self.clock() + self.ttl}
+                    'dir': directory, 'folder': folder, 'name': name, 'title': params.get('title'),
+                    'expires': self.clock() + self.ttl}
                 return {'ticket': key, 'path': str(parent_path / folder / name)}
             except BaseException:
                 if directory is not None:
@@ -126,7 +130,8 @@ class GeneratedFiles:
             stage_fd = open_directory(stage, 0)
             os.close(stage_fd)
             with tempfile.TemporaryDirectory(prefix='generated-', dir=stage) as folder:
-                path = Path(folder) / ticket['name']
+                original = Path(ticket['name'])
+                path = Path(folder) / generated_filename(ticket['title'], original.suffix, original.stem)
                 target = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
                 try:
                     size, digest = copy_fd(source, target)
@@ -138,7 +143,7 @@ class GeneratedFiles:
                     raise PermissionError('Principal changed')
                 result = await self.files.control.call('artifacts.publish', {'uid': uid, 'path': str(path),
                     'requestId': 'generated-' + params['ticket']}, timeout=1800)
-                if result.get('sizeBytes') != size or result.get('sha256') != digest or result.get('filename') != ticket['name']:
+                if result.get('sizeBytes') != size or result.get('sha256') != digest or result.get('filename') != path.name:
                     raise PermissionError('Artifact mismatch')
                 if await self.authorize(uid) != profile:
                     raise PermissionError('Principal changed')

@@ -510,11 +510,11 @@ class FileIdentityTest(unittest.IsolatedAsyncioTestCase):
             computer_shot = computer._persist_capture_image(SimpleNamespace(png_b64=base64.b64encode(b'png-native-computer').decode()))
             self.assertIsNotNone(computer_shot)
         await self.check_generator_outputs([
-            ('image_generate', json.dumps({'success': True, 'image': str(image)}), {image.name: b'png-native-image'}),
+            ('image_generate', json.dumps({'success': True, 'image': str(image)}), {'image_brai.png': b'png-native-image'}),
             ('video_generate', json.dumps(video.success_response(video=str(movie), model='fixture', prompt='movie',
-                provider='fixture')), {movie.name: b'mp4-native-video'}),
-            ('text_to_speech', audio_result, {audio.name: b'OggS-native-command'}),
-            ('browser_vision', screenshot, {shot.name: b'png-native-capture'}),
+                provider='fixture')), {'video_brai.mp4': b'mp4-native-video'}),
+            ('text_to_speech', audio_result, {'audio_brai.ogg': b'OggS-native-command'}),
+            ('browser_vision', screenshot, {'screenshot_brai.png': b'png-native-capture'}),
             ('computer_use', json.dumps({'screenshot_path': computer_shot,
                 'summary': 'shareable screenshot saved to ' + computer_shot}),
                 {Path(computer_shot).name: b'png-native-computer'}),
@@ -592,12 +592,14 @@ class FileIdentityTest(unittest.IsolatedAsyncioTestCase):
             with patch.dict(sys.modules, {'hermes_constants': SimpleNamespace(get_hermes_home=lambda: self.home)}), \
                     patch.object(native.shutil, 'rmtree', side_effect=OSError('Cleanup failed')), \
                     self.assertLogs('files.native', level='WARNING') as logs:
-                result = json.loads(native.after_tool('image_generate', {}, json.dumps({'success': True,
-                    'image': str(image), 'host_image': str(image), 'agent_visible_image': str(image)})))
+                result = json.loads(native.after_tool('image_generate', {'artifact_title': 'Ужин в ресторане'},
+                    json.dumps({'success': True, 'image': str(image), 'host_image': str(image),
+                                'agent_visible_image': str(image)})))
             self.assertTrue(result['success'])
             self.assertEqual(result['image'], result['host_image'])
             self.assertEqual(result['image'], result['agent_visible_image'])
             self.assertEqual(Path(result['image']).read_bytes(), b'generated once')
+            self.assertEqual(Path(result['image']).name, 'ужин-в-ресторане_brai.png')
             self.assertIn(result['artifactId'], backend.remote)
             self.assertEqual(sum(method == 'files.publish' for method, _ in backend.calls), 1)
             self.assertIn('BRAI_GENERATED_OUTPUT_CLEANUP_FAILED', logs.output[0])

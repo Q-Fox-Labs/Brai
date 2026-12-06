@@ -615,6 +615,20 @@
               "pattern": "^/"
             }
           }
+        },
+        {
+          "name": "filenames",
+          "required": false,
+          "schema": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
         }
       ],
       "result": {
@@ -1401,6 +1415,23 @@
           "schema": {
             "type": "integer",
             "minimum": 0
+          }
+        },
+        {
+          "name": "filename",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        {
+          "name": "sha256",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
           }
         }
       ],
@@ -2215,6 +2246,13 @@
               "audio",
               "screenshot"
             ]
+          }
+        },
+        {
+          "name": "title",
+          "required": false,
+          "schema": {
+            "type": "string"
           }
         }
       ],

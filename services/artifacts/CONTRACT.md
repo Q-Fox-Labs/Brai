@@ -17,7 +17,7 @@ Artifact хранит UUID artifactId, ownerId, requestId, kind (original|copy),
 | brai.artifacts.v1.prepare | {requestId,ownerId,kind,metadata} | {artifact,uploadUrl} |
 | brai.artifacts.v1.get | {artifactId} | Artifact |
 | brai.artifacts.v1.update | {requestId,artifactId,metadata} | Artifact |
-| brai.artifacts.v1.list | {filter:{ownerId,kind?,status?,source?},sort,order,limit,offset} | {items,total,limit,offset,sort,order} |
+| brai.artifacts.v1.list | {filter:{ownerId,kind?,status?,source?,filename?,sha256?},sort,order,limit,offset} | {items,total,limit,offset,sort,order} |
 | brai.artifacts.v1.stats | {ownerId} | {originalCount,copyCount,totalCount,originalBytes,copyBytes,totalBytes} |
 | brai.artifacts.v1.delete | {requestId,artifactId} | Artifact со статусом deleted |
 | brai.artifacts.v1.relation.add / .remove | {requestId,modelArtifactId,originalArtifactId} | {relation} |
@@ -32,7 +32,7 @@ Artifact хранит UUID artifactId, ownerId, requestId, kind (original|copy),
 | brai.artifacts.v1.link.create | {requestId,artifactId,expiresAt?} | {link} |
 | brai.artifacts.v1.link.revoke | {requestId,linkId} | {link} |
 
-prepare.metadata требует title, исходное filename, extension, mimeType, source; геометка, UTC materialCreatedAt и произвольный объект details необязательны. Ограничения длины строк считаются в Unicode code points. Непредставимые в PostgreSQL NUL и непарные UTF-16 surrogates в строках и JSON ключах дают 400 INVALID_ARGUMENT; они не означают недоступность хранилища. update.metadata — непустой patch этих полей без ownerId, размера, hash, состояния или байтов. list всегда ограничен ownerId, сортируется стабильно по createdAt или sizeBytes с artifactId как tie-breaker; order — asc или desc. stats включает только ready; deleting исключён с начала удаления. Размер deleted записи сохраняется для истории.
+prepare.metadata требует title, исходное filename, extension, mimeType, source; геометка, UTC materialCreatedAt и произвольный объект details необязательны. Ограничения длины строк считаются в Unicode code points. Непредставимые в PostgreSQL NUL и непарные UTF-16 surrogates в строках и JSON ключах дают 400 INVALID_ARGUMENT; они не означают недоступность хранилища. update.metadata — непустой patch этих полей без ownerId, размера, hash, состояния или байтов. list всегда ограничен ownerId, поддерживает точные фильтры filename и sha256 по сохранённым метаданным и сортируется стабильно по createdAt или sizeBytes с artifactId как tie-breaker; order — asc или desc. stats включает только ready; deleting исключён с начала удаления. Размер deleted записи сохраняется для истории.
 
 Relation — уникальная пара model/copy → original. Повторное добавление не создаёт дубликат; удаление отсутствующей связи успешно. Обе записи должны принадлежать одному owner. Reference scope — {ownerId,projectId,threadId,operationId}. Attachment — упорядоченная пара {originalArtifactId,modelArtifactId}. Все ID должны принадлежать owner. commandHash — SHA-256 канонического native payload; clientUserMessageId сохраняет точное значение native-команды.
 

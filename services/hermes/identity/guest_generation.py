@@ -21,7 +21,7 @@ def trusted_silero(instructions_root):
     return lambda provider, config: provider == 'silero' and config == expected
 
 
-def install(*, role, allowed, operation, broker_call, resolve_artifact, trusted_tts):
+def install(*, role, allowed, operation, broker_call, resolve_artifact, trusted_tts, title=lambda: None):
     from agent import provider_media
     from tools import tts_tool, browser_tool
 
@@ -42,7 +42,8 @@ def install(*, role, allowed, operation, broker_call, resolve_artifact, trusted_
         return True
 
     def begin(kind):
-        value = broker_call('generated.begin', {'kind': kind})
+        label = title()
+        value = broker_call('generated.begin', {'kind': kind, **({'title': label} if isinstance(label, str) else {})})
         if not isinstance(value, dict) or set(value) != {'ticket', 'path'}:
             raise PermissionError('Invalid generation ticket')
         return value

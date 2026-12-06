@@ -44,8 +44,8 @@ class OwnerFilesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.saved,text.encode('utf-8'))
         self.assertEqual(self.calls[0][0],'artifacts.publish')
         self.assertEqual(self.calls[0][1]['uid'],self.uid)
-        self.assertEqual(result['filename'],'result.py')
-        self.assertEqual(result['markdown'],'[result.py](artifact:'+result['artifactId']+')')
+        self.assertEqual(result['filename'],'result_brai.py')
+        self.assertEqual(result['markdown'],'[result_brai.py](artifact:'+result['artifactId']+')')
         self.assertEqual(list(self.stage.iterdir()),[])
 
     async def test_path_traversal_and_control_names_are_rejected(self):

@@ -8,11 +8,14 @@ import math
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import tempfile
 import uuid
 import zipfile
+
+from .store import generated_filename
 
 MAX_FILE = 64 * 1024 * 1024
 MAX_MEDIA_FILE = 2**31  # Existing Artifacts upload budget.
@@ -303,6 +306,8 @@ class OwnerFiles:
                 or not isinstance(params['content'], str)
                 or not isinstance(params['requestId'], str) or not 1 <= len(params['requestId']) <= 256):
             raise ValueError('Invalid text artifact')
+        supplied = Path(params['filename'])
+        filename = generated_filename(supplied.stem, supplied.suffix or '.txt', 'text')
         raw = params['content'].encode('utf-8')
         if len(raw) > 1024 * 1024:
             raise ValueError('Text artifact too large')
@@ -311,7 +316,7 @@ class OwnerFiles:
         os.close(checked)
         folder = Path(tempfile.mkdtemp(prefix='text-', dir=stage))
         try:
-            path = folder / params['filename']
+            path = folder / filename
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             try:
                 with os.fdopen(fd, 'wb') as stream:
@@ -322,7 +327,7 @@ class OwnerFiles:
                 raise
             result = await self.control.call('artifacts.publish', {'uid': uid, 'path': str(path),
                 'requestId': params['requestId']}, timeout=1800)
-            if result.get('filename') != params['filename'] or result.get('sizeBytes') != len(raw) or result.get('sha256') != hashlib.sha256(raw).hexdigest():
+            if result.get('filename') != filename or result.get('sizeBytes') != len(raw) or result.get('sha256') != hashlib.sha256(raw).hexdigest():
                 raise PermissionError('Text artifact bytes changed')
             value = self.materialize(uid, profile, result)
             name = value['filename'].replace('\\','\\\\').replace('[','\\[').replace(']','\\]')
@@ -342,6 +347,7 @@ class OwnerFiles:
                 or any(ord(c) < 32 or c in '/\\' for c in name)
                 or type(request_id) is not str or not 1 <= len(request_id) <= 256):
             raise ValueError('Invalid structured artifact name or request')
+        name = generated_filename(Path(name).stem, extension, kind)
         try:
             raw_spec = json.dumps(spec, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
         except (TypeError, ValueError, UnicodeError, OverflowError) as exc:
@@ -476,25 +482,33 @@ class OwnerFiles:
             os.close(fd)
             raise
 
-    async def prepare_ingress(self, uid, profile, paths):
-        """Перенести уже скачанные файлы ingress в media проверенного профиля."""
+    async def prepare_ingress(self, uid, profile, paths, filenames=None):
+        """Перенести скачанные файлы ingress с безопасными оригинальными именами."""
         if not isinstance(paths, list) or len(paths) > 100 or any(not isinstance(p, str) for p in paths):
             raise ValueError('Invalid input paths')
+        if filenames is None:
+            filenames = [None] * len(paths)
+        if not isinstance(filenames, list) or len(filenames) != len(paths):
+            raise ValueError('Invalid input filenames')
         copied = []
-        for path in paths:
+        for path, filename in zip(paths, filenames):
             roots = [root for root in self.config['ingressReadRoots'] if Path(path).is_relative_to(root)]
             if len(roots) != 1:
                 raise PermissionError('Ingress root denied')
-            copied.append(await asyncio.to_thread(self.copy_ingress_file, roots[0], path, uid, profile))
+            copied.append(await asyncio.to_thread(self.copy_ingress_file, roots[0], path, uid, profile, filename))
         return {'paths': copied}
 
-    def copy_ingress_file(self, root, path, uid, profile):
+    def copy_ingress_file(self, root, path, uid, profile, filename=None):
+        if (not isinstance(filename, str) or not filename.strip() or filename in ('.', '..')
+                or re.search(r'[/\\<>?#%\x00-\x1f\x7f\ud800-\udfff]', filename)
+                or len(filename.encode('utf-8')) > 255):
+            filename = Path(path).name
         maximum = media_file_limit(path)
         source = open_file(root, path, self.config['ingressUid'], maximum=maximum)
         try:
             receipt = {}
             destination = copy_to_profile(source, profile['home'], 'media', uuid.uuid4().hex,
-                                          Path(path).name, uid, receipt=receipt, maximum=maximum)
+                                          filename, uid, receipt=receipt, maximum=maximum)
             folder = open_directory(Path(destination).parent, uid)
             try:
                 fd = os.open('.brai-admission.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)

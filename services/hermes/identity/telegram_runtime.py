@@ -1491,13 +1491,16 @@ class Resolver:
         extra = [i['path'] for i in inputs if i.get('path') not in paths]
         all_paths = paths + extra
         if all_paths:
-            prepared = await broker_call('ingress.prepare', {'uid': uid, 'turnId': turn['id'], 'paths': all_paths}, timeout=120)
+            names = {item['path']: item['filename'] for item in inputs if 'filename' in item}
+            prepared = await broker_call('ingress.prepare', {'uid': uid, 'turnId': turn['id'], 'paths': all_paths,
+                **({'filenames': [names.get(path) for path in all_paths]} if names else {})}, timeout=120)
             mapped = prepared.get('paths')
             if not isinstance(mapped, list) or len(mapped) != len(all_paths):
                 raise ValueError('Media preparation failed')
             replacements = dict(zip(all_paths, mapped))
             data['media_urls'] = [replacements[p] for p in paths]
-            data['identity_inputs'] = [{**item, 'path': replacements[item['path']]} for item in inputs]
+            data['identity_inputs'] = [{**{key: value for key, value in item.items() if key != 'filename'},
+                                        'path': replacements[item['path']]} for item in inputs]
         if private and welcome_enabled():
             candidate = welcome_dialogue_id(self.adapter._bot.id, route)
             if candidate is not None:

@@ -9,13 +9,13 @@ from urllib.parse import urlsplit
 
 FIELDS = {
  'web_search': ({'query'}, {'limit'}),
- 'image_generate': ({'prompt'}, {'aspect_ratio'}),
- 'text_to_speech': ({'text'}, {'speed','instructions'}),
+ 'image_generate': ({'prompt'}, {'aspect_ratio','artifact_title'}),
+ 'text_to_speech': ({'text'}, {'speed','instructions','artifact_title'}),
  'browser_navigate': ({'url'}, set()), 'browser_snapshot': (set(), {'full'}),
  'browser_click': ({'ref'}, set()), 'browser_type': ({'ref','text'}, set()),
  'browser_scroll': ({'direction'}, set()), 'browser_back': (set(), set()),
  'browser_press': ({'key'}, set()), 'browser_get_images': (set(), set()),
- 'browser_vision': ({'question'}, {'annotate'}),
+ 'browser_vision': ({'question'}, {'annotate','artifact_title'}),
  'browser_dialog': ({'action'}, {'prompt_text','dialog_id'}),
 }
 KEYS = frozenset(('Enter','Tab','Escape','Space','ArrowUp','ArrowDown','ArrowLeft',
@@ -34,6 +34,8 @@ def validate(name, args):
     try:
         required, optional = FIELDS[name]
         if not isinstance(args,dict) or not required <= set(args) <= required | optional:
+            return False
+        if 'artifact_title' in args and not _text(args['artifact_title'], 255):
             return False
         if len(json.dumps(args,ensure_ascii=False,allow_nan=False).encode()) > 131072:
             return False

@@ -15,7 +15,17 @@ import shutil
 import sqlite3
 import stat
 import threading
+import unicodedata
 import uuid
+
+
+def generated_filename(title, extension, fallback):
+    """Собрать имя результата с проверенным расширением и сохранить цельные буквы."""
+    value = unicodedata.normalize('NFC', title.strip().lower()) if isinstance(title, str) else ''
+    stem = re.sub(r'[^\w]+|_+', '-', value.removesuffix('_brai')).strip('-') or fallback
+    tail = '_brai' + extension
+    stem = stem.encode('utf-8')[:255 - len(tail.encode('utf-8'))].decode('utf-8', errors='ignore').rstrip('-')
+    return (stem or fallback) + tail
 
 
 class FileError(Exception):

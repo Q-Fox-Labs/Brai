@@ -7,7 +7,7 @@ export type ArtifactRecord = {artifact:Artifact; prepareInput:{ownerId:string;ki
 export type Relation = {modelArtifactId:string;originalArtifactId:string;createdAt:string};
 export type Link = {linkId:string;artifactId:string;url:string;expiresAt:string|null;revokedAt:string|null};
 export type LinkRecord = {link:Link;requestId:string;expiresInput:string|null;token:string};
-export type ListInput = {filter:{ownerId:string;kind?:Artifact["kind"];status?:Artifact["status"];source?:string};sort:"createdAt"|"sizeBytes";order:"asc"|"desc";limit:number;offset:number};
+export type ListInput = {filter:{ownerId:string;kind?:Artifact["kind"];status?:Artifact["status"];source?:string;filename?:string;sha256?:string};sort:"createdAt"|"sizeBytes";order:"asc"|"desc";limit:number;offset:number};
 export type Stats = {originalCount:number;copyCount:number;totalCount:number;originalBytes:number;copyBytes:number;totalBytes:number};
 /** Результат потребляется внутри withLocks; возврат iterator освобождает незавершённую выборку. */
 export type StoreItems<T> = Iterable<T> | AsyncIterable<T>;

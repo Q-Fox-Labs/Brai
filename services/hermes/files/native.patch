@@ -119,7 +119,24 @@
 
 --- a/model_tools.py
 +++ b/model_tools.py
-@@ -786,6 +786,9 @@
+@@ -479,6 +479,7 @@
+ def _apply_dynamic_schemas(tool_defs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+     """Apply _DYNAMIC_SCHEMA_REWRITERS in list order; the availability set is a
+     snapshot taken before any rewrite (no rewriter's inputs are droppable)."""
++    import brai_files
+     available = {t["function"]["name"] for t in tool_defs}
+     out = []
+     for td in tool_defs:
+@@ -486,7 +487,7 @@
+         if rewrite is not None:
+             td = rewrite(td, available)
+         if td is not None:
+-            out.append(td)
++            out.append(brai_files.generated_tool_definition(td))
+     return out
+
+
+@@ -786,6 +787,9 @@
          if block_message is not None:
              return function_args, (tool_error(block_message), "plugin_block", block_message)
 
@@ -129,7 +146,18 @@
      # ACP/Zed edit approval before any file mutation. The requester is bound
      # via ContextVar only for ACP sessions, so CLI/gateway paths are unaffected.
      try:
-@@ -845,7 +848,7 @@
+@@ -835,7 +839,9 @@
+         from tools.connectors import dispatch_connector_call, is_connector_name
+         if is_connector_name(function_name):
+             return dispatch_connector_call(function_name, next_args, ids.tool_call_id)
+-        return registry.dispatch(function_name, next_args, **dispatch_kwargs)
++        import brai_files
++        with brai_files.generation_arguments(function_name, next_args) as tool_args:
++            return registry.dispatch(function_name, tool_args, **dispatch_kwargs)
+
+     with _approval_observability(ids):
+         if skip_tool_execution_middleware:
+@@ -845,7 +851,7 @@
                                               **ids.hook_kwargs())
 
 
@@ -138,7 +166,7 @@
                                        ids: _CallIds) -> Any:
      """transform_tool_result: plugins may replace the final result string.
 
-@@ -863,6 +866,13 @@
+@@ -863,6 +869,13 @@
      except Exception as _hook_err:
          logger.debug("transform_tool_result hook error: %s", _hook_err)
      return result

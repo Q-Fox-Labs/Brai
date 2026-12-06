@@ -22,8 +22,15 @@ async def capture(adapter, event):
     group = str(getattr(raw, 'media_group_id', None) or metadata.get('_brai_photo_group') or message)
     if any(not isinstance(path, str) or not Path(path).is_absolute() for path in paths):
         raise FileError('FILES_OWNER_REQUIRED')
+    original_name = None
+    if len(paths) == 1:
+        for kind in ('document', 'audio', 'video', 'animation'):
+            original_name = getattr(getattr(raw, kind, None), 'file_name', None)
+            if original_name:
+                break
     event._brai_identity_inputs = [{'path': path, 'itemId': message + ':' + str(index),
-        'caption': event.text or '', 'groupId': group} for index, path in enumerate(paths)]
+        'caption': event.text or '', 'groupId': group, **({'filename': original_name} if original_name else {})}
+        for index, path in enumerate(paths)]
     return False
 
 
@@ -92,6 +99,16 @@ def install_adapter(adapter):
 
 def schedule_recovery(adapter):
     """Личные FileStore восстанавливаются в своём worker."""
+
+
+def generated_tool_definition(definition):
+    """Сохранить схемы ingress, где нет инструментов профиля."""
+    return definition
+
+
+def generation_arguments(name, args):
+    """Передать неизменные аргументы dispatcher ingress."""
+    return nullcontext(args)
 
 
 def __getattr__(name):

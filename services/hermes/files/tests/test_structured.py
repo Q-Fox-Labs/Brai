@@ -41,7 +41,7 @@ class StructuredTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_document_published(self):
         result = await self.port.create_structured(self.uid, self.profile, {'filename': 'результат.docx', 'requestId': 'd1', 'document': {'paragraphs': ['Привет & мир']}}, 'document')
-        self.assertTrue(result['markdown'].startswith('[результат.docx](artifact:'))
+        self.assertTrue(result['markdown'].startswith('[результат_brai.docx](artifact:'))
         self.assertEqual(self.calls[0][0], 'artifacts.publish')
         self.assertEqual(self.calls[0][1]['uid'], self.uid)
         self.assertEqual(self.calls[0][1]['requestId'], 'd1')

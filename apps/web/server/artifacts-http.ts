@@ -97,7 +97,7 @@ function parsePrepare(value: unknown): PrepareInput {
 }
 
 function metadataFor(input: PrepareInput): Metadata {
-  const filename = input.filename.trim();
+  const filename = input.filename;
   return { title: filename, filename, extension: extension(input.mimeType), mimeType: input.mimeType, source: "agent", details: { projectId: input.projectId, threadId: input.threadId } };
 }
 
@@ -105,7 +105,7 @@ function preparedMatches(artifact: Artifact, ownerId: string, input: PrepareInpu
   const details = artifact.details;
   return artifact.ownerId === ownerId && artifact.kind === input.kind && artifact.source === "agent"
     && details?.projectId === input.projectId && details?.threadId === input.threadId
-    && artifact.filename === input.filename.trim() && artifact.mimeType === input.mimeType;
+    && artifact.filename === input.filename && artifact.mimeType === input.mimeType;
 }
 
 /** Создаёт/восстанавливает подготовку с неизменным requestId и доверенной областью из сессии. */

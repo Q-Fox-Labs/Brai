@@ -35,7 +35,10 @@ function localInput(operation:string,value:unknown,limits:{page?:number;items?:n
   switch(operation){
     case "prepare":str(input.ownerId,128);if(!["original","copy"].includes(input.kind))fail();metadata(input.metadata);break;
     case "update":metadata(input.metadata,true);break;
-    case "list":{const f=object(input.filter);str(f.ownerId,128);if(f.kind!==undefined&&!["original","copy"].includes(f.kind)||f.status!==undefined&&!["pending","ready","deleting","deleted","failed"].includes(f.status))fail();if(f.source!==undefined)str(f.source,128);if(!["createdAt","sizeBytes"].includes(input.sort)||!["asc","desc"].includes(input.order)||!Number.isSafeInteger(input.limit)||input.limit<1||!Number.isSafeInteger(input.offset)||input.offset<0)fail();if(limits.page!==undefined&&input.limit>limits.page)throw new ArtifactError("PAYLOAD_TOO_LARGE");break;}
+    case "list":{const f=object(input.filter);str(f.ownerId,128);if(f.kind!==undefined&&!["original","copy"].includes(f.kind)||f.status!==undefined&&!["pending","ready","deleting","deleted","failed"].includes(f.status))fail();if(f.source!==undefined)str(f.source,128);
+      if(f.filename!==undefined)str(f.filename,1024);
+      if(f.sha256!==undefined&&(typeof f.sha256!=="string"||!/^[0-9a-f]{64}$/.test(f.sha256)))fail();
+      if(!["createdAt","sizeBytes"].includes(input.sort)||!["asc","desc"].includes(input.order)||!Number.isSafeInteger(input.limit)||input.limit<1||!Number.isSafeInteger(input.offset)||input.offset<0)fail();if(limits.page!==undefined&&input.limit>limits.page)throw new ArtifactError("PAYLOAD_TOO_LARGE");break;}
     case "stats":str(input.ownerId,128);break;
     case "relationAdd":case "relationRemove":uuid(input.modelArtifactId);uuid(input.originalArtifactId);break;
     case "referenceReserve":scope(input.scope);str(input.clientUserMessageId);if(typeof input.commandHash!=="string"||!/^[0-9a-f]{64}$/.test(input.commandHash))fail();if(!Array.isArray(input.attachments))fail();if(limits.attachments!==undefined&&input.attachments.length>limits.attachments)throw new ArtifactError("PAYLOAD_TOO_LARGE");for(const a of input.attachments){object(a);uuid(a.originalArtifactId);uuid(a.modelArtifactId);}break;
