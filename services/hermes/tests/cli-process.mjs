@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 // spawnSync использовал стандартный maxBuffer Node; сохраняем тот же предел вывода.
 const maxBuffer = 1024 * 1024;
 
-export function startProcess(command, args, { env, signal } = {}) {
+export function startProcess(command, args, { cwd, env, signal } = {}) {
   let child;
   const result = new Promise(resolve => {
     let failure;
@@ -17,7 +17,7 @@ export function startProcess(command, args, { env, signal } = {}) {
         child.kill('SIGKILL');
       } else chunks.push(chunk);
     };
-    child = spawn(command, args, { env, signal, killSignal: 'SIGKILL' });
+    child = spawn(command, args, { cwd, env, signal, killSignal: 'SIGKILL' });
     child.stdout.on('data', collect('stdout', stdout));
     child.stderr.on('data', collect('stderr', stderr));
     child.on('error', error => { failure ??= error; });

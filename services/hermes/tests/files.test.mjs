@@ -2,7 +2,7 @@
 // ABOUTME: Запускает автономные проверки Python без сети или пользовательских данных.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { startProcess } from './cli-process.mjs';
 import { fileURLToPath } from 'node:url';
 import { fileMetadata, fileMetadataTools } from '../files/metadata.mjs';
 import { compileInput } from '../catalog.mjs';
@@ -25,6 +25,8 @@ test('file get/list use owner schemas and hide owner/internal addresses', async 
   const listed = await fileMetadata('files_list', {}, owner, request, fail);
   assert.equal(listed.items[0].ownerId, undefined);
   assert.deepEqual(calls[1].payload.filter, { ownerId: owner, status: 'ready' });
+  await fileMetadata('files_list', { filename: artifact.filename, sha256: artifact.sha256 }, owner, request, fail);
+  assert.deepEqual(calls[2].payload.filter, { ownerId: owner, status: 'ready', filename: artifact.filename, sha256: artifact.sha256 });
   await assert.rejects(fileMetadata('files_get', { artifactId: id }, 'another-owner', request, fail), /FORBIDDEN/);
 });
 
@@ -43,14 +45,20 @@ test('file sets preserve order, duplicates, captions and an explicit delivery mo
   }
 });
 
-test('universal file lifecycle, albums, failures and migration pass without live services', { timeout: 60000 }, () => {
+test('universal file lifecycle, albums, failures and migration pass without live services', async t => {
   const script = fileURLToPath(new URL('../files/tests/test_files.py', import.meta.url));
-  const result = spawnSync('python3', ['-B', script], { encoding: 'utf8', timeout: 55000, maxBuffer: 1024 * 1024 });
+  const { result: pending } = startProcess('python3', ['-B', script], { signal: t.signal });
+  const result = await pending;
+  assert.ifError(result.error);
+  assert.equal(result.signal, null, result.stderr);
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });
 
- test('delegation results are persisted, scoped and consumed once', () => {
+test('delegation results are persisted, scoped and consumed once', async t => {
   const script = fileURLToPath(new URL('../files/tests/test_delegation.py', import.meta.url));
-  const result = spawnSync('python3', ['-B', script], { encoding: 'utf8', timeout: 10000 });
+  const { result: pending } = startProcess('python3', ['-B', script], { signal: t.signal });
+  const result = await pending;
+  assert.ifError(result.error);
+  assert.equal(result.signal, null, result.stderr);
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });
