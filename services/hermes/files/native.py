@@ -18,7 +18,7 @@ import uuid
 import time
 import tempfile
 from urllib.parse import unquote, urlparse
-from .store import FileStore, FileError, FileMaterializationError, canonical, key, deliver, workspace_in_use, generated_filename
+from .store import FileStore, FileError, FileMaterializationError, canonical, key, deliver, workspace_in_use
 
 _store = None
 _telegram_observer = None
@@ -26,7 +26,8 @@ _recovery_targets = {}
 _operation = ContextVar('brai_file_operation', default=None)
 _generated_title = ContextVar('brai_generated_title', default=None)
 _GENERATED_NAMES = {'image_generate': 'image', 'video_generate': 'video', 'text_to_speech': 'audio',
-                    'browser_screenshot': 'screenshot', 'browser_vision': 'screenshot'}
+                    'browser_screenshot': 'screenshot', 'browser_vision': 'screenshot',
+                    'computer_use': 'screenshot'}
 _GENERATED_TITLE_FIELD = 'artifact_title'
 _sending = ContextVar('brai_file_sending', default=False)
 _inbound = ContextVar('brai_file_inbound', default=None)
@@ -1311,7 +1312,7 @@ def current_generated_title():
     return _generated_title.get()
 
 
-def _publish_tool_output(name, path, identity, operation, title):
+def _publish_tool_output(name, path, identity, operation, title, position):
     """Перенести точный native выход в workspace, сохранив прежний RPC публикации."""
     source_path = Path(path)
     roots = {
@@ -1328,9 +1329,13 @@ def _publish_tool_output(name, path, identity, operation, title):
     from hermes_constants import get_hermes_home
     home = Path(get_hermes_home())
     root = next((home / part for part in roots.get(name, ()) if source_path.parent == home / part), None)
+    if root is None and name in _GENERATED_NAMES and source_path.is_relative_to(store().work):
+        workspace = store().workspace(operation)
+        if source_path.is_relative_to(workspace):
+            root = workspace
     if root is None:
         return resolve(path, identity)  # Обычный guard отклонит неизвестный источник.
-    from .identity import copy_fd
+    from .identity import copy_fd, generated_filename
     from .runtime_reads import open_source
     source = open_source(root, source_path, os.getuid())
     folder = None
@@ -1338,6 +1343,8 @@ def _publish_tool_output(name, path, identity, operation, title):
         folder = Path(tempfile.mkdtemp(prefix='generated-', dir=store().workspace(operation)))
         fallback = _GENERATED_NAMES.get(name)
         extension = source_path.suffix
+        if fallback and position > 1:
+            title = f'{title or fallback} {position}'
         staged = folder / (generated_filename(title, extension, fallback)
                            if fallback and re.fullmatch(r'\.[A-Za-z0-9]+', extension) else source_path.name)
         target = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -1388,7 +1395,7 @@ def after_tool(name, args, result, **ids):
     def publish(path, field):
         if path not in outputs:
             outputs[path] = _publish_tool_output(name, path, ['output', operation, field, path], operation[0],
-                                                     args.get(_GENERATED_TITLE_FIELD))
+                                                     args.get(_GENERATED_TITLE_FIELD), len(outputs) + 1)
         return outputs[path]
 
     def visit(value):

@@ -40,7 +40,7 @@ class OwnerFilesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_utf8_newlines_nul_and_code_remain_exact_bytes(self):
         text = 'Привет\r\nline\n\x00print(42)\n'
-        result = await self.port.create_text(self.uid,self.profile,{'filename':'result.py','content':text,'requestId':'sol-1'})
+        result = await self.port.create_text(self.uid,self.profile,{'filename':'result_brai.py','content':text,'requestId':'sol-1'})
         self.assertEqual(self.saved,text.encode('utf-8'))
         self.assertEqual(self.calls[0][0],'artifacts.publish')
         self.assertEqual(self.calls[0][1]['uid'],self.uid)

@@ -56,6 +56,12 @@ test("ready bytes, SHA, stable pages, metadata-only edits and separate stats",as
   assert.equal(validateResponse(subjects.get,original),true);assert.equal(original.sha256,createHash("sha256").update("abcd").digest("hex"));assert.deepEqual(await readFile(join(root,"files",original.artifactId)),Buffer.from("abcd"));
   const page=await core.execute("list",{filter:{ownerId,status:"ready"},sort:"sizeBytes",order:"desc",limit:1,offset:0});assert.equal(page.total,2);assert.equal(page.items[0].artifactId,copy.artifactId);
   const next=await core.execute("list",{filter:{ownerId},sort:"sizeBytes",order:"desc",limit:1,offset:1});assert.equal(next.items[0].artifactId,original.artifactId);
+  const outsider=await upload("original",randomUUID(),"abcd");
+  const query={sort:"createdAt",order:"desc",limit:10,offset:0};
+  const matched=await core.execute("list",{...query,filter:{ownerId,status:"ready",filename:original.filename,sha256:outsider.sha256}});
+  assert.equal(matched.total,1);
+  assert.deepEqual(matched.items.map(item=>item.artifactId),[original.artifactId]);
+  assert.equal((await core.execute("list",{...query,filter:{ownerId,filename:"different",sha256:outsider.sha256}})).total,0);
   assert.deepEqual(await core.execute("stats",{ownerId}),{originalCount:1,copyCount:1,totalCount:2,originalBytes:4,copyBytes:8,totalBytes:12});
   await core.execute("update",{requestId:"u",artifactId:original.artifactId,metadata:{title:"changed",filename:"/etc/passwd",materialCreatedAt:null}});assert.deepEqual(await readFile(join(root,"files",original.artifactId)),Buffer.from("abcd"));
   assert.equal((await owner.query("SELECT count(*) FROM artifacts.artifact_links")).rows[0].count,"0");

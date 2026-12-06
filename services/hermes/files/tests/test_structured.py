@@ -40,7 +40,7 @@ class StructuredTests(unittest.IsolatedAsyncioTestCase):
         return {'artifactId': str(uuid.uuid4()), 'filename': Path(params['path']).name, 'sizeBytes': len(self.data), 'sha256': '0' * 64 if self.wrong_hash else hashlib.sha256(self.data).hexdigest()}
 
     async def test_document_published(self):
-        result = await self.port.create_structured(self.uid, self.profile, {'filename': 'результат.docx', 'requestId': 'd1', 'document': {'paragraphs': ['Привет & мир']}}, 'document')
+        result = await self.port.create_structured(self.uid, self.profile, {'filename': 'результат_brai.docx', 'requestId': 'd1', 'document': {'paragraphs': ['Привет & мир']}}, 'document')
         self.assertTrue(result['markdown'].startswith('[результат_brai.docx](artifact:'))
         self.assertEqual(self.calls[0][0], 'artifacts.publish')
         self.assertEqual(self.calls[0][1]['uid'], self.uid)

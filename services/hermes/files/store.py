@@ -15,17 +15,7 @@ import shutil
 import sqlite3
 import stat
 import threading
-import unicodedata
 import uuid
-
-
-def generated_filename(title, extension, fallback):
-    """Собрать имя результата с проверенным расширением и сохранить цельные буквы."""
-    value = unicodedata.normalize('NFC', title.strip().lower()) if isinstance(title, str) else ''
-    stem = re.sub(r'[^\w]+|_+', '-', value.removesuffix('_brai')).strip('-') or fallback
-    tail = '_brai' + extension
-    stem = stem.encode('utf-8')[:255 - len(tail.encode('utf-8'))].decode('utf-8', errors='ignore').rstrip('-')
-    return (stem or fallback) + tail
 
 
 class FileError(Exception):
@@ -344,7 +334,14 @@ class FileStore:
                     if 'audioMime' not in previous:
                         db.execute('UPDATE items SET source=? WHERE identity=?',
                                    (canonical({**previous, 'audioMime': audio_mime}), identity))
-            result = self.fetch(row["artifact"]) if row and row["artifact"] else self.publish(path, ["input", identity])
+                previous_path = None
+                if row and not row["artifact"]:
+                    publication = key([self.owner, ["input", identity]])
+                    pending = db.execute("SELECT path FROM publications WHERE identity=?", (publication,)).fetchone()
+                    if pending and Path(pending["path"]).is_file():
+                        # AIDEV-NOTE: Точный повтор использует исходный snapshot с его прежним именем.
+                        previous_path = pending["path"]
+            result = self.fetch(row["artifact"]) if row and row["artifact"] else self.publish(previous_path or path, ["input", identity])
             ref = self.checked(result)
             with self.db() as db:
                 db.execute("UPDATE items SET artifact=?,ref=? WHERE identity=?", (ref["artifactId"], canonical(ref), identity))

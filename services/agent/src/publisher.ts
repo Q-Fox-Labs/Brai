@@ -149,7 +149,13 @@ export async function createPublisher(config: PublisherConfig, port: PublisherPo
         if (!roots.some(root => inside(root, openedPath))) fail('READ_ROOT_DENIED');
         snapshot = await tempFrom(source.createReadStream({ highWaterMark: 65536, autoClose: false, signal }), signal);
         const filename = safeFilename(basename(path)), requestId = 'brai:agent:publish:v1:' + createHash('sha256').update(JSON.stringify([config.ownerId, input.requestId])).digest('hex');
-        const prepared = await query(subjects.prepare, { requestId, ownerId: config.ownerId, kind: 'original', metadata: { title: input.title ?? filename, filename, extension: extname(filename).slice(1), mimeType: mime(snapshot.prefix, filename), source: 'agent', details: { agentPublisher: { version: 1, sha256: snapshot.sha256, sizeBytes: snapshot.sizeBytes } } } }, signal);
+        const suffix = extname(filename).slice(1);
+        const extension = /^[A-Za-z0-9._-]{0,32}$/.test(suffix) ? suffix : '';
+        const prepared = await query(subjects.prepare, {
+          requestId, ownerId: config.ownerId, kind: 'original',
+          metadata: { title: input.title ?? filename, filename, extension, mimeType: mime(snapshot.prefix, filename),
+            source: 'agent', details: { agentPublisher: { version: 1, sha256: snapshot.sha256, sizeBytes: snapshot.sizeBytes } } },
+        }, signal);
         owned(prepared.artifact); const fingerprint = prepared.artifact.details?.agentPublisher;
         if (fingerprint?.sha256 !== snapshot.sha256 || fingerprint?.sizeBytes !== snapshot.sizeBytes) fail('OPERATION_CONFLICT');
         const localPath = await destination(prepared.artifact); await install(snapshot.path, localPath, snapshot, signal);

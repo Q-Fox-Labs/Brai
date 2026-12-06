@@ -12,10 +12,10 @@ import re
 import shutil
 import stat
 import tempfile
+import unicodedata
 import uuid
 import zipfile
 
-from .store import generated_filename
 
 MAX_FILE = 64 * 1024 * 1024
 MAX_MEDIA_FILE = 2**31  # Existing Artifacts upload budget.
@@ -23,6 +23,17 @@ MEDIA_SUFFIXES = frozenset({
     '.aac', '.caf', '.flac', '.m4a', '.mkv', '.mov', '.mp3', '.mp4', '.oga', '.ogg',
     '.opus', '.wav', '.webm', '.3gp', '.3g2',
 })
+
+
+def generated_filename(title, extension, fallback):
+    """Собрать имя результата с проверенным расширением и сохранить цельные буквы."""
+    value = unicodedata.normalize('NFC', title.strip().lower()) if isinstance(title, str) else ''
+    safe = ''.join(char if char.isalnum() or unicodedata.category(char).startswith('M') else ' '
+                   for char in value.removesuffix('_brai'))
+    stem = '-'.join(safe.split()) if any(char.isalnum() for char in safe) else fallback
+    tail = '_brai' + extension
+    stem = stem.encode('utf-8')[:255 - len(tail.encode('utf-8'))].decode('utf-8', errors='ignore').rstrip('-')
+    return (stem or fallback) + tail
 
 
 def media_file_limit(path, mime_type=None):
@@ -306,8 +317,6 @@ class OwnerFiles:
                 or not isinstance(params['content'], str)
                 or not isinstance(params['requestId'], str) or not 1 <= len(params['requestId']) <= 256):
             raise ValueError('Invalid text artifact')
-        supplied = Path(params['filename'])
-        filename = generated_filename(supplied.stem, supplied.suffix or '.txt', 'text')
         raw = params['content'].encode('utf-8')
         if len(raw) > 1024 * 1024:
             raise ValueError('Text artifact too large')
@@ -316,7 +325,7 @@ class OwnerFiles:
         os.close(checked)
         folder = Path(tempfile.mkdtemp(prefix='text-', dir=stage))
         try:
-            path = folder / filename
+            path = folder / params['filename']
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             try:
                 with os.fdopen(fd, 'wb') as stream:
@@ -327,7 +336,7 @@ class OwnerFiles:
                 raise
             result = await self.control.call('artifacts.publish', {'uid': uid, 'path': str(path),
                 'requestId': params['requestId']}, timeout=1800)
-            if result.get('filename') != filename or result.get('sizeBytes') != len(raw) or result.get('sha256') != hashlib.sha256(raw).hexdigest():
+            if result.get('filename') != params['filename'] or result.get('sizeBytes') != len(raw) or result.get('sha256') != hashlib.sha256(raw).hexdigest():
                 raise PermissionError('Text artifact bytes changed')
             value = self.materialize(uid, profile, result)
             name = value['filename'].replace('\\','\\\\').replace('[','\\[').replace(']','\\]')
@@ -347,7 +356,6 @@ class OwnerFiles:
                 or any(ord(c) < 32 or c in '/\\' for c in name)
                 or type(request_id) is not str or not 1 <= len(request_id) <= 256):
             raise ValueError('Invalid structured artifact name or request')
-        name = generated_filename(Path(name).stem, extension, kind)
         try:
             raw_spec = json.dumps(spec, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
         except (TypeError, ValueError, UnicodeError, OverflowError) as exc:
@@ -499,13 +507,16 @@ class OwnerFiles:
         return {'paths': copied}
 
     def copy_ingress_file(self, root, path, uid, profile, filename=None):
-        if (not isinstance(filename, str) or not filename.strip() or filename in ('.', '..')
+        if (not isinstance(filename, str) or not filename.strip() or filename in ('.', '..', '.brai-admission.json')
                 or re.search(r'[/\\<>?#%\x00-\x1f\x7f\ud800-\udfff]', filename)
                 or len(filename.encode('utf-8')) > 255):
             filename = Path(path).name
         maximum = media_file_limit(path)
         source = open_file(root, path, self.config['ingressUid'], maximum=maximum)
         try:
+            # AIDEV-NOTE: Для больших медиа downstream допуск зависит от расширения.
+            if os.fstat(source).st_size > media_file_limit(filename):
+                filename = Path(path).name
             receipt = {}
             destination = copy_to_profile(source, profile['home'], 'media', uuid.uuid4().hex,
                                           filename, uid, receipt=receipt, maximum=maximum)

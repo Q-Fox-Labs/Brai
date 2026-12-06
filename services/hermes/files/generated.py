@@ -9,8 +9,7 @@ import stat
 import tempfile
 import time
 
-from .identity import MAX_FILE, copy_fd, open_directory
-from .store import generated_filename
+from .identity import MAX_FILE, copy_fd, generated_filename, open_directory
 
 NAMES = {'image': 'image.png', 'audio': 'audio.ogg', 'screenshot': 'screenshot.png'}
 

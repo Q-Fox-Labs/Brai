@@ -105,7 +105,7 @@ function preparedMatches(artifact: Artifact, ownerId: string, input: PrepareInpu
   const details = artifact.details;
   return artifact.ownerId === ownerId && artifact.kind === input.kind && artifact.source === "agent"
     && details?.projectId === input.projectId && details?.threadId === input.threadId
-    && artifact.filename === input.filename && artifact.mimeType === input.mimeType;
+    && (artifact.filename === input.filename || artifact.filename === input.filename.trim()) && artifact.mimeType === input.mimeType;
 }
 
 /** Создаёт/восстанавливает подготовку с неизменным requestId и доверенной областью из сессии. */
@@ -118,9 +118,19 @@ export async function prepareAttachment(request: Request): Promise<Response> {
     const session = await requireAgentSession(request), ownerId = agentOwnerId(session), input = parsePrepare(await readSmallJson(request));
     await requireProject(input.projectId);
     if (request.signal.aborted) throw failure(408, "REQUEST_TIMEOUT");
-    const value = await artifactCall<Prepared>(artifactSubjects.prepare, {
-      requestId: input.requestId, ownerId, kind: input.kind, metadata: metadataFor(input),
-    });
+    const prepare = { requestId: input.requestId, ownerId, kind: input.kind, metadata: metadataFor(input) };
+    let value: Prepared;
+    try {
+      value = await artifactCall<Prepared>(artifactSubjects.prepare, prepare);
+    } catch (error) {
+      const legacyFilename = input.filename.trim();
+      if (!(error instanceof ArtifactFailure) || error.status !== 409 || error.code !== "CONFLICT"
+        || legacyFilename === input.filename || request.signal.aborted) throw error;
+      // AIDEV-NOTE: Ранее этот requestId закреплял только имя без крайних пробелов.
+      value = await artifactCall<Prepared>(artifactSubjects.prepare, {
+        ...prepare, metadata: metadataFor({ ...input, filename: legacyFilename }),
+      });
+    }
     if (!preparedMatches(value.artifact, ownerId, input)) throw failure(409, "PREPARE_CONFLICT");
     return Response.json({ artifact: { artifactId: value.artifact.artifactId, status: value.artifact.status }, uploadUrl: uploadUrl(value.uploadUrl) }, { headers: noStore });
   } catch (error) { return errorResponse(error); }

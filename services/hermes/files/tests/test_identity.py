@@ -53,6 +53,11 @@ class FileIdentityTest(unittest.IsolatedAsyncioTestCase):
             'localPath': str(self.cached), 'mimeType': 'text/plain',
             'sizeBytes': 6, 'sha256': sha256(b'report').hexdigest()}
 
+    def test_generated_names_keep_spelling_and_one_brand_suffix(self):
+        self.assertEqual(identity.generated_filename('दीवाली की रात', '.png', 'image'), 'दीवाली-की-रात_brai.png')
+        self.assertEqual(identity.generated_filename('УЖИН_brai', '.png', 'image'), 'ужин_brai.png')
+        self.assertEqual(identity.generated_filename('../?', '.png', 'image'), 'image_brai.png')
+
     def tearDown(self):
         self.temp.cleanup()
 
@@ -65,6 +70,26 @@ class FileIdentityTest(unittest.IsolatedAsyncioTestCase):
 
     def own_cache(self, root, path, uid, **kwargs):
         return identity.open_file(root, path, self.uid, **kwargs)
+
+    async def test_telegram_document_retains_original_name_on_ingress(self):
+        ingress = self.root / 'ingress'
+        ingress.mkdir()
+        cached = ingress / 'doc_1234_internal.txt'
+        cached.write_bytes(b'report')
+        original = 'Мой отчёт.txt'
+        event = SimpleNamespace(message_id=12, text='', media_urls=[str(cached)],
+                                raw_message=SimpleNamespace(document=SimpleNamespace(file_name=original)))
+        await transport.capture(None, event)
+        names = [item['filename'] for item in event._brai_identity_inputs]
+        copied = await self.port.prepare_ingress(self.uid, self.profile, [str(cached)], names)
+        path = Path(copied['paths'][0])
+        self.assertEqual(path.name, original)
+        self.assertEqual(path.read_bytes(), b'report')
+        self.assertEqual(cached.name, 'doc_1234_internal.txt')
+        receipt = json.loads((path.parent / '.brai-admission.json').read_text())
+        self.assertEqual(receipt['sha256'], sha256(b'report').hexdigest())
+        reserved = await self.port.prepare_ingress(self.uid, self.profile, [str(cached)], ['.brai-admission.json'])
+        self.assertEqual(Path(reserved['paths'][0]).read_bytes(), b'report')
 
     def test_open_rejects_symlink_hardlink_and_foreign_uid(self):
         area = self.home / 'workspace'
@@ -430,24 +455,24 @@ class FileIdentityTest(unittest.IsolatedAsyncioTestCase):
         legacy_computer = output('image_cache', 'computer_use_legacy.png', png)
         cases = [
             ('image_generate', json.dumps({'success': True, 'image': image, 'host_image': image,
-                'agent_visible_image': image, 'prompt': 'wallpaper'}), {'wallpaper.png': png}),
-            ('video_generate', json.dumps({'success': True, 'video': video}), {'movie.mp4': Path(video).read_bytes()}),
+                'agent_visible_image': image, 'prompt': 'wallpaper'}), {'image_brai.png': png}),
+            ('video_generate', json.dumps({'success': True, 'video': video}), {'video_brai.mp4': Path(video).read_bytes()}),
             ('text_to_speech', json.dumps({'success': True, 'file_path': audio, 'file_paths': [audio, second],
                 'media_tag': '[[audio_as_voice]]\nMEDIA:' + audio + '\nMEDIA:' + second}),
-                {'speech.ogg': b'OggS-audio', 'speech-2.ogg': b'OggS-second'}),
-            ('browser_vision', json.dumps({'success': True, 'screenshot_path': shot}), {'browser.png': png}),
+                {'audio_brai.ogg': b'OggS-audio', 'audio-2_brai.ogg': b'OggS-second'}),
+            ('browser_vision', json.dumps({'success': True, 'screenshot_path': shot}), {'screenshot_brai.png': png}),
             ('browser_vision', {'_multimodal': True,
                 'meta': {'screenshot_path': native_shot, 'image_url': native_shot},
                 'text_summary': 'Screenshot path: ' + native_shot,
-                'content': [{'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AA=='}}]}, {'native.png': png}),
-            ('text_to_speech', json.dumps({'success': True, 'file_path': legacy_audio}), {'legacy.ogg': b'OggS-legacy'}),
-            ('browser_screenshot', json.dumps({'success': True, 'screenshot_path': legacy_shot}), {'legacy.png': png}),
+                'content': [{'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AA=='}}]}, {'screenshot_brai.png': png}),
+            ('text_to_speech', json.dumps({'success': True, 'file_path': legacy_audio}), {'audio_brai.ogg': b'OggS-legacy'}),
+            ('browser_screenshot', json.dumps({'success': True, 'screenshot_path': legacy_shot}), {'screenshot_brai.png': png}),
             ('computer_use', {'_multimodal': True, 'meta': {'screenshot_path': computer_shot},
                 'content': [{'type': 'text', 'text': 'shareable screenshot saved to ' + computer_shot},
                     {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AA=='}}],
-                'text_summary': 'shareable screenshot saved to ' + computer_shot}, {'computer_use_capture.png': png}),
+                'text_summary': 'shareable screenshot saved to ' + computer_shot}, {'screenshot_brai.png': png}),
             ('computer_use', json.dumps({'screenshot_path': legacy_computer,
-                'summary': 'shareable screenshot saved to ' + legacy_computer}), {'computer_use_legacy.png': png}),
+                'summary': 'shareable screenshot saved to ' + legacy_computer}), {'screenshot_brai.png': png}),
         ]
         await self.check_generator_outputs(cases)
         for path in (image, video, audio, second, shot, native_shot, legacy_audio, legacy_shot):
@@ -517,7 +542,7 @@ class FileIdentityTest(unittest.IsolatedAsyncioTestCase):
             ('browser_vision', screenshot, {'screenshot_brai.png': b'png-native-capture'}),
             ('computer_use', json.dumps({'screenshot_path': computer_shot,
                 'summary': 'shareable screenshot saved to ' + computer_shot}),
-                {Path(computer_shot).name: b'png-native-computer'}),
+                {'screenshot_brai.png': b'png-native-computer'}),
         ])
 
     def test_native_handoff_rejects_links_and_wrong_generator_roots(self):
