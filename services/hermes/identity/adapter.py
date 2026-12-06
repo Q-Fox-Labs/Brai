@@ -97,10 +97,13 @@ def make_adapter(config, platform, peer, publish_file):
             return super()._wants_auto_tts(event, *args, **kwargs)
 
         def _apply_topic_recovery(self, event):
-            actor = getattr(event.source, '_brai_actor_id', None)
+            source = event.source
+            actor = getattr(source, '_brai_actor_id', None)
             result = super()._apply_topic_recovery(event)
             if actor is not None:
                 event.source._brai_actor_id = actor
+                event.source._brai_avatar_action = getattr(source, '_brai_avatar_action', None)
+                event.source._brai_replied_artifacts = getattr(source, '_brai_replied_artifacts', None)
             return result
 
         async def _process_message_background(self, event, session_key):

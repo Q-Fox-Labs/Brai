@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { once } from 'node:events';
 import { createConnection } from 'node:net';
-import { createTelegramProfiles, telegramPhotoDownload } from './telegram-profiles.mjs';
+import { createTelegramProfiles, telegramAvatarPhoto, telegramPhotoFailure, telegramPhotoDownload } from './telegram-profiles.mjs';
 import { messageColumns, visibleChatMessage, sessionParticipant } from './chat-display.mjs';
 import { createTelegramChatRead } from './telegram-chat-read.mjs';
 
@@ -731,23 +731,32 @@ export async function startControl(config, adapters = {}) {
     const value = await response.json();
     return { ok: value?.ok === true ? true : value?.ok === false ? false : undefined };
   };
-  const telegramInfo = async (method, telegramId) => {
-    if (!['getMe', 'getChat'].includes(method)) throw new Error('INVALID_ARGUMENT');
+  const telegramInfo = async (method, telegramId, offset) => {
+    if (!['getMe', 'getChat', 'getUserProfilePhotos'].includes(method)) throw new Error('INVALID_ARGUMENT');
     const response = await fetch('https://api.telegram.org/bot' + config.telegramToken + '/' + method, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(method === 'getChat' ? { chat_id: telegramId } : {}), signal: AbortSignal.timeout(3000),
+      body: JSON.stringify(method === 'getChat' ? { chat_id: telegramId }
+        : method === 'getUserProfilePhotos' ? { user_id: Number(telegramId), offset, limit: 1 } : {}),
+      signal: AbortSignal.timeout(3000),
     });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw Object.assign(new Error('TELEGRAM_METADATA_UNAVAILABLE'), {status: response.status});
+    }
     const value = await response.json();
     if (value?.ok !== true) throw new Error('TELEGRAM_METADATA_UNAVAILABLE');
     return value.result;
   };
+  const profileInfo = adapters.telegramInfo ?? telegramInfo;
+  const photoDownload = adapters.telegramPhotoDownload ?? telegramPhotoDownload(config.telegramToken);
   const telegramProfiles = config.telegramProfilesPath ? createTelegramProfiles({ path: config.telegramProfilesPath,
-    info: adapters.telegramInfo ?? telegramInfo, download: adapters.telegramPhotoDownload ?? telegramPhotoDownload(config.telegramToken) }) : undefined;
+    info: profileInfo, download: photoDownload }) : undefined;
   const control = new Control({ origin: config.origin, cursorKey: config.cursorKey, registry, authCall,
     memoryRead, telegramProfiles, telegramSend: adapters.telegramSend ?? telegramSend, telegramInfo: adapters.telegramInfo ?? telegramInfo, chatRead: adapters.chatRead ?? createChatRead(config), artifactsCall: adapters.artifactsCall ?? artifactsCall,
     toolCatalog: adapters.toolCatalog, perUserRuntime: adapters.perUserRuntime, historyCall: adapters.historyCall,
     chatControl: adapters.chatControl ?? (config.ingressControlSocket ? createChatControl(config.ingressControlSocket, config.telegramJournalUid) : undefined),
     quarantineProfile: config.quarantineProfile, quarantineArtifactsOwnerId: config.quarantineArtifactsOwnerId });
+  control.avatarPhoto = (id, offset) => telegramAvatarPhoto(profileInfo, photoDownload, id, offset);
   control.onIdentityChanged = adapters.onIdentityChanged;
   control.bootstrapFilesConfiguration = adapters.bootstrapFilesConfiguration;
   const service = await nc.services.add({ name: 'brai_hermes_identity', version: '1.0.0', queue: 'brai_hermes_identity' });
@@ -810,6 +819,24 @@ export async function privateCall(runtime, method, params) {
   }
   if (method === 'login.send-reply' && (typeof params.messageId !== 'string' || !params.messageId)) throw new Error('INVALID_ARGUMENT');
   if (method === 'login.send' || method === 'login.send-reply') return control.sendLogin(params);
+  if (method === 'telegram.avatar-photo') {
+    if (Object.keys(params).some(key => !['uid','telegramId','offset'].includes(key)) ||
+        !Number.isSafeInteger(params.uid) || params.uid <= 0 ||
+        !/^[1-9][0-9]{0,15}$/.test(params.telegramId) || !Number.isSafeInteger(Number(params.telegramId))) throw new Error('INVALID_ARGUMENT');
+    const binding = async () => {
+      const data = await registry(), profile = data?.version === 1 && data.profiles?.[String(params.uid)];
+      const { user } = await authCall('telegram-resolve', { telegramId: params.telegramId });
+      if (profile?.status !== 'active' || user?.status !== 'active' || user.id !== profile.userId ||
+          user.profileId !== profile.profileId) throw new Error('FORBIDDEN');
+      return JSON.stringify([user.id, user.profileId, user.role, user.generation]);
+    };
+    const before = await binding();
+    let photo;
+    try { photo = await control.avatarPhoto(params.telegramId, params.offset); }
+    catch (error) { throw new Error(telegramPhotoFailure(error)); }
+    if (before !== await binding()) throw new Error('FORBIDDEN');
+    return photo;
+  }
   if (method === 'telegram.accounts') {
     if (Object.keys(params).some(key => !['uid', 'telegramId'].includes(key)) || !Number.isSafeInteger(params.uid) || params.uid <= 0 ||
         (params.telegramId !== undefined && (typeof params.telegramId !== 'string' || !/^[1-9][0-9]{0,19}$/.test(params.telegramId)))) throw new Error('INVALID_ARGUMENT');

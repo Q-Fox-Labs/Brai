@@ -146,7 +146,7 @@ export async function startRuntime(cfg=loadConfig()){
       }
       if(!input||Array.isArray(input)||Object.keys(input).some(k=>!["context","input"].includes(k))||!("context" in input)||!("input" in input))throw new Fault("INVALID_ARGUMENT");
       const p=await natsPrincipal(wire,input.context);
-      if(p.source==="hermes"&&(endpoint==="report"||endpoint==="get"))return executeAgent(endpoint,p,input.input,ctx);
+      if((endpoint==="get"&&(p.source==="web"||p.source==="hermes"))||(endpoint==="report"&&p.source==="hermes"))return executeAgent(endpoint,p,input.input,ctx);
       return execute(endpoint==="operator-list"?"list":endpoint as Operation,p,input.input,ctx,endpoint==="operator-list");
      },mutation).then(value=>msg.respond(Buffer.from(JSON.stringify(value))),error=>{
       const dto=failure(error,mutation);msg.respondError(statusCodes[dto.code],dto.code,Buffer.from(JSON.stringify(dto)));

@@ -765,12 +765,38 @@ class BatchOwnership:
     def __init__(self, adapter, mirror):
         self.adapter = adapter
         self.mirror = mirror
+        self.native_text_key = getattr(adapter, '_text_batch_key', None)
+        self.native_photo_key = getattr(adapter, '_photo_batch_key', None)
         self.tasks = {}
         self.task_inputs = {}
         mirror.pending_input = self.has_input
         self.detached = {}
         self.unknown = {}
         self.poisoned = False
+
+    def text_key(self, event):
+        """Сохранять отдельный вход для запроса и ответа в диалоге аватара."""
+        raw = getattr(event, 'raw_message', None)
+        reply = (getattr(event, 'reply_to_message_id', None) is not None
+                 or getattr(raw, 'external_reply', None) is not None)
+        return self.avatar_key(self.native_text_key(event), event, raw, getattr(raw, 'text', None), reply)
+
+    def photo_key(self, event, raw):
+        """Не смешивать отдельное фото аватара с соседними снимками."""
+        key = self.native_photo_key(event, raw)
+        if getattr(raw, 'media_group_id', None):
+            return key
+        return self.avatar_key(key, event, raw, getattr(raw, 'caption', None), True)
+
+    @staticmethod
+    def avatar_key(key, event, raw, text, has_attachment):
+        if (raw is None or getattr(raw, 'forward_origin', None) is not None
+                or str(event.source.user_id) != str(event.source.chat_id)):
+            return key
+        from .avatar.profile_avatar import avatar_action, avatar_followup
+        if avatar_action(text, has_attachment=has_attachment) or avatar_followup(text):
+            return f'{key}:avatar:{event.message_id}'
+        return key
 
     def has_input(self, key):
         """Удерживать вход и после снятия batch с timer, пока его native dispatch не завершён."""

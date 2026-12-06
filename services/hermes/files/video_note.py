@@ -4,6 +4,7 @@
 from pathlib import Path
 import asyncio
 import json
+import logging
 import re
 import subprocess
 import tempfile
@@ -83,7 +84,7 @@ def _audio_parts(source, directory, *, single=False):
     return parts
 
 
-def render_video_notes(files, audio, operation, *, python='/usr/bin/python3', single=False):
+def render_video_notes(files, audio, operation, *, python='/usr/bin/python3', single=False, avatar=None):
     """Вернуть MP4 для аудио, проверив предел одного кружочка для ответа."""
     if not audio['mimeType'].startswith('audio/'):
         raise FileError('VIDEO_NOTE_AUDIO_REQUIRED')
@@ -105,10 +106,19 @@ def render_video_notes(files, audio, operation, *, python='/usr/bin/python3', si
                 videos = []
                 for index, part in enumerate(parts):
                     output = directory / f'video-{index:06d}.mp4'
-                    subprocess.run([python, '-B', str(renderer), str(part), '--image', str(asset),
-                                    '--ffmpeg', '/usr/bin/ffmpeg',
-                                    '--output', str(output)], check=True,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    command = [python, '-B', str(renderer), str(part), '--ffmpeg', '/usr/bin/ffmpeg',
+                               '--output', str(output)]
+                    portrait = ['--avatar', str(avatar)] if avatar is not None else ['--image', str(asset)]
+                    try:
+                        subprocess.run([*command, *portrait], check=True,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    except subprocess.CalledProcessError:
+                        if avatar is None:
+                            raise
+                        logging.getLogger(__name__).warning('BRAI_PROFILE_AVATAR_RENDER_FAILED')
+                        avatar = None
+                        subprocess.run([*command, '--image', str(asset)], check=True,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     probe = subprocess.run(['/usr/bin/ffprobe', '-v', 'error', '-show_entries',
                                             'format=duration:stream=codec_type,codec_name,width,height',
                                             '-of', 'json', str(output)], check=True,

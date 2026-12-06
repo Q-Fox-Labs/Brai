@@ -75,7 +75,7 @@ test('OpenRPC inventory and references match private methods', async () => {
   assert.equal(rpc.openrpc, '1.3.2');
   assert.deepEqual(rpc.methods.map(item => item.name).sort(), [
     'identity.lifecycle-claim','identity.lifecycle-renew','identity.lifecycle-complete',
-    'identity.get','identity.resolve','telegram.accounts','telegram.link','telegram.unlink','identity.link-redeem','identity.invite-redeem','identity.profile-ready','authorize','identity.revalidate','login.send','login.send-reply',
+    'identity.get','identity.resolve','telegram.accounts','telegram.avatar-photo','telegram.link','telegram.unlink','identity.link-redeem','identity.invite-redeem','identity.profile-ready','authorize','identity.revalidate','login.send','login.send-reply',
     'permissions.bootstrap','tools.list','tools.call','files.configuration','files.get','files.list','files.prepare','artifacts.publish','artifacts.fetch',
     'dialogues.topic-suggestion'
   ].sort());
@@ -100,6 +100,35 @@ test('OpenRPC inventory and references match private methods', async () => {
     params:{uid:1001,telegramId:'42',privateChat:true,requestId:'r',threadId:7,messageId:'55'}});
   assert.deepEqual(login.result, {status:'sent'});
   assert.equal(sent[0].messageId, '55');
+});
+
+test('avatar photo port keeps personal bindings distinct and rechecks access after download', async () => {
+  const profile = { userId:'u', profileId:'p', status:'active' };
+  const own = { id:'u', profileId:'p', role:'user', generation:3, status:'active' };
+  const foreign = { ...own, id:'other' };
+  const users = new Map([['123', own], ['456', own], ['789', foreign]]);
+  const received = [];
+  let unlink = false;
+  const runtime = {
+    registry: async () => ({version:1,profiles:{'1001':profile}}),
+    authCall: async (method, {telegramId}) => {
+      assert.equal(method, 'telegram-resolve');
+      return {user:users.get(telegramId)};
+    },
+    control: { avatarPhoto: async (id, offset) => {
+      received.push([id,offset]);
+      if (unlink) users.delete(id);
+      return {nextOffset:null,jpeg:null};
+    } },
+  };
+  const photo = telegramId => handlePrivateRpc(runtime, {jsonrpc:'2.0',id:'r',
+    method:'telegram.avatar-photo',params:{uid:1001,telegramId,offset:0}});
+  for (const telegramId of ['123','456']) assert.deepEqual((await photo(telegramId)).result, {nextOffset:null,jpeg:null});
+  assert.ok((await photo('789')).error);
+  assert.deepEqual(received, [['123',0],['456',0]]);
+  unlink = true;
+  assert.ok((await photo('456')).error);
+  assert.deepEqual(received.at(-1), ['456',0]);
 });
 
 test('artifact descriptor response validates the single shared schema', async () => {

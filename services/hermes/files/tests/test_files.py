@@ -1,6 +1,7 @@
 # ABOUTME: Проверяет файловую границу Hermes с настоящими временными файлами и SQLite.
 # ABOUTME: Моделирует Artifacts/Bot API без сети, включая перезапуск и неизвестный результат отправки.
 import asyncio
+import base64
 from contextlib import contextmanager
 from hashlib import sha256
 import json
@@ -14,7 +15,7 @@ import sys
 import tempfile
 from types import SimpleNamespace, ModuleType
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 import uuid
 import wave
 
@@ -179,7 +180,7 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         second = SimpleNamespace(session_id='new-session', ephemeral_system_prompt='')
         with patch.object(native, 'commit_inbound'), native.inbound_handoff(source, '2'):
             with native.conversation(second, 'Следующий вопрос'):
-                self.assertIn('Сейчас: кружочек с апельсином', second.ephemeral_system_prompt)
+                self.assertIn('Сейчас: кружочек', second.ephemeral_system_prompt)
                 output = native.final_text('[[brai_reply_mode:voice]]\nГотово', 'turn-2')
             native.result_envelope({'final_response': output}, second)
         self.assertEqual(restarted.reply_mode(route), 'voice')
@@ -197,11 +198,11 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(native, 'commit_inbound'), native.inbound_handoff(second, '2'):
             with native.conversation(agent, 'Вопрос'):
                 self.assertIn('Сейчас: определяется историей беседы', agent.ephemeral_system_prompt)
-                self.assertNotIn('Сейчас: кружочек с апельсином', agent.ephemeral_system_prompt)
+                self.assertNotIn('Сейчас: кружочек', agent.ephemeral_system_prompt)
             native.result_envelope({'final_response': 'Ответ'}, agent)
         with patch.object(native, 'commit_inbound'), native.inbound_handoff(first, '3'):
             with native.conversation(agent, 'Вопрос'):
-                self.assertIn('Сейчас: кружочек с апельсином', agent.ephemeral_system_prompt)
+                self.assertIn('Сейчас: кружочек', agent.ephemeral_system_prompt)
             native.result_envelope({'final_response': 'Ответ'}, agent)
 
     def test_failed_or_cancelled_turn_does_not_change_reply_mode(self):
@@ -1351,6 +1352,171 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(c[1]['chat_id'] == 123 and c[1]['message_thread_id'] == 77 for c in calls))
         self.assertEqual(adapter._bot.captions, [None, '1'])
         self.assertEqual(adapter._bot.bytes, [b'fixture-0', b'fixture-1'])
+
+    async def test_first_personal_reply_uses_verified_actor_and_sends_video_on_avatar_failure(self):
+        from identity.avatar.profile_avatar import AvatarUnavailable
+        audio = self.input / 'personal-speech.wav'
+        with wave.open(str(audio), 'wb') as track:
+            track.setparams((1, 2, 16000, 0, 'NONE', ''))
+            track.writeframes(b'\0\0' * 8000)
+        video = self.input / 'personal-reply.mp4'
+        video.write_bytes(b'fixture MP4')
+        output = self.store.resolve(str(video), ['personal-video-test'])
+        actor = {'platform': 'telegram', 'chat': '456', 'sender': '456', 'thread': '7'}
+        candidate = {'source': actor, 'mode': None, 'current': 'video_note'}
+        avatar = self.store.work / 'fixture-avatar.json'
+        token = native._reply_mode_candidate.set(candidate)
+        try:
+            text = f'Первый ответ\n[[audio_as_video_note]]\nMEDIA:{audio}'
+            with patch.object(native, '_voice_experiment', return_value=True), \
+                    patch('identity.avatar.profile_avatar.prepare_avatar', return_value=avatar) as prepare, \
+                    patch('files.video_note.render_video_notes', return_value=[output]) as render:
+                staged = native.final_text(text, 'personal-first')
+                prepare.assert_called_once_with(self.store, '456')
+                self.assertEqual(render.call_args.kwargs, {'single': True, 'avatar': avatar})
+                self.assertIn('MEDIA:', staged)
+            if subprocess.run(['/usr/bin/python3', '-B', '-c', 'import cv2, numpy'], capture_output=True).returncode:
+                self.skipTest('Системный OpenCV рендерера отсутствует')
+            voice_only = f'[[brai_voice_only_text]]Первый ответ[[/brai_voice_only_text]]\n[[audio_as_video_note]]\nMEDIA:{audio}'
+            with patch.object(native, '_voice_experiment', return_value=True), \
+                    patch('identity.avatar.profile_avatar.prepare_avatar', side_effect=AvatarUnavailable):
+                staged = native.final_text(voice_only, 'personal-transient')
+            self.assertNotIn(native._ATTACHMENT_FAILURE_NOTE, staged)
+            path = next(json.loads(line.removeprefix('MEDIA:')) for line in staged.splitlines() if line.startswith('MEDIA:'))
+            items, _ = native.output_items([path])
+            self.assertEqual([item['presentation'] for item in items], ['video_note'])
+            send = AsyncMock(return_value=SimpleNamespace(message_id=101, video_note=SimpleNamespace()))
+            telegram = ModuleType('telegram')
+            for name in ('InputMediaPhoto', 'InputMediaVideo', 'InputMediaAudio', 'InputMediaDocument'):
+                setattr(telegram, name, object)
+            with self.store.materialize([items[0]['file']], 'personal-transient-test') as values:
+                with patch.dict(sys.modules, {'telegram': telegram}):
+                    await native.telegram_sender(SimpleNamespace(_bot=SimpleNamespace(send_video_note=send)),
+                                                 '456', {'thread_id': '7'}, 'single',
+                                                 [{**items[0], 'localPath': values[0]['localPath']}], False)
+            send.assert_awaited_once()
+            self.assertEqual(send.call_args.kwargs['length'], 640)
+        finally:
+            native._reply_mode_candidate.reset(token)
+
+    def test_manual_avatar_uses_only_admitted_attachment_and_requires_matching_confirmation(self):
+        from identity.avatar.profile_avatar import (_write_choice, avatar_action, avatar_dialogue_action,
+                                                    avatar_followup, build_portrait, confirm_avatar,
+                                                    prepare_avatar, preview_avatar)
+        asset = Path(native.__file__).resolve().parent.parent / 'identity' / 'avatar' / 'orange.png'
+        image = self.input / 'portrait.png'
+        image.write_bytes(asset.read_bytes())
+        attachment = self.store.resolve(str(image), ['source-portrait'])
+        landmarks = {'leftEye': [300, 270, 415, 355], 'rightEye': [585, 270, 700, 355],
+                     'mouth': [425, 590, 575, 660]}
+        portrait = {'png': base64.b64encode(image.read_bytes()).decode(), 'landmarks': landmarks}
+        account = SimpleNamespace(platform='telegram', profile='', user_id='123',
+                                  chat_id='456', thread_id='7', _brai_actor_id='456')
+        test_agent = SimpleNamespace(session_id='personal-avatar', ephemeral_system_prompt='')
+        delivered = {}
+        def request(text, message_id, artifacts=(), reply_ids=None, viewed=()):
+            account._brai_avatar_action = avatar_action(text, has_attachment=bool(artifacts) or reply_ids is not None)
+            account._brai_replied_artifacts = (message_id, reply_ids) if reply_ids is not None else None
+            event = SimpleNamespace(source=account)
+            route = native.source_of(event)
+            followup = avatar_followup(text)
+            if not account._brai_avatar_action and followup:
+                references = [delivered[value] for value in (viewed or reply_ids or ())]
+                account._brai_avatar_action = avatar_dialogue_action(
+                    self.store, '456', [route[name] for name in ('account', 'chat', 'thread')],
+                    message_id, followup, references)
+            inbound = (route, message_id, 'fixture-admission', artifacts) if artifacts else None
+            token = native._prepared_inbound.set(inbound)
+            try:
+                with native.inbound_handoff(account, message_id), native.conversation(test_agent, text):
+                    staged = native.final_text('Щас сделаю', message_id, final_output=True)
+                    if account._brai_avatar_action:
+                        prompt = test_agent.ephemeral_system_prompt
+                        self.assertIn('input и finish Диалогов', prompt)
+                        self.assertIn(json.dumps(native._public_partial_text(staged), ensure_ascii=False), prompt)
+                        self.assertNotIn('MEDIA:artifact:', prompt)
+                    return staged
+            finally:
+                native._prepared_inbound.reset(token)
+        builder = Mock(spec=build_portrait, return_value=portrait)
+        def preview(*args, **kwargs):
+            return preview_avatar(*args, **kwargs, build=builder)
+        def preview_id(output, request_id):
+            path = next(json.loads(line.removeprefix('MEDIA:')) for line in output.splitlines() if line.startswith('MEDIA:'))
+            items, _ = native.output_items([path])
+            self.assertEqual([item['presentation'] for item in items], ['photo'])
+            ident = items[0]['file']['artifactId']
+            delivered[ident] = {'artifactId': ident, 'inputMessageId': request_id}
+            return ident
+        with patch.object(native, '_voice_experiment', return_value=True), \
+                patch.object(native, 'commit_inbound'), patch('identity.avatar.profile_avatar.preview_avatar', side_effect=preview):
+            attached = [{'artifactId': attachment['artifactId']}]
+            output = request('Поставь эту фотографию на кружочки в стиле Акварель', '21', attached)
+            self.assertIn('Подходит такой аватар или переделать?', output)
+            self.assertNotIn('код', output)
+            first_preview = preview_id(output, '21')
+            self.assertIsNone(prepare_avatar(self.store, '456', build=Mock(return_value=None)))
+            account.thread_id = '8'
+            self.assertEqual(request('Да', '22', viewed=(first_preview,)), 'Щас сделаю')
+            account.thread_id = '7'
+            self.assertEqual(request('Да', '23'), 'Щас сделаю')
+            revised = request('Переделай в стиле Пиксель-арт', '24', reply_ids=(first_preview,))
+            second_preview = preview_id(revised, '24')
+            self.assertNotEqual(first_preview, second_preview)
+            self.assertEqual(request('Да', '25', viewed=(first_preview,)), 'Щас сделаю')
+            delivered[first_preview]['avatarOffer'] = True
+            self.assertIn('вариант уже сменился', request('Отмена', '25', reply_ids=(first_preview,)))
+            delivered[second_preview]['inputMessageId'] = '25'
+            self.assertEqual(request('Да', '26', viewed=(second_preview,)), 'Щас сделаю')
+            delivered[second_preview]['inputMessageId'] = '24'
+            self.assertIn('Аватар установлен', request('Да, ставь', '26', viewed=(second_preview,)))
+            self.assertIn('Аватар установлен', request('Да, ставь', '26', viewed=(second_preview,)))
+            builder.return_value = None
+            rejected = request('Поставь это фото на кружочки', '27', attached)
+            self.assertIn('рот был хорошо виден', rejected)
+            self.assertNotIn('MEDIA:', rejected)
+            unavailable = request('Сделай аватар для кружочков', '28', reply_ids=())
+            self.assertIn('Не удалось открыть вложение', unavailable)
+            builder.return_value = portrait
+            output = request('Давай сделай аватарку для кругляшки', '29', reply_ids=(attachment['artifactId'],))
+            self.assertIn('оставлю прежний аватар', request('Нет', '30', viewed=(preview_id(output, '29'),)))
+        self.assertEqual(builder.call_count, 4)
+        first, revision = builder.call_args_list[:2]
+        self.assertEqual(first.args, revision.args)
+        self.assertTrue(first.args[0].startswith('data:image/jpeg;base64,/9j/'))
+        self.assertEqual(first.kwargs, {'manual': True, 'style': 'Акварель', 'variation': False})
+        self.assertEqual(revision.kwargs, {'manual': True, 'style': 'Пиксель-арт', 'variation': True})
+        restored = FileStore(self.root / 'restored-avatar', self.cache, self.store.owner, self.backend)
+        records = list(self.store.root.glob('avatar-choice-*.json'))
+        self.assertEqual(len(records), 1)
+        shutil.copy2(records[0], restored.root / records[0].name)
+        automatic = Mock(return_value=None)
+        rendered = prepare_avatar(restored, '456', build=automatic)
+        self.assertEqual(json.loads(rendered.read_text())['avatar'], portrait)
+        automatic.assert_not_called()
+        self.assertIsNone(prepare_avatar(restored, '123', build=automatic))
+        self.assertNotEqual(second_preview, attachment['artifactId'])
+        active = json.loads(records[0].read_text())['active']
+        legacy = {name: active[name] for name in ('artifactId', 'landmarks', 'route', 'request', 'code')}
+        _write_choice(restored, '456', None, legacy)
+        self.assertTrue(confirm_avatar(restored, '456', legacy['route'], legacy['code']))
+        self.assertEqual(prepare_avatar(restored, '456', build=automatic), rendered)
+
+    def test_file_in_reply_is_available_only_in_the_selecting_turn(self):
+        document = self.input / 'report.txt'
+        document.write_text('Проверочный документ')
+        attachment = self.store.resolve(str(document), ['report'])
+        artifact_id = attachment['artifactId']
+        source = SimpleNamespace(platform='telegram', profile='', user_id='2', chat_id='2', thread_id='',
+                                 _brai_replied_artifacts=('11', (artifact_id,)))
+        agent = SimpleNamespace(session_id='reply-files', ephemeral_system_prompt='')
+        before = len(self.backend.calls)
+        with native.inbound_handoff(source, '11'), native.conversation(agent, 'Прочитай этот документ'):
+            self.assertIn('artifact:' + artifact_id, agent.ephemeral_system_prompt)
+            self.assertIn('fetch_file', agent.ephemeral_system_prompt)
+        with native.inbound_handoff(source, '12'), native.conversation(agent, 'Новый вопрос'):
+            self.assertNotIn(artifact_id, agent.ephemeral_system_prompt)
+        self.assertEqual(len(self.backend.calls), before)
 
     async def test_video_notes_keep_order_and_use_telegram_video_note(self):
         audio = self.input / 'speech.ogg'

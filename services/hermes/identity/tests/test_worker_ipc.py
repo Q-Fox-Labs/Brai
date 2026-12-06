@@ -150,7 +150,9 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
                 self.thread_id = None
             @classmethod
             def from_dict(cls, value):
-                return cls(value['user_id'])
+                source = cls(value['user_id'])
+                source.chat_id = value['chat_id']
+                return source
             def to_dict(self):
                 return {'user_id':self.user_id, 'platform':'telegram', 'chat_id':'x'}
         class Event:
@@ -251,7 +253,8 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
         modules['gateway.platforms.event'].MessageType = MessageType
         modules['gateway.session'].SessionSource = Source
         artifact = '11111111-1111-4111-8111-111111111111'
-        modules['brai_files'] = SimpleNamespace(replied_artifacts=lambda event, message_id: [artifact])
+        modules['brai_files'] = SimpleNamespace(replied_artifacts=lambda event, message_id: [artifact],
+                                               reply_mode_for_event=lambda event: None)
         with patch.dict(sys.modules, modules), patch.object(Worker, '_startup_gate', active_gate), patch.dict(
                 os.environ, {'BRAI_IDENTITY_MODE': ''}):
             worker = Worker(os.getuid() + 1, 'owner', '123', publish)
@@ -283,11 +286,14 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await worker.dispatch(reply, 'owner'))['accepted'])
             self.assertIn('Выбранная цитата', received_events[-1].reply_to_text)
             self.assertEqual(received_events[-1].reply_to_text.count(artifact), 1)
-            external = {'source': {**source, 'brai_reply_external': True}, 'text': 'Вопрос', 'message_id': '19',
+            self.assertEqual(received_events[-1].source._brai_replied_artifacts, ('reply', (artifact,)))
+            external = {'source': {**reply_source, 'brai_reply_external': True, 'brai_reply_has_media': True},
+                        'text': 'Вопрос', 'message_id': '19',
                         'reply_to_message_id': '17', 'reply_to_text': 'Выбранная внешняя цитата'}
             self.assertTrue((await worker.dispatch(external, 'owner'))['accepted'])
             self.assertIn('Выбранная внешняя цитата', received_events[-1].reply_to_text)
             self.assertNotIn(artifact, received_events[-1].reply_to_text)
+            self.assertEqual(received_events[-1].source._brai_replied_artifacts, ('19', ()))
             later = {'target': '71', 'text': 'Вторая цитата', 'refs': [], 'media': False, 'external': False, 'message': '22', 'input': 'А это?'}
             batched = {'source': {**source, 'brai_batched_reply_contexts': [later]},
                        'text': 'Первое сообщение\nА это?', 'message_id': '21'}
@@ -296,6 +302,7 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn('Вторая цитата', received_events[-1].reply_to_text)
             self.assertIn('А это?', received_events[-1].reply_to_text)
             self.assertIn(artifact, received_events[-1].reply_to_text)
+            self.assertIsNone(received_events[-1].source._brai_replied_artifacts)
             task = worker.adapter._session_tasks['key']
             for text in ['/stop', '/new@bot/anything', '@file:/tmp/x\n/new']:
                 ignored = await worker.dispatch({'source': source, 'text': text, 'message_id': 'user-command'}, 'owner')
@@ -303,8 +310,25 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(ignored['turn_id'])
                 self.assertIs(worker.adapter._session_tasks['key'], task)
                 self.assertFalse(task.done())
-            self.assertEqual((await worker.cancel('2', 'owner'))['state'], 'not_running')
-            self.assertEqual((await worker.cancel(started['turn_id'], 'owner'))['state'], 'stopped')
+            avatar = {'source': {**source, 'chat_id': '456', 'brai_reply_has_media': True,
+                                 'brai_dialogues_original': 'Давай сделай аватарку для кругляшки из снимка'},
+                      'text': 'Сделать аватар из реплая', 'message_id': '24', 'reply_to_message_id': '17'}
+            with patch.dict(os.environ, {'BRAI_VOICE_REPLY_EXPERIMENT': '1', 'HERMES_HOME': '/fixture-profile'}):
+                before_avatar = len(received_events)
+                deferred = await worker.dispatch(avatar, 'owner')
+                self.assertEqual(deferred, {'accepted': False, 'turn_id': None})
+                self.assertEqual(len(received_events), before_avatar)
+                self.assertEqual((await worker.cancel('2', 'owner'))['state'], 'not_running')
+                self.assertEqual((await worker.cancel(started['turn_id'], 'owner'))['state'], 'stopped')
+                del worker.adapter._session_tasks['key']
+                self.assertTrue((await worker.dispatch(avatar, 'owner'))['accepted'])
+                self.assertEqual(received_events[-1].source._brai_avatar_action, ('preview', None))
+                self.assertIs(received_events[-1]._brai_consent_prepared, True)
+                self.assertEqual(received_events[-1].source._brai_replied_artifacts, ('24', (artifact,)))
+                forwarded = {**avatar, 'message_id': '25',
+                             'source': {**avatar['source'], 'brai_telegram_forwarded': True}}
+                self.assertTrue((await worker.dispatch(forwarded, 'owner'))['accepted'])
+                self.assertIsNone(received_events[-1].source._brai_avatar_action)
             receipt = await worker.adapter.send('x', 'text')
             self.assertTrue(receipt.success)
             self.assertEqual(discovery.await_count, 2)
@@ -425,6 +449,12 @@ class TelegramAccountsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([source['chat_id'] for source in calls], ['123', '456'])
         self.assertEqual([source['brai_dialogues_original'] for source in calls],
                          ['Исходный текст 123', 'Исходный текст 456'])
+        self.assertNotIn('brai_telegram_forwarded', calls[-1])
+        await bridges[1].dispatch(SimpleNamespace(
+            source=Source('456'), message_id='2',
+            raw_message=SimpleNamespace(caption='Поставь это фото на кружочек', forward_origin=object())))
+        self.assertEqual(calls[-1]['brai_dialogues_original'], 'Поставь это фото на кружочек')
+        self.assertIs(calls[-1]['brai_telegram_forwarded'], True)
         with self.assertRaises(RpcError):
             await bridges[0].send('send', {'chat_id': '456', 'content': 'wrong account'})
 

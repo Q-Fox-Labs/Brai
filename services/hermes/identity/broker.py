@@ -860,6 +860,14 @@ class Broker:
             if any(current[key] != profile[key] for key in ('role','generation')):
                 raise PermissionError('Access changed')
             return result
+        if method == 'telegram.avatar-photo':
+            if self.config.get('registryPath') != '/etc/brai-dev/identity/registry.json':
+                raise PermissionError('DEV avatar unavailable')
+            photo = await self.control.call(method, {**params, 'uid': peer_uid})
+            current = await self.authorize(peer_uid)
+            if any(current.get(key) != profile.get(key) for key in ('userId', 'profileId', 'generation')):
+                raise PermissionError('Avatar binding changed')
+            return photo
         if method == 'telegram.accounts' and not params:
             scope = {'uid': peer_uid}
             if request_turn and request_turn.get('privateChat'):
@@ -1094,6 +1102,7 @@ PARAMETERS = {
     'files.list': (set(), {'limit', 'offset'}),
     'files.prepare': ({'mode', 'items'}, set()),
     'login.send': (set(), set()),
+    'telegram.avatar-photo': ({'telegramId', 'offset'}, set()),
     'telegram.accounts': (set(), set()),
     'telegram.link': (set(), {'message', 'confirmation'}),
     'telegram.unlink': ({'target'}, {'confirmation'}),
@@ -1199,12 +1208,14 @@ async def rpc_request(broker, uid, request, *, pid=None):
             except Exception as error:
                 cause = error.__cause__ or error
                 # Только тип и errno: исходный текст может содержать ключ или данные владельца.
+                data = getattr(error, 'diagnostic', None)
+                details = ingress_failure_details(method, params, error)
+                if method == 'telegram.avatar-photo' and isinstance(data, dict):
+                    details.update(safe_failure(**{key: data.get(key) for key in ('reason', 'stage')}))
                 sys.stderr.write(json.dumps({'event': 'identity_request_failed', 'method': method,
                     'error': type(error).__name__, 'cause': type(cause).__name__,
-                    'errno': getattr(cause, 'errno', None),
-                    **ingress_failure_details(method, params, error)}) + '\n')
+                    'errno': getattr(cause, 'errno', None), **details}) + '\n')
                 response = rpc_error(identifier, -32001, 'Request unavailable')
-                data = getattr(error, 'diagnostic', None)
                 response['error']['data'] = (safe_failure(**{k: data.get(k) for k in ('reason', 'stage')})
                     if isinstance(data, dict) else safe_failure(
                         reason='FORBIDDEN' if isinstance(error, PermissionError) else

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# ABOUTME: Локально анимирует изображение апельсина по записи речи.
+# ABOUTME: Локально анимирует личный портрет или штатный апельсин по записи речи.
 # ABOUTME: Использует только переданные аудио и изображение и локальный FFmpeg.
 """
 Говорящий апельсин: липсинк фото апельсина под аудио с речью.
@@ -20,7 +20,9 @@
     и сжатие/растяжение апельсина в такт речи.
 """
 import argparse
+import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -265,6 +267,7 @@ def main():
     ap.add_argument("audio", help="аудио с речью (wav/mp3/ogg/m4a — всё, что читает ffmpeg)")
     ap.add_argument("-o", "--output", default="orange_talking.mp4")
     ap.add_argument("--image", default=os.path.join(HERE, "orange.png"))
+    ap.add_argument("--avatar", help="Путь к проверяемому JSON личного аватара")
     ap.add_argument("--fps", type=int, default=30)
     ap.add_argument("--max-open", type=float, default=1.0,
                     help="макс. открытость рта (1.0 = как на фото, >1 — шире фото)")
@@ -278,19 +281,39 @@ def main():
     args = ap.parse_args()
 
     ffmpeg = find_ffmpeg(args.ffmpeg)
-    img = cv2.imread(args.image, cv2.IMREAD_COLOR)
-    if img is None:
-        sys.exit(f"Не могу прочитать {args.image}")
+    portrait = None
+    if args.avatar:
+        if not __package__:
+            # AIDEV-NOTE: PYTHONSAFEPATH исключает каталог скрипта. Для прямого
+            # запуска добавляем только корень доверенного пакета рендерера.
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from identity.avatar.landmarks import png_bytes, validate_landmarks
+        from identity.avatar.portrait_motion import Portrait, mouth_width
+        with open(args.avatar, "rb") as handle:
+            avatar = json.load(handle)["avatar"]
+        landmark = validate_landmarks(avatar["landmarks"])
+        if landmark is None:
+            sys.exit("Неверные ориентиры портрета")
+        img = cv2.imdecode(np.frombuffer(png_bytes(avatar["png"]), np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            sys.exit("Не удалось прочитать портрет")
+        img = cv2.resize(img, (640, 640), interpolation=cv2.INTER_AREA)
+        portrait = Portrait(img, landmark)
+    else:
+        img = cv2.imread(args.image, cv2.IMREAD_COLOR)
+        if img is None:
+            sys.exit(f"Не могу прочитать {args.image}")
     H, W = img.shape[:2]
     if W % 2 or H % 2:  # yuv420p требует чётных размеров
         img = cv2.copyMakeBorder(img, 0, H % 2, 0, W % 2, cv2.BORDER_REPLICATE)
         H, W = img.shape[:2]
 
-    feats = detect_features(img)
-    D = build_mouth_field(feats["mouth"], feats["body"])
-    eyes = build_eyes(img, feats["eyes"], feats["hull"])
+    if portrait is None:
+        feats = detect_features(img)
+        D = build_mouth_field(feats["mouth"], feats["body"])
+        eyes = build_eyes(img, feats["eyes"], feats["hull"])
 
-    if args.debug_mask:
+    if args.debug_mask and portrait is None:
         dbg = img.copy()
         dbg[feats["mouth"] > 0] = (0, 0, 255)
         for (x, y, w, h) in feats["eyes"]:
@@ -311,12 +334,16 @@ def main():
     o = args.min_open + (args.max_open - args.min_open) * o
     n = len(o)
     blinks = np.zeros(n) if args.no_blink else blink_schedule(n, args.fps)
-    print(f"аудио {len(audio) / sr:.2f} c, кадров {n}, глаз найдено {len(eyes)}")
-
-    Yg, Xg = np.mgrid[0:H, 0:W].astype(np.float32)
-    bx0, by0, bx1, by1 = feats["body"]
-    pivot = ((bx0 + bx1) / 2.0, float(by1))  # «стоит» на нижней точке
-    talk = np.convolve(o, np.ones(6) / 6, mode="same")  # медленная огибающая для движения
+    print(f"аудио {len(audio) / sr:.2f} c, кадров {n}")
+    if portrait is None:
+        Yg, Xg = np.mgrid[0:H, 0:W].astype(np.float32)
+        bx0, by0, bx1, by1 = feats["body"]
+        pivot = ((bx0 + bx1) / 2.0, float(by1))
+    else:
+        pivot = (W / 2, H * .85)
+        widths = mouth_width(audio, sr, args.fps, n)
+    spread = min(len(o), 6)
+    talk = np.convolve(o, np.ones(spread) / spread, mode="same")  # медленная огибающая для движения
 
     enc = subprocess.Popen([
         ffmpeg, "-v", "error", "-y",
@@ -331,10 +358,14 @@ def main():
 
     try:
         for i in range(n):
-            c = 1.0 - o[i]
-            frame = cv2.remap(img, Xg, (Yg + c * D).astype(np.float32), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-            if not args.no_blink:
-                frame = apply_blink(frame, eyes, float(blinks[i]))
+            if portrait is not None:
+                frame = portrait.frame(o[i], widths[i], blinks[i])
+            else:
+                c = 1.0 - o[i]
+                frame = cv2.remap(img, Xg, (Yg + c * D).astype(np.float32), cv2.INTER_LINEAR,
+                                  borderMode=cv2.BORDER_REPLICATE)
+                if not args.no_blink:
+                    frame = apply_blink(frame, eyes, float(blinks[i]))
             if not args.no_bob:
                 t = i / args.fps
                 ang = 1.2 * np.sin(t * 1.3) + 2.5 * talk[i] * np.sin(t * 7.0)

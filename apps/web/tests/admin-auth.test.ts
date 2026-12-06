@@ -190,3 +190,36 @@ test("real Control reproduces the preview refusal and accepts the same admin coo
   }
  } finally {ownerControl=null;role="admin";names.forEach((name,i)=>{if(saved[i]===undefined)delete process.env[name];else process.env[name]=saved[i];});}
 });
+
+test("directory reads only Telegram profile metadata through the existing audited summary", async () => {
+ const request = (suffix = "&userId=target") => new Request(
+  "https://brai.test/api/admin?operation=user-telegram-profiles" + suffix,
+  { headers: { cookie: "session=actor" } },
+ );
+ role = "user"; sent = 0;
+ assert.equal((await mod.exports.GET(request())).status, 403);
+ role = "admin";
+ assert.equal((await mod.exports.GET(request("&userId=__quarantine__"))).status, 400);
+ assert.equal((await mod.exports.GET(request("&userId=target&limit=50"))).status, 400);
+ assert.equal(sent, 0);
+ responseBody = {
+  source: "telegram", items: [{ id: "chat", title: "Содержимое списка переписок" }], nextCursor: "next",
+  profiles: [
+   { telegramId: "1234", name: "Анна Ильина", username: "anna", avatar: "data:image/jpeg;base64,/9g=", privateField: "internal" },
+   { telegramId: "5678", name: "Анна", username: "https://invalid.test", avatar: "https://invalid.test/image.jpg" },
+  ],
+ };
+ const value = await mod.exports.GET(request());
+ assert.equal(value.status, 200);
+ assert.equal(subject, "brai.hermes.identity.v1.admin-chats-list");
+ assert.deepEqual(payload, {
+  userId: "target", source: "telegram", limit: 1, headers: { cookie: "session=actor", origin: "https://brai.test" },
+ });
+ assert.equal(value.headers.get("Cache-Control"), "private, no-store");
+ assert.deepEqual(await value.json(), { profiles: [
+  { telegramId: "1234", name: "Анна Ильина", username: "anna", avatar: "data:image/jpeg;base64,/9g=" },
+  { telegramId: "5678", name: "Анна", username: null, avatar: null },
+ ] });
+ responseBody = { items: [], nextCursor: null };
+ assert.equal((await mod.exports.GET(request())).status, 503);
+});

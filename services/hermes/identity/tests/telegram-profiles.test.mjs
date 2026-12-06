@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createTelegramProfiles, telegramPhotoDownload } from '../telegram-profiles.mjs';
+import { createTelegramProfiles, telegramAvatarPhoto, telegramPhotoFailure, telegramPhotoDownload } from '../telegram-profiles.mjs';
 function fixture() {
   const root=mkdtempSync(join(tmpdir(),'telegram-profile-'));
   chmodSync(root,0o700);
@@ -47,4 +47,73 @@ test('photo download stops at the byte limit and rejects external paths and redi
   await assert.rejects(telegramPhotoDownload('fixture',request)('small'),/PHOTO_TOO_LARGE/);
   assert.ok(reads<5);assert.equal(cancelled,true);
   await assert.rejects(telegramPhotoDownload('fixture',async()=>Response.json({ok:true,result:{file_path:'https://foreign.test/a.jpg'}}))('small'),/PHOTO_UNAVAILABLE/);
+});
+
+test('avatar album preserves offsets, prefers a usable JPEG and distrusts an unseen empty chat', async () => {
+  const seen = [];
+  const info = async (method, id, offset) => {
+    seen.push([method, id, offset]);
+    if (method === 'getChat') throw new Error('unseen');
+    if (offset === 2) return { total_count: 0, photos: [] };
+    return { total_count: 2, photos: [[
+      { file_id: 'thumbnail', width: 80, height: 80 },
+      { file_id: 'avatar', width: 640, height: 640 },
+      { file_id: 'original', width: 1024, height: 1024 },
+    ]] };
+  };
+  const download = async file => {
+    assert.equal(file, 'avatar');
+    return Buffer.from([255, 216, 255, 217]);
+  };
+  assert.deepEqual(await telegramAvatarPhoto(info, download, '123', 0), { nextOffset: 1, jpeg: '/9j/2Q==' });
+  assert.deepEqual(await telegramAvatarPhoto(info, download, '123', 1), { nextOffset: null, jpeg: '/9j/2Q==' });
+  await assert.rejects(telegramAvatarPhoto(info, download, '123', 2), /unseen/);
+  const invalid = async () => Buffer.from('fixture but not JPEG');
+  assert.deepEqual(await telegramAvatarPhoto(info, invalid, '123', 0), { nextOffset: 1, jpeg: null });
+  assert.deepEqual(seen.map(call => call[0]), ['getUserProfilePhotos','getUserProfilePhotos','getUserProfilePhotos','getChat','getUserProfilePhotos']);
+});
+
+
+test('avatar reads recover an interrupted page and download at the same offset', async () => {
+  const offsets = [], calls = [];
+  const info = async (method, id, offset) => {
+    assert.equal(method, 'getUserProfilePhotos');
+    assert.equal(id, '123');
+    offsets.push(offset);
+    if (offsets.length === 1) throw new DOMException('expired', 'TimeoutError');
+    return {total_count: 5, photos: [[{file_id:'portrait', width:640, height:640}]]};
+  };
+  const download = telegramPhotoDownload('fixture', async (url, init) => {
+    calls.push({file: url.endsWith('/getFile'), signal: init.signal});
+    if (url.endsWith('/getFile')) return Response.json({ok:true,result:{file_path:'photos/avatar.jpg'}});
+    if (calls.length === 2) return new Response(null, {status: 502});
+    return new Response(new Uint8Array([255,216,255,217]));
+  });
+  assert.deepEqual(await telegramAvatarPhoto(info, download, '123', 2), {nextOffset:3, jpeg:'/9j/2Q=='});
+  assert.deepEqual(offsets, [2,2]);
+  assert.deepEqual(calls.map(call => call.file), [true,false,true,false]);
+  assert.notEqual(calls[0].signal, calls[2].signal);
+});
+
+test('avatar reads do not repeat after explicit Telegram rate limiting', async () => {
+  let calls = 0;
+  const info = async () => {
+    calls++;
+    throw Object.assign(new Error('metadata unavailable'), {status:429});
+  };
+  await assert.rejects(telegramAvatarPhoto(info, async () => assert.fail('downloaded'), '123', 0), /metadata unavailable/);
+  assert.equal(calls,1);
+});
+
+
+test('avatar download retains HTTP 429 when its response stream breaks', async () => {
+  let calls = 0;
+  const info = async () => ({total_count: 1, photos: [[{file_id:'portrait', width:640, height:640}]]});
+  const download = telegramPhotoDownload('fixture', async () => {
+    calls++;
+    const stream = new ReadableStream({start: controller => controller.error(new DOMException('late', 'TimeoutError'))});
+    return new Response(stream, {status:429});
+  });
+  await assert.rejects(telegramAvatarPhoto(info, download, '123', 0), error => telegramPhotoFailure(error) === 'OVERLOADED');
+  assert.equal(calls, 1);
 });

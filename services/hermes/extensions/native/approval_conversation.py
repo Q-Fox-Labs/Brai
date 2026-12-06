@@ -223,6 +223,11 @@ class Store:
                 return "stale"
             if generation is not None and row["generation"] != generation:
                 return "stale"
+            if (reply_to is not None and row["question_message_id"] is not None
+                    and str(reply_to) not in {row["question_message_id"], row["input_id"]}):
+                if not conn.execute("""SELECT 1 FROM brai_consent_deliveries
+                    WHERE consent_id=? AND message_id=?""", (row["id"],str(reply_to))).fetchone():
+                    return "stale"
             if choice is None:
                 return "ambiguous"
             if not row["delivered_at"] or str(message_id)==row["input_id"]:
@@ -233,11 +238,6 @@ class Store:
                     return "stale"
             elif received_at<=row["delivered_at"]:
                 return "stale"
-            if (reply_to is not None and row["question_message_id"] is not None
-                    and str(reply_to) not in {row["question_message_id"], row["input_id"]}):
-                if not conn.execute("""SELECT 1 FROM brai_consent_deliveries
-                    WHERE consent_id=? AND message_id=?""", (row["id"],str(reply_to))).fetchone():
-                    return "stale"
             count = conn.execute("""UPDATE brai_consent SET status=?,answer_id=?,updated_at=?
                 WHERE id=? AND status='pending' AND answer_id IS NULL""",
                 (choice,str(message_id),time.time(),row["id"])).rowcount
@@ -672,7 +672,12 @@ def gateway_input(runner, event, original_event, *, text=None, expected_id=None)
     store.record_request(key,owner,event.message_id,text,replace=supplied,generation=generation)
     row=store.query(key)
     command=text.strip().casefold()
-    if command.split(" ",1)[0] in {"/stop","/new","/reset","стоп","отмена"}:
+    reply_to=getattr(event,"reply_to_message_id",None)
+    if reply_to is None:
+        reply_to=getattr(event,"reply_to_id",None)
+    shortcut=command.split(" ",1)[0]
+    # Ответ «Отмена» адресован выбранному сообщению, а не всем согласованиям темы.
+    if shortcut in {"/stop","/new","/reset","стоп"} or shortcut=="отмена" and reply_to is None:
         store.cancel(key,owner)
         return None
     if row and row["owner"]==owner and row["status"]=="pending":
@@ -686,9 +691,6 @@ def gateway_input(runner, event, original_event, *, text=None, expected_id=None)
             timestamp=timestamp.timestamp()
         if not isinstance(timestamp,(int,float)):
             timestamp=time.time()
-        reply_to=getattr(event,"reply_to_message_id",None)
-        if reply_to is None:
-            reply_to=getattr(event,"reply_to_id",None)
         answer=store.answer(key,owner,event.message_id,text,timestamp,reply_to,expected_id=expected_id or row["id"],generation=generation)
         if answer=="authorized":
             return None

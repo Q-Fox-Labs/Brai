@@ -35,6 +35,15 @@ test("v3 admission, timer, immutable data, fencing, ACL and replay use one scope
    assert.equal((await store.tick(new Date(+now+6*3600000+200))).outcome,"not_due");
    assert.equal((await store.pending()).length,2);
   });
+  await t.test("list cursor keeps rows registered in the same microsecond",async()=>{
+   await owner.query("UPDATE verification_investigation SET registered_at=date_trunc('milliseconds',registered_at)+interval '123 microseconds' WHERE installation_id=$1",[installationId]);
+   const first=await store.list(p,{limit:1});
+   const next=await store.list(p,{limit:1,cursor:first.next_cursor});
+   assert.equal(first.items.length,1);
+   assert.equal(next.items.length,1);
+   assert.notEqual(first.items[0].id,next.items[0].id);
+   assert.equal(next.next_cursor,null);
+  });
   await t.test("owner without purpose permission cannot poison schedule admission",async()=>{const before=(await owner.query("SELECT count(*)::int AS n FROM verification_investigation WHERE installation_id=$1",[installationId])).rows[0];await assert.rejects(store.request(foreign,{request_id:randomUUID(),target:{kind:"pending"}}),e=>e.code==="POLICY_FORBIDDEN");assert.deepEqual((await owner.query("SELECT count(*)::int AS n FROM verification_investigation WHERE installation_id=$1",[installationId])).rows[0],before);});
   await t.test("nonterminal earlier cases do not block a later six-hour batch",async()=>{const schedule=(await store.status()).schedule;const due=new Date(new Date(schedule.next_due_at).getTime()+1);assert.equal((await store.tick(due)).selected,2);});
   let investigation;

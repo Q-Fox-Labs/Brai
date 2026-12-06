@@ -1,6 +1,6 @@
 # ABOUTME: Сохраняет фактические сообщения Telegram отдельно для каждого личного профиля.
 # ABOUTME: Читает только допущенные updates и успешные Bot API receipts; не импортирует ответы модели.
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import wraps
@@ -10,6 +10,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 import time
@@ -126,6 +127,44 @@ class IdentityJournal:
             return {**dict(row), 'attachments': json.loads(row['attachments'])}
         finally:
             db.close()
+
+    def avatar_output_files(self, profile, route, message_id, *, selected=None):
+        """Вернуть файлы выбранного или последнего доставленного сообщения темы."""
+        if not str(message_id).isascii() or not str(message_id).isdecimal():
+            return []
+        chat, thread = route
+        thread = '' if str(thread) == '1' else str(thread)
+        with closing(self.database(profile)) as db:
+            query = 'SELECT telegram_id,direction,attachments,deleted FROM messages WHERE chat=? AND thread=? '
+            if selected is not None:
+                row = db.execute(query + 'AND telegram_id=?', (str(chat), thread, str(selected))).fetchone()
+            else:
+                row = db.execute(query + 'AND CAST(telegram_id AS INTEGER) < ? '
+                                 'ORDER BY CAST(telegram_id AS INTEGER) DESC LIMIT 1',
+                                 (str(chat), thread, int(message_id))).fetchone()
+            if row is None or row['direction'] != 'out' or row['deleted']:
+                return []
+            references = [{'artifactId': item['artifactId'], 'inputMessageId': item.get('inputMessageId')}
+                          for item in json.loads(row['attachments'])
+                          if isinstance(item, dict) and isinstance(item.get('artifactId'), str)]
+            if references:
+                prior = db.execute(
+                    'SELECT direction,text,deleted FROM messages WHERE chat=? AND thread=? '
+                    "AND CAST(telegram_id AS INTEGER) < ? ORDER BY CAST(telegram_id AS INTEGER) DESC LIMIT 1",
+                    (str(chat), thread, int(row['telegram_id']))).fetchone()
+                if prior and prior['direction'] == 'out' and not prior['deleted']:
+                    from .avatar.profile_avatar import AVATAR_PREVIEW_QUESTION
+                    if prior['text'] == AVATAR_PREVIEW_QUESTION:
+                        for item in references:
+                            item['avatarOffer'] = True
+                    else:
+                        code = re.fullmatch(r'Вот аватар\. Чтобы использовать его в кружочках, '
+                                            r'напишите «Поставь аватар ([0-9a-f]{8})»\.', prior['text'])
+                        if code:
+                            for item in references:
+                                if not item['inputMessageId']:
+                                    item['legacyApprovalCode'] = code[1]
+            return references
 
     @staticmethod
     def _chat_state(row):
@@ -375,9 +414,9 @@ class IdentityJournal:
             db.close()
 
     @contextmanager
-    def scope(self, profile, files=(), thread=''):
+    def scope(self, profile, files=(), thread='', *, input_message_id=None):
         """Связать receipt с проверенным владельцем и упорядоченными готовыми файлами."""
-        token = _scope.set((self, profile, [item['file'] for item in files], set(), str(thread or '')))
+        token = _scope.set((self, profile, [item['file'] for item in files], set(), str(thread or ''), input_message_id))
         try:
             yield
         finally:
@@ -426,7 +465,8 @@ class IdentityJournal:
                         if media and active and active[0] is self and active[2]:
                             key = (chat, str(message.message_id))
                             if key not in active[3]:
-                                refs = [active[2].pop(0)]
+                                file = active[2].pop(0)
+                                refs = [{**file, 'inputMessageId': active[5]}] if active[5] else [file]
                                 active[3].add(key)
                         self.save(profile, message, 'out', refs=refs)
                 except Exception:

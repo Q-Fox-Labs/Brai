@@ -122,7 +122,7 @@ export default function AppNavigation({ email, timerElapsed, admin = false, show
       <Link className="brai-rail-brand" href={showAgent ? "/agent" : "/"} aria-label={showAgent ? "Brai — Агент" : "Brai"}><BraiBrandIcon /></Link>
       <nav className="brai-rail-links" aria-label="Разделы Brai">
         {visibleRoutes.map(route => <RouteLink key={route.href} route={route} current={pathname === route.href} compact timerElapsed={timerElapsed} />)}
-        {admin && <Link className={"brai-navigation-link is-compact" + (pathname === "/admin" ? " is-current" : "")} href="/admin" aria-label="Админка" aria-current={pathname === "/admin" ? "page" : undefined}><span className="brai-navigation-icon" aria-hidden="true"><ShieldCheck /></span><span className="brai-navigation-label">Админка</span></Link>}
+        {admin && <Link className={"brai-navigation-link is-compact" + ((pathname === "/admin" || pathname === "/admin/bug-hunt") ? " is-current" : "")} href="/admin" aria-label="Админка" aria-current={(pathname === "/admin" || pathname === "/admin/bug-hunt") ? "page" : undefined}><span className="brai-navigation-icon" aria-hidden="true"><ShieldCheck /></span><span className="brai-navigation-label">Админка</span></Link>}
       </nav>
       <div className="brai-rail-footer"><AlertsBell /><ThemeButton /><ProfileMenu email={email} onLogout={onLogout} open={profileOpen} setOpen={setProfileOpen} /></div>
     </aside>

@@ -1047,15 +1047,26 @@ def conversation(agent, user_message, task_id=None):
     if inbound is not None and route and route['platform'] == 'telegram':
         actor = getattr(source, '_brai_actor_id', None) or route['sender']
         candidate = {'source': {**route, 'sender': str(actor)}, 'mode': None, 'previous': previous_candidate}
+        action = getattr(source, '_brai_avatar_action', None)
+        if action is not None and _voice_experiment() and str(actor) == route['chat']:
+            candidate['avatar'] = (str(inbound[1]), action)
     if candidate is not None:
         agent._brai_reply_mode_candidate = candidate
     mode_token = _reply_mode_candidate.set(candidate)
     stream = getattr(agent, 'stream_delta_callback', None)
     interim = getattr(agent, 'interim_assistant_callback', None)
+    avatar_request = candidate is not None and 'avatar' in candidate
+    replied_artifacts = getattr(source, '_brai_replied_artifacts', None)
+    reply_ids = (replied_artifacts[1] if inbound is not None and replied_artifacts is not None
+                 and replied_artifacts[0] == str(inbound[1]) else None)
     filtered_stream = _filtered_reply_stream(stream) if candidate is not None and callable(stream) else None
+    if avatar_request and callable(stream):
+        filtered_stream = lambda *args, **kwargs: None
     filtered_interim = None
     if candidate is not None and callable(interim):
         def filtered_interim(text, **kwargs):
+            if avatar_request:
+                return None
             visible = _VIDEO_NOTE_MARKER.sub('', _REPLY_ONCE.sub('', _REPLY_MODE.sub('', text)))
             if visible.strip():
                 return interim(visible, **kwargs)
@@ -1078,8 +1089,7 @@ def conversation(agent, user_message, task_id=None):
             mode = _effective_reply_mode(candidate['source'])
             candidate['current'] = mode
             descriptions = {'voice': 'обычное голосовое', 'off': 'только текст',
-                            'video_note': ('текст и кружочек с апельсином'
-                                           if _voice_experiment() else 'кружочек с апельсином')}
+                            'video_note': ('текст и кружочек' if _voice_experiment() else 'кружочек')}
             current = descriptions.get(mode, 'определяется историей беседы')
             mode_prompt = (
                 '\n\n[Формат ответа текущей беседы] Сейчас: ' + current + '. '
@@ -1111,6 +1121,12 @@ def conversation(agent, user_message, task_id=None):
             'For terminal omit workdir or use this directory; TMPDIR is set there by the runtime. '
             'This turn-specific directory supersedes generic working/scratch paths in older context. '
             'Publish finished files through the file tools. Do not read another agent workspace.')
+        if reply_ids and not avatar_request:
+            agent.ephemeral_system_prompt += (
+                '\n\n[Выбранные файлы Telegram] Пользователь ответил на сообщение с файлами '
+                + ', '.join('artifact:' + ident for ident in reply_ids)
+                + '. Если просьба относится к этим файлам, используй их через fetch_file или files_get. '
+                  'Проси повторную загрузку только после подтверждения, что нужный файл недоступен.')
         prepared = input_text(user_message, operation)
         archive_input = getattr(source, '_brai_dialogues_input', None) if inbound is not None else None
         if archive_input is not None and os.environ.get('BRAI_DIALOGUES_REQUIRED') == '1':
@@ -1123,6 +1139,27 @@ def conversation(agent, user_message, task_id=None):
         inbound = _inbound.get()
         if inbound is not None:
             commit_inbound(*inbound)
+        if avatar_request:
+            from identity.avatar.profile_avatar import avatar_reply
+            request, action = candidate['avatar']
+            attachments = _inbound_attachments.get()
+            from_reply = not attachments and reply_ids is not None
+            if from_reply:
+                attachments = [{'artifactId': ident} for ident in reply_ids]
+            reply = avatar_reply(store(), candidate['source'], request, action, attachments, from_reply=from_reply)
+            staged = final_text(reply, operation)
+            candidate['avatar_result'] = staged
+            public = {'text': _public_partial_text(staged)}
+            if not isinstance(staged, _AttachmentFailureText) and '\nMEDIA:artifact:' in reply:
+                public['source'] = {'kind': 'telegram',
+                                    'attachments': [{'artifactId': reply.rsplit(':', 1)[1]}]}
+            agent.ephemeral_system_prompt += (
+                '\n\n[Результат операции с аватаром от Hermes] Обработку и подготовку вложения выполнил Hermes. '
+                'Выполни обычный input и finish Диалогов, если они подключены. '
+                'Используй text дословно и передай source в finish, если он указан. '
+                'Верни только text. Вложение отправит Hermes. '
+                'Голосовые и другие инструменты для этой операции не нужны. Результат: '
+                + json.dumps(public, ensure_ascii=False))
         # AIDEV-NOTE: Worker наследует владельца, но не право повторного приёма.
         admission_token = _inbound.set(None)
         source_token = _conversation_source.set(source)
@@ -1413,6 +1450,12 @@ def final_text(text, operation, *, final_output=False):
         return text
     text = _public_response_text(text)
     candidate = _reply_mode_candidate.get()
+    if final_output and candidate is not None and 'avatar_result' in candidate:
+        staged = candidate['avatar_result']
+        outcome = _attachment_outcome.get()
+        if outcome is not None:
+            outcome['failed'] = isinstance(staged, _AttachmentFailureText)
+        return staged
     limit_speech = candidate is not None and _voice_experiment()
     fallback = []
     if limit_speech:
@@ -1563,8 +1606,15 @@ def _stage_final_text(text, operation, *, limit_speech=False, fallback=()):
                     raise FileError('REPLY_AUDIO_UNAVAILABLE') from error
                 raise
         try:
-            videos = (render_video_notes(files, audio, operation, single=True) if limit_speech
-                      else render_video_notes(files, audio, operation))
+            options = {'single': True} if limit_speech else {}
+            candidate = _reply_mode_candidate.get()
+            source = candidate['source'] if candidate is not None else {}
+            if _voice_experiment() and source.get('platform') == 'telegram' and source.get('sender') == source.get('chat'):
+                from identity.avatar.profile_avatar import avatar_for_reply
+                avatar = avatar_for_reply(files, source['sender'])
+                if avatar is not None:
+                    options['avatar'] = avatar
+            videos = render_video_notes(files, audio, operation, **options)
         except FileMaterializationError as error:
             if limit_speech:
                 raise FileError('REPLY_AUDIO_UNAVAILABLE') from error

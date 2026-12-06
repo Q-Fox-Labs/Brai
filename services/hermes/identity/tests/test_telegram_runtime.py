@@ -324,6 +324,66 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 else:
                     resolver.mirror.handled.assert_awaited_once_with(update)
 
+    async def test_welcome_reserves_first_video_only_after_rechecking_personal_route(self):
+        resolver = runtime.Resolver(NS())
+        resolver.journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0},
+                              routes={}, chat_states=lambda owner: [], chat_admission=lambda *args: True,
+                              chat_started=lambda *args: None)
+        self.addCleanup(resolver.ledger.close)
+        owner = {**profile(), 'role': 'user', 'generation': 1}
+        asset = '11111111-1111-4111-8111-111111111111'
+        peer_call = AsyncMock(return_value={'artifactId': asset})
+        resolver._account = AsyncMock(return_value=owner)
+
+        async def connect(bridge):
+            self.assertTrue(bridge.require_scope)
+            self.assertEqual(await bridge.read_chat_states(owner['userId']),
+                             {'owner': owner['userId'], 'routes': []})
+            return NS(call=peer_call)
+
+        async def deliver(binding, method, payload, route, metadata, turn, current, *, before_send):
+            self.assertEqual(route, ('123', ''))
+            self.assertEqual(metadata, {})
+            self.assertEqual(payload['items'][0]['presentation'], 'video_note')
+            self.assertEqual(payload['items'][0]['artifact'], {'artifact_id': asset})
+            self.assertEqual(payload['reply_to'], '42')
+            self.assertFalse(resolver.ledger.welcome_claimed(owner, '123'))
+            await before_send()
+            self.assertTrue(resolver.ledger.welcome_claimed(owner, '123'))
+
+        resolver._deliver_route = AsyncMock(side_effect=deliver)
+        with patch.dict(runtime.os.environ, {'BRAI_IDENTITY_INSTANCE': 'dev'}), \
+                patch.object(runtime.Bridge, 'connect', connect):
+            message = NS(message_id=42, message_thread_id=1, is_topic_message=True)
+            resolver.schedule_welcome(owner, message)
+            resolver.schedule_welcome(owner, message)
+            await asyncio.gather(*resolver.welcome_tasks.values())
+            resolver.schedule_welcome(owner, message)
+        resolver._deliver_route.assert_awaited_once()
+        peer_call.assert_awaited_once()
+        self.assertEqual(resolver._account.await_count, 2)
+
+    async def test_welcome_does_not_claim_or_send_after_binding_changes(self):
+        resolver = runtime.Resolver(NS())
+        resolver.journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0})
+        self.addCleanup(resolver.ledger.close)
+        owner = {**profile(), 'role': 'user', 'generation': 1}
+        asset = '11111111-1111-4111-8111-111111111111'
+        peer_call = AsyncMock(return_value={'artifactId': asset})
+        resolver._bridge = lambda _owner: NS(connect=AsyncMock(return_value=NS(call=peer_call)))
+        resolver._account = AsyncMock(side_effect=[owner, {**owner, 'generation': 2}])
+        transmitted = []
+
+        async def deliver(*args, before_send, **kwargs):
+            await before_send()
+            transmitted.append(True)
+
+        resolver._deliver_route = deliver
+        with self.assertLogs(runtime._logger, level='WARNING'):
+            await resolver._welcome_video(owner, ('123',''), '42')
+        self.assertFalse(transmitted)
+        self.assertFalse(resolver.ledger.welcome_claimed(owner, '123'))
+
     async def test_reply_preserves_selected_quote_and_saved_artifact(self):
         aid = '11111111-1111-4111-8111-111111111111'
         journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0},
@@ -343,6 +403,22 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data['_brai_reply_refs'], [aid])
         self.assertEqual(data['reply_to_message_id'], '17')
         self.assertEqual(data['media_urls'], [])
+
+    async def test_avatar_answer_looks_up_only_preceding_delivered_preview_in_same_topic(self):
+        aid = '11111111-1111-4111-8111-111111111111'
+        refs = [{'artifactId': aid, 'inputMessageId': '15'}]
+        previous = Mock(return_value=refs)
+        resolver = runtime.Resolver(NS(), journal=None)
+        resolver.journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0},
+                              avatar_output_files=previous)
+        self.addCleanup(resolver.ledger.close)
+        source = NS(chat_id='123', thread_id='77', chat_type='dm')
+        incoming = NS(source=source, text='Да, ставь', message_id='18', message_type='text',
+                      raw_message=NS(text='Да, ставь'), media_urls=[])
+        with patch.object(runtime, 'broker_call', AsyncMock(return_value={})):
+            result = await resolver.prepare(profile(), incoming)
+        self.assertEqual(result['_brai_previous_avatar_refs'], refs)
+        previous.assert_called_once_with(profile(), ('123', '77'), '18', selected=None)
 
     async def test_group_reply_never_opens_another_profiles_bot_message(self):
         journal = NS(chat_state=lambda owner, route: {'paused': False, 'generation': 0},
@@ -607,6 +683,28 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
             await outbox.flush()
         self.assertEqual(outbox.result(ident), {'success': True, 'message_id': '56'})
         resolver._deliver_route.assert_awaited_once()
+
+    async def test_saved_avatar_keeps_original_input_if_another_turn_is_active(self):
+        from identity.scope import request_scope
+        resolver = runtime.Resolver(NS())
+        self.addCleanup(resolver.ledger.close)
+        owner = profile()
+        route = ('123', '77')
+        resolver.ledger.admit(owner, route, {'thread_id': '77'}, '55')
+        resolver.turns[owner['uid']] = {'route': route, 'id': 'turn', 'messageId': '58'}
+        resolver._account = AsyncMock(return_value=owner)
+        resolver._deliver_route = AsyncMock(return_value={'success': True, 'message_id': '59'})
+        resolver.deliver = AsyncMock()
+        body = {'profile': owner, 'action': 'send_file_set', 'generation': 0, 'inputMessageId': '55',
+                'payload': {'chat_id': '123', 'metadata': {'thread_id': '77'}}}
+        token = request_scope.set('turn')
+        try:
+            result = await resolver._deliver_saved_reply(body)
+        finally:
+            request_scope.reset(token)
+        self.assertTrue(result['success'])
+        resolver.deliver.assert_not_called()
+        self.assertEqual(resolver._deliver_route.await_args.args[4]['_brai_input_message_id'], '55')
 
     async def test_startup_hold_defers_durable_recovery(self):
         resolver = runtime.Resolver(NS())

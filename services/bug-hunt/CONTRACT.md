@@ -19,7 +19,7 @@ bug_hunt_list. Help принимает только {}, возвращает п�
 NATS принимает {context,input}. Web context — {kind:"web",headers}; headers
 допускает только cookie, origin, user-agent, sec-fetch-site. Auth session должна
 быть действующей, active, иметь совпадающие user.id/session.userId и будущий
-expiresAt. reviewer=true назначается только текущей роли admin из Auth.
+expiresAt. reviewer=true назначается текущей роли admin или creator из Auth.
 Hermes context — {kind:"hermes",userId,profileId}; передать его может только
 доверенный broker после SO_PEERCRED/UID-проверки. Сервис повторно сверяет Auth,
 active user и profileId. Обычный профиль не получает NATS credentials broker.
@@ -40,7 +40,7 @@ Web самостоятельно проверяет Origin и текущую с�
 | Subject brai.bug_hunt.v1. | Предметный вход | Результат и доступ |
 | --- | --- | --- |
 | report | request_id, observation | report_response, текущий владелец |
-| get | case_id, cursor?, limit? | get_response, владелец или проверяющий |
+| get | case_id, cursor?, limit? | get_response, владелец или проверяющий. Web также получает investigation |
 | list | filters?, cursor?, limit? | list_response, только свои карточки |
 | operator-list | тот же list input | отдельный общий список для проверяющего |
 | review | request_id, case_id, expected_revision, review_state, explanation | review_response, только проверяющий |

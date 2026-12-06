@@ -125,9 +125,10 @@ export function createVerificationStore(pool:Pool,options:Options){
     if(Buffer.byteLength(mac)!==Buffer.byteLength(expected)||!timingSafeEqual(Buffer.from(mac),Buffer.from(expected)))throw 0;
     const c=JSON.parse(Buffer.from(data,"base64url").toString());if(c.binding!==binding||!/^[a-f0-9-]{36}$/.test(c.id)||!Number.isFinite(Date.parse(c.at)))throw 0;id=c.id;at=c.at;
    }catch{throw new VF("INVALID_CURSOR");}}
-   const rows=(await pool.query("SELECT id,state,executor,model,revision,registered_at,current_result_id FROM verification_investigation WHERE installation_id=$1 AND owner_id=$2 AND ($3::uuid IS NULL OR snapshot->'cases' @> jsonb_build_array(jsonb_build_object('case_id',$3::text))) AND ($4::timestamptz IS NULL OR (registered_at,id)<($4::timestamptz,$5::uuid)) ORDER BY registered_at DESC,id DESC LIMIT $6",[installation,p.ownerId,input.case_id??null,at,id,limit+1])).rows;
-   const more=rows.length>limit,items=rows.slice(0,limit),last=items.at(-1);let cursor=null;
-   if(more&&last){const data=Buffer.from(JSON.stringify({binding,id:last.id,at:last.registered_at.toISOString()})).toString("base64url");cursor=data+"."+createHmac("sha256",options.cursorKey).update(data).digest("base64url");}
+   const rows=(await pool.query("SELECT id,state,executor,model,revision,registered_at,current_result_id,to_char(registered_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS cursor_at FROM verification_investigation WHERE installation_id=$1 AND owner_id=$2 AND ($3::uuid IS NULL OR snapshot->'cases' @> jsonb_build_array(jsonb_build_object('case_id',$3::text))) AND ($4::timestamptz IS NULL OR (registered_at,id)<($4::timestamptz,$5::uuid)) ORDER BY registered_at DESC,id DESC LIMIT $6",[installation,p.ownerId,input.case_id??null,at,id,limit+1])).rows;
+   const more=rows.length>limit,page=rows.slice(0,limit),last=page.at(-1);let cursor=null;
+   const items=page.map(({cursor_at: _cursor, ...item})=>item);
+   if(more&&last){const data=Buffer.from(JSON.stringify({binding,id:last.id,at:last.cursor_at})).toString("base64url");cursor=data+"."+createHmac("sha256",options.cursorKey).update(data).digest("base64url");}
    const schedule=(await pool.query("SELECT next_due_at FROM verification_schedule WHERE installation_id=$1",[installation])).rows[0];
    return {items,has_more:more,next_cursor:cursor,next_due_at:schedule?.next_due_at??null};
   },

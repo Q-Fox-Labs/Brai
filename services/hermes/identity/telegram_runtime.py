@@ -262,7 +262,8 @@ async def admit_update(update, adapter):
                     state = resolver.journal.chat_state(profile, route)
                     text = ('Бот на связи. Ответы в этом диалоге сейчас приостановлены.' if state['paused']
                             else 'Здравствуйте! Я Brai. Напишите, с чем помочь — можно прислать текст, фото, голосовое сообщение или файл.')
-                    await _control_reply(adapter, telegram, message, text)
+                    if await _control_reply(adapter, telegram, message, text) and private and not state['paused']:
+                        resolver.schedule_welcome(profile, message)
                     return False
                 if not resolver.journal.chat_admission(profile, route, str(message.message_id)):
                     return False
@@ -288,9 +289,11 @@ async def admit_update(update, adapter):
     invitation = re.fullmatch(r'/start(?:@[A-Za-z0-9_]+)?\s+(?:invite_)?([A-Za-z0-9_-]{16,128})', raw.strip())
     if private and invitation and not invitation[1].startswith('ref_'):
         try:
-            await broker_call('identity.invite-redeem', {'telegramId': telegram, 'code': invitation[1],
+            invited_profile = await broker_call('identity.invite-redeem', {'telegramId': telegram, 'code': invitation[1],
                 'name': str(getattr(user, 'full_name', '') or 'Пользователь')[:120]}, timeout=700)
-            await _control_reply(adapter, telegram, message, 'Профиль готов. Администраторы этого сервиса могут просматривать вашу переписку, память и файлы. Напишите, с чем помочь. Для входа на сайт попросите меня прислать код.')
+            sent = await _control_reply(adapter, telegram, message, 'Профиль готов. Администраторы этого сервиса могут просматривать вашу переписку, память и файлы. Напишите, с чем помочь. Для входа на сайт попросите меня прислать код.')
+            if sent and resolver is not None:
+                resolver.schedule_welcome(invited_profile, message)
         except Exception:
             if snapshot is not None:
                 snapshot['state'] = 'outcome_unknown'
@@ -398,6 +401,7 @@ class Resolver:
         self.retired = False
         self.topic_names = self.topic_rename = None
         self.topic_tasks = set()
+        self.welcome_tasks = {}
         self.topic_locks = WeakValueDictionary()
         self.welcome_access = welcome_access
 
@@ -745,9 +749,10 @@ class Resolver:
         if self.closed:
             return
         self.closed = True
-        for task in self.topic_tasks:
+        tasks = (*self.topic_tasks, *self.welcome_tasks.values())
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(*self.topic_tasks, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         if self.journal is not None and self.journal.restore is not None:
             self.journal.restore()
         if _resolvers.get(id(self.adapter)) is self:
@@ -768,6 +773,72 @@ class Resolver:
         await asyncio.gather(*(bridge.task for bridge in self.bridges.values()
                                if bridge.task is not None), return_exceptions=True)
         self.ledger.close()
+
+    def schedule_welcome(self, profile, message):
+        """Начать одно личное видео после текстового приветствия DEV."""
+        if (self.closed or self.journal is None or os.environ.get('BRAI_IDENTITY_INSTANCE') != 'dev'
+                or not isinstance(profile, dict)):
+            return
+        chat = str(profile['telegramId'])
+        thread = message_thread(getattr(message, 'chat', None), message)
+        message_id = str(getattr(message, 'message_id', ''))
+        if (not re.fullmatch(r'[1-9][0-9]{0,15}', chat)
+                or not re.fullmatch(r'[1-9][0-9]*', message_id)
+                or thread and not re.fullmatch(r'[1-9][0-9]*', thread)):
+            return
+        key = (self.ledger.owner(profile), chat)
+        try:
+            if key in self.welcome_tasks or self.ledger.welcome_claimed(profile, chat):
+                return
+        except sqlite3.Error:
+            _logger.warning('BRAI_AVATAR_WELCOME_STATE_UNAVAILABLE')
+            return
+        task = asyncio.create_task(self._welcome_video(profile, (chat, thread), message_id))
+        self.welcome_tasks[key] = task
+        task.add_done_callback(lambda _: self.welcome_tasks.pop(key, None))
+
+    async def _welcome_video(self, profile, route, message_id):
+        """Готовить медиа в личном worker, повторно проверить Auth прямо перед сетью."""
+        chat, thread = route
+        thread = '' if thread == '1' else thread
+        route = (chat, thread)
+        try:
+            state = self.journal.chat_state(profile, route)
+            generation = state['generation']
+
+            def current():
+                latest = self.journal.chat_state(profile, route)
+                if self.closed or self._startup_held() or latest['paused'] or latest['generation'] != generation:
+                    raise PermissionError('Welcome route unavailable')
+            current.generation = generation
+
+            async def authorize():
+                active = await self._account(profile, chat)
+                if any(active.get(key) != profile.get(key) for key in ('role', 'generation')):
+                    raise PermissionError('Welcome binding changed')
+                current()
+
+            await authorize()
+            peer = await self._bridge(profile).connect()
+            result = await peer.call('avatar.welcome', {'owner': profile['userId'], 'telegram_id': chat,
+                              'thread': thread, 'message_id': message_id}, timeout=1800)
+            avatar_id = result.get('artifactId')
+            if avatar_id is None:
+                return
+
+            async def before_send():
+                await authorize()
+                if not self.ledger.claim_welcome(profile, chat):
+                    raise PermissionError('Welcome already attempted')
+
+            payload = {'chat_id': chat, 'kind': 'single', 'fallback': False,
+                       'items': [{'artifact': {'artifact_id': avatar_id}, 'caption': '', 'presentation': 'video_note'}],
+                       'reply_to': message_id}
+            metadata = {'message_thread_id': int(thread)} if thread else {}
+            await self._deliver_route(profile, 'send_file_set', payload, route, metadata, None, current,
+                                      before_send=before_send)
+        except Exception as error:
+            _logger.warning('BRAI_AVATAR_WELCOME_UNAVAILABLE error=%s', type(error).__name__)
 
     def _startup_held(self):
         operation = os.environ.get('BRAI_IDENTITY_RELEASE_HOLD_OPERATION')
@@ -954,6 +1025,8 @@ class Resolver:
             self.ledger.record(profile, route, anchor, outgoing=False)
             values['reply_to'] = anchor
         body = {'profile': profile, 'action': action, 'payload': values, 'generation': source['chat_generation']}
+        if action in ('send_file_set', 'send_image_file') and original.get('message_id'):
+            body['inputMessageId'] = str(original['message_id'])
         return body, {'auth': auth, 'source': source, 'original': original, 'grouped': grouped, 'route': route,
                       'metadata': metadata, 'values': values, 'anchor': anchor}
 
@@ -1022,6 +1095,8 @@ class Resolver:
                     or saved.get('action') != action or saved.get('generation') != source['chat_generation']):
                 return False
             if 'loginDeliveryId' in saved and saved['loginDeliveryId'] != body.get('loginDeliveryId'):
+                return False
+            if 'inputMessageId' in saved and saved['inputMessageId'] != body.get('inputMessageId'):
                 return False
             old_values = dict(saved['payload'])
             old_metadata = old_values.pop('metadata')
@@ -1150,9 +1225,13 @@ class Resolver:
             finally:
                 control.deliveries.discard(ident)
         turn = self.turns.get(profile['uid'])
+        original_message = body.get('inputMessageId')
         if (not group_chat_id(route[0]) and turn is not None and turn['route'] == route
-                and request_scope.get() == turn['id']):
+                and request_scope.get() == turn['id']
+                and (not original_message or turn.get('messageId') == original_message)):
             return await self.deliver(profile, profile['userId'], body['action'], payload)
+        if original_message:
+            metadata = {**metadata, '_brai_input_message_id': original_message}
         return await self._deliver_route(profile, body['action'], payload, route, metadata, None, current)
 
     async def input_filtered(self, event):
@@ -1368,6 +1447,15 @@ class Resolver:
             data['_brai_reply_external'] = reply['external']
         else:
             data.pop('reply_to_message_id', None)
+        avatar_files = getattr(self.journal, 'avatar_output_files', None)
+        raw = getattr(event, 'raw_message', None)
+        if private and callable(avatar_files) and raw is not None and getattr(raw, 'forward_origin', None) is None:
+            from .avatar.profile_avatar import avatar_followup
+            original = getattr(raw, 'text', None) or getattr(raw, 'caption', None)
+            if avatar_followup(original) and (reply is not None and not reply['external']
+                    or getattr(raw, 'reply_to_message', None) is None and getattr(raw, 'external_reply', None) is None):
+                data['_brai_previous_avatar_refs'] = await asyncio.to_thread(
+                    avatar_files, profile, route, event.message_id, selected=reply['target'] if reply else None)
         extra = []
         for item in getattr(event, '_brai_batched_replies', []):
             reply = self._reply_data(profile, route, private, item)
@@ -1597,7 +1685,10 @@ class Resolver:
 
                     parameters.update(before_retry=check_retry, topic_anchor=anchor)
                 try:
-                    with self.journal.scope(profile, prepared, route[1]) if self.journal is not None else nullcontext():
+                    original_message = turn.get('messageId') if turn else metadata.get('_brai_input_message_id')
+                    scope = (self.journal.scope(profile, prepared, route[1], input_message_id=original_message)
+                             if self.journal is not None else nullcontext())
+                    with scope:
                         ids = await telegram_sender(self.adapter, payload['chat_id'], metadata, kind, prepared,
                                                     fallback, reply_to=payload.get('reply_to'), **parameters)
                 except Exception as error:

@@ -521,6 +521,11 @@ def prepared_principal():
     return {'role': _role, 'generation': (_startup_state or {}).get('generation')}
 
 
+def started_in_provisioning():
+    """Отличить старт подготовки профиля от перезапуска действующего worker."""
+    return (_startup_state or {}).get('staged') is True
+
+
 def has_deferred_startup(runner):
     """Health готовит каталог; исполнение старых работ отдельно ждёт Auth active."""
     return bool(getattr(runner, '_brai_deferred_startup', ()))

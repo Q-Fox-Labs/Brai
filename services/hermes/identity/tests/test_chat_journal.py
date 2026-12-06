@@ -118,13 +118,31 @@ class JournalTest(unittest.IsolatedAsyncioTestCase):
     async def test_reply_lookup_is_scoped_to_profile_chat_and_topic(self):
         files = [{'file': {'artifactId': 'a', 'filename': 'a.png', 'mimeType': 'image/png'}}]
         self.bot.next = [message(21, caption='Подпись', photo=True)]
-        with self.journal.scope(A, files, thread='77'):
+        with self.journal.scope(A, files, thread='77', input_message_id='17'):
             await self.bot.send_media_group(123, ['synthetic file'])
         result = self.journal.replied_message(A, ('123', '77'), '21')
         self.assertEqual((result['text'], result['attachments'][0]['artifactId']), ('Подпись', 'a'))
         self.assertIsNone(self.journal.replied_message(A, ('123', '78'), '21'))
         self.assertIsNone(self.journal.replied_message(A, ('456', '77'), '21'))
         self.assertIsNone(self.journal.replied_message(B, ('123', '77'), '21'))
+        self.assertEqual(self.journal.avatar_output_files(A, ('123', '77'), '22'),
+                         [{'artifactId': 'a', 'inputMessageId': '17'}])
+        self.assertEqual(self.journal.avatar_output_files(A, ('123', '78'), '22'), [])
+        self.journal.save(A, message(22, text='Другой запрос', is_topic_message=True, message_thread_id=77), 'in')
+        self.assertEqual(self.journal.avatar_output_files(A, ('123', '77'), '23'), [])
+        self.assertEqual(self.journal.avatar_output_files(A, ('123', '77'), '23', selected='21'),
+                         [{'artifactId': 'a', 'inputMessageId': '17'}])
+
+    async def test_legacy_avatar_uses_its_delivery_prompt_and_ignores_a_resent_file(self):
+        caption = 'Вот аватар. Чтобы использовать его в кружочках, напишите «Поставь аватар 1234abcd».'
+        self.journal.save(A, message(20, text=caption), 'out')
+        refs = [{'artifactId': 'a'}]
+        self.journal.save(A, message(21, photo=True), 'out', refs=refs)
+        self.assertEqual(self.journal.avatar_output_files(A, ('123', ''), '22'),
+                         [{'artifactId': 'a', 'inputMessageId': None, 'legacyApprovalCode': '1234abcd'}])
+        self.journal.save(A, message(22, photo=True), 'out', refs=refs)
+        self.assertEqual(self.journal.avatar_output_files(A, ('123', ''), '23'),
+                         [{'artifactId': 'a', 'inputMessageId': None}])
 
     async def test_video_note_keeps_its_type_and_artifact_reference(self):
         files = [{'file': {'artifactId': 'video-1', 'filename': 'note.mp4', 'mimeType': 'video/mp4'}}]

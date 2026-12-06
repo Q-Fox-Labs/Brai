@@ -864,6 +864,65 @@
       "description": "Trusted ingress only. Personal Telegram account linking; never available to the model. No automatic mutation retry."
     },
     {
+      "name": "telegram.avatar-photo",
+      "description": "Прочитать один снимок Bot API, проверив действующую привязку до запроса и после скачивания.",
+      "params": [
+        {
+          "name": "uid",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        {
+          "name": "telegramId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,15}$"
+          }
+        },
+        {
+          "name": "offset",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "nextOffset",
+            "jpeg"
+          ],
+          "properties": {
+            "nextOffset": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "jpeg": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "contentEncoding": "base64",
+              "contentMediaType": "image/jpeg"
+            }
+          }
+        }
+      },
+      "paramStructure": "by-name"
+    },
+    {
       "name": "telegram.accounts",
       "description": "Read only the authenticated owner’s current Auth bindings. Telegram labels may be current, last known, or unavailable.",
       "paramStructure": "by-name",

@@ -9,7 +9,7 @@ import { readAdminPersonal } from "@/server/admin-personal";
 import { ssoConfig } from "@/server/sso";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-const reads = new Set(["users-list", "users-get", "users-operation-get", "invite-list", "admin-memory-list", "admin-memory-get", "admin-chats-list", "admin-chats-get", "admin-artifacts-list", "admin-artifacts-get", "admin-artifacts-download", "admin-personal-get"]);
+const reads = new Set(["users-list", "users-get", "user-telegram-profiles", "users-operation-get", "invite-list", "admin-memory-list", "admin-memory-get", "admin-chats-list", "admin-chats-get", "admin-artifacts-list", "admin-artifacts-get", "admin-artifacts-download", "admin-personal-get"]);
 const writes = new Set(["users-add", "users-revoke", "role-set", "status-set", "sessions-revoke", "invite-create", "invite-revoke", "admin-chats-pause", "admin-chats-resume"]);
 /** Выполняет операцию активного администратора без автоматического повтора. */
 async function handle(request: Request) {
@@ -24,7 +24,11 @@ async function handle(request: Request) {
   if (request.method !== "GET" && input.userId === "__quarantine__") throw new GatewayError(400, "INVALID_ARGUMENT");
   const headers = Object.fromEntries(["cookie", "origin"].flatMap(name => { const item = request.headers.get(name); return item ? [[name, item]] : []; }));
   if (!headers.origin && request.method === "GET") headers.origin = new URL(process.env.WEB_ORIGIN ?? request.url).origin;
-  const bridge = operation.startsWith("admin-");
+  const profileList = operation === "user-telegram-profiles";
+  if (profileList && (Object.keys(input).length !== 1 || typeof input.userId !== "string" || input.userId === "__quarantine__")) {
+    throw new GatewayError(400, "INVALID_ARGUMENT");
+  }
+  const bridge = profileList || operation.startsWith("admin-");
   const sso = bridge ? ssoConfig() : null;
   if (sso?.role === "preview") {
    if (headers.origin !== sso.origin) throw new GatewayError(403, "ORIGIN");
@@ -43,8 +47,11 @@ async function handle(request: Request) {
   // RELEASE Control reaches the file store from the host. Web streams from its own
   // configured Docker origin after Control checks the artifact owner and audits the read.
   const releaseDownload = operation === "admin-artifacts-download" && process.env.BRAI_ENVIRONMENT === "release";
-  const subjectOperation = releaseDownload ? "admin-artifacts-get" : operation;
-  const reply = await nc.request(`${bridge ? "brai.hermes.identity.v1" : "brai.auth.v2"}.${subjectOperation}`, Buffer.from(JSON.stringify(bridge ? { ...input, headers } : { headers, body: input })), { timeout: 10000 });
+  const subjectOperation = profileList ? "admin-chats-list" : releaseDownload ? "admin-artifacts-get" : operation;
+  // AIDEV-NOTE: Используем существующую сводку Telegram с минимальной страницей. Браузер получает только профили.
+  const payload = profileList ? { userId: input.userId, source: "telegram", limit: 1, headers }
+    : bridge ? { ...input, headers } : { headers, body: input };
+  const reply = await nc.request(`${bridge ? "brai.hermes.identity.v1" : "brai.auth.v2"}.${subjectOperation}`, Buffer.from(JSON.stringify(payload)), { timeout: 10000 });
   const serviceError = reply.headers?.get("Nats-Service-Error"), serviceStatus = reply.headers?.get("Nats-Service-Error-Code");
   if (reply.headers?.has("Nats-Service-Error") || reply.headers?.has("Nats-Service-Error-Code")) {
    const codes: Record<string, string> = { "400": "INVALID_ARGUMENT", "401": "UNAUTHORIZED", "403": "FORBIDDEN", "404": "NOT_FOUND", "413": "PAYLOAD_TOO_LARGE", "503": "SOURCE_UNAVAILABLE" };
@@ -54,6 +61,19 @@ async function handle(request: Request) {
   if (operation === "admin-artifacts-download" && reply.data.byteLength > 710000) throw new Error("BAD_REPLY");
   const result = JSON.parse(Buffer.from(reply.data).toString()) as { status: number; body: unknown; setCookies: string[] };
   if (!Number.isInteger(result.status) || result.status < 200 || result.status > 599 || !Array.isArray(result.setCookies) || !result.setCookies.every(item => typeof item === "string" && !/[\r\n]/.test(item))) throw new Error("BAD_REPLY");
+  if (profileList && result.status === 200) {
+    const body = result.body as { source?: unknown; profiles?: unknown } | null;
+    if (body?.source !== "telegram") throw new GatewayError(503, "SOURCE_UNAVAILABLE");
+    const profiles = Array.isArray(body.profiles) ? body.profiles.slice(0, 2).flatMap(value => {
+      if (typeof value?.telegramId !== "string" || !/^[1-9][0-9]{0,19}$/.test(value.telegramId)) return [];
+      const name = typeof value.name === "string" ? value.name.replace(/[\p{Cc}\p{Cf}]/gu, "").trim().slice(0, 128) : "";
+      const username = typeof value.username === "string" && /^[A-Za-z0-9_]{1,32}$/.test(value.username) ? value.username : null;
+      const avatar = typeof value.avatar === "string" && value.avatar.length <= 32791 &&
+        /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(value.avatar) ? value.avatar : null;
+      return [{ telegramId: value.telegramId, name, username, avatar }];
+    }) : [];
+    return Response.json({ profiles }, { headers: { "Cache-Control": "private, no-store" } });
+  }
   if (operation === "admin-artifacts-download" && result.status === 200) {
    if (releaseDownload) {
     const artifact = result.body as { ownerId?: unknown; status?: unknown; sizeBytes?: unknown } | null;

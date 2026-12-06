@@ -40,6 +40,8 @@ class PatchedFixture(unittest.IsolatedAsyncioTestCase):
         self.mirror=NS(tracker=Tracker(lambda event:None),block_event=AsyncMock(),release_pending_snapshots=lambda:None)
         self.pending={};self.held=[]
         self.adapter=NS(_bot=NS(id=123),_pending_text_batches=self.pending,
+                        _text_batch_key=lambda event: 'telegram-thread',
+                        _photo_batch_key=lambda event, raw: 'photo-group',
                         _pending_photo_batches={},_media_group_events={},_held_inbound_events=self.held)
         self.batch=BatchOwnership(self.adapter,self.mirror)
 
@@ -63,6 +65,23 @@ class PatchedFixture(unittest.IsolatedAsyncioTestCase):
         second.raw_message = NS(external_reply=NS(message_id=70))
         self.batch.merge(first, second)
         self.assertEqual(first._brai_batched_replies, [second])
+
+    async def test_avatar_reply_cannot_be_combined_with_an_unrelated_text(self):
+        first, second = event(B1, 1), event(B1, 2)
+        second.message_id, second.reply_to_message_id = '2', '70'
+        second.raw_message = NS(text='Сделай из этого фото аватар для кружочков')
+        self.assertEqual(self.batch.text_key(first), 'telegram-thread')
+        self.assertNotEqual(self.batch.text_key(second), self.batch.text_key(first))
+        second.raw_message.text = 'Сравни этот снимок с предыдущим'
+        self.assertEqual(self.batch.text_key(second), self.batch.text_key(first))
+
+    async def test_single_avatar_photo_is_separate_and_explicit_album_stays_together(self):
+        picture = event(B1, 1)
+        picture.message_id = '31'
+        raw = NS(caption='Поставь это фото на кружочки в стиле акварели')
+        self.assertNotEqual(self.batch.photo_key(picture, raw), 'photo-group')
+        raw.media_group_id = 'album'
+        self.assertEqual(self.batch.photo_key(picture, raw), 'photo-group')
 
     async def test_text_owner_checked_before_native_merge(self):
         calls=[]

@@ -70,6 +70,7 @@ class Worker:
         self.delivery_journal = None
         self.delivery_lock = asyncio.Lock()
         self.output_lock = asyncio.Lock()
+        self.avatar_tasks = {}
         from .release_native import NativeRelease
         self.release = NativeRelease(self)
 
@@ -144,6 +145,7 @@ class Worker:
 
         peer = Peer(reader, writer, {'health': check_health, 'dispatch': primary(self.dispatch),
                     'dispatch.status': primary(self.dispatch_status), 'outbox.flush': primary(self.flush_outputs),
+                    'avatar.welcome': primary(self.welcome_video_note),
                     'operator.assignment': primary(self.run_operator_assignment),
                     'operator.assignment.cancel': primary(self.cancel_operator_assignment),
                     'cancel': primary(self.cancel), 'interactive': primary(self.interactive),
@@ -299,8 +301,11 @@ class Worker:
                 actor = getattr(source, '_brai_actor_id', None)
                 result = await resolve_session(event, source)
                 if actor is not None and result is not None:
-                    result[0]._brai_actor_id = actor
-                    event.source._brai_actor_id = actor
+                    avatar_action = getattr(source, '_brai_avatar_action', None)
+                    for resolved in (result[0], event.source):
+                        resolved._brai_actor_id = actor
+                        resolved._brai_avatar_action = avatar_action
+                        resolved._brai_replied_artifacts = getattr(source, '_brai_replied_artifacts', None)
                 return result
             runner._hmwa_resolve_session = resolve_preserving_actor
 
@@ -880,15 +885,59 @@ class Worker:
             if registry.get_entry('mcp__brai__create_text_file') is None or not catalog_permitted('mcp__brai__create_text_file') or catalog_permitted('terminal') or catalog_permitted('mcp__brai__brai_login'):
                 raise RpcError(-32603, 'Worker role policy unavailable')
         if os.environ.get('BRAI_IDENTITY_MODE') == 'worker':
-            from .native_policy import has_deferred_startup, prepared_principal
-            if has_deferred_startup(runner) and self.policy_task is None:
+            from .native_policy import has_deferred_startup, prepared_principal, started_in_provisioning
+            deferred = has_deferred_startup(runner)
+            prewarm = started_in_provisioning() and os.environ.get('BRAI_VOICE_REPLY_EXPERIMENT') == '1'
+            if (deferred or prewarm) and self.policy_task is None:
                 self.policy_ready.clear()
                 self.policy_task = asyncio.create_task(self._activate_user_startup(
-                    runner, self.adapter, prepared_principal()))
+                    runner, self.adapter, prepared_principal(), prewarm=prewarm, deferred=deferred))
         self.tools_ready = True
         self.operational.set()
 
-    async def _activate_user_startup(self, runner, adapter, expected):
+    async def welcome_video_note(self, owner, telegram_id, thread, message_id):
+        """Подготовить один личный приветственный кружочек для доверенного ingress."""
+        if owner != self.user_id or not all(
+                isinstance(value, str) and value.isascii() and value.isdecimal() and int(value) > 0
+                for value in (telegram_id, message_id)) or (thread and (
+                    not isinstance(thread, str) or not thread.isascii() or not thread.isdecimal() or int(thread) <= 0)):
+            raise RpcError(-32602, 'Invalid welcome route')
+        if os.environ.get('BRAI_VOICE_REPLY_EXPERIMENT') != '1':
+            return {'artifactId': None}
+        await self.ensure_user_policy()
+        import brai_files
+        from .avatar.profile_avatar import welcome_clip
+        files = brai_files.store()
+        route = {'platform': 'telegram', 'account': files.account + ':',
+                 'chat': telegram_id, 'sender': telegram_id, 'thread': thread}
+        if files.reply_mode(route, experiment=True) not in (None, 'video_note'):
+            return {'artifactId': None}
+        artifact = await asyncio.to_thread(welcome_clip, files, telegram_id, thread, message_id)
+        return {'artifactId': artifact}
+
+    def _warm_avatar(self, actor):
+        """Найти аватар параллельно запуску профиля, без ожидания при приёме текста."""
+        if os.environ.get('BRAI_VOICE_REPLY_EXPERIMENT') != '1' or actor in self.avatar_tasks:
+            return
+        async def warm():
+            import brai_files
+            from .avatar.profile_avatar import AvatarUnavailable, prepare_avatar
+            try:
+                await asyncio.to_thread(prepare_avatar, brai_files.store(), actor, remember_empty=False)
+            except AvatarUnavailable:
+                return
+
+        task = asyncio.create_task(warm())
+        self.avatar_tasks[actor] = task
+
+        def completed(done):
+            if self.avatar_tasks.get(actor) is done:
+                self.avatar_tasks.pop(actor, None)
+            if not done.cancelled() and done.exception() is not None:
+                logging.getLogger(__name__).warning('BRAI_PROFILE_AVATAR_WARMUP_FAILED')
+        task.add_done_callback(completed)
+
+    async def _activate_user_startup(self, runner, adapter, expected, *, prewarm=False, deferred=True):
         """Владеть ожиданием Auth и восстановлением; stop_runtime отменяет весь этап."""
         from .native_policy import principal, activate_deferred_startup
         def alive():
@@ -914,6 +963,10 @@ class Worker:
                 if current != expected:
                     raise PermissionError('Runtime preparation changed')
                 break
+            if prewarm:
+                self._warm_avatar(self.telegram_id)
+            if not deferred:
+                return
             if self.release.cold_start:
                 if self.cold_recovery_task is not None:
                     raise RuntimeError('Previous cold recovery is still owned')
@@ -1236,6 +1289,7 @@ class Worker:
         batched_replies = event['source'].get('brai_batched_reply_contexts', [])
         if not isinstance(batched_replies, list):
             raise RpcError(-32602, 'Invalid batched replies')
+        source._brai_replied_artifacts = None
         if getattr(message, 'reply_to_message_id', None) is not None or batched_replies:
             import brai_files
             def reply_refs(target, refs, external=False):
@@ -1243,9 +1297,11 @@ class Worker:
                     raise RpcError(-32602, 'Invalid reply target')
                 if not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs):
                     raise RpcError(-32602, 'Invalid reply references')
+                if external:
+                    return []
                 try:
                     return list(dict.fromkeys(str(uuid.UUID(ref)) for ref in
-                                              [*refs, *([] if external else brai_files.replied_artifacts(message, target))]))
+                                              [*refs, *brai_files.replied_artifacts(message, target)]))
                 except (ValueError, TypeError, AttributeError):
                     raise RpcError(-32602, 'Invalid reply reference') from None
             context = getattr(message, 'reply_to_text', None) or ''
@@ -1258,6 +1314,8 @@ class Worker:
                 if not external or target != '0':
                     context = 'ID исходного сообщения Telegram: ' + str(target) + ('\n' + context if context else '')
                 refs = reply_refs(target, event['source'].get('brai_reply_refs', []), external)
+                if refs or event['source'].get('brai_reply_has_media') is True:
+                    source._brai_replied_artifacts = (str(message.message_id), tuple(refs))
                 if refs:
                     context += ('\n' if context else '') + 'Вложения исходного сообщения: ' + ', '.join('artifact:' + ref for ref in refs)
                 elif event['source'].get('brai_reply_has_media') is True:
@@ -1293,6 +1351,7 @@ class Worker:
                     pass
                 else:
                     source._brai_dialogues_input = (str(archive_id), original)
+        source._brai_avatar_action = None
         from .scope import input_delivery
         message._brai_identity_input_id = input_delivery.get()
         message._brai_input_delivery_id = message._brai_identity_input_id
@@ -1319,6 +1378,20 @@ class Worker:
                     or any(key in item and item[key] is not None and not isinstance(item[key], str) for key in ('caption', 'groupId'))):
                 raise RpcError(-32602, 'Invalid input file')
         message._brai_identity_inputs = inputs
+        if (actor == str(source.chat_id) and os.environ.get('BRAI_VOICE_REPLY_EXPERIMENT') == '1'
+                and event['source'].get('brai_telegram_forwarded', False) is False):
+            from .avatar.profile_avatar import avatar_action, avatar_dialogue_action, avatar_followup
+            text = original if isinstance(original, str) else message.text
+            source._brai_avatar_action = avatar_action(
+                text, has_attachment=bool(inputs) or source._brai_replied_artifacts is not None)
+            refs = event['source'].get('brai_previous_avatar_refs', ())
+            followup = avatar_followup(text) if source._brai_avatar_action is None and refs else None
+            if followup:
+                from files.native import source_of, store
+                route = source_of(message)
+                source._brai_avatar_action = avatar_dialogue_action(
+                    store(), actor, [route[name] for name in ('account', 'chat', 'thread')],
+                    str(message.message_id), followup, refs)
         if 'voice_retry' in event:
             if event['voice_retry'] is not True or message.message_type != MessageType.VOICE or len(inputs) != 1:
                 raise RpcError(-32602, 'Invalid voice retry')
@@ -1363,6 +1436,12 @@ class Worker:
                 if (not self.route_allowed(source)
                         or generation != self.chat_states.get(route, {}).get('generation', 0)):
                     return {'accepted': False, 'turn_id': None}
+                if source._brai_avatar_action:
+                    running = self.adapter._session_tasks.get(key)
+                    if running is not None and not running.done():
+                        # AIDEV-NOTE: Durable ingress повторит вход как отдельный ход.
+                        # Перенос steer потерял бы связь запроса с выбранным файлом.
+                        return {'accepted': False, 'turn_id': None}
                 state = self.chat_states.get(route)
                 if state is not None and state['recoveryBlocked']:
                     # AIDEV-NOTE: После restart native иначе добавляет к новому input
@@ -1375,11 +1454,20 @@ class Worker:
                             or generation != self.chat_states.get(route, {}).get('generation', 0)):
                         return {'accepted': False, 'turn_id': None}
                 from tools.approval_conversation import gateway_input_prepared
-                reply = await gateway_input_prepared(self.runner, message, message)
+                if source._brai_avatar_action:
+                    # AIDEV-NOTE: Native вызывает подготовку согласований повторно перед запуском.
+                    message._brai_consent_prepared = True
+                    reply = None
+                else:
+                    reply = await gateway_input_prepared(self.runner, message, message)
                 if (not self.route_allowed(source)
                         or generation != self.chat_states.get(route, {}).get('generation', 0)):
                     return {'accepted': False, 'turn_id': None}
                 if reply is None:
+                    if route[0] == actor and os.environ.get('BRAI_VOICE_REPLY_EXPERIMENT') == '1':
+                        import brai_files
+                        if brai_files.reply_mode_for_event(message) == 'video_note':
+                            self._warm_avatar(actor)
                     await self.adapter.handle_message(message)
                 else:
                     if reply:

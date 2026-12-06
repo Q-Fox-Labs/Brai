@@ -30,6 +30,7 @@ class RouteLedger:
         self.db.execute('CREATE TABLE IF NOT EXISTS routes (owner TEXT, chat TEXT, thread TEXT, metadata TEXT NOT NULL, PRIMARY KEY(owner,chat,thread))')
         self.db.execute('CREATE TABLE IF NOT EXISTS messages (owner TEXT, chat TEXT, thread TEXT, message TEXT, outgoing INTEGER NOT NULL, PRIMARY KEY(owner,chat,thread,message,outgoing))')
         self.db.execute('CREATE TABLE IF NOT EXISTS topic_names (bot TEXT, chat TEXT, thread TEXT, owner TEXT, state TEXT NOT NULL, PRIMARY KEY(bot,chat,thread))')
+        self.db.execute('CREATE TABLE IF NOT EXISTS avatar_welcome (owner TEXT, chat TEXT, PRIMARY KEY(owner,chat))')
 
     @staticmethod
     def owner(profile):
@@ -63,6 +64,16 @@ class RouteLedger:
             query += ' AND outgoing=?'
             values += (int(outgoing),)
         return self.db.execute(query, values).fetchone() is not None
+
+    def welcome_claimed(self, profile, chat):
+        """Узнать, начиналась ли сетевая отправка первого кружочка этой привязке."""
+        return self.db.execute('SELECT 1 FROM avatar_welcome WHERE owner=? AND chat=?',
+                               (self.owner(profile), chat)).fetchone() is not None
+
+    def claim_welcome(self, profile, chat):
+        """Однократно зарезервировать отправку перед сетью, включая неизвестный исход."""
+        return self.db.execute('INSERT OR IGNORE INTO avatar_welcome VALUES (?,?)',
+                               (self.owner(profile), chat)).rowcount == 1
 
     def stage_topic_name(self, route, owner):
         """Учитывать подтверждённое Telegram создание только один раз."""
