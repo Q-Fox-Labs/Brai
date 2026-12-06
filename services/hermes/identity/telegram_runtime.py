@@ -286,10 +286,15 @@ async def admit_update(update, adapter):
             return False
     # Приглашение принимается только из личного сообщения самого нового пользователя.
     raw = getattr(message, 'text', '') or ''
-    invitation = re.fullmatch(r'/start(?:@[A-Za-z0-9_]+)?\s+(?:invite_)?([A-Za-z0-9_-]{16,128})', raw.strip())
-    if private and invitation and not invitation[1].startswith('ref_'):
+    argument = re.fullmatch(r'/start(?:@[A-Za-z0-9_]+)?\s+([A-Za-z0-9_-]{16,135})', raw.strip())
+    code = argument[1] if argument else ''
+    if code.startswith('invite_'):
+        code = code.removeprefix('invite_')
+    elif re.fullmatch(r'ref_[A-Za-z0-9_-]{24}', code):
+        code = ''
+    if private and 16 <= len(code) <= 128:
         try:
-            invited_profile = await broker_call('identity.invite-redeem', {'telegramId': telegram, 'code': invitation[1],
+            invited_profile = await broker_call('identity.invite-redeem', {'telegramId': telegram, 'code': code,
                 'name': str(getattr(user, 'full_name', '') or 'Пользователь')[:120]}, timeout=700)
             sent = await _control_reply(adapter, telegram, message, 'Профиль готов. Администраторы этого сервиса могут просматривать вашу переписку, память и файлы. Напишите, с чем помочь. Для входа на сайт попросите меня прислать код.')
             if sent and resolver is not None:

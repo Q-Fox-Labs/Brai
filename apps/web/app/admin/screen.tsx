@@ -166,8 +166,11 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
  async function loadUsers() {
   const current = ++usersSequence.current;
   try {
-   const result = await call<{ users: User[] }>("users-list");
-   if (current === usersSequence.current) { setUsers(result.users.filter(user => user.id !== ARCHIVE_TARGET)); setUsersError(""); }
+   const result = await call<{ users: (User | (Omit<User, "role"> & { role: "welcome" }))[] }>("users-list");
+   if (current === usersSequence.current) {
+    setUsers(result.users.filter((user): user is User => user.role !== "welcome" && user.id !== ARCHIVE_TARGET));
+    setUsersError("");
+   }
   } catch (failure) { if (current === usersSequence.current) setUsersError(message(failure)); }
   finally { if (current === usersSequence.current) setDirectoryReady(true); }
  }

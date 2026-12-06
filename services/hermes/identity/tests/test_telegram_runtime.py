@@ -1410,8 +1410,10 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args[0] for call in broker.await_args_list], ['identity.resolve'])
 
     async def test_new_user_start_and_invite_do_not_require_worker(self):
-        for text, expected_calls in [('/start', ['identity.resolve']),
-                ('/start invite_abcdefghijklmnop', ['identity.resolve', 'identity.invite-redeem'])]:
+        token = 'ref_' + 'a' * 39
+        for text, code in [('/start', None), ('/start invite_abcdefghijklmnop', 'abcdefghijklmnop'),
+                           ('/start invite_' + token, token), ('/start ' + token, token),
+                           ('/start ref_' + 'a' * 24, None)]:
             with self.subTest(text=text):
                 adapter = NS()
                 update = NS(effective_message=NS(sender_chat=None, business_connection_id=None, text=text),
@@ -1421,10 +1423,12 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
                     if method == 'identity.resolve':
                         raise PermissionError('Unregistered fixture')
                     self.assertEqual(method, 'identity.invite-redeem')
+                    self.assertEqual(params['code'], code)
                     return {}
                 with patch.object(runtime, 'broker_call', AsyncMock(side_effect=broker)) as call, \
                         patch.object(runtime, '_control_reply', AsyncMock()) as notice:
                     self.assertFalse(await runtime.admit_update(update, adapter))
+                    expected_calls = ['identity.resolve'] + (['identity.invite-redeem'] if code else [])
                     self.assertEqual([c.args[0] for c in call.await_args_list], expected_calls)
                     notice.assert_awaited_once()
 
