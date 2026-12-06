@@ -76,6 +76,20 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_ingress_replay_reuses_finished_publication_after_name_changes(self):
+        old = Path(self.file('old'))
+        saved = self.store.ingest(self.source, 'replay:0', str(old))
+        with self.store.db() as db:
+            db.execute('UPDATE items SET artifact=NULL WHERE identity=?', (saved['itemId'],))
+        new = self.input / 'Исходное имя.txt'
+        new.write_bytes(old.read_bytes())
+        old.unlink()
+
+        result = self.store.ingest(self.source, 'replay:0', str(new))
+
+        self.assertEqual(result['file'], saved['file'])
+        self.assertEqual(sum(method == 'files.publish' for method, _ in self.backend.calls), 1)
+
     def test_replied_artifacts_use_exact_source_without_fetching_bytes(self):
         path = self.input / 'photo.png'
         path.write_bytes(b'test image')

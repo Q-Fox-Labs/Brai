@@ -334,14 +334,19 @@ class FileStore:
                     if 'audioMime' not in previous:
                         db.execute('UPDATE items SET source=? WHERE identity=?',
                                    (canonical({**previous, 'audioMime': audio_mime}), identity))
+                artifact = row["artifact"] if row else None
                 previous_path = None
-                if row and not row["artifact"]:
+                if row and not artifact:
                     publication = key([self.owner, ["input", identity]])
-                    pending = db.execute("SELECT path FROM publications WHERE identity=?", (publication,)).fetchone()
-                    if pending and Path(pending["path"]).is_file():
-                        # AIDEV-NOTE: Точный повтор использует исходный snapshot с его прежним именем.
-                        previous_path = pending["path"]
-            result = self.fetch(row["artifact"]) if row and row["artifact"] else self.publish(previous_path or path, ["input", identity])
+                    pending = db.execute("SELECT path, confirmed FROM publications WHERE identity=?", (publication,)).fetchone()
+                    if pending:
+                        # AIDEV-NOTE: Точный повтор использует старый результат или snapshot с его именем.
+                        alias = db.execute("SELECT artifact FROM aliases WHERE path=?", (pending["path"],)).fetchone()
+                        if pending["confirmed"] and alias:
+                            artifact = alias["artifact"]
+                        elif Path(pending["path"]).is_file():
+                            previous_path = pending["path"]
+            result = self.fetch(artifact) if artifact else self.publish(previous_path or path, ["input", identity])
             ref = self.checked(result)
             with self.db() as db:
                 db.execute("UPDATE items SET artifact=?,ref=? WHERE identity=?", (ref["artifactId"], canonical(ref), identity))

@@ -26,7 +26,7 @@ function fixture(mapped = true) {
   const artifact: Artifact = { artifactId: id, ownerId: mapped ? "canonical-owner" : "local-user", requestId: "prepare-id", kind: "original", status: "ready", title: "image.png", filename: "image.png", extension: "png", mimeType: "image/png", source: "agent", details: { projectId: "project", threadId: "thread" }, internalUrl: "https://files.test/files/" + id, sizeBytes: 10, sha256: "a".repeat(64), createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };
   const binding = { ownerId: artifact.ownerId, projectId: "project", threadId: "thread", turnId: "turn", itemId: "item", artifactIds: [id], createdAt: artifact.createdAt };
   let uploadUrl = "https://native-upload.test/upload/abcdefghijklmnop", agentReply: unknown = { generation: "generation", data: [{ attachments: [{ url: `/api/agent/attachments/${id}?projectId=project&threadId=thread&expectedUserId=canonical-owner&itemId=item&turnId=turn` }], text: "canonical-owner" }] };
-  let useLegacyFilename = false;
+  let prepareFilename: "fixture" | "request" | "legacy" = "fixture";
   const calls: { broker: string; subject: string; payload: any }[] = [], connections: Record<string, unknown>[] = [];
   const connection = (broker: string) => ({ isClosed: () => false, async *status() { await new Promise(() => {}); }, async request(subject: string, data: Uint8Array) {
     const payload = JSON.parse(Buffer.from(data).toString()); calls.push({ broker, subject, payload });
@@ -35,11 +35,11 @@ function fixture(mapped = true) {
     else if (subject === "brai.agent.v3.rpc") reply = payload.action === "projects" ? { projects: [{ projectId: "project", available: true }], generation: "generation" } : agentReply;
     else if (subject.endsWith(".prepare")) {
       const filename = payload.metadata.filename as string;
-      if (useLegacyFilename && filename !== filename.trim()) {
+      if (prepareFilename === "legacy" && filename !== filename.trim()) {
         return { data: Buffer.alloc(0), headers: { get: (key: string) =>
           ({ "Nats-Service-Error-Code": "409", "Nats-Service-Error": "CONFLICT" })[key as "Nats-Service-Error-Code" | "Nats-Service-Error"] } };
       }
-      reply = { artifact: { ...artifact, filename, requestId: payload.requestId, kind: payload.kind }, uploadUrl };
+      reply = { artifact: { ...artifact, filename: prepareFilename === "fixture" ? artifact.filename : filename, requestId: payload.requestId, kind: payload.kind }, uploadUrl };
     }
     else if (subject.endsWith(".output.list")) reply = { bindings: [binding] };
     else if (subject.endsWith(".reference.list")) reply = { items: [{ scope: { ownerId: artifact.ownerId, projectId: "project", threadId: "thread", operationId: "op" }, state: "confirmed", clientUserMessageId: "native-id", commandHash: "b".repeat(64), attachments: [{ originalArtifactId: id, modelArtifactId: id }], itemId: "item", turnId: "turn", createdAt: artifact.createdAt, updatedAt: artifact.updatedAt }] };
@@ -57,7 +57,7 @@ function fixture(mapped = true) {
   const artifacts = load("artifacts-http", { "./auth": auth, "./gateway": gateway, "./agent-http": agent, "./agent-artifacts": transport, "./request-body": load("request-body", {}), "./web-config": webConfig });
   const request = (path: string, body?: unknown, user = "local-user") => new Request(`https://dev.test/api/agent/${path}`, { method: body ? "POST" : "GET", headers: { origin: "https://dev.test", "x-brai-user": user, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
   return { session, artifact, binding, calls, connections, request, agent, artifacts, transport,
-    useLegacyNames() { useLegacyFilename = true; }, setUpload(value: string) { uploadUrl = value; }, setAgent(value: unknown) { agentReply = value; }, close() { for (const key of variables) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; } } };
+    useRequestNames() { prepareFilename = "request"; }, useLegacyNames() { prepareFilename = "legacy"; }, setUpload(value: string) { uploadUrl = value; }, setAgent(value: unknown) { agentReply = value; }, close() { for (const key of variables) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; } } };
 }
 const prepare = { projectId: "project", threadId: "thread", requestId: "prepare-id", kind: "original", filename: "image.png", mimeType: "image/png" };
 test("Telegram Agent admits only active administrators and uses their session identity", () => {
@@ -178,6 +178,7 @@ test("configured pair requires matching verified email; partial config fails clo
 test("prepare preserves the original filename and can replay a previously trimmed draft", async () => {
   const f = fixture();
   try {
+    f.useRequestNames();
     const filename = "  Моё фото.png ";
     const request = () => f.request("attachments/prepare", { ...prepare, filename });
     assert.equal((await f.artifacts.prepareAttachment(request())).status, 200);
