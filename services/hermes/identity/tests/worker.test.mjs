@@ -6,6 +6,7 @@ import { readFileSync, readdirSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import assert from 'node:assert/strict';
+import { startProcess } from '../../tests/cli-process.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 test('Python worker modules and regression tests are declared in the component', () => {
@@ -39,12 +40,14 @@ test('Hermes Telegram ingress', () => {
 });
 
 for (const pattern of ['test_chat_journal.py', 'test_shared_search.py', 'test_delivery_routes.py', 'test_memory_status.py', 'test_memory_feedback.py', 'test_transcribe.py', 'test_operator_assignments.py']) {
-  test('Hermes owner boundary: ' + pattern, () => {
+  test('Hermes owner boundary: ' + pattern, async t => {
     if (pattern === 'test_chat_journal.py') mkdirSync(join(here, '../../../../tmp'), { recursive: true });
-    const result = spawnSync(process.env.PYTHON || 'python3',
-      ['-B', '-m', 'unittest', 'discover', '-s', here, '-p', pattern, '-v'],
-      { encoding: 'utf8', timeout: 30000 });
-    assert.equal(result.status, 0, result.stderr || result.error?.message || 'Boundary tests failed');
+    const { result: pending } = startProcess(process.env.PYTHON || 'python3',
+      ['-B', '-m', 'unittest', 'discover', '-s', here, '-p', pattern, '-v'], { signal: t.signal });
+    const result = await pending;
+    assert.ifError(result.error);
+    assert.equal(result.signal, null, result.stderr);
+    assert.equal(result.status, 0, result.stderr || 'Boundary tests failed');
   });
 }
 
