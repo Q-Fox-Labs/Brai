@@ -930,12 +930,12 @@
          if self._should_drop_delayed_delivery():
              self._hold_inbound_event(event, where="media-group-enqueue")
              return
-+        import brai_files
-+        if await brai_files.capture(self, event):
-+            return
 +        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
 +            from identity.telegram_runtime import capture_attachment_name
 +            capture_attachment_name(event)
++        import brai_files
++        if await brai_files.capture(self, event):
++            return
 +        media_group_id = brai_files.batch_key(event, media_group_id)
          self._merge_into_pending(self._media_group_events, media_group_id, event)
 +        event.metadata = dict(event.metadata or {})
