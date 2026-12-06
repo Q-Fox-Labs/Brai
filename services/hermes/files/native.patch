@@ -119,24 +119,26 @@
 
 --- a/model_tools.py
 +++ b/model_tools.py
-@@ -479,6 +479,7 @@
+@@ -479,6 +479,9 @@
  def _apply_dynamic_schemas(tool_defs: list[dict[str, Any]]) -> list[dict[str, Any]]:
      """Apply _DYNAMIC_SCHEMA_REWRITERS in list order; the availability set is a
      snapshot taken before any rewrite (no rewriter's inputs are droppable)."""
-+    import brai_files
++    managed = os.environ.get("BRAI_IDENTITY_MODE") != "telegram"
++    if managed:
++        import brai_files
      available = {t["function"]["name"] for t in tool_defs}
      out = []
      for td in tool_defs:
-@@ -486,7 +487,7 @@
+@@ -486,7 +489,7 @@
          if rewrite is not None:
              td = rewrite(td, available)
          if td is not None:
 -            out.append(td)
-+            out.append(brai_files.generated_tool_definition(td))
++            out.append(brai_files.generated_tool_definition(td) if managed else td)
      return out
 
 
-@@ -786,6 +787,9 @@
+@@ -786,6 +789,9 @@
          if block_message is not None:
              return function_args, (tool_error(block_message), "plugin_block", block_message)
 
@@ -146,18 +148,20 @@
      # ACP/Zed edit approval before any file mutation. The requester is bound
      # via ContextVar only for ACP sessions, so CLI/gateway paths are unaffected.
      try:
-@@ -835,7 +839,9 @@
+@@ -835,7 +841,11 @@
          from tools.connectors import dispatch_connector_call, is_connector_name
          if is_connector_name(function_name):
              return dispatch_connector_call(function_name, next_args, ids.tool_call_id)
 -        return registry.dispatch(function_name, next_args, **dispatch_kwargs)
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            return registry.dispatch(function_name, next_args, **dispatch_kwargs)
 +        import brai_files
 +        with brai_files.generation_arguments(function_name, next_args) as tool_args:
 +            return registry.dispatch(function_name, tool_args, **dispatch_kwargs)
 
      with _approval_observability(ids):
          if skip_tool_execution_middleware:
-@@ -845,7 +851,7 @@
+@@ -845,7 +855,7 @@
                                               **ids.hook_kwargs())
 
 
@@ -166,7 +170,7 @@
                                        ids: _CallIds) -> Any:
      """transform_tool_result: plugins may replace the final result string.
 
-@@ -863,6 +869,13 @@
+@@ -863,6 +873,13 @@
      except Exception as _hook_err:
          logger.debug("transform_tool_result hook error: %s", _hook_err)
      return result
@@ -786,7 +790,7 @@
          existing.media_urls.extend(event.media_urls)
          existing.media_types.extend(event.media_types)
          if event.text:
-@@ -6678,7 +6785,12 @@
+@@ -6678,7 +6785,15 @@
          """Album items debounce on media_group_id; singles go through the photo burst batcher."""
          if self._drop_unresolved(event):  # identity FIRST: the batch lane is derived from it
              return
@@ -796,6 +800,9 @@
 +            brai_files.prepare_photo_batch(self, event, msg)
 +        if await brai_files.capture(self, event):
 +            return
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            from identity.telegram_runtime import capture_attachment_name
++            capture_attachment_name(event)
          if media_group_id:
              await self._queue_media_group_event(str(media_group_id), event)
          else:
@@ -919,13 +926,16 @@
 
      async def _queue_media_group_event(self, media_group_id: str, event: MessageEvent) -> None:
          """Debounce album items (shared media_group_id) into one MessageEvent so the second image isn't
-@@ -6880,7 +7005,13 @@
+@@ -6880,7 +7008,16 @@
          if self._should_drop_delayed_delivery():
              self._hold_inbound_event(event, where="media-group-enqueue")
              return
 +        import brai_files
 +        if await brai_files.capture(self, event):
 +            return
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            from identity.telegram_runtime import capture_attachment_name
++            capture_attachment_name(event)
 +        media_group_id = brai_files.batch_key(event, media_group_id)
          self._merge_into_pending(self._media_group_events, media_group_id, event)
 +        event.metadata = dict(event.metadata or {})

@@ -46,6 +46,20 @@ _WAITING_TEXT = re.compile(
 )
 
 
+def capture_attachment_name(event):
+    """Добавить исходное имя одиночного вложения перед объединением набора."""
+    inputs = getattr(event, '_brai_identity_inputs', None)
+    if not isinstance(inputs, list) or len(inputs) != 1 or not isinstance(inputs[0], dict):
+        return
+    item = inputs[0]
+    raw = getattr(event, 'raw_message', None)
+    for kind in ('document', 'audio', 'video', 'animation'):
+        name = getattr(getattr(raw, kind, None), 'file_name', None)
+        if isinstance(name, str) and name:
+            item['filename'] = name
+            return
+
+
 def _waiting_for_files(event, message_type, inputs):
     """Permit silence only for a standalone wait or incoming-file notice."""
     text = getattr(event, 'text', None)
@@ -1410,6 +1424,7 @@ class Resolver:
         route_metadata = getattr(self.runner, '_thread_metadata_for_source', None)
         turn['metadata'] = (dict(route_metadata(event.source, event.message_id) or {}) if callable(route_metadata)
                             else ({'thread_id': route[1]} if route[1] else {}))
+        capture_attachment_name(event)
         inputs = getattr(event, '_brai_identity_inputs', []) or []
         if not isinstance(inputs, list) or len(inputs) > 10 or any(not isinstance(i, dict) for i in inputs):
             raise ValueError('Invalid media inputs')

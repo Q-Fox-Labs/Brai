@@ -79,7 +79,9 @@ class FileIdentityTest(unittest.IsolatedAsyncioTestCase):
         original = 'Мой отчёт.txt'
         event = SimpleNamespace(message_id=12, text='', media_urls=[str(cached)],
                                 raw_message=SimpleNamespace(document=SimpleNamespace(file_name=original)))
+        from identity.telegram_runtime import capture_attachment_name
         await transport.capture(None, event)
+        capture_attachment_name(event)
         names = [item['filename'] for item in event._brai_identity_inputs]
         copied = await self.port.prepare_ingress(self.uid, self.profile, [str(cached)], names)
         path = Path(copied['paths'][0])
