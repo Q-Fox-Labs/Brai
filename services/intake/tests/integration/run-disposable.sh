@@ -11,7 +11,6 @@ if [[ $# == 0 ]]; then
     node deploy/components/cli.mjs build channels contacts intake artifacts history
     mkdir -p tmp
     [[ ! -L "$root/tmp" ]] || { printf 'Checkout tmp must be a real directory.\n' >&2; exit 1; }
-    fixture=$(mktemp -d /tmp/brai-intake-fixture.XXXXXXXX)
     sandbox_pid=
     cleanup_parent() {
         local rc=$?
@@ -20,33 +19,29 @@ if [[ $# == 0 ]]; then
             kill -TERM "$sandbox_pid" 2>/dev/null || true
             wait "$sandbox_pid" 2>/dev/null || true
         fi
-        rm -r -- "$fixture" || rc=1
         exit "$rc"
     }
     trap cleanup_parent EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    mkdir "$fixture/checkout-tmp"
-    # All test processes and their fixed loopback ports are private to this namespace.
+    # The kernel releases the private tmpfs mounts when the sandbox exits.
     /usr/bin/bwrap --die-with-parent --unshare-net --unshare-pid --new-session \
-        --ro-bind / / --proc /proc --dev /dev --tmpfs /dev/shm \
-        --bind "$fixture" "$fixture" --bind "$fixture/checkout-tmp" "$root/tmp" \
-        --chdir "$root" -- \
-        /usr/bin/bash "$script" --isolated "$fixture" "$(readlink /proc/self/ns/net)" &
+        --ro-bind / / --proc /proc --dev /dev --perms 1777 --tmpfs /dev/shm \
+        --perms 1777 --tmpfs "$root/tmp" --chdir "$root" -- \
+        /usr/bin/bash "$script" --isolated "$(readlink /proc/self/ns/net)" &
     sandbox_pid=$!
     status=0
     wait "$sandbox_pid" || status=$?
     sandbox_pid=
     exit "$status"
 fi
-if [[ $# != 3 || "$1" != --isolated || "$2" != /tmp/brai-intake-fixture.* ||
-      ! "$3" =~ ^net:\[[0-9]+\]$ || "$3" == "$(readlink /proc/self/ns/net)" ||
+if [[ $# != 2 || "$1" != --isolated ||
+      ! "$2" =~ ^net:\[[0-9]+\]$ || "$2" == "$(readlink /proc/self/ns/net)" ||
       "$(awk -F: 'NR > 2 {gsub(/[[:space:]]/,"",$1); print $1}' /proc/net/dev)" != lo ]]; then
     printf 'The integration suite requires its own network namespace.\n' >&2
     exit 1
 fi
-fixture=$2
-parent_netns=$3
+parent_netns=$2
 pg_bin=${INTAKE_FIXTURE_PG_BIN:-$(pg_config --bindir)}
 pg_share=${INTAKE_FIXTURE_PG_SHARE:-}
 pg_lib=${INTAKE_FIXTURE_PG_LIB:-}
@@ -61,6 +56,7 @@ if (( EUID == 0 )); then
     exit 1
 fi
 
+fixture=$(mktemp -d /dev/shm/brai-intake-fixture.XXXXXXXX)
 pg_data=$fixture/pg
 nats_pid=
 temporal_pid=
@@ -106,7 +102,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 # The historical test files use fixed loopback ports for SQL, NATS and owners.
 # Keep Temporal off its usual port, which belongs to the installed instance.
-if [[ -n $(ss -H -ltn '( sport = :25643 or sport = :24343 or sport = :17233 or sport = :38114 or sport = :38115 )') ]]; then
+if [[ -n $(ss -H -ltn '( sport = :25643 or sport = :24343 or sport = :17233 or sport = :38114 or sport = :38115 or sport = :38414 or sport = :38415 )') ]]; then
     printf 'A fixture port is occupied. Existing listeners were left alone.\n' >&2
     exit 1
 fi
