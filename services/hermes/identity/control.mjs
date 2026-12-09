@@ -304,8 +304,10 @@ export class Control {
       if (await this.accessPrincipal(uid,telegramId) !== actorId) throw new Error('FORBIDDEN');
       return result;
     }
-    const numeric = /^tg:\/\/user\?id=([1-9][0-9]{0,19})$/i.exec(profile.trim())?.[1];
-    const handle = /^(?:@|(?:https?:\/\/)?t\.me\/)([a-z0-9_]{1,32})\/?$/i.exec(profile.trim())?.[1]?.toLowerCase();
+    const reference = profile.trim();
+    const numeric = /^tg:\/\/user\?id=([1-9][0-9]{0,19})$/i.exec(reference)?.[1];
+    const username = reference.replace(/^(?:@|(?:https?:\/\/)?t\.me\/)([a-z0-9_]+)\/?$/i, '$1');
+    const handle = /^[a-z0-9_]{1,32}$/i.test(username) ? username.toLowerCase() : null;
     if (!numeric && !handle) return {code:'PROFILE_REQUIRED'};
     let target, unavailable = false;
     do {
