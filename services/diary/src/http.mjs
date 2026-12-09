@@ -88,6 +88,7 @@ export function createDiaryServer(cfg,store,ports){
       }
       const result=await fetch(prepared.uploadUrl,{method:req.method==='GET'?'HEAD':'PATCH',headers,...(req.method==='PATCH'?{body:Readable.toWeb(req),duplex:'half'}:{}),redirect:'error',signal:AbortSignal.any([abort.signal,AbortSignal.timeout(30*60*1000)])});
       await result.body?.cancel();
+      if(result.status===413 && result.headers.get('x-artifact-error')==='OWNER_QUOTA_EXCEEDED')throw new DiaryFault('OWNER_QUOTA_EXCEEDED',413);
       if(!result.ok)throw new DiaryFault(result.status===409?'UPLOAD_CONFLICT':'UPLOAD_UNCONFIRMED',result.status===409?409:503);
       const offset=Number(result.headers.get('upload-offset')),total=result.headers.get('upload-length'),chain=result.headers.get('upload-chain'),chunkBytes=Number(result.headers.get('upload-chunk-size')),ready=result.headers.get('upload-complete')==='true';
       if(!result.headers.has('upload-offset')||!Number.isSafeInteger(offset)||offset<0||!chain||!/^[0-9a-f]{64}$/.test(chain)||chunkBytes!==1048576||(total!==''&&(!Number.isSafeInteger(Number(total))||Number(total)<offset)))throw new DiaryFault('BAD_REPLY',502);
@@ -110,7 +111,9 @@ export function createDiaryServer(cfg,store,ports){
     try{result=await fetch(prepared.uploadUrl,{method:'PUT',body:Readable.toWeb(req.pipe(counter)),duplex:'half',redirect:'error',headers:{'content-type':entry.audioInput.mimeType},signal:AbortSignal.any([uploadAbort.signal,AbortSignal.timeout(30*60*1000)])});}
     catch{throw new DiaryFault('UPLOAD_UNCONFIRMED',503);}
     finally{req.off('aborted',interrupted);req.off('error',interrupted);req.unpipe(counter);counter.destroy();}
-    await result.body?.cancel();if(result.status!==201&&result.status!==409)throw new DiaryFault('UPLOAD_UNCONFIRMED',503);
+    await result.body?.cancel();
+    if(result.status===413 && result.headers.get('x-artifact-error')==='OWNER_QUOTA_EXCEEDED')throw new DiaryFault('OWNER_QUOTA_EXCEEDED',413);
+    if(result.status!==201&&result.status!==409)throw new DiaryFault('UPLOAD_UNCONFIRMED',503);
    }
    if(size!==declared)throw new DiaryFault('INCOMPLETE_FILE');
    const saved=(await ports.prepared(entry)).artifact;

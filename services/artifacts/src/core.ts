@@ -3,7 +3,7 @@
 import {randomUUID,randomBytes,createHash} from "node:crypto";
 import type {Artifact, ArtifactReference, ReferenceScope, ReferenceQueryScope, ReferenceAttachment, ArtifactOutputBinding, OutputBindRequest, OutputQueryScope} from "../contracts/index.mjs";
 import type {ArtifactsStore,ArtifactFiles,StoreSession,ArtifactRecord,Metadata,ListInput,LinkRecord,StoreItems} from "./ports.js";
-import {ArtifactError,storageError} from "./errors.js";
+import {ArtifactError,PendingOwnerMigration,storageError} from "./errors.js";
 export type CoreConfig={uploadBaseURL:string;internalBaseURL:string;externalBaseURL?:string;maxUploadBytes:number;staleTempAgeMs:number;maxResultBytes?:number;maxPageSize?:number;maxReferenceItems?:number;maxReferenceAttachments?:number;maxRelations?:number;reconcileBatchSize?:number};
 export type CoreOptions={store:ArtifactsStore;files:ArtifactFiles;config:CoreConfig;now?:()=>number};
 type PrepareInput={requestId:string;ownerId:string;kind:Artifact["kind"];metadata:Metadata};
@@ -199,21 +199,23 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
   async function finishResumable(session:StoreSession,record:ArtifactRecord){
     const partial=record.resumable;
     if(!partial||partial.offset!==partial.totalBytes)return;
+    files.verifyTemp(partial.tempName, record.artifact);
     const inspected=await files.inspectTemp(partial.tempName);
     if(inspected.sizeBytes!==partial.totalBytes)throw new ArtifactError("STORAGE_UNAVAILABLE");
     record.publication={tempName:partial.tempName,...inspected};await save(session,record);
-    await files.publish(record.artifact.artifactId,record.publication);
+    await files.publish(record.artifact.artifactId,record.publication,record.artifact.ownerId);
     record.artifact.status="ready";record.artifact.sizeBytes=inspected.sizeBytes;record.artifact.sha256=inspected.sha256;
     delete record.publication;await save(session,record);
   }
   async function recover(session:StoreSession,record:ArtifactRecord):Promise<"ready"|"failed"|undefined> {
     if(record.artifact.status!=="pending"&&record.artifact.status!=="failed")return;
     if(record.publication){
+      files.verifyTemp(record.publication.tempName, record.artifact);
       let published=await files.inspect(record.artifact.artifactId);
       if(!published&&record.resumable&&record.resumable.offset===record.resumable.totalBytes){
         const temporary=await files.inspectTemp(record.publication.tempName);
         if(temporary.sizeBytes===record.publication.sizeBytes&&temporary.sha256===record.publication.sha256){
-          await files.publish(record.artifact.artifactId,record.publication);published=temporary;
+          await files.publish(record.artifact.artifactId,record.publication,record.artifact.ownerId);published=temporary;
         }
       }
       if(published&&published.sizeBytes===record.publication.sizeBytes&&published.sha256===record.publication.sha256){
@@ -240,14 +242,14 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
       const combined=signal?AbortSignal.any([signal,lockSignal]):lockSignal;
       combined.throwIfAborted();
       let publication;
-      try{publication=await files.write(record.artifact.artifactId,source,config.maxUploadBytes,combined);}
+      try{publication=await files.write(record.artifact.artifactId,source,config.maxUploadBytes,combined,record.artifact.ownerId);}
       catch(error){record.artifact.status="failed";await save(session,record).catch(()=>{});throw error;}
       combined.throwIfAborted();
       record.artifact.status="pending";record.publication=publication;
       // AIDEV-NOTE: Намерение фиксируется до FS; при потерянном commit ответ не считаем успехом.
       await save(session,record);
       combined.throwIfAborted();
-      await files.publish(record.artifact.artifactId,publication);
+      await files.publish(record.artifact.artifactId,publication,record.artifact.ownerId);
       record.artifact.status="ready";record.artifact.sizeBytes=publication.sizeBytes;record.artifact.sha256=publication.sha256;record.artifact.internalUrl=base(config.internalBaseURL)+"/files/"+record.artifact.artifactId;
       delete record.publication;await save(session,record);return view(record);
     }))!;
@@ -273,14 +275,14 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
       const combined=signal?AbortSignal.any([signal,lockSignal]):lockSignal;combined.throwIfAborted();
       if(!record.resumable){
         if(input.offset!==0||input.chain!==emptyChain)throw conflict();
-        const publication=await files.write(record.artifact.artifactId,(async function*(){})(),0,combined);
+        const publication=await files.write(record.artifact.artifactId,(async function*(){})(),0,combined,record.artifact.ownerId);
         record.resumable={tempName:publication.tempName,totalBytes:input.totalBytes,offset:0,chain:emptyChain};
         record.artifact.status="pending";await save(session,record);
       }
       const partial=record.resumable;
       if(partial.offset!==input.offset||partial.totalBytes!==input.totalBytes||partial.chain!==input.chain)throw conflict();
       const length=Math.min(chunkBytes,input.totalBytes-input.offset);
-      const digest=await files.append(partial.tempName,source,input.offset,length,combined);
+      const digest=await files.append(partial.tempName,source,input.offset,length,combined,record.artifact);
       partial.chain=createHash("sha256").update(Buffer.from(partial.chain+digest,"hex")).digest("hex");partial.offset+=length;
       await save(session,record);
       await finishResumable(session,record);
@@ -304,7 +306,7 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
   }
   /** Завершает опубликованные операции и deleting, очищает только просроченные temp. */
   async function reconcile() {
-    const result={ready:0,failed:0,deleted:0,temps:0};
+    const result:{ready:number;failed:number;deleted:number;temps:number;pendingOwnerMigration?:number}={ready:0,failed:0,deleted:0,temps:0};
     let afterId:string|undefined;
     while(true){
       const unfinished=(await locked([],session=>session.unfinished(afterId,limits.batch)))!;
@@ -313,7 +315,15 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
         const record=await required(session,id);
         if(record.artifact.status==="deleting"){
           await files.remove(id);record.artifact.status="deleted";record.artifact.deletedAt=date();await save(session,record);result.deleted++;
-        }else {const outcome=await recover(session,record);if(outcome)result[outcome]++;}
+        }else {
+          try {
+            const outcome = await recover(session,record);
+            if (outcome) result[outcome]++;
+          } catch (error) {
+            if (!(error instanceof PendingOwnerMigration)) throw error;
+            result.pendingOwnerMigration = (result.pendingOwnerMigration ?? 0) + 1;
+          }
+        }
       },true);
       afterId=unfinished.at(-1);
     }

@@ -73,3 +73,18 @@ test('absolute upload deadline cancels a continuously active stream and cleans i
   clearInterval(timer);assert.deepEqual(await readdir(join(dataDir,'tmp')),[]);assert.deepEqual(await readdir(join(dataDir,'files')),[]);
  }finally{clearInterval(timer);req?.destroy();await http?.stop();await rm(dataDir,{recursive:true,force:true});}
 });
+
+test("quota readiness permits a read-only staging parent and still requires writable publication", {skip: process.getuid?.() === 0}, async () => {
+  const {dataDir} = await fixture();
+  const pool = {query: async () => ({rows: []})};
+  const nc = {isClosed: () => false, isDraining: () => false, flush: async () => {}};
+  try {
+    await chmod(join(dataDir, "tmp"), 0o500);
+    assert.deepEqual(await artifactsReadiness(pool, nc, dataDir, true), {status: "ready"});
+    assert.deepEqual(await artifactsReadiness(pool, nc, dataDir, false), {status: "not-ready"});
+    await chmod(join(dataDir, "files"), 0o500);
+    assert.deepEqual(await artifactsReadiness(pool, nc, dataDir, true), {status: "not-ready"});
+  } finally {
+    await rm(dataDir, {recursive: true, force: true});
+  }
+});

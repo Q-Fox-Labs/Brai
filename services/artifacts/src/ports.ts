@@ -2,6 +2,7 @@
 // ABOUTME: Порты не импортируют PostgreSQL, FS, NATS или HTTP.
 import type {Artifact, ArtifactReference, ReferenceScope, ReferenceQueryScope, ArtifactOutputBinding, OutputQueryScope} from "../contracts/index.mjs";
 export type Metadata = Pick<Artifact,"title"|"filename"|"extension"|"mimeType"|"source"|"geotag"|"materialCreatedAt"|"details">;
+export type UploadOwner = Pick<Artifact,"ownerId"|"artifactId">;
 export type Publication = {tempName:string; sizeBytes:number; sha256:string};
 export type ArtifactRecord = {artifact:Artifact; prepareInput:{ownerId:string;kind:Artifact["kind"];metadata:Metadata}; uploadToken:string; publication?:Publication; resumable?:{tempName:string;totalBytes:number;offset:number;chain:string}};
 export type Relation = {modelArtifactId:string;originalArtifactId:string;createdAt:string};
@@ -44,12 +45,14 @@ export interface ArtifactsStore {
 }
 /** Файловый порт использует только ID; write ограничивает память и очищает свой temp при ошибке. */
 export interface ArtifactFiles {
-  write(artifactId:string,source:AsyncIterable<Uint8Array>,maxBytes:number,signal?:AbortSignal):Promise<Publication>;
+  /** Проверяет сохранённый ключ до продолжения загрузки или подтверждения опубликованного inode. */
+  verifyTemp(name:string,owner:UploadOwner):void;
+  write(artifactId:string,source:AsyncIterable<Uint8Array>,maxBytes:number,signal?:AbortSignal,ownerId?:string):Promise<Publication>;
   /** Дописывает ровно одну часть к подтверждённому offset; незавершённый хвост откатывается. */
-  append(tempName:string,source:AsyncIterable<Uint8Array>,offset:number,length:number,signal?:AbortSignal):Promise<string>;
+  append(tempName:string,source:AsyncIterable<Uint8Array>,offset:number,length:number,signal:AbortSignal|undefined,owner:UploadOwner):Promise<string>;
   /** Читает размер и SHA-256 приватного временного файла перед публикацией. */
   inspectTemp(tempName:string):Promise<{sizeBytes:number;sha256:string}>;
-  publish(artifactId:string,publication:Publication):Promise<void>;
+  publish(artifactId:string,publication:Publication,ownerId:string):Promise<void>;
   inspect(artifactId:string):Promise<{sizeBytes:number;sha256:string}|undefined>;
   remove(artifactId:string):Promise<void>;
   removeTemp(tempName:string):Promise<void>;

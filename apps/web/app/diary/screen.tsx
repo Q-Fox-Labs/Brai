@@ -75,6 +75,9 @@ function DiaryAccount({userId, onUnauthorized}: Props) {
     if (response.status === 401) {unauthorized.current(); throw new Error("Войдите снова, чтобы открыть Дневник.");}
     if (!response.ok) {
       const value = await response.json().catch(() => ({}));
+      if (response.status === 413 && value.code === "OWNER_QUOTA_EXCEEDED") {
+        throw Object.assign(new Error("Личное хранилище заполнено. Освободите место и продолжите загрузку."), {status:413});
+      }
       throw Object.assign(new Error(response.status === 413 ? "Файл превышает допустимый размер." : value.code === "IDEMPOTENCY_CONFLICT" ? "Для этой попытки уже принят другой файл. Выберите исходный файл." : "Не удалось подтвердить действие. Обновите запись перед повтором."), {status: response.status});
     }
     const value = await response.json();
@@ -146,7 +149,17 @@ function DiaryAccount({userId, onUnauthorized}: Props) {
         }};
         xhr.onload = () => {done(); if (xhr.status === 401) unauthorized.current();
           if (xhr.status >= 200 && xhr.status < 300) {if (alive.current) setNotice("Загружаем " + file.name); resolve();}
-          else reject(Object.assign(new Error("Не удалось подтвердить часть файла."), {status: xhr.status}));
+          else {
+            let message = "Не удалось подтвердить часть файла.";
+            if (xhr.status === 413) {
+              try {
+                if (JSON.parse(xhr.responseText)?.code === "OWNER_QUOTA_EXCEEDED") {
+                  message = "Личное хранилище заполнено. Освободите место и продолжите загрузку.";
+                }
+              } catch { /* Прокси может вернуть обычный текст. */ }
+            }
+            reject(Object.assign(new Error(message), {status: xhr.status}));
+          }
         };
         xhr.onerror = xhr.ontimeout = xhr.onabort = () => {done(); reject(new Error("Соединение прервалось."));};
         signal.addEventListener("abort", stop, {once: true});

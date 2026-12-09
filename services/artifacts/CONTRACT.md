@@ -50,6 +50,8 @@ prepare и link.create используют устойчивый непрозр�
 
 Максимальный размер upload — 2 GiB (2147483648 байтов), включая ровно этот размер. ARTIFACTS_MAX_UPLOAD_BYTES может уменьшить предел; больше 2 GiB конфигурация не допускает. ARTIFACTS_UPLOAD_TIMEOUT_MS задаёт отдельный абсолютный deadline загрузки, по умолчанию 1800000 ms (30 минут). ARTIFACTS_RECEIVE_TIMEOUT_MS ограничивает простой входящего потока, по умолчанию 30 s. Встроенный Node request timeout не короче upload deadline. NATS и sharing сохраняют ARTIFACTS_REQUEST_TIMEOUT_MS (15 s); остановка сервиса отменяет активные загрузки. Максимум параллельных HTTP uploads — 4; ARTIFACTS_MAX_CONCURRENT_UPLOADS допускает только 1–4.
 
+При исчерпании файловой квоты владельца PUT и PATCH отвечают 413 с заголовком `X-Artifact-Error: OWNER_QUOTA_EXCEEDED` и таким же кодом в теле. Клиент может предложить освободить место в личных проектах и артефактах. Заполнение всего тома остаётся ошибкой хранилища.
+
 ## Дозагрузка
 
 Прежний PUT остаётся совместимым. Тот же bearer URL принимает HEAD и PATCH.

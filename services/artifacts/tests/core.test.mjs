@@ -23,6 +23,7 @@ function fixture(overrides={}) {
   };
   const store={withLocks:async(_keys,fn)=>fn(session,new AbortController().signal)};
   const files={
+    verifyTemp() {},
     write:async(id,source,maxBytes,signal)=>{let chunks=[],sizeBytes=0;for await(const chunk of source){signal?.throwIfAborted();sizeBytes+=chunk.length;if(sizeBytes>maxBytes)throw Object.assign(new Error("PAYLOAD_TOO_LARGE"),{code:"PAYLOAD_TOO_LARGE"});chunks.push(chunk);}const value=Buffer.concat(chunks);temps.set(id,value);return {tempName:id,sizeBytes,sha256:createHash("sha256").update(value).digest("hex")};},
     publish:async(id,p)=>{bytes.set(id,temps.get(p.tempName));temps.delete(p.tempName);},inspect:async id=>{const value=bytes.get(id);return value?{sizeBytes:value.length,sha256:createHash("sha256").update(value).digest("hex")}:undefined;},remove:async id=>{bytes.delete(id);},removeTemp:async name=>{temps.delete(name);},staleTemps:async function*(){}
   };

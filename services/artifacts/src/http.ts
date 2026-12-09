@@ -7,7 +7,7 @@ import {resolve,join} from 'node:path';
 import {pipeline} from 'node:stream/promises';
 import type {Pool} from 'pg';import type {NatsConnection} from 'nats';
 import type {ArtifactsCore} from './core.js';import type {Config} from './config.js';import {artifactsReadiness} from './health.js';import {ArtifactError,storageError} from './errors.js';
-const send=(res:ServerResponse,status:number,code:string,close=false)=>{if(!res.headersSent){res.writeHead(status,{'Cache-Control':'no-store',...(close?{'Connection':'close'}:{})});res.end(code);}};
+const send=(res:ServerResponse,status:number,code:string,close=false)=>{if(!res.headersSent){res.writeHead(status,{'Cache-Control':'no-store',...(code==='OWNER_QUOTA_EXCEEDED'?{'X-Artifact-Error':code}:{}),...(close?{'Connection':'close'}:{})});res.end(code);}};
 const rejectBody=(req:IncomingMessage,res:ServerResponse,status:number,code:string)=>{send(res,status,code,true);res.once('finish',()=>req.destroy());};
 const tokenPath=/^\/(upload|share)\/([A-Za-z0-9_-]{16,512})$/;
 function streamBody(req:IncomingMessage):AsyncIterable<Uint8Array>{return req;}
@@ -16,7 +16,7 @@ function bounded<T>(work:Promise<T>,ms:number):Promise<T>{let timer:NodeJS.Timeo
 export function startArtifactsHttp(cfg:Config,core:ArtifactsCore,pool:Pool,nc:NatsConnection):Promise<{stop():Promise<void>}>{
  const root=resolve(cfg.dataDir,'files');let activeUploads=0;const uploads=new Set<AbortController>();const sockets=new Set<Socket>();const server=createServer((req,res)=>{void handle(req,res).catch(error=>{const safe=error instanceof ArtifactError?error:storageError(error);send(res,safe.status,safe.code);});});server.on('connection',socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));});
  async function handle(req:IncomingMessage,res:ServerResponse){const url=new URL(req.url??'/','http://localhost');
-  if(url.pathname==='/health'&&req.method==='GET'){let status:{status:'ready'|'not-ready'};try{status=await bounded(artifactsReadiness(pool,nc,cfg.dataDir),cfg.requestTimeoutMs);}catch{status={status:'not-ready'};}res.writeHead(status.status==='ready'?200:503,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(status));return;}
+  if(url.pathname==='/health'&&req.method==='GET'){let status:{status:'ready'|'not-ready'};try{status=await bounded(artifactsReadiness(pool,nc,cfg.dataDir,cfg.ownerQuotaDirectories),cfg.requestTimeoutMs);}catch{status={status:'not-ready'};}res.writeHead(status.status==='ready'?200:503,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(status));return;}
   const match=tokenPath.exec(url.pathname);if(!match){send(res,404,'NOT_FOUND');return;}
   if(match[1]==='upload'){
    if(req.method==='HEAD'){

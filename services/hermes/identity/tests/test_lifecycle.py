@@ -5,6 +5,7 @@ import asyncio
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -43,6 +44,27 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                           'identity.lifecycle-complete'])
         self.assertTrue(control.calls[-1][1]['success'])
         self.assertFalse(await runner.once())
+
+    async def test_storage_reconciliation_replays_only_saved_work_after_restart(self):
+        with tempfile.TemporaryDirectory() as root:
+            pending = Path(root) / 'pending'
+            pending.mkdir()
+            result = Path(root) / 'observed'
+            script = "from pathlib import Path; import sys; Path(sys.argv[1]).unlink(); Path(sys.argv[2]).touch()"
+            intent = pending / 'fixture'
+            command = [sys.executable, '-c', script, str(intent), str(result)]
+            runner = LifecycleRunner(Control(), [sys.executable], interval=.01)
+            task = asyncio.create_task(runner.reconcile_storage(str(pending), command))
+            try:
+                await asyncio.sleep(.03)
+                self.assertFalse(result.exists())
+                intent.touch()
+                async with asyncio.timeout(3):
+                    while not result.exists():
+                        await asyncio.sleep(.01)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     async def test_process_failure_is_reported_without_retry(self):
         control = Control()

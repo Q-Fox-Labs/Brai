@@ -18,7 +18,7 @@ async function fixture(fn){
  const session={artifact:async id=>structuredClone(records.get(id)),prepared:async id=>structuredClone([...records.values()].find(r=>r.artifact.requestId===id)),uploading:async token=>structuredClone([...records.values()].find(r=>r.uploadToken===token)),saveArtifact:async r=>records.set(r.artifact.artifactId,structuredClone(r)),unfinished:async(after,limit)=>[...records.values()].filter(r=>["pending","failed","deleting"].includes(r.artifact.status)&&(!after||r.artifact.artifactId>after)).map(r=>r.artifact.artifactId).sort().slice(0,limit)};
  const store={async withLocks(_keys,work){let release;const before=gate;gate=new Promise(r=>{release=r;});await before;try{return await work(session,new AbortController().signal);}finally{release();}}};
  const config={uploadBaseURL:'http://fixture',internalBaseURL:'http://internal',maxUploadBytes:10*MB,staleTempAgeMs:3600000};
- const make=async()=>createArtifactsCore({store,files:await createFileStore(root),config,now:()=>clock});
+ const make=async(ownerDirectories=false)=>createArtifactsCore({store,files:await createFileStore(root,ownerDirectories),config,now:()=>clock});
  try{await fn({root,records,session,make,advance:n=>clock+=n});}finally{await rm(root,{recursive:true,force:true});}
 }
 async function prepared(core){
@@ -93,4 +93,21 @@ test('missing confirmed bytes are never replaced with a zero-filled prefix',()=>
  const path=join(f.root,'tmp',f.records.get(id).resumable.tempName);await writeFile(path,'short');
  for(let attempt=0;attempt<2;attempt++)await assert.rejects(core.uploadChunk(token,{offset:MB,totalBytes,chain:saved.chain},source(a)),e=>e.code==='STORAGE_UNAVAILABLE');
  assert.equal((await readFile(path)).toString(),'short');
+}));
+
+test('legacy completed checkpoint awaits owner migration while another deletion finishes', () => fixture(async f => {
+  const core = await f.make();
+  const first = await prepared(core);
+  const second = await prepared(core);
+  const legacyFiles = await createFileStore(f.root);
+  const a = f.records.get(first.id);
+  a.publication = await legacyFiles.write(first.id, source(Buffer.from("held")), 4);
+  const b = f.records.get(second.id);
+  b.artifact.status = "deleting";
+  const scoped = await f.make(true);
+  const result = await scoped.reconcile();
+  assert.equal(result.pendingOwnerMigration, 1);
+  assert.equal(result.deleted, 1);
+  assert.equal(f.records.get(second.id).artifact.status, "deleted");
+  assert.equal((await legacyFiles.inspectTemp(a.publication.tempName)).sizeBytes, 4);
 }));
