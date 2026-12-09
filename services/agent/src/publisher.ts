@@ -113,8 +113,14 @@ export async function createPublisher(config: PublisherConfig, port: PublisherPo
     if (info && (artifact.sizeBytes !== info.sizeBytes || artifact.sha256 !== info.sha256)) fail('HASH_MISMATCH');
     url(artifact.internalUrl, '/files/' + artifact.artifactId);
   }
+  const ownerHash = createHash('sha256').update(config.ownerId).digest('hex');
+  async function requireLiveCache(artifactId: string) {
+    try { await lstat(join(root, '.deleted-' + ownerHash + '-' + artifactId.toLowerCase())); }
+    catch (error: any) { if (error.code === 'ENOENT') return; throw error; }
+    fail('ARTIFACT_DELETED');
+  }
   async function destination(artifact: Artifact): Promise<string> {
-    owned(artifact); const dir = join(root, artifact.artifactId);
+    owned(artifact); await requireLiveCache(artifact.artifactId); const dir = join(root, artifact.artifactId);
     await mkdir(dir, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error; });
     if (!(await lstat(dir)).isDirectory() || await realpath(dir) !== dir) fail('UNSAFE_RESULT_PATH');
     return join(dir, safeFilename(artifact.filename));
@@ -124,7 +130,8 @@ export async function createPublisher(config: PublisherConfig, port: PublisherPo
     try { await link(temp, path); await chmod(path, 0o444); }
     catch (error: any) { if (error.code !== 'EEXIST') throw error; const existing = await localFingerprint(path, signal); if (existing.sha256 !== info.sha256 || existing.sizeBytes !== info.sizeBytes) fail('LOCAL_CONTENT_CONFLICT'); }
   }
-  function result(artifact: Artifact, localPath: string, info: Fingerprint): PublishedFile {
+  async function result(artifact: Artifact, localPath: string, info: Fingerprint): Promise<PublishedFile> {
+    await requireLiveCache(artifact.artifactId);
     ready(artifact, info); const label = artifact.filename.replace(/[\\[\]]/g, '\\$&');
     // AIDEV-NOTE: SVG/HTML и metadata с неподтверждённой сигнатурой никогда не становятся inline.
     const image = inline(artifact.mimeType) && mime(info.prefix, artifact.filename) === artifact.mimeType;
