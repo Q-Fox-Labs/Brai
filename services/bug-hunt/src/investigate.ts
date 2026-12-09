@@ -136,7 +136,7 @@ async function resolve(job:{investigation_id:string;component:string|null;projec
   const output_schema = hasDirectEvidence
    ? {...resultSchema,properties:{verdict:{enum:["confirmed","insufficient_evidence"]},description:properties.description,advice:{anyOf:[properties.advice,{type:"null"}]}},required:["verdict","description","advice"]}
    : {...resultSchema,properties:{description:properties.description},required:["description"]};
-  const modelInput = {observation:job.projection,diagnostics,output_schema};
+  const modelInput = {observation:job.projection,diagnostics,verified_event_scope:verifiedScope,output_schema};
   const response = await executor.startStep({id:job.investigation_id,scope:{investigation_id:job.investigation_id,owner_id:"",installation_id:""},phase:"investigator",executor:"codex_app_server",config_hash:sourceRef,model:resolveSol(ready.models,ready.catalog_revision),deadline_at:null,input:modelInput,input_hash:sha(canonical(modelInput))},async checkpoint=>{
    // AIDEV-NOTE: Thread setup has no model call. This field is saved immediately before turn/start.
    if (checkpoint.state==="dispatching" && Object.hasOwn(checkpoint.native,"call_deadline_at") && !dispatching) {

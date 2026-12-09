@@ -214,6 +214,15 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal(resolved.applicability,"exact");
   assert.equal(resolved.id,proofJob.investigation_id);
 
+  const legacyInput={request_id:randomUUID(),observation:{...input.observation,operation:"historical provider failure"}};
+  const legacyCard=await store.report(principal,legacyInput,noEvidence);
+  const legacyClaim=()=>store.claimInvestigation(service,{request_id:randomUUID(),case_id:legacyCard.case_id,batch_id:randomUUID()});
+  const legacyJob=await legacyClaim();
+  await store.finishInvestigation(service,"complete",{request_id:randomUUID(),investigation_id:legacyJob.investigation_id,
+   result:{...insufficient,description:"Запрос был отправлен, но итог модели не прошёл проверку. Для вывода нужны результаты проверки операции или пригодный ответ модели."}});
+  assert.equal((await store.readInvestigationCard(service,{case_id:legacyCard.case_id})).investigation.state,"failed");
+  assert.equal((await legacyClaim()).state,"running");
+
   const versioned={...input.observation,component_version:'a\r\nb'};
   const original=await store.report(principal,{request_id:randomUUID(),observation:versioned},noEvidence);
   const attempt=await store.claimInvestigation(principal,{request_id:randomUUID(),case_id:original.case_id});

@@ -121,7 +121,7 @@ export function createStore(pool:Pool,options:Options) {
   if (current?.state === "completed" && current.result.verdict !== "insufficient_evidence") {
    const result: DiagnosticResult = current.result;
    // Старые результаты также читаются через проверку области применимости.
-   if (result.advice && (result.verdict === "insufficient_evidence" || !matchesInvestigatedVersion(observation, result))) {
+   if (result.advice && !matchesInvestigatedVersion(observation, result)) {
     const {advice, ...findings} = result;
     return {...dates(current),result:findings,state:"processed",applicability:"investigated"};
    }
@@ -348,7 +348,9 @@ export function createStore(pool:Pool,options:Options) {
     const reference=component_id==="bug-hunt" && reportCommand && observation.error_code==="IDEMPOTENCY_CONFLICT"
       && observation.run_id ? reportWitness(row.owner_id,reports.rows[0].actor_id,observation.run_id) : null;
     return {case:{id,component_id,review_state,revision},hints:{
-     ...(reference?{contract_ref:reference,...(observation.commit_sha?{reported_commit:observation.commit_sha}:{})}:{}),
+     ...(reference?{contract_ref:reference}:{}),
+     ...(observation.commit_sha && observation.commit_sha.trim().toLowerCase()!=="unknown" ?
+      {reported_commit:/^[a-f0-9]{40}$/.test(observation.commit_sha)?observation.commit_sha:"unmatched"} : {}),
      has_projection:!!prepareExternalProjection(observation,[row.owner_id]),
      signature:exactSignature(installationId,row.owner_id,observation)?.hash??null,
      client_occurred_at:observation.client_occurred_at??null,
@@ -407,7 +409,10 @@ export function createStore(pool:Pool,options:Options) {
    const input = request as Claim;
    if (input.previous_investigation_id && (!p.installationInvestigator || !input.case_id || !input.batch_id)) throw new Fault("INVALID_ARGUMENT");
    return mutation(p,"diagnostic-claim",input,async db=>{
-    if (input.case_id) await lookup(db,{...p,reviewer:p.installationInvestigator===true},input.case_id);
+    if (input.case_id) {
+     const card=await lookup(db,{...p,reviewer:p.installationInvestigator===true},input.case_id);
+     await db.query("SELECT id FROM bug_case WHERE installation_id=$1 AND id=$2 FOR UPDATE",[installationId,card.id]);
+    }
     const selected = await db.query(`${diagnosticRows} SELECT c.id,c.owner_id,c.revision,r.observation,r.registered_at FROM bug_case c
       JOIN LATERAL (
        SELECT observation,registered_at FROM report r WHERE r.case_id=c.id AND r.owner_id=c.owner_id AND r.installation_id=c.installation_id
@@ -416,7 +421,7 @@ export function createStore(pool:Pool,options:Options) {
       WHERE c.installation_id=$1 AND ($2::text IS NULL OR c.owner_id=$2) AND c.review_state <> 'archived'
         AND ($3::uuid IS NULL OR c.id=$3) AND ($4::text IS NULL OR c.component_id=$4)
         AND COALESCE((SELECT (i.state='failed' AND $5::uuid IS NULL) OR
-          (i.id=$5::uuid AND i.state='completed' AND i.result->>'verdict'='insufficient_evidence')
+          ($5::uuid IS NOT NULL AND i.id=$5 AND i.state='completed' AND i.result->>'verdict'='insufficient_evidence')
           FROM diagnostics i WHERE i.case_id=c.id AND i.case_revision=c.revision
           ORDER BY i.created_at DESC,i.id DESC LIMIT 1),$5::uuid IS NULL)
       ORDER BY (SELECT max(i.finished_at) FROM diagnostics i WHERE i.case_id=c.id

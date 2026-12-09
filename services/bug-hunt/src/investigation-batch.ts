@@ -35,25 +35,42 @@ const waiting = (card:CardDetail)=>card.case.review_state!=="archived" &&
  (card.investigation.state==="pending" || card.investigation.state==="failed" ||
   ("hints" in card && Boolean(provisionalId(card))));
 
-/** Версия из привязанной к операции записи журнала, проверенная штатным сборщиком. */
-export function eventCommit(input:DiagnosticInput):string|undefined {
- if (!("facts" in input) || !Array.isArray(input.facts)) return;
- const commit=input.current_scope?.commit_sha;
- if (!commit || !/^[a-f0-9]{40}$/.test(commit)) return;
- const matched=input.facts.some(fact=>{
-  const event=(fact as {event_matches?:Record<string,{count?:number;commit_sha?:string}>}|null)?.event_matches?.["error_code+correlation_id+commit_sha"];
-  return event?.commit_sha===commit && Number.isSafeInteger(event.count) && event.count!>0;
- });
- return matched?commit:undefined;
+function eventSignal(raw:unknown,commit:string,kind:string) {
+ const fact=raw as {unit?:string;event_matches?:Record<string,{count:number;commit_sha:string;first_at?:string}>}|null;
+ const event=fact?.event_matches?.[kind];
+ if (!event || event.commit_sha!==commit || !Number.isSafeInteger(event.count) || event.count<=0) return;
+ return JSON.stringify([kind,fact?.unit,commit,event.first_at,event.count]);
 }
 
-function previouslyChecked(result:DiagnosticResult,commit:string) {
- return result.evidence.some(item=>{
-  if (item.source!=="ansible:read_brai_bug_hunt_diagnostics") return false;
+function eventVersion(input:DiagnosticInput) {
+ if (!("facts" in input)) return;
+ const reported=input.reported_commit;
+ const historical=Boolean(reported && reported!==input.current_scope?.commit_sha);
+ const commit=historical?reported:input.current_scope?.commit_sha;
+ if (!commit || !/^[a-f0-9]{40}$/.test(commit)) return;
+ return {commit,kind:historical?"error_code+correlation_id+previous_commit":"error_code+correlation_id+commit_sha"};
+}
+
+/** Версия из привязанной записи журнала, сверенная сборщиком по квитанции установки. */
+export function eventCommit(input:DiagnosticInput):string|undefined {
+ const version=eventVersion(input);
+ if (version && "facts" in input && Array.isArray(input.facts) && input.facts.some(fact=>eventSignal(fact,version.commit,version.kind))) return version.commit;
+}
+
+function hasNewEvent(result:DiagnosticResult,input:DiagnosticInput) {
+ const version=eventVersion(input);
+ if (!version || !("facts" in input)) return false;
+ const prior=new Set<string>();
+ for (const item of result.evidence) {
+  if (item.source!=="ansible:read_brai_bug_hunt_diagnostics") continue;
   try {
-   const {fact}=JSON.parse(item.fact);
-   return eventCommit({current_scope:{commit_sha:commit},facts:[fact]} as Facts)===commit;
-  } catch { return false; }
+   const signal=eventSignal(JSON.parse(item.fact).fact,version.commit,version.kind);
+   if (signal) prior.add(signal);
+  } catch { /* У прежнего сборщика мог быть текстовый формат. */ }
+ }
+ return input.facts.some(fact=>{
+  const signal=eventSignal(fact,version.commit,version.kind);
+  return signal && !prior.has(signal);
  });
 }
 
@@ -95,6 +112,7 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[])
    signature,
    ...(code && /^[A-Z][A-Z0-9_:.\-]{2,95}$/.test(code)?{error_code:code}:{}),
    ...(correlation && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(correlation)?{correlation_id:correlation}:{}),
+   ...("hints" in detail && detail.hints.reported_commit?{reported_commit:detail.hints.reported_commit}:{}),
    ...("hints" in detail && detail.hints.contract_ref?{contract_ref:detail.hints.contract_ref}:{}),
    since:second(new Date(historical?occurred:beforeReport?0:registered)),until:second(historical || beforeReport?new Date(registered):now),
    known:detail.investigation.applicability==="exact" && !!detail.investigation.result});
@@ -124,8 +142,8 @@ export function expectedReportRejection(input:DiagnosticInput,reference:string,r
 /** Returns windows for pending cards that have no exact prior result. Ansible owns reader selection. */
 export function diagnosticWindows(snapshot:Snapshot) {
  return snapshot.candidates.filter(card=>!card.known)
-  .map(({id,component,since,until,error_code,correlation_id,contract_ref})=>({id,component,since,until,
-   ...(error_code?{error_code}:{}),...(correlation_id?{correlation_id}:{}),...(contract_ref?{contract_ref}:{}),
+  .map(({id,component,since,until,error_code,correlation_id,contract_ref,reported_commit})=>({id,component,since,until,
+   ...(error_code?{error_code}:{}),...(correlation_id?{correlation_id}:{}),...(contract_ref?{contract_ref}:{}),...(reported_commit?{reported_commit}:{}),
   }));
 }
 
@@ -154,17 +172,17 @@ export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticB
   const hasProjection="hints" in detail?detail.hints.has_projection:
    !!prepareExternalProjection(detail.report.observation,[detail.case.owner_id]);
   const {component,since,until}=card;
-  const diagnostics:DiagnosticInput=batch.diagnostics[card.id]??{component,since,until,
+  let diagnostics:DiagnosticInput=batch.diagnostics[card.id]??{component,since,until,
    unavailable:withoutReader.has(component)?"no_reader":failedReaders.has(component)?"read_failed":"not_collected"};
   const currentRef="hints" in detail ? detail.hints.contract_ref : undefined;
   const reportedCommit="hints" in detail ? detail.hints.reported_commit : undefined;
+  if ("facts" in diagnostics) diagnostics={...diagnostics,reported_commit:reportedCommit};
   const expected=currentRef && currentRef===card.contract_ref && component===diagnostics.component && since===diagnostics.since && until===diagnostics.until && card.error_code==="IDEMPOTENCY_CONFLICT" && card.correlation_id
    ? expectedReportRejection(diagnostics,currentRef,reportedCommit) : null;
   const previous=provisionalId(detail);
   if (previous) {
-   const commit=eventCommit(diagnostics);
    const sameWindow=component===diagnostics.component && since===diagnostics.since && until===diagnostics.until;
-   if (!batchId || !sameWindow || (!expected && (!commit || !hasProjection || previouslyChecked(detail.investigation.result!,commit)))) return "skipped";
+   if (!batchId || !sameWindow || (!expected && (!hasProjection || !hasNewEvent(detail.investigation.result!,diagnostics)))) return "skipped";
   }
   if (!known && !expected && hasProjection) {
    const check=providerCheck??=checkProvider();
