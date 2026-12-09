@@ -102,3 +102,38 @@ test('even an unknown outcome can only be reported by the gateway actually assig
   assert.equal(writes,0);
   assert.equal((await bridge.reverse(binding,'publish',message)).seq,101);
 });
+
+test('native media submission reads the pinned Understanding version in the packet owner scope', async () => {
+  const artifactId = '00000000-0000-4000-8000-000000000003';
+  const resultRef = '00000000-0000-4000-8000-000000000004';
+  const messageId = '00000000-0000-4000-8000-000000000005';
+  const reference = {resultRef, version:1, agentReady:true, provenance};
+  const audio = {...job, event:{...event, data:{...event.data, attachments:[{fileId:'voice'}]}},
+    inboxRef:{messageId}, priorResults:[{kind:'understand', result:reference}]};
+  const source = {direction:'incoming', inboxRef:messageId};
+  const coverage = [{artifactId,position:0,status:'covered',code:null}];
+  const representations = [{artifactId,position:0,kind:'transcript',text:'проверка'}];
+  const initial = {...reference, source, coverage, representations};
+  let available = initial, calls = 0;
+  const bridge = createBridge({jetstream:()=>({}), request:async (subject, body) => {
+    assert.equal(subject,subjects.material);
+    assert.deepEqual(JSON.parse(body),{ownerId:owner,resultRef,version:1});
+    return {json:()=>available};
+  }}, {requestTimeoutMs:1000}, async (bot, method, input) => {
+    calls++;
+    assert.equal(method,'hermes.submit');
+    assert.equal(bot,binding.botId);
+    assert.deepEqual(input.priorResults,[{kind:'understand',result:initial}]);
+    return {accepted:true,ownerId:owner,operationId:job.operationId,receiptRef:'native/1',provenance};
+  });
+  for (const invalid of [{...initial,version:2}, {...initial,source:{...source,inboxRef:packet}},
+    {...initial,provenance:{...provenance,inputHash:'0'.repeat(64)}}]) {
+    available=invalid;
+    await assert.rejects(bridge.submit('hermes',audio));
+  }
+  assert.equal(calls,0);
+  available={...initial,summary:null,summaryFailure:null};
+  await bridge.submit('hermes',audio);
+  assert.equal(calls,1);
+  assert.deepEqual(audio.priorResults,[{kind:'understand',result:reference}]);
+});

@@ -1,6 +1,6 @@
 // ABOUTME: Регистрирует события и передаёт ответственность выбранному исполнителю.
 // ABOUTME: Не содержит очередей повторов; успех разрешает подтверждение входного события.
-import { inputHash, isJobReceipt, isJobSuccess } from './contracts.js';
+import { inputHash, isJobReceipt, isJobSuccess, needsAgentRepresentation } from './contracts.js';
 import { Fault, type Binding, type Delivery, type Event, type Data, type ScopedBinding, type Packet, type Ports, type Store } from './types.js';
 /** Обрабатывает одно доставленное событие с доверенной идентичностью subject. */
 export async function ingest(store: Store, ports: Ports, bindings: Record<string, Binding>, event: Event, delivery: Delivery): Promise<void> {
@@ -93,11 +93,11 @@ async function control(store: Store, ports: Ports, binding: ScopedBinding, event
    const job = p.jobs[operationId];
    if (!job || job.expectedSource !== event.source) throw new Fault('FORBIDDEN');
    if(state==='ready') {
-    if(p.workflowVersion!==2 || job.kind!=='understand' || result.agentReady!==true || !isJobSuccess(p,job,result)) throw new Fault('INVALID_JOB_RESULT');
+    if(p.workflowVersion!==2 || job.kind!=='understand' || !needsAgentRepresentation(p) || !isJobSuccess(p,job,result)) throw new Fault('INVALID_JOB_RESULT');
     if(!job.receipt) throw new Fault('JOB_RECEIPT_NOT_RECORDED',true);
     if(!isJobReceipt(p,job,job.receipt)) throw new Fault('INVALID_JOB_RECEIPT');
     if((job.agentInput && inputHash(job.agentInput)!==inputHash(result)) ||
-       (job.state==='succeeded' && job.result?.resultRef!==result.resultRef)) throw new Fault('RESULT_CONFLICT');
+       (job.state==='succeeded' && (!job.result || job.result.resultRef!==result.resultRef || Number(job.result.version)<Number(result.version)))) throw new Fault('RESULT_CONFLICT');
     if(!job.agentInput) {
      job.agentInput=result;
      if(job.attempt===(p.attempts.understand??0)) p.agentInput??=result;
@@ -114,7 +114,7 @@ async function control(store: Store, ports: Ports, binding: ScopedBinding, event
     if(!job.receipt) throw new Fault('JOB_RECEIPT_NOT_RECORDED',true);
     if(!isJobReceipt(p,job,job.receipt)) throw new Fault('INVALID_JOB_RECEIPT');
    }
-   if(state==='succeeded' && job.agentInput && job.agentInput.resultRef!==result.resultRef) throw new Fault('RESULT_CONFLICT');
+   if(state==='succeeded' && job.agentInput && (job.agentInput.resultRef!==result.resultRef || Number(result.version)<Number(job.agentInput.version))) throw new Fault('RESULT_CONFLICT');
    if (job.state !== state || inputHash(job.result ?? {}) !== inputHash(result)) {
     if(state==='succeeded' && job.kind==='understand' && result.agentReady===true && job.attempt===(p.attempts.understand??0)) p.agentInput??=result;
     job.state = state; job.result = result; job.resultVersion = (job.resultVersion ?? 0) + 1;

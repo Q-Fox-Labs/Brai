@@ -129,6 +129,7 @@ test('owner-scoped ready precedes summary, retries reuse bytes and outbox replay
     assert.ok(ready);
     assert.equal(ready.json().data.outcome, 'ready');
     assert.equal(ready.json().data.result.agentReady, true);
+    assert.equal(ready.json().data.result.version, 1);
     ready.ack();
     const early = (await read()).body;
     assert.equal(early.version, 1);
@@ -157,6 +158,7 @@ test('owner-scoped ready precedes summary, retries reuse bytes and outbox replay
     completed.ack();
     assert.deepEqual(delivered, heldDelivery);
     assert.equal(delivered.data.outcome, 'succeeded');
+    assert.equal(delivered.data.result.version, 2);
     await waitFor(async () => (await pg.query(
       "SELECT published_at IS NOT NULL AS acknowledged FROM understanding.outbox WHERE stage='terminal'")).rows[0]?.acknowledged);
     assert.equal((await jsm.streams.info(stream)).state.messages, 2);

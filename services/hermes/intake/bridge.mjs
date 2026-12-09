@@ -1,6 +1,7 @@
 // ABOUTME: Обменивается с Приёмом от имени установленных Telegram gateway.
 // ABOUTME: Адреса NATS и соответствие типов издателям задаёт мост, а не входящий пакет.
 import {createHash} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 
 export const subjects = {
   hermes: 'brai.hermes.intake.v1.hermes.submit',
@@ -11,6 +12,7 @@ export const subjects = {
   inbox: 'brai.inbox.v1.get.hermes_bridge',
   lookup: 'brai.inbox.v1.telegram.lookup.hermes_bridge',
   record: 'brai.inbox.v1.telegram.record-delivery.hermes_bridge',
+  material: 'brai.understanding.v1.result.get',
   vision: 'brai.hermes.v1.intake.describe_image',
   summary: 'brai.hermes.v1.intake.summarize_material',
   status: 'brai.hermes.intake.v1.status',
@@ -105,6 +107,25 @@ export function createBridge(nc, {requestTimeoutMs}, gateway) {
     return {stream: ack.stream, seq: ack.seq, duplicate: ack.duplicate === true};
   }
 
+  async function withAgentInput(job) {
+    const attachments = job.event.data.attachments;
+    if (!Array.isArray(attachments) || !attachments.length) return job;
+    requireWire(job.priorResults?.length === 1 && job.priorResults[0].kind === 'understand');
+    const reference = job.priorResults[0].result;
+    requireWire(reference?.agentReady === true && uuid.test(reference.resultRef) &&
+      Number.isSafeInteger(reference.version) && reference.version > 0 &&
+      isDeepStrictEqual(reference.provenance, job.provenance));
+    const {resultRef, version} = reference;
+    const material = await request(subjects.material, {ownerId:job.ownerId, resultRef, version});
+    requireWire(material.resultRef === resultRef && material.version === version && material.agentReady === true &&
+      isDeepStrictEqual(material.provenance, job.provenance) && material.source?.direction === 'incoming' &&
+      uuid.test(job.inboxRef?.messageId) && material.source.inboxRef === job.inboxRef.messageId &&
+      Array.isArray(material.coverage) && Array.isArray(material.representations));
+    const {agentReady, provenance, source, coverage, representations} = material;
+    return {...job, priorResults:[{kind:'understand',
+      result:{resultRef, version, agentReady, provenance, source, coverage, representations}}]};
+  }
+
   async function submit(kind, job) {
     requireWire(object(job) && uuid.test(job.ownerId) && uuid.test(job.packetId) &&
       job.provenance?.packetId === job.packetId && job.event?.ownerId === job.ownerId &&
@@ -112,7 +133,8 @@ export function createBridge(nc, {requestTimeoutMs}, gateway) {
       job.event.type === (kind === 'hermes' ? 'message.incoming' : 'message.outgoing'));
     const botId = job.event.data?.sourceRef?.botId;
     requireWire(typeof botId === 'string' && botId === job.context?.destination?.botId);
-    const reply = await gateway(botId, kind + '.submit', job);
+    const input = kind === 'hermes' ? await withAgentInput(job) : job;
+    const reply = await gateway(botId, kind + '.submit', input);
     requireWire(reply?.accepted === true && reply.operationId === job.operationId && reply.ownerId === job.ownerId &&
       reply.provenance?.packetId === job.packetId && reply.provenance?.inputHash === job.provenance.inputHash &&
       reply.provenance?.materialId === job.provenance.materialId && reply.provenance?.revision === job.provenance.revision &&

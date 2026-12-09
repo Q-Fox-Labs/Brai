@@ -129,7 +129,7 @@ function resultEvent(run: Run, result: Result, outcome: Outcome | 'ready', code:
     version: 1, eventId: stableId(['understanding/result', run.result_ref, outcome]), type: 'operation.result', source: 'understanding',
     ownerId: input.ownerId, occurredAt: new Date().toISOString(), correlationId: input.correlationId, causationId: input.sourceEventId,
     data: { packetId: input.provenance.packetId, operationId: input.operationId, outcome,
-      result: { resultRef: result.resultRef, provenance: result.provenance, agentReady: result.agentReady,
+      result: { resultRef: result.resultRef, version: result.version, provenance: result.provenance, agentReady: result.agentReady,
         ...(code ? { code } : {}) } },
   };
 }

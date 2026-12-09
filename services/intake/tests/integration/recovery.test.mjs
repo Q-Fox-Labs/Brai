@@ -97,7 +97,7 @@ async function workflowFixture(overrides,work,{media=false,workflowType='intakeM
    await wait(async()=>!!(await store.get(p.id)).jobs[job.id]?.receipt);
    const result=job.kind==='deliver'?delivered(p,job.id):job.kind==='hermes'?
     {...identity(p,job.id),receiptRef:'native/quiet',outputs:[],noReply:{reason:'no_reply'}}:
-    {resultRef:job.kind+'/v1',provenance:provenance(p),...(job.kind==='memory'?{understandingRef:'understand/v1'}:media?{agentReady:true}:{})};
+    {resultRef:job.kind+'/v1',provenance:provenance(p),...(job.kind==='memory'?{understandingRef:'understand/v1'}:media?{agentReady:true,version:outcome==='ready'?1:2}:{})};
    await ingest(store,ports,sources,event('operation.result',{packetId:p.id,operationId:job.id,outcome,result}),delivery);
   };
   const resume=version=>ingest(store,ports,sources,event('processing.resume',{packetId:p.id,expectedResumeVersion:version}),delivery);
@@ -146,6 +146,7 @@ test('media waits for durable readiness, Hermes starts before final understandin
   const p=await store.get(f.p.id);
   assert.equal(p.state,'completed');
   assert.equal(p.agentInput.resultRef,'understand/v1');
+  assert.equal(p.agentInput.version,1);
  },{media:true});
 });
 

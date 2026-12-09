@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from .intake_ingress_store import IntakeIngressStore
 from .ipc import MAX_FRAME, Peer, RpcError, peer_uid
 from .ordinary_admission import command_name, group_chat_id, message_thread
-from .transport_inbox import VOICE_RETRY_BASE
+from .transport_inbox import TRANSPORT_PROFILE, VOICE_RETRY_BASE
 from .update_inbox import canonical, number
 
 _LOG = logging.getLogger(__name__)
@@ -64,11 +64,12 @@ class IntakeIngress:
         self.mode, self.credentials_ref = mode, credentials_ref
         self.mirror = resolver.mirror
         self.store = IntakeIngressStore(self.mirror.transport)
-        self.root = self.mirror.transport.journal.root / 'intake-files'
+        self.root = self.mirror.transport.journal.root / TRANSPORT_PROFILE['profileId'] / 'intake-files'
         self.root.mkdir(mode=0o700, exist_ok=True)
         info = self.root.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise PermissionError('Unprotected Intake file storage')
+        self.mirror.transport._sync()
         self.result_source = result_source
         self.peer = None
         self.server = None
@@ -556,7 +557,10 @@ class IntakeIngress:
         if transcribed:
             fields['media_text_inlined'] = transcribed
         source = SessionSource.from_dict(native['source'])
-        event = MessageEvent(source=source, message_type=MessageType(native['messageType']), **fields)
+        message_type = native['messageType']
+        if message_type == 'video' and len(files) == 1 and files[0]['mimeType'].startswith('audio/'):
+            message_type = 'audio'
+        event = MessageEvent(source=source, message_type=MessageType(message_type), **fields)
         event.raw_message = Message.de_json(native['raw'], self.resolver.adapter._bot)
         event._brai_release_updates = [int(ident) for ident in job['event']['data']['sourceRef']['telegramUpdateIds']]
         event._brai_intake_job = True
@@ -596,6 +600,8 @@ class IntakeIngress:
         bound = job['workerBinding']
         state = await peer.call('dispatch.status', {'owner': job['ownerId'], **bound})
         if state.get('state') == 'not_received':
+            if getattr(bridge, 'dispatch_inflight', 0) or getattr(bridge, 'known_turns', ()):
+                return None
             await self._dispatch(job, profile, bridge, native)
             return None
         if state.get('state') in ('handing_off', 'dispatching', 'interrupted', 'unknown'):

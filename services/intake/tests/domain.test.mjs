@@ -174,17 +174,20 @@ test('agent-ready is durable and separate from final understanding and memory',a
  p.scenario='incoming.v1';
  p.jobs.understand={id:'understand',kind:'understand',attempt:0,state:'pending',expectedSource:'source'};
  const send=(outcome,result)=>ingest(f.store,f.ports,{source:binding},event('operation.result',{packetId:p.id,operationId:'understand',outcome,result}),delivery);
- const result={resultRef:'representation',provenance:provenance(p),agentReady:true};
+ const result={resultRef:'representation',provenance:provenance(p),agentReady:true,version:1};
  await assert.rejects(send('ready',result),{code:'JOB_RECEIPT_NOT_RECORDED',retryable:true});
  p.jobs.understand.receipt={accepted:true,ownerId:p.ownerId,operationId:'understand',provenance:provenance(p),receiptRef:'admitted'};
+ await assert.rejects(send('ready',{...result,version:undefined}),{code:'INVALID_JOB_RESULT'});
+ await assert.rejects(send('ready',{...result,version:0}),{code:'INVALID_JOB_RESULT'});
  await send('ready',result);
  let saved=await f.store.get(p.id);
  assert.deepEqual(saved.agentInput,result);
  assert.equal(saved.jobs.understand.state,'pending');
  await assert.rejects(send('succeeded',{...result,resultRef:'other'}),{code:'RESULT_CONFLICT'});
- await send('succeeded',result);
+ await send('succeeded',{...result,version:2});
  saved=await f.store.get(p.id);
  assert.equal(saved.jobs.understand.state,'succeeded');
+ assert.equal(saved.jobs.understand.result.version,2);
  assert.deepEqual(saved.agentInput,result);
 });
 

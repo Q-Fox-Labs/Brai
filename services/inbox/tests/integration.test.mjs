@@ -125,6 +125,45 @@ test('PostgreSQL and NATS preserve revisions, reply links and write receipts acr
     assert.deepEqual(original.contact, request.contact);
     await assert.rejects(rpc('save', {...revision3, operationId: randomUUID(), text: 'changed'}), {code: 'REVISION_CONFLICT'});
 
+    assert.deepEqual((await rpc('lookup', select)).message.attachments, revision3.attachments);
+
+    const albumConversation = `telegram/${request.sourceRef.botId}/${request.sourceRef.chatId}/${request.sourceRef.threadId}`;
+    const albumMaterial = `${albumConversation}/album/${'a'.repeat(64)}`;
+    const album = prepared({conversationId: albumConversation, provenance: {materialId: albumMaterial},
+      native: {messageIds: ['701','702']}});
+    const albumLate = prepared({conversationId: albumConversation, provenance: {materialId: albumMaterial, revision: 3},
+      native: {messageIds: ['704']}, attachments: [
+        {...album.attachments[0], position: 0, filename: 'reused.jpg', caption: 'Same artifact, new album item'},
+      ], text: 'Third fragment'});
+    const albumMiddle = prepared({conversationId: albumConversation, provenance: {materialId: albumMaterial, revision: 2},
+      native: {messageIds: ['703']}, attachments: [
+        {...revision2.attachments[0], position: 0, filename: 'middle.jpg', caption: 'Middle fragment'},
+      ]});
+    const albumSaved = await rpc('save', album);
+    const albumSavedLate = await rpc('save', albumLate);
+    const albumById = {ownerId: album.ownerId, messageId: albumSaved.messageId};
+    const albumByMaterial = {...select, materialId: albumMaterial};
+    assert.equal(albumSavedLate.messageId, albumSaved.messageId);
+    assert.deepEqual(await rpc('save', albumLate), albumSavedLate);
+    assert.equal((await rpc('save', {...albumLate, operationId: randomUUID()})).messageId, albumSaved.messageId);
+    assert.deepEqual((await rpc('get', albumById)).message.attachments,
+      [...album.attachments, ...albumLate.attachments].map((item, position) => ({...item, position})));
+    assert.equal((await rpc('save', albumMiddle)).messageId, albumSaved.messageId);
+    const completeAlbum = [...album.attachments, ...albumMiddle.attachments, ...albumLate.attachments]
+      .map((item, position) => ({...item, position}));
+    const current = (await rpc('get', albumById)).message;
+    assert.deepEqual(current.attachments, completeAlbum);
+    assert.deepEqual(current.provenance, albumLate.provenance);
+    assert.equal(current.text, albumLate.text);
+    assert.deepEqual((await rpc('lookup', albumByMaterial)).message, current);
+    for (const fragment of [album, albumMiddle, albumLate]) {
+      const {revision} = fragment.provenance;
+      const historic = (await rpc('get', {...albumById, revision})).message;
+      assert.deepEqual(historic.attachments, fragment.attachments);
+      assert.deepEqual(historic.provenance, fragment.provenance);
+      assert.deepEqual((await rpc('lookup', {...albumByMaterial, revision})).message, historic);
+    }
+
     const reply1 = prepared({direction: 'outgoing', replyToMessageId: receipt.messageId}, request);
     const reply2 = prepared({direction: 'outgoing', replyToMessageId: receipt.messageId}, request);
     const first = await rpc('save', reply1), second = await rpc('save', reply2);
@@ -259,6 +298,7 @@ test('PostgreSQL and NATS preserve revisions, reply links and write receipts acr
     assert.equal((await native(request, '103')).messageId, receipt.messageId);
     assert.equal((await native(reply1, '301')).messageId, first.messageId);
     assert.deepEqual(await record(delivery), deliveryReceipt);
+    assert.deepEqual((await rpc('get', albumById)).message.attachments, completeAlbum);
     for (const query of [
       'UPDATE inbox.inbox SET material_id=material_id',
       'DELETE FROM inbox.inbox_operations',

@@ -91,7 +91,8 @@ export function isJobSuccess(packet: Packet, job: Job, result: Data): boolean {
  }
  if(!(job.kind==='memory'?validateMemory(result):validateMaterial(result)) || !representable(result)) return false;
  if(inputHash(result.provenance)!==inputHash(provenance(packet))) return false;
- if(job.kind==='understand' && packet.workflowVersion===2 && needsAgentRepresentation(packet) && result.agentReady!==true) return false;
+ if(job.kind==='understand' && packet.workflowVersion===2 && needsAgentRepresentation(packet) &&
+    (result.agentReady!==true || !Number.isSafeInteger(result.version))) return false;
  if(job.kind==='memory') {
   const understood=Object.values(packet.jobs).find(j=>j.kind==='understand' && j.attempt===(packet.attempts.understand??0) && j.state==='succeeded');
   if(!understood || !isJobSuccess(packet,understood,understood.result??{}) || result.understandingRef!==understood.result?.resultRef) return false;

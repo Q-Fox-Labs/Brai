@@ -1295,6 +1295,9 @@ class Worker:
             raise RpcError(-32603, 'Release holds new dispatch')
         if owner != self.user_id or not isinstance(event, dict):
             raise RpcError(-32602, 'Invalid owner or event')
+        if 'intake_attachments' in event and any(not task.done() for task in self.adapter._session_tasks.values()):
+            # Intake jobs keep distinct source receipts and must not be merged into an active turn.
+            return {'accepted': False, 'turn_id': None}
         from .native_policy import guest_mode
         if guest_mode() and str(event.get('text', '')).lstrip().startswith('/') and str(event.get('text', '')).split()[0].split('@')[0] not in ('/stop', '/cancel'):
             raise RpcError(-32603, 'Эта команда недоступна для гостя')

@@ -62,7 +62,7 @@ export async function startPeers(nc,pool,{holdMemory=false,realChannels=false,re
   const {botId,chatId,threadId}=p.context.destination;
   const value=kind==='hermes'?{...identity,receiptRef:'turn/'+p.operationId,outputs:[{source:output.source,eventId:output.eventId}]}:
    kind==='deliver'?{...identity,receiptRef:'sent/'+p.operationId,telegram:{botId,chatId,threadId,messageIds:['1']}}:
-   {resultRef:randomUUID(),provenance:p.provenance,...(kind==='memory'?{understandingRef:p.priorResults[0]?.result.resultRef}:{agentReady:true})};
+   {resultRef:randomUUID(),provenance:p.provenance,...(kind==='memory'?{understandingRef:p.priorResults[0]?.result.resultRef}:{agentReady:true,version:1})};
   const result=event('fixture_'+kind,'operation.result',{packetId:p.packetId,operationId:p.operationId,outcome:'succeeded',result:value},p);
   const row=(await pool.query('INSERT INTO intake_fixture.jobs(id,hash,body) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET id=EXCLUDED.id RETURNING *',[p.operationId,inputHash(p),{kind,output,result,packet:p}])).rows[0];
   if(row.hash!==inputHash(p))throw Error('FIXTURE_CONFLICT');

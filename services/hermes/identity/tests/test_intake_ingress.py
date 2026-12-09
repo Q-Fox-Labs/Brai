@@ -222,6 +222,47 @@ class IntakeIngressTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['outcome'], 'unknown')
         self.assertEqual(result['result']['code'], 'NATIVE_OUTCOME_UNKNOWN')
 
+    async def test_restore_pending_event_and_private_spool_from_consistent_owner_snapshot(self):
+        from contextlib import closing
+        import shutil
+        import sqlite3
+
+        value = update(44, file=True)
+        await self.capture(value)
+        self.published.side_effect = ConnectionError('not acknowledged')
+        await self.intake.route(self.native_event(value), self.bridge)
+        staged = self.published.await_args.args[0]
+        self.assertIsNone(self.intake.store.saved_event(staged['eventId'])[2])
+
+        target = self.root / 'restored'
+        target.mkdir(mode=0o700)
+        for directory in self.resolver.journal.root.iterdir():
+            restored = target / directory.name
+            restored.mkdir(mode=0o700)
+            database = restored / 'telegram.sqlite3'
+            with (closing(sqlite3.connect(directory / database.name)) as before,
+                  closing(sqlite3.connect(database)) as after):
+                before.backup(after)
+            database.chmod(0o600)
+            if (directory / 'intake-files').is_dir():
+                shutil.copytree(directory / 'intake-files', restored / 'intake-files')
+
+        journal = IdentityJournal(target)
+        with patch.dict(os.environ, {'BRAI_IDENTITY_INSTANCE': 'dev'}):
+            mirror = Mirror(UpdateInbox(journal), self.resolve, transport=TransportInbox(journal))
+        resolver = NS(**{**vars(self.resolver), 'journal': journal, 'mirror': mirror})
+        restored = IntakeIngress(resolver, credentials_ref='synthetic-bot', mode='prepared')
+        restored.call = self.call
+        restored.peer = self.peer
+        self.published.side_effect = None
+        await restored.pump()
+        self.assertEqual(self.published.await_args.args[0], staged)
+        self.assertEqual(restored.store.pending_events(), [])
+        opaque = staged['data']['attachments'][0]['fileId']
+        from base64 import b64decode
+        blob = await restored.file_read(opaque, PROFILE['userId'], 0, 8192)
+        self.assertEqual(b64decode(blob['chunk']), b'synthetic from 44')
+
     def test_understanding_passes_every_approved_representation_and_marks_only_transcript_inlined(self):
         artifact = ['44444444-4444-4444-8444-444444444444', '55555555-5555-4555-8555-555555555555',
                     '66666666-6666-4666-8666-666666666666']

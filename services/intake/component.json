@@ -67,7 +67,8 @@
       "services/intake/tests/integration/channels.test.mjs",
       "services/intake/tests/contact-fixture.mjs",
       "services/intake/tests/contact-contract.test.mjs",
-      "services/intake/tests/integration/contacts.test.mjs"
+      "services/intake/tests/integration/contacts.test.mjs",
+      "services/intake/tests/primary/**"
     ]
   },
   "dependencies": [
@@ -105,7 +106,7 @@
   ],
   "commands": {
     "build": "npm run build",
-    "check": "node --test tests/*.test.mjs"
+    "check": "node --test tests/*.test.mjs tests/primary/*.test.mjs"
   },
   "delivery": {
     "kind": "oci-context",

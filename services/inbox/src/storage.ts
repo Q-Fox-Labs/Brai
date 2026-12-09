@@ -16,18 +16,35 @@ interface Identity {
   external_reply_to_id: string | null;
 }
 
-const readMessage = `
-  SELECT i.id, r.body, COALESCE((
-    SELECT jsonb_agg(jsonb_build_object(
-      'artifactId', a.artifact_id, 'position', a.position, 'filename', a.filename,
-      'mimeType', a.mime_type, 'caption', a.caption
-    ) ORDER BY a.position)
-    FROM inbox.inbox_artifacts a
-    WHERE a.owner_id=r.owner_id AND a.message_id=r.message_id AND a.revision=r.revision
-  ), '[]'::jsonb) AS attachments
-  FROM inbox.inbox i JOIN inbox.inbox_revisions r
-    ON r.owner_id=i.owner_id AND r.message_id=i.id
-  WHERE i.owner_id=$1`;
+function readMessage(scope: string, revision: string): string {
+  return `
+    WITH selected AS (
+      SELECT i.owner_id, i.id, r.revision, r.body,
+        (${revision}::integer IS NULL AND i.direction='incoming' AND i.source_id='telegram'
+          AND i.material_id ~ '/album/[0-9a-f]{64}$'
+          AND i.material_id=concat('telegram/', i.address->>'botId', '/', i.address->>'chatId', '/',
+            coalesce(i.address->>'threadId', 'main'), '/album/', right(i.material_id, 64))) AS cumulative
+      FROM inbox.inbox i JOIN inbox.inbox_revisions r ON r.owner_id=i.owner_id AND r.message_id=i.id
+      WHERE i.owner_id=$1 AND (${scope}) AND (${revision}::integer IS NULL OR r.revision=${revision})
+      ORDER BY r.revision DESC LIMIT 1
+    )
+    SELECT m.id, m.body, COALESCE((
+      SELECT jsonb_agg(jsonb_build_object(
+        'artifactId', a.artifact_id, 'position', a.display_position, 'filename', a.filename,
+        'mimeType', a.mime_type, 'caption', a.caption
+      ) ORDER BY a.display_position)
+      FROM (
+        SELECT a.*, row_number() OVER (ORDER BY a.revision, a.position) - 1 AS display_position
+        FROM inbox.inbox_artifacts a
+        WHERE a.owner_id=m.owner_id AND a.message_id=m.id
+          AND (a.revision=m.revision OR (m.cumulative AND a.revision<m.revision))
+      ) a
+    ), '[]'::jsonb) AS attachments
+    FROM selected m`;
+}
+
+const readById = readMessage('i.id=$2', '$3');
+const readByMaterial = readMessage('i.channel_id=$2 AND i.source_id=$3 AND i.direction=$4 AND i.material_id=$5', '$6');
 
 function equalId(left: string | null, right: string | null): boolean {
   return left?.toLowerCase() === right?.toLowerCase();
@@ -262,13 +279,11 @@ export function createStore(pool: Pool) {
         channelId: row.channel_id, direction: row.direction, sourceId: row.source_id } : null;
     },
     get(request: GetRequest): Promise<StoredMessage | null> {
-      return read(readMessage + ' AND i.id=$2 AND ($3::integer IS NULL OR r.revision=$3) ORDER BY r.revision DESC LIMIT 1',
+      return read(readById,
         [request.ownerId, request.messageId, request.revision ?? null]);
     },
     lookup(request: LookupRequest): Promise<StoredMessage | null> {
-      return read(readMessage + `
-        AND i.channel_id=$2 AND i.source_id=$3 AND i.direction=$4 AND i.material_id=$5
-        AND ($6::integer IS NULL OR r.revision=$6) ORDER BY r.revision DESC LIMIT 1`,
+      return read(readByMaterial,
       [request.ownerId, request.channelId, request.sourceId, request.direction, request.materialId, request.revision ?? null]);
     },
     async ready(): Promise<void> {
