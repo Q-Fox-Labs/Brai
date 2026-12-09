@@ -9,7 +9,8 @@
   "executableSources": [
     "services/understanding/src/main.ts",
     "services/understanding/src/migrate.ts",
-    "services/understanding/src/health.ts"
+    "services/understanding/src/health.ts",
+    "services/understanding/src/media-worker.ts"
   ],
   "inputs": {
     "build": [
@@ -28,7 +29,10 @@
       "services/understanding/src/extraction.ts",
       "services/understanding/src/health.ts",
       "services/understanding/src/main.ts",
+      "services/understanding/src/media-client.ts",
+      "services/understanding/src/media-protocol.ts",
       "services/understanding/src/media-vision.ts",
+      "services/understanding/src/media-worker.ts",
       "services/understanding/src/migrate.ts",
       "services/understanding/src/nats.ts",
       "services/understanding/src/store.ts",
@@ -40,7 +44,8 @@
       "services/understanding/tests/fixture.mjs",
       "services/understanding/tests/integration.test.mjs",
       "services/understanding/tests/media-vision.test.mjs",
-      "services/understanding/tests/file-extraction.test.mjs"
+      "services/understanding/tests/file-extraction.test.mjs",
+      "services/understanding/tests/media-worker.test.mjs"
     ]
   },
   "dependencies": [
@@ -67,7 +72,7 @@
   ],
   "commands": {
     "build": "npm run build",
-    "check": "node --test tests/contracts.test.mjs tests/media-vision.test.mjs"
+    "check": "node --test tests/contracts.test.mjs tests/media-vision.test.mjs tests/media-worker.test.mjs"
   },
   "delivery": {
     "kind": "oci-context",
@@ -83,7 +88,8 @@
     "entrypoints": [
       "services/understanding/dist/main.js",
       "services/understanding/dist/migrate.js",
-      "services/understanding/dist/health.js"
+      "services/understanding/dist/health.js",
+      "services/understanding/dist/media-worker.js"
     ],
     "smokeImports": [
       "services/understanding/dist/contract.js",
@@ -96,7 +102,7 @@
     "systemRequirements": [
       "Node.js 24.22.1",
       "Dedicated PostgreSQL database and NATS identity",
-      "For PDF and OCR: Bubblewrap, Poppler and Tesseract with rus and eng data"
+      "For PDF or OCR: isolated media-worker with Poppler and Tesseract rus/eng"
     ]
   },
   "deploy": {

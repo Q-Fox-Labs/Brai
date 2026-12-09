@@ -67,6 +67,11 @@
         },
         "pdf": {
           "type": "boolean"
+        },
+        "socketPath": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Absolute protected Unix socket of media-worker for managed runtime"
         }
       },
       "required": [

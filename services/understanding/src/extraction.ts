@@ -1,10 +1,11 @@
 // ABOUTME: Извлекает текст из проверенных Артефактов и делегирует аудио Транскрибации.
 // ABOUTME: Обрабатывает только разрешённые представления без внешних адресов и fallback моделей.
-import { spawn } from 'node:child_process';
 import { serviceDataScope } from '../../auth/contracts/service-data-scope.mjs';
 import type { Config } from './config.js';
 import { Fault, json, saneText, sha, stableId, uuid, type Attachment, type Input, type Representation } from './contract.js';
 import type { ModelPolicy } from './store.js';
+import { mediaRequest } from './media-client.js';
+import { mediaOperation } from './media-protocol.js';
 
 export interface Artifact { id: string; digest: string; bytes: number; mimeType: string; url: string }
 
@@ -56,35 +57,6 @@ export async function artifactBytes(config: Config, artifact: Artifact, signal: 
   }
 }
 
-/** Запускает фиксированную команду в изоляции и читает только ограниченный stdout. */
-function tool(command: string[], input: Buffer, maximum: number, signal: AbortSignal): Promise<Buffer> {
-  const args = ['--die-with-parent', '--new-session', '--unshare-all', '--cap-drop', 'ALL', '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib',
-    '--symlink', 'usr/lib64', '/lib64', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--chdir', '/tmp',
-    '--clearenv', '--setenv', 'LC_ALL', 'C.UTF-8', '--setenv', 'OMP_THREAD_LIMIT', '1', '--', ...command];
-  return new Promise((resolve, reject) => {
-    const child = spawn('/usr/bin/bwrap', args, { signal, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore'] });
-    const chunks: Buffer[] = [];
-    let size = 0;
-    let tooLarge = false;
-    let spawnFailed = false;
-    child.stdin.on('error', () => {});
-    child.stdout.on('data', (chunk: Buffer) => {
-      size += chunk.length;
-      if (size > maximum) { tooLarge = true; child.kill('SIGKILL'); }
-      else if (!tooLarge) chunks.push(chunk);
-    });
-    child.on('error', () => { spawnFailed = true; });
-    child.on('close', code => {
-      if (signal.aborted) { reject(signal.reason); return; }
-      if (tooLarge) { reject(new Fault('REPRESENTATION_TOO_LARGE', 413)); return; }
-      if (spawnFailed) { reject(new Fault('EXTRACTOR_UNAVAILABLE', 503)); return; }
-      if (code !== 0) { reject(new Fault('EXTRACTION_FAILED', 422)); return; }
-      resolve(Buffer.concat(chunks, size));
-    });
-    child.stdin.end(input);
-  });
-}
-
 function decodeText(bytes: Buffer, encodingError = 'INVALID_EXTRACTED_TEXT'): string {
   let value: string;
   try { value = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
@@ -129,8 +101,8 @@ function staticRaster(type: string, bytes: Buffer): boolean {
   return bytes.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'));
 }
 
-async function ocrText(bytes: Buffer, maximum: number, signal: AbortSignal): Promise<string> {
-  return decodeText(await tool(['/usr/bin/tesseract', 'stdin', 'stdout', '-l', 'rus+eng'], bytes, maximum, signal));
+async function ocrText(config: Config, bytes: Buffer, signal: AbortSignal): Promise<string> {
+  return decodeText(await mediaRequest(config, mediaOperation.ocr, 0, bytes, config.maxResultBytes, signal));
 }
 
 // AIDEV-NOTE: Poppler writes P5 with Maxval 255. Only a completely white raster counts as a blank page.
@@ -147,7 +119,7 @@ function blankPage(bitmap: Buffer): boolean {
 
 async function pdfText(bytes: Buffer, config: Config, ocr: boolean, signal: AbortSignal): Promise<{ text: string; usedOcr: boolean }> {
   if (bytes.toString('ascii', 0, 5) !== '%PDF-') throw new Fault('ARTIFACT_FORMAT_MISMATCH', 422);
-  const native = decodeText(await tool(['/usr/bin/pdftotext', '-enc', 'UTF-8', '-', '-'], bytes, config.maxResultBytes, signal));
+  const native = decodeText(await mediaRequest(config, mediaOperation.pdfText, 0, bytes, config.maxResultBytes, signal));
   const pages = native.split('\f');
   if (pages.at(-1) === '') pages.pop();
   let usedOcr = false;
@@ -155,12 +127,10 @@ async function pdfText(bytes: Buffer, config: Config, ocr: boolean, signal: Abor
   for (let index = 0; index < pages.length; index++) {
     signal.throwIfAborted();
     if (!pages[index].trim()) {
-      const page = String(index + 1);
-      const bitmap = await tool(['/usr/bin/pdftoppm', '-f', page, '-l', page, '-gray', '-singlefile', '-'],
-        bytes, config.maxFileBytes, signal);
+      const bitmap = await mediaRequest(config, mediaOperation.pdfRaster, index + 1, bytes, config.maxFileBytes, signal);
       if (!blankPage(bitmap)) {
         if (!ocr) throw new Fault('PDF_OCR_REQUIRED', 422);
-        pages[index] = await ocrText(bitmap, config.maxResultBytes, signal);
+        pages[index] = await ocrText(config, bitmap, signal);
         if (!pages[index].trim()) throw new Fault('PDF_PAGE_UNREADABLE', 422);
         usedOcr = true;
       }
@@ -192,7 +162,7 @@ export async function extractFile(config: Config, policy: ModelPolicy, artifact:
       handler = extracted.usedOcr ? 'poppler+tesseract/rus+eng-v1' : 'poppler/pdftotext-v1';
     } else if (image) {
       if (!staticRaster(type, bytes)) throw new Fault('ARTIFACT_FORMAT_UNSUPPORTED', 422);
-      text = await ocrText(bytes, config.maxResultBytes, deadline);
+      text = await ocrText(config, bytes, deadline);
       kind = 'ocr';
       handler = 'tesseract/rus+eng-v1';
     } else {

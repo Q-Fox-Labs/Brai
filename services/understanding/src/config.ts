@@ -1,6 +1,7 @@
 // ABOUTME: Читает операторские параметры Понимания из защищённого файла.
 // ABOUTME: Адреса и полномочия зависимостей не поступают из пользовательского сообщения.
 import { readFileSync } from 'node:fs';
+import { isAbsolute, normalize } from 'node:path';
 import type { ConnectionOptions } from 'nats';
 import { json } from './contract.js';
 import type { ModelPolicy } from './store.js';
@@ -8,7 +9,7 @@ import type { ModelPolicy } from './store.js';
 export interface Config {
   databaseUrl: string; natsUrl: string; natsOptions: ConnectionOptions; artifactsOrigin: string;
   pollMs: number; requestTimeoutMs: number; maxFileBytes: number; maxResultBytes: number;
-  policy: ModelPolicy; transcription?: { origin: string; token: string };
+  toolsSocketPath?: string; policy: ModelPolicy; transcription?: { origin: string; token: string };
 }
 function origin(value: unknown): string {
   if (typeof value !== 'string') throw Error('INVALID_CONFIG');
@@ -31,6 +32,11 @@ export function configuration(value: unknown, natsOptions: unknown): Config {
       !positive(maxFileBytes) || !positive(maxResultBytes) ||
       !json(tools) || typeof tools.ocr !== 'boolean' || typeof tools.pdf !== 'boolean' ||
       typeof tools.vision !== 'boolean') throw Error('INVALID_CONFIG');
+  const socketPath = tools.socketPath;
+  if (socketPath !== undefined && (typeof socketPath !== 'string' || !isAbsolute(socketPath) ||
+      normalize(socketPath) !== socketPath || socketPath.includes('\0') || maxFileBytes > 0xffffffff || maxResultBytes > 0xffffffff)) {
+    throw Error('INVALID_MEDIA_SOCKET_CONFIG');
+  }
   let transcriptionConfig: Config['transcription'];
   if (transcription !== undefined) {
     if (!json(transcription) || typeof transcription.token !== 'string' ||
@@ -38,7 +44,7 @@ export function configuration(value: unknown, natsOptions: unknown): Config {
     transcriptionConfig = { origin: origin(transcription.origin), token: transcription.token };
   }
   return { databaseUrl, natsUrl, natsOptions, artifactsOrigin: origin(artifactsOrigin), pollMs, requestTimeoutMs,
-    maxFileBytes, maxResultBytes, transcription: transcriptionConfig,
+    maxFileBytes, maxResultBytes, toolsSocketPath: socketPath, transcription: transcriptionConfig,
     policy: { transcription: !!transcriptionConfig,
       ocr: tools.ocr, pdf: tools.pdf, vision: tools.vision } };
 }

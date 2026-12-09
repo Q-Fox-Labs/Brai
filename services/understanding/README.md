@@ -17,10 +17,17 @@
 - Запустить `node dist/main.js` от выделенного runtime UID. Команда
   `node dist/health.js` проверяет доступность БД и собственного NATS endpoint
   без вызова моделей.
-- Для OCR передать `tools.ocr: true`, Tesseract с языками rus и eng и Bubblewrap.
-  Для PDF передать `tools.pdf: true`, Poppler и Bubblewrap. При включённом OCR
-  `pdftoppm` растеризует страницы без текстового слоя. Обработчики работают
-  со стандартным вводом и выводом в отдельном namespace.
+- Для OCR передать `tools.ocr: true` и Tesseract с языками rus и eng в
+  отдельном контейнере парсера. Для PDF передать `tools.pdf: true` и
+  Poppler с `pdftotext` и `pdftoppm`. Управляемый экземпляр указывает
+  `tools.socketPath: /run/brai-media/parse.sock`. Проверка готовности
+  сверяет нужные бинарники и языки через этот сокет.
+- Контейнер запускает `node dist/media-worker.js /run/brai-media/parse.sock
+  <maxFileBytes> <maxResultBytes> <requestTimeoutMs>` от отдельного
+  пользователя. Числа берутся из тех же настроек. Доступны только общая
+  директория сокета и read-only код, сеть выключена. Сокет имеет режим
+  0660. Для автономного запуска без сокета используются те же команды
+  внутри Bubblewrap. При сбое настроенного сокета прямой запуск не используется.
 - Для семантического описания PNG/JPEG/WebP включить `tools.vision: true` и
   подключить проверенный route профиля Hermes. Остальные форматы получают
   видимый отказ. Гостевой профиль использует локальный OCR при включённом
@@ -38,8 +45,10 @@ Runtime может обращаться только к штатным опер�
 ## Проверка файловых обработчиков
 
 `npm run test:media` проверяет PDF и WebP на синтетических файлах. Команда
-требует Bubblewrap, Poppler, Tesseract с rus/eng, FFmpeg и DejaVu Sans.
-Она не обращается к живым сервисам.
+требует Poppler, Tesseract с rus/eng, FFmpeg и DejaVu Sans. Без выделенного
+парсера проверка запускает инструменты в Bubblewrap. Для отдельного
+тестового парсера задайте `UNDERSTANDING_TEST_MEDIA_SOCKET`. Проверка
+не обращается к рабочим сервисам.
 
 ## Хранение и восстановление
 

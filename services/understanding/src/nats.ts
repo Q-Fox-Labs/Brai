@@ -2,6 +2,7 @@
 // ABOUTME: Caller удостоверяется служебными subject ACL, а PG ограничивает чтение владельцем.
 import { connect, headers, type NatsConnection } from 'nats';
 import type { Pool } from 'pg';
+import { verifyMediaParser } from './media-client.js';
 import { admit, Fault, ingress, json, lookup, subjects, uuid } from './contract.js';
 import type { Config } from './config.js';
 import { accept, assertReady, readResult } from './store.js';
@@ -31,6 +32,8 @@ export async function register(nc: NatsConnection, pool: Pool, cfg: Config) {
     async status(data: unknown) {
       if (!json(data) || Object.keys(data).length) throw new Fault('INVALID_ARGUMENT');
       await assertReady(pool);
+      try { await verifyMediaParser(cfg); }
+      catch { throw new Fault('MEDIA_PARSER_NOT_READY', 503, true); }
       return { ready: true };
     },
   };

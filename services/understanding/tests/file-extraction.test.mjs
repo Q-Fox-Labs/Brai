@@ -11,7 +11,8 @@ import { representDocument } from '../dist/worker.js';
 import { artifactId, envelope } from './fixture.mjs';
 
 const fixtureRoot = process.env.UNDERSTANDING_TEST_OCR_ROOT;
-const cfg = { requestTimeoutMs: 7000, maxFileBytes: 8 * 1024 * 1024, maxResultBytes: 65536 };
+const toolsSocketPath = process.env.UNDERSTANDING_TEST_MEDIA_SOCKET;
+const cfg = { requestTimeoutMs: 7000, maxFileBytes: 8 * 1024 * 1024, maxResultBytes: 65536, toolsSocketPath };
 const policy = { pdf: true, ocr: true };
 const text = 'VISIBLE SCANNED PAGE';
 
@@ -66,7 +67,7 @@ function mixedPdf() {
 }
 
 function standaloneOcr(t) {
-  if (!fixtureRoot) return;
+  if (!fixtureRoot || toolsSocketPath) return;
   const original = childProcess.spawn;
   t.mock.method(childProcess, 'spawn', (name, args, options) => {
     const tesseract = '/usr/bin/tesseract';

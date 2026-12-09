@@ -2,6 +2,7 @@
 // ABOUTME: Не запускает миграции и не выводит содержание сообщений в журнал.
 import { Pool } from 'pg';
 import { loadConfig } from './config.js';
+import { verifyMediaParser } from './media-client.js';
 import { connectBroker, publisher, register, requestFrom } from './nats.js';
 import { assertReady } from './store.js';
 import { runWorker } from './worker.js';
@@ -15,6 +16,7 @@ async function main() {
   let nc;
   try {
     await assertReady(pool);
+    await verifyMediaParser(config);
     nc = await connectBroker(config);
     const api = await register(nc, pool, config);
     void nc.closed().then(() => controller.abort());

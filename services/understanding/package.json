@@ -8,7 +8,7 @@
     "start": "node dist/main.js",
     "migrate": "node dist/migrate.js",
     "health": "node dist/health.js",
-    "test": "npm run build && node --test tests/contracts.test.mjs tests/media-vision.test.mjs",
+    "test": "npm run build && node --test tests/contracts.test.mjs tests/media-vision.test.mjs tests/media-worker.test.mjs",
     "test:integration": "npm run build && node --test tests/integration.test.mjs",
     "test:media": "npm run build && node --test tests/file-extraction.test.mjs"
   },
