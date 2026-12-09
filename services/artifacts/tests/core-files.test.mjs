@@ -2,11 +2,12 @@
 // ABOUTME: Использует собственные временные директории и не касается пользовательских файлов.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {mkdtemp,rm,readdir,readFile,writeFile} from "node:fs/promises";
-import {tmpdir} from "node:os";
+import {mkdtemp,mkdir,stat,rm,readdir,readFile,writeFile} from "node:fs/promises";
+import {constants,tmpdir} from "node:os";
 import {join} from "node:path";
 import {randomUUID,createHash} from "node:crypto";
 import {getEventListeners} from "node:events";
+import {storageError} from "../dist/errors.js";
 import {createFileStore} from "../dist/files.js";
 async function fixture(fn){const root=await mkdtemp(join(tmpdir(),"artifacts-fs-"));try{await fn(await createFileStore(root),root);}finally{await rm(root,{recursive:true,force:true});}}
 test("FS empty and small files publish immutable IDs with exact bytes",()=>fixture(async(files,root)=>{
@@ -33,3 +34,32 @@ test("synchronous next fault releases cancellation listener and temporary file",
   const controller=new AbortController(),source={[Symbol.asyncIterator](){return {next(){throw new Error("sync source fault");},return(){throw new Error("faulty cleanup");}};}};
   await assert.rejects(files.write(randomUUID(),source,1024,controller.signal),e=>e.code==="STORAGE_UNAVAILABLE");assert.equal(getEventListeners(controller.signal,"abort").length,0);assert.deepEqual(await readdir(join(root,"tmp")),[]);
 }));
+
+test("owner quota staging persists across restart and publication preserves the inode", () => fixture(async (legacy, root) => {
+  const files = await createFileStore(root, true);
+  const owner = "profile-A";
+  const key = createHash("sha256").update(owner).digest("hex");
+  const id = randomUUID();
+  const bytes = async function* () { yield Buffer.from("abc"); };
+  await assert.rejects(files.write(id, bytes(), 3, undefined, owner), {code:"STORAGE_UNAVAILABLE"});
+  await mkdir(join(root, "tmp", key));
+  const entry = await files.write(id, bytes(), 3, undefined, owner);
+  assert.equal(entry.tempName.split("/")[0], key);
+  const staged = await stat(join(root, "tmp", entry.tempName));
+  const reopened = await createFileStore(root, true);
+  const stale = [];
+  for await (const item of reopened.staleTemps(Infinity)) stale.push(item);
+  assert.deepEqual(stale, [{artifactId:id, tempName:entry.tempName}]);
+  await assert.rejects(reopened.publish(randomUUID(), entry), {code:"INVALID_ARGUMENT"});
+  await reopened.publish(id, entry);
+  assert.equal((await stat(join(root, "files", id))).ino, staged.ino);
+  assert.deepEqual(await readFile(join(root, "files", id)), Buffer.from("abc"));
+  const flat = await legacy.write(randomUUID(), bytes(), 3);
+  await assert.rejects(reopened.append(flat.tempName, bytes(), 3, 3), {code:"STORAGE_UNAVAILABLE"});
+  await reopened.removeTemp(flat.tempName);
+}));
+test("Linux EDQUOT maps to a user quota error, ENOSPC remains a storage failure", () => {
+  assert.equal(storageError({errno:-constants.errno.EDQUOT}).code, "OWNER_QUOTA_EXCEEDED");
+  assert.equal(storageError({code:"EDQUOT"}).status, 413);
+  assert.equal(storageError({code:"ENOSPC"}).code, "STORAGE_UNAVAILABLE");
+});

@@ -44,7 +44,7 @@ export interface ArtifactsStore {
 }
 /** Файловый порт использует только ID; write ограничивает память и очищает свой temp при ошибке. */
 export interface ArtifactFiles {
-  write(artifactId:string,source:AsyncIterable<Uint8Array>,maxBytes:number,signal?:AbortSignal):Promise<Publication>;
+  write(artifactId:string,source:AsyncIterable<Uint8Array>,maxBytes:number,signal?:AbortSignal,ownerId?:string):Promise<Publication>;
   /** Дописывает ровно одну часть к подтверждённому offset; незавершённый хвост откатывается. */
   append(tempName:string,source:AsyncIterable<Uint8Array>,offset:number,length:number,signal?:AbortSignal):Promise<string>;
   /** Читает размер и SHA-256 приватного временного файла перед публикацией. */

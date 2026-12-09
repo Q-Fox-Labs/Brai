@@ -240,7 +240,7 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
       const combined=signal?AbortSignal.any([signal,lockSignal]):lockSignal;
       combined.throwIfAborted();
       let publication;
-      try{publication=await files.write(record.artifact.artifactId,source,config.maxUploadBytes,combined);}
+      try{publication=await files.write(record.artifact.artifactId,source,config.maxUploadBytes,combined,record.artifact.ownerId);}
       catch(error){record.artifact.status="failed";await save(session,record).catch(()=>{});throw error;}
       combined.throwIfAborted();
       record.artifact.status="pending";record.publication=publication;
@@ -273,7 +273,7 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
       const combined=signal?AbortSignal.any([signal,lockSignal]):lockSignal;combined.throwIfAborted();
       if(!record.resumable){
         if(input.offset!==0||input.chain!==emptyChain)throw conflict();
-        const publication=await files.write(record.artifact.artifactId,(async function*(){})(),0,combined);
+        const publication=await files.write(record.artifact.artifactId,(async function*(){})(),0,combined,record.artifact.ownerId);
         record.resumable={tempName:publication.tempName,totalBytes:input.totalBytes,offset:0,chain:emptyChain};
         record.artifact.status="pending";await save(session,record);
       }

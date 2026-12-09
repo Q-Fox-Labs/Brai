@@ -2,25 +2,45 @@
 // ABOUTME: Публикует неизменяемые ID без перезаписи; имена пользователя не входят в путь.
 import {mkdir,open,link,unlink,opendir,lstat,chmod} from "node:fs/promises";
 import {constants} from "node:fs";
-import {join,resolve} from "node:path";
+import {basename,dirname,join,resolve} from "node:path";
 import {randomUUID,createHash} from "node:crypto";
 import type {ArtifactFiles,Publication} from "./ports.js";
 import {ArtifactError,storageError} from "./errors.js";
 const idPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const tempPattern=/^([0-9a-f-]{36})\.([0-9a-f-]{36})\.part$/;
 function id(value:string){const lower=value.toLowerCase();if(!idPattern.test(lower))throw new ArtifactError("INVALID_ARGUMENT");return lower;}
-function temp(value:string){const match=tempPattern.exec(value);if(!match||!idPattern.test(match[1])||!idPattern.test(match[2]))throw new ArtifactError("INVALID_ARGUMENT");return value;}
+const ownerKeyPattern = /^[0-9a-f]{64}$/;
+/** Принимает прежний ключ или ключ внутри одного каталога владельца. */
+function temp(value: string): string {
+  const parts = value.split("/");
+  if (parts.length > 2 || (parts.length === 2 && !ownerKeyPattern.test(parts[0]))) {
+    throw new ArtifactError("INVALID_ARGUMENT");
+  }
+  const match = tempPattern.exec(parts[parts.length - 1]);
+  if (!match || !idPattern.test(match[1]) || !idPattern.test(match[2])) throw new ArtifactError("INVALID_ARGUMENT");
+  return value;
+}
 const missing=(error:unknown)=>(error as NodeJS.ErrnoException)?.code==="ENOENT";
 /** Создаёт files/ и tmp/; директория принадлежит сервису, Caddy читает только files/. */
-export async function createFileStore(root:string):Promise<ArtifactFiles> {
+export async function createFileStore(root:string, ownerQuotaDirectories = false):Promise<ArtifactFiles> {
   const directory=resolve(root),published=join(directory,"files"),temporary=join(directory,"tmp");
   await mkdir(published,{recursive:true,mode:0o750});await mkdir(temporary,{recursive:true,mode:0o700});
   async function syncDirectory(path:string){const handle=await open(path,constants.O_RDONLY|constants.O_DIRECTORY);try{await handle.sync();}finally{await handle.close();}}
-  async function removeTemp(name:string){try{await unlink(join(temporary,temp(name)));await syncDirectory(temporary);}catch(error){if(!missing(error))throw storageError(error);}}
+  async function removeTemp(name:string){try{const path=join(temporary,temp(name));await unlink(path);await syncDirectory(dirname(path));}catch(error){if(!missing(error))throw storageError(error);}}
   return {
     /** Читает по одному пакету; abort прерывает ожидание producer и удаляет свой temp. */
-    async write(artifactId,source,maxBytes,signal){
-      const name=id(artifactId)+"."+randomUUID()+".part",path=join(temporary,name);
+    async write(artifactId,source,maxBytes,signal,ownerId){
+      const leaf = id(artifactId) + "." + randomUUID() + ".part";
+      let name = leaf;
+      if (ownerQuotaDirectories) {
+        if (!ownerId) throw new ArtifactError("STORAGE_UNAVAILABLE");
+        // Оператор создаёт каталог с наследуемой квотой до открытия записи.
+        const key = createHash("sha256").update(ownerId, "utf8").digest("hex");
+        const directory = await lstat(join(temporary, key)).catch(error => { throw storageError(error); });
+        if (!directory.isDirectory()) throw new ArtifactError("STORAGE_UNAVAILABLE");
+        name = key + "/" + leaf;
+      }
+      const path = join(temporary, name);
       let handle:Awaited<ReturnType<typeof open>>|undefined,iterator:AsyncIterator<Uint8Array>|undefined;
       const nextPacket=()=>new Promise<IteratorResult<Uint8Array>>((resolve,reject)=>{
         const onAbort=()=>{signal?.removeEventListener("abort",onAbort);reject(new ArtifactError("STORAGE_UNAVAILABLE"));};
@@ -40,7 +60,7 @@ export async function createFileStore(root:string):Promise<ArtifactFiles> {
           hash.update(packet.value);
           for(let offset=0;offset<packet.value.byteLength;){signal?.throwIfAborted();const length=Math.min(65536,packet.value.byteLength-offset);const {bytesWritten}=await handle.write(packet.value,offset,length);if(!bytesWritten)throw new ArtifactError("STORAGE_UNAVAILABLE");offset+=bytesWritten;}
         }
-        signal?.throwIfAborted();await handle.sync();await handle.close();handle=undefined;await syncDirectory(temporary);
+        signal?.throwIfAborted();await handle.sync();await handle.close();handle=undefined;await syncDirectory(dirname(path));
         return {tempName:name,sizeBytes,sha256:hash.digest("hex")};
       }catch(error){
         try{Promise.resolve(iterator?.return?.()).catch(()=>{});}catch{}
@@ -49,6 +69,7 @@ export async function createFileStore(root:string):Promise<ArtifactFiles> {
     },
     /** Fsync части предшествует checkpoint БД; лишний хвост после сбоя удаляется перед следующим append. */
     async append(name,source,offset,length,signal){
+      if (ownerQuotaDirectories && !temp(name).includes("/")) throw new ArtifactError("STORAGE_UNAVAILABLE");
       const handle=await open(join(temporary,temp(name)),constants.O_RDWR|constants.O_NOFOLLOW);
       let received=0,validPrefix=false;const hash=createHash("sha256"),iterator=source[Symbol.asyncIterator]();
       const next=()=>new Promise<IteratorResult<Uint8Array>>((resolve,reject)=>{
@@ -90,7 +111,7 @@ export async function createFileStore(root:string):Promise<ArtifactFiles> {
     /** link публикует полный fsync-нутый inode и никогда не заменяет существующий ID. */
     async publish(artifactId:string,publication:Publication){
       try{
-        const source=join(temporary,temp(publication.tempName));if(!publication.tempName.startsWith(id(artifactId)+"."))throw new ArtifactError("INVALID_ARGUMENT");
+        const source=join(temporary,temp(publication.tempName));if(!basename(publication.tempName).startsWith(id(artifactId)+"."))throw new ArtifactError("INVALID_ARGUMENT");
         await chmod(source,0o640);
         const handle=await open(source,constants.O_RDONLY|constants.O_NOFOLLOW);try{await handle.sync();}finally{await handle.close();}
         // AIDEV-NOTE: Hard link даёт atomic no-replace на том же томе; rename может перезаписать готовый файл.
@@ -114,11 +135,20 @@ export async function createFileStore(root:string):Promise<ArtifactFiles> {
     /** Перебирает temp последовательно; чужие имена и символические ссылки пропускает. */
     async *staleTemps(cutoffMs){
       try{
-        const entries=await opendir(temporary);
-        for await(const entry of entries){const match=tempPattern.exec(entry.name);if(!match||!entry.isFile()||!idPattern.test(match[1])||!idPattern.test(match[2]))continue;
-          const info=await lstat(join(temporary,entry.name)).catch(error=>{if(missing(error))return undefined;throw error;});
-          if(info&&info.mtimeMs<=cutoffMs)yield {artifactId:match[1],tempName:entry.name};
+        async function* scan(parent: string, prefix: string): AsyncGenerator<{artifactId:string;tempName:string}> {
+          for await (const entry of await opendir(parent)) {
+            const path = join(parent, entry.name);
+            if (!prefix && entry.isDirectory() && ownerKeyPattern.test(entry.name)) {
+              yield* scan(path, entry.name + "/");
+              continue;
+            }
+            const match = tempPattern.exec(entry.name);
+            if (!match || !entry.isFile() || !idPattern.test(match[1]) || !idPattern.test(match[2])) continue;
+            const info = await lstat(path).catch(error => { if (!missing(error)) throw error; });
+            if (info && info.mtimeMs <= cutoffMs) yield {artifactId:match[1],tempName:prefix + entry.name};
+          }
         }
+        yield* scan(temporary, "");
       }catch(error){throw storageError(error);}
     }
   };
