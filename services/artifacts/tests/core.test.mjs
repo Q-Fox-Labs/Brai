@@ -174,3 +174,14 @@ test('output response overflow closes its bounded source without truncation',asy
   await assert.rejects(f.core.execute('outputList',{ownerId:'owner',projectId:'p',threadId:'t',itemIds:['i']}),code('PAYLOAD_TOO_LARGE'));assert.equal(closed,true);
   assert.throws(()=>fixture({maxUploadBytes:2147483649}),code('INVALID_ARGUMENT'));
 });
+
+test("storage pages report bytes and stable revisions without changing legacy listings", async()=>{
+  const f=fixture(), {artifact}=await f.core.execute("prepare",{requestId:"catalog-list",ownerId:"owner",kind:"original",metadata});
+  const input={filter:{ownerId:"owner"},sort:"createdAt",order:"asc",limit:5,offset:0};
+  const page=await f.core.execute("list",{...input,includeStorage:true});
+  assert.equal(page.items[0].artifactId,artifact.artifactId);
+  assert.equal(page.items[0].storage.committedBytes,0);
+  assert.match(page.items[0].storage.version,/^[a-f0-9]{64}$/);
+  assert.deepEqual((await f.core.execute("list",{...input,includeStorage:true})).items,page.items);
+  assert.equal((await f.core.execute("list",input)).items[0].storage,undefined);
+});

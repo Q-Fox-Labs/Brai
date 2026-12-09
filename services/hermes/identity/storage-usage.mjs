@@ -3,12 +3,11 @@
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { spawn, execFile } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+const operator = '/opt/brai-identity/dev/operator/owner_catalog.py';
 
 export function storageUsage(profile) {
-  const script = fileURLToPath(new URL('./storage_usage.py', import.meta.url));
   return new Promise((resolve, reject) => {
-    const proc = execFile('/usr/bin/python3', ['-I', '-B', script], (error, stdout) => {
+    const proc = execFile('/usr/bin/python3', ['-I', '-B', operator], (error, stdout) => {
       if (error) return reject(new Error('SOURCE_UNAVAILABLE'));
       try {
         const value = JSON.parse(stdout);
@@ -25,8 +24,7 @@ export function storageUsage(profile) {
 }
 
 export async function* projectFiles(profile) {
-  const script = fileURLToPath(new URL('./storage_usage.py', import.meta.url));
-  const proc = spawn('/usr/bin/python3', ['-I','-B',script,'projects'], {stdio:['pipe','pipe','ignore']});
+  const proc = spawn('/usr/bin/python3', ['-I','-B',operator,'projects'], {stdio:['pipe','pipe','ignore']});
   const completion = once(proc,'close').catch(() => [-1]);
   proc.stdin.on('error', () => {});
   proc.stdin.end(JSON.stringify({userId:profile.userId,role:profile.role}));

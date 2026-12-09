@@ -100,6 +100,9 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
       await save(session,record);return view(record);
     });
   }
+  function storageVersion(a:Artifact, committedBytes:number) {
+    return createHash("sha256").update(canonical([a.artifactId,a.ownerId,a.updatedAt,a.status,a.filename,a.title,a.details ?? null,a.sha256,committedBytes])).digest("hex");
+  }
   async function remove(id:string) {
     return locked([key(id)],async session=>{
       const record=await required(session,id);
@@ -177,7 +180,14 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
       case "get":result=await get(input.artifactId);break;
       case "update":result=await update(input);break;
       case "delete":result=await remove(input.artifactId);break;
-      case "list":result=await locked([],async session=>{const list=await session.list(input as ListInput),envelope={total:list.total,limit:input.limit,offset:input.offset,sort:input.sort,order:input.order};return {...envelope,items:await collect(list.items,artifact=>view({artifact} as ArtifactRecord),envelope)};});break;
+      case "list":result=await locked([],async session=>{const list=await session.list(input as ListInput),envelope={total:list.total,limit:input.limit,offset:input.offset,sort:input.sort,order:input.order};return {...envelope,items:await collect(list.items,artifact=>{
+        const a=view({artifact} as ArtifactRecord);
+        if(input.includeStorage===true){
+          const bytes=a.sizeBytes ?? a.storage?.committedBytes ?? 0;
+          a.storage={committedBytes:bytes,version:storageVersion(a,bytes)};
+        }
+        return a;
+      },envelope)};});break;
       case "stats":result=await locked([],session=>session.stats(input.ownerId));break;
       case "relationAdd":result=await relation(input,true);break;
       case "relationRemove":result=await relation(input,false);break;

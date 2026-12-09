@@ -14,7 +14,7 @@ import { createTelegramProfiles, telegramAvatarPhoto, telegramPhotoFailure, tele
 import { messageColumns, visibleChatMessage, sessionParticipant } from './chat-display.mjs';
 import { createTelegramChatRead } from './telegram-chat-read.mjs';
 
-import { catalogPage, catalogQuery } from './storage-catalog.mjs';
+import { openCatalogStore, catalogQuery } from './storage-catalog.mjs';
 import { projectFiles, storageUsage } from './storage-usage.mjs';
 
 const operations = {
@@ -108,6 +108,8 @@ export class Control {
     let fileQuery;
     if (fileListing) {
       if (input.userId === quarantineTarget) return error(400, 'INVALID_ARGUMENT');
+      allowed.add('reuse');
+      if (input.reuse !== undefined && input.reuse !== true) return error(400, 'INVALID_ARGUMENT');
       for (const field of ['sort','order','category','purpose','area','project']) allowed.add(field);
       try { fileQuery = catalogQuery(input); } catch { return error(400, 'INVALID_ARGUMENT'); }
     }
@@ -153,7 +155,7 @@ export class Control {
       try { cursor = input.cursor === undefined ? undefined : this.decodeCursor(binding, input.cursor); } catch { return error(400, 'INVALID_CURSOR'); }
       const result = operation === 'admin-memory-get'
         ? await this.memoryDetail({ port, selected, input, binding, cursor })
-        : await port({ operation, profile: selected, ...(fileListing ? {fileQuery} : {}), id: idKey ? input[idKey] : undefined, query: input.query, cursor, limit: input.limit ?? 50, order: input.order ?? (input.source === 'telegram' ? 'desc' : 'asc'), source: input.source ?? 'native' });
+        : await port({ operation, profile: selected, ...(fileListing ? {fileQuery, reuse:input.reuse === true} : {}), id: idKey ? input[idKey] : undefined, query: input.query, cursor, limit: input.limit ?? 50, order: input.order ?? (input.source === 'telegram' ? 'desc' : 'asc'), source: input.source ?? 'native' });
       if (!object(result)) return error(503, 'SOURCE_UNAVAILABLE');
       const body = { ...result };
       if (operation === 'admin-chats-get' && input.source === 'telegram' && typeof this.chatControl === 'function') {
@@ -174,7 +176,8 @@ export class Control {
         body.nextCursor = this.encodeCursor(binding, body.nextCursor);
       }
       return { status: 200, body, setCookies: [] };
-    } catch (err) { return err?.code === 'PAYLOAD_TOO_LARGE' ? error(413, 'PAYLOAD_TOO_LARGE') : error(503, 'SOURCE_UNAVAILABLE'); }
+    } catch (err) { if (fileListing && err?.message === 'SNAPSHOT_EXPIRED') return error(400, 'INVALID_CURSOR');
+      return err?.code === 'PAYLOAD_TOO_LARGE' ? error(413, 'PAYLOAD_TOO_LARGE') : error(503, 'SOURCE_UNAVAILABLE'); }
   }
 
   /** Удалить временные снимки при остановке управляющего процесса. */
@@ -486,6 +489,7 @@ function recentChatPage(profile, id, cursor, limit) {
 }
 
 /** Хранить закрытую копию SQLite и читать из неё только одну страницу. */
+const adminSnapshotIdleMs = 300000;
 export function createChatRead(config = {}) {
   const telegram = createTelegramChatRead({ root: config.telegramJournalRoot, uid: config.telegramJournalUid, snapshot: snapshotSessionDB });
   const snapshots = new Map();
@@ -518,8 +522,8 @@ export function createChatRead(config = {}) {
         return directory;
       }, { retainCopy: true });
       key = randomUUID();
-      snapshot = { owner: profile.userId, operation, id, directory, expires: now + 300000 };
-      snapshot.timer = setTimeout(() => dispose(key), 300000);
+      snapshot = { owner: profile.userId, operation, id, directory, expires: now + adminSnapshotIdleMs };
+      snapshot.timer = setTimeout(() => dispose(key), adminSnapshotIdleMs);
       snapshot.timer.unref();
       snapshots.set(key, snapshot);
     }
@@ -772,9 +776,14 @@ export async function startControl(config, adapters = {}) {
     quarantineProfile: config.quarantineProfile, quarantineArtifactsOwnerId: config.quarantineArtifactsOwnerId });
   control.avatarPhoto = (id, offset) => telegramAvatarPhoto(profileInfo, photoDownload, id, offset);
   if (config.registryPath === '/etc/brai-dev/identity/registry.json') {
-    control.storageFiles = async ({ profile, fileQuery, cursor, limit }) => {
-      const {items,total,next} = await catalogPage({profile,query:fileQuery,after:cursor ? JSON.parse(cursor) : null,limit,wire,projectFiles});
-      return {items,total,nextCursor:next ? JSON.stringify(next) : null};
+    let source;
+    control.storageFiles = (input) => {
+      if (!source) {
+        const database = new DatabaseSync(''); // SQLite private temporary database, removed on close.
+        source = openCatalogStore({db:database,wire,projectFiles,snapshotIdleMs:adminSnapshotIdleMs});
+        control.closeStorage = source.close;
+      }
+      return source(input);
     };
     control.usageRead = ({ profile }) => storageUsage(profile);
   }
@@ -782,7 +791,7 @@ export async function startControl(config, adapters = {}) {
   control.bootstrapFilesConfiguration = adapters.bootstrapFilesConfiguration;
   const service = await nc.services.add({ name: 'brai_hermes_identity', version: '1.0.0', queue: 'brai_hermes_identity' });
   let pending = 0;
-  for (const name of Object.keys(operations)) service.addEndpoint(name.replaceAll('-', '_'), {
+  for (const name of Object.keys(operations).filter(n => !n.startsWith('admin-storage-') || control.usageRead)) service.addEndpoint(name.replaceAll('-', '_'), {
     subject: controlSubjects[name], queue: 'brai_hermes_identity',
     handler: (err, msg) => {
       if (err) return;
@@ -796,7 +805,7 @@ export async function startControl(config, adapters = {}) {
     },
   });
   return { control, authCall, registry, suggestTopic:adapters.suggestTopic,
-    async stop() { await service.stop(); control.closeMemorySnapshots(); await nc.drain(); } };
+    async stop() { await service.stop(); control.closeMemorySnapshots(); await control.closeStorage?.(); await nc.drain(); } };
 }
 
 /** Приватный протокол доступен только управляющему процессу через его stdin/stdout. */

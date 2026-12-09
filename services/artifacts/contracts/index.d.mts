@@ -6,6 +6,7 @@ export type Artifact = {
   artifactId: string; ownerId: string; requestId: string; kind: ArtifactKind; status: ArtifactStatus;
   title: string; filename: string; extension: string; mimeType: string; source: string;
   geotag?: Record<string, unknown>; materialCreatedAt?: string; details?: Record<string, unknown>;
+  storage?: { committedBytes: number; version: string };
   sizeBytes: number | null; sha256: string | null; internalUrl?: string; createdAt: string; updatedAt: string; deletedAt?: string;
 };
 export type ReferenceState = "pending" | "unknown" | "confirmed" | "not-sent";

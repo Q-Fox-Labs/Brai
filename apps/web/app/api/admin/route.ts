@@ -42,6 +42,7 @@ async function handle(request: Request) {
     if (!/^(?:[1-9][0-9]?|100)$/.test(input.limit)) throw new GatewayError(400, "INVALID_ARGUMENT");
     input.limit = Number(input.limit);
   }
+  if (operation === "admin-storage-files" && input.reuse === "1") input.reuse = true;
   const nc = await natsConnection();
   if (operation === "admin-personal-get") return Response.json(await readAdminPersonal(nc, headers, input));
   // RELEASE Control reaches the file store from the host. Web streams from its own

@@ -1069,6 +1069,7 @@
         "userId"
       ],
       "properties": {
+        "reuse": {"const": true},
         "headers": {
           "$ref": "#/definitions/Headers"
         },
@@ -1150,9 +1151,11 @@
           "required": [
             "items",
             "total",
-            "nextCursor"
+            "nextCursor", "status", "missing"
           ],
           "properties": {
+            "status": {"enum": ["building", "ready"]},
+            "missing": {"type": "array", "uniqueItems": true, "items": {"enum": ["project", "artifact"]}},
             "items": {
               "type": "array",
               "items": {

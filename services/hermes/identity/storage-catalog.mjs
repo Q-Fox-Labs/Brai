@@ -1,6 +1,6 @@
 // ABOUTME: Объединяет метаданные Artifacts и личных проектов для одного проверенного владельца.
 // ABOUTME: Фильтрует и сортирует весь каталог до выдачи страницы, скрывает внутренние URL.
-import {createHash} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 import { extname } from 'node:path';
 const types = new Set(['video','audio','image','document','code','archive','other']);
 const purposes = new Set(['source','output','dependency','temporary','unknown']);
@@ -29,50 +29,95 @@ function artifactRow(item) {
   const name = item.filename;
   const description = typeof notes?.description === 'string' ? notes.description :
     item.title && item.title !== name ? item.title : null;
-  const purpose = purposes.has(notes?.purpose) ? notes.purpose : 'unknown';
+  // These producers already record whether material was supplied or generated.
+  let purpose = 'unknown';
+  if (item.source === 'intake' || item.source === 'diary' && item.details?.role === 'original') purpose = 'source';
+  if (item.source === 'diary' && item.details?.role === 'asr-part') purpose = 'dependency';
+  if (item.source === 'providers' && item.details?.operationId || item.source === 'local_ai' && item.requestId?.startsWith('local_ai:synthesize:')) purpose = 'output';
+  if (purposes.has(notes?.purpose)) purpose = notes.purpose;
   return {area:'artifact', id:item.artifactId, name, category:fileType(name,item.mimeType), purpose, description,
     project:typeof item.details?.projectId === 'string' ? item.details.projectId : null,
-    sizeBytes:item.sizeBytes, modified:item.updatedAt ?? item.createdAt, status:item.status,
-    version:item.sha256 ?? null};
+    sizeBytes:item.storage?.committedBytes ?? item.sizeBytes, modified:item.updatedAt ?? item.createdAt, status:item.status,
+    version:item.storage?.version ?? null};
 }
-function sortKey(row, sort) {
-  const key = sort === 'size' ? row.sizeBytes ?? -1 : sort === 'modified' ? row.modified : row[sort];
-  return [key, row.area, createHash('sha256').update(row.id).digest('hex')];
-}
-function compareKeys(a, b, order) {
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return (a[i] < b[i] ? -1 : 1) * (i === 0 && order === 'desc' ? -1 : 1);
+// A single private SQLite snapshot is shared by the owner's filtered views. Never retain file contents.
+export function openCatalogStore({db, wire, projectFiles, snapshotIdleMs}) {
+  db.exec("PRAGMA temp_store=FILE; CREATE TABLE IF NOT EXISTS catalog(owner TEXT, scan TEXT, area TEXT, id TEXT, name TEXT, category TEXT, purpose TEXT, project TEXT, bytes INTEGER, modified TEXT, row TEXT, PRIMARY KEY(owner,scan,area,id))");
+  const pending = new Map(), complete = new Map(), latest = new Map();
+  const insert = db.prepare("INSERT OR REPLACE INTO catalog VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+  const discard = db.prepare("DELETE FROM catalog WHERE owner=? AND scan=?");
+  // Retain each in-use snapshot for the same idle interval as the other admin file views.
+  function retain(snapshot) {
+    clearTimeout(snapshot.timer);
+    if (snapshotIdleMs) snapshot.timer = setTimeout(() => {
+      complete.delete(snapshot.scan);
+      if (latest.get(snapshot.owner) === snapshot.scan) latest.delete(snapshot.owner);
+      discard.run(snapshot.owner, snapshot.scan);
+    }, snapshotIdleMs).unref();
   }
-  return 0;
-}
-/** The caller authenticates cursor, profile and query. Retains one page plus its continuation. */
-export async function catalogPage({profile, query, after = null, limit, wire, projectFiles}) {
-  const items = [];
-  let total = 0;
-  function accept(row) {
-    if (['area','category','purpose','project'].some(k => query[k] && query[k] !== row[k])) return;
-    total++;
-    const key = sortKey(row,query.sort);
-    if (after && compareKeys(key,after,query.order) <= 0) return;
-    const index = items.findIndex(entry => compareKeys(key,entry.key,query.order) < 0);
-    if (index < 0 && items.length > limit) return;
-    items.splice(index < 0 ? items.length : index,0,{row,key});
-    if (items.length > limit+1) items.pop();
+  async function fill(owner, profile, scan) {
+    const missing = new Set();
+    function store(row) {insert.run(owner,scan,row.area,row.id,row.name,row.category,row.purpose,row.project,row.sizeBytes,row.modified,JSON.stringify(row));}
+    try {
+      let offset=0;
+      while (true) {
+        const page=await wire('brai.artifacts.v1.list',{filter:{ownerId:profile.userId},sort:'createdAt',order:'asc',limit:50,offset,includeStorage:true});
+        if (!Array.isArray(page?.items) || !Number.isSafeInteger(page.total) || !page.items.length && offset<page.total ||
+            page.items.some(i=>i.ownerId!==profile.userId || !i.storage)) throw new Error('SOURCE_UNAVAILABLE');
+        for (const i of page.items) if (i.status!=='deleted') store(artifactRow(i));
+        offset+=page.items.length;
+        if(offset>=page.total)break;
+      }
+    } catch {missing.add('artifact');}
+    if (profile.role!=='guest') {
+      try {
+        for await (const row of projectFiles(profile)) {
+          if(row.incomplete) missing.add('project');
+          else store({...row,area:'project',category:fileType(row.name)});
+        }
+      } catch {missing.add('project');}
+    }
+    const snapshot = {owner, scan, missing:[...missing]};
+    complete.set(scan, snapshot);
+    latest.set(owner, scan);
+    retain(snapshot);
   }
-  if (query.area !== 'project') {
-    let offset = 0;
-    do {
-      const page = await wire('brai.artifacts.v1.list', {filter:{ownerId:profile.userId},
-        sort:'createdAt', order:'asc', limit:50, offset});
-      if (!Array.isArray(page?.items) || !Number.isSafeInteger(page.total) || !page.items.length && offset < page.total ||
-          page.items.some(item => item.ownerId !== profile.userId)) throw new Error('SOURCE_UNAVAILABLE');
-      for (const item of page.items) if (item.status !== 'deleted') accept(artifactRow(item));
-      offset += page.items.length;
-      if (offset >= page.total) break;
-    } while (true);
+  async function read({profile,fileQuery,cursor,limit,reuse=false}) {
+    const owner=JSON.stringify([profile.userId,profile.role,profile.profileId,profile.generation]);
+    const token=cursor?JSON.parse(cursor):null;
+    let active=pending.get(owner);
+    const shared = reuse && latest.get(owner);
+    if (!token && !active && !shared) {
+      const scan=randomUUID();
+      const task=fill(owner,profile,scan).finally(()=>pending.delete(owner));
+      // A caller polling this token receives an unavailable result if the build failed.
+      task.catch(()=>{discard.run(owner,scan);});
+      active={scan,task};pending.set(owner,active);
+    }
+    const scan=token?.scan ?? (shared || active.scan);
+    const offset=token?.offset??0;
+    if (!Number.isSafeInteger(offset)||offset<0)throw new Error('INVALID_CURSOR');
+    if(pending.get(owner)?.scan===scan)
+      return {items:[],total:0,status:'building',missing:[],nextCursor:JSON.stringify({scan,offset})};
+    const snapshot=complete.get(scan);
+    if(snapshot?.owner!==owner)throw new Error('SNAPSHOT_EXPIRED');
+    retain(snapshot);
+    const filters=['owner=?','scan=?'],values=[owner,scan];
+    for(const field of ['category','purpose','area','project'])if(fileQuery[field]){filters.push(field+'=?');values.push(fileQuery[field]);}
+    const where=filters.join(' AND ');
+    const column={size:'bytes',modified:'modified',name:'name',category:'category'}[fileQuery.sort];
+    const order=fileQuery.order==='asc'?'ASC':'DESC';
+    const items=db.prepare(`SELECT row FROM catalog WHERE ${where} ORDER BY ${column} ${order},area,id LIMIT ? OFFSET ?`).all(...values,limit+1,offset);
+    const {count}=db.prepare('SELECT COUNT(*) AS count FROM catalog WHERE '+where).get(...values);
+    return {items:items.slice(0,limit).map(entry=>JSON.parse(entry.row)),total:count,status:'ready',missing:snapshot.missing,
+      nextCursor:items.length>limit?JSON.stringify({scan,offset:offset+limit}):null};
   }
-  if (query.area !== 'artifact' && profile.role !== 'guest') {
-    for await (const row of projectFiles(profile)) accept({...row,area:'project',category:fileType(row.name)});
-  }
-  return {items:items.slice(0,limit).map(e=>e.row),total,next:items.length > limit ? items[limit-1].key : null};
+  read.close = async () => {
+    await Promise.allSettled([...pending.values()].map(entry => entry.task));
+    for (const snapshot of complete.values()) clearTimeout(snapshot.timer);
+    complete.clear();
+    latest.clear();
+    db.close();
+  };
+  return read;
 }
