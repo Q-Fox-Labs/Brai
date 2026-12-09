@@ -24,6 +24,15 @@ export async function startChannels(){
  if(!enabled)throw Error('DISPOSABLE_REQUIRED');
  const temp=await mkdtemp(root+'tmp/channels-test-'),clients=[];
  const owner=new Pool({connectionString:url('channels_test_owner'),max:2}),app=new Pool({connectionString:url('channels_test'),max:4});
+ let process;
+ async function close(){
+  try{await process?.stop();}
+  finally{
+   await Promise.allSettled([...clients.map(c=>c.close()),app.end(),owner.end()]);
+   await rm(temp,{recursive:true,force:true});
+  }
+ }
+ try{
  const migrate=()=>run('services/channels/dist/migrate.js',{CHANNELS_OWNER_DATABASE_URL:url('channels_test_owner'),CHANNELS_RUNTIME_ROLE:'channels_test'});
  const m=migrate();if(await m.done!==0)throw Error(m.output());
  const binding={ownerIds:['fixture'],operations:[],sourceIds:[],replySourceIds:[],connectionIds:null};
@@ -44,13 +53,17 @@ export async function startChannels(){
   if(m.headers?.get('Nats-Service-Error-Code'))throw Object.assign(Error(body.code),body,{status:Number(m.headers.get('Nats-Service-Error-Code'))});
   return body;
  };
- let process=run('services/channels/dist/main.js',{CHANNELS_CONFIG:temp+'/runtime.json'});
+ process=run('services/channels/dist/main.js',{CHANNELS_CONFIG:temp+'/runtime.json'});
  await eventually(async()=>(await rpc('status')).ready);
  return {temp,owner,app,admin,reader,delivery,rpc,migrate,hash,
   async restart(databaseUrl=url('channels_test')){await process.stop();const config=JSON.parse(await readFile(temp+'/runtime.json','utf8'));config.databaseUrl=databaseUrl;await writeFile(temp+'/runtime.json',JSON.stringify(config),{mode:0o600});process=run('services/channels/dist/main.js',{CHANNELS_CONFIG:temp+'/runtime.json'});await eventually(async()=>{await rpc('status');return true;});},
   pid:()=>process.child.pid,
-  async close(){await process.stop();await Promise.all(clients.map(c=>c.close()));await app.end();await owner.end();await rm(temp,{recursive:true,force:true});}
+  close
  };
+ }catch(error){
+  await close();
+  throw error;
+ }
 }
 export async function seed(f,{sourceId='telegram',botId='123'}={}){
  const settings={name:'Synthetic bot',enabled:true,credentialsRef:'opaque_bot_ref',allowedActorIds:['456'],extensions:{}};

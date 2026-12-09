@@ -18,12 +18,22 @@ import {integrationConfig} from './fixtures.mjs';
 import {startChannels,seed} from '../../../channels/tests/integration/fixture.mjs';
 import {startContacts,run,eventually,root} from '../../../contacts/tests/integration/fixture.mjs';
 const cfg=integrationConfig();
-test('real contact snapshot survives profiles/retries, optional photo and audit outage preserve replies',{skip:!cfg,timeout:150000},async()=>{
+test('real contact snapshot survives profiles/retries, optional photo and audit outage preserve replies',{skip:!cfg,timeout:150000},async t=>{
  Runtime.install({logger:new DefaultLogger('WARN')});
- const temp=await mkdtemp(root+'tmp/intake-contacts-'),contacts=await startContacts(),channels=await startChannels();
+ const temp=await mkdtemp(root+'tmp/intake-contacts-');
+ t.after(()=>rm(temp,{recursive:true,force:true}));
+ const contacts=await startContacts();
+ t.after(()=>contacts.close());
+ const channels=await startChannels();
+ t.after(()=>channels.close());
  const owner=new Pool({connectionString:cfg.ownerUrl}),app=new Pool({connectionString:cfg.databaseUrl});
- const nc=await connect({servers:cfg.natsUrl,user:'fixture',pass:'intake-test'}),serviceNc=await connect({servers:cfg.natsUrl,user:'intake',pass:'intake-test'});
+ t.after(()=>Promise.all([app.end(),owner.end()]));
+ const nc=await connect({servers:cfg.natsUrl,user:'fixture',pass:'intake-test'});
+ t.after(()=>nc.close());
+ const serviceNc=await connect({servers:cfg.natsUrl,user:'intake',pass:'intake-test'});
+ t.after(()=>serviceNc.close());
  const connection=await Connection.connect({address:cfg.temporalAddress});let native,worker,workerRun,broker,peers,art,hist;
+ t.after(()=>connection.close());
  const workflows=new Set(),correlations=[];
  const database=(role,db)=>'postgresql://'+role+':intake-test@127.0.0.1:25643/'+db;
  const common={NATS_URL:'nats://127.0.0.1:24343',NATS_USER:'fixture',NATS_PASSWORD:'intake-test'};
@@ -80,6 +90,6 @@ test('real contact snapshot survives profiles/retries, optional photo and audit 
   await broker?.close();
   for(const row of (await owner.query("SELECT body->>'workflowId' AS id FROM intake.intake_packets WHERE body->'original'->>'correlationId'=ANY($1::text[])",[correlations])).rows)if(row.id)workflows.add(row.id);
   for(const id of workflows)try{const h=client.workflow.getHandle(id);if((await h.describe()).status.name==='RUNNING')await h.terminate('disposable cleanup');}catch{}
-  if(worker){worker.shutdown();await workerRun;}await peers?.close();await hist?.stop();await art?.stop();await channels.close();await contacts.close();await native?.close();await connection.close();await serviceNc.close();await nc.close();await app.end();await owner.end();await rm(temp,{recursive:true,force:true});
+  if(worker){worker.shutdown();await workerRun;}await peers?.close();await hist?.stop();await art?.stop();await native?.close();
  }
 });

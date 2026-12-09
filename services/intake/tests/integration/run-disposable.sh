@@ -12,15 +12,32 @@ if [[ $# == 0 ]]; then
     mkdir -p tmp
     [[ ! -L "$root/tmp" ]] || { printf 'Checkout tmp must be a real directory.\n' >&2; exit 1; }
     fixture=$(mktemp -d /tmp/brai-intake-fixture.XXXXXXXX)
-    trap 'rm -r -- "$fixture"' EXIT
+    sandbox_pid=
+    cleanup_parent() {
+        local rc=$?
+        trap - EXIT INT TERM
+        if [[ -n "$sandbox_pid" ]]; then
+            kill -TERM "$sandbox_pid" 2>/dev/null || true
+            wait "$sandbox_pid" 2>/dev/null || true
+        fi
+        rm -r -- "$fixture" || rc=1
+        exit "$rc"
+    }
+    trap cleanup_parent EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     mkdir "$fixture/checkout-tmp"
     # All test processes and their fixed loopback ports are private to this namespace.
     /usr/bin/bwrap --die-with-parent --unshare-net --unshare-pid --new-session \
         --ro-bind / / --proc /proc --dev /dev --tmpfs /dev/shm \
         --bind "$fixture" "$fixture" --bind "$fixture/checkout-tmp" "$root/tmp" \
         --chdir "$root" -- \
-        /usr/bin/bash "$script" --isolated "$fixture" "$(readlink /proc/self/ns/net)"
-    exit
+        /usr/bin/bash "$script" --isolated "$fixture" "$(readlink /proc/self/ns/net)" &
+    sandbox_pid=$!
+    status=0
+    wait "$sandbox_pid" || status=$?
+    sandbox_pid=
+    exit "$status"
 fi
 if [[ $# != 3 || "$1" != --isolated || "$2" != /tmp/brai-intake-fixture.* ||
       ! "$3" =~ ^net:\[[0-9]+\]$ || "$3" == "$(readlink /proc/self/ns/net)" ||
