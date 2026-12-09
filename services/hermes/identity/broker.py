@@ -609,10 +609,13 @@ class Broker:
             if params:
                 raise ValueError('Service authorization has no arguments')
             return await self.authorize_dialogues(peer_uid)
-        if method == 'authorize' and trusted:
+        if method == 'intake.memory-authorize' and not trusted:
+            raise PermissionError('Method unavailable')
+        if method in ('authorize', 'intake.memory-authorize') and trusted:
             try:
-                await self.authorize(params.get('uid'))
-                return {'allowed': True}
+                profile = await self.authorize(params.get('uid'))
+                generation = params.get('expectedGeneration')
+                return {'allowed': generation is None or profile.get('generation') == generation}
             except PermissionError:
                 return {'allowed': False}
         if method == 'ingress.resolve-known' and ingress:
@@ -1064,6 +1067,7 @@ class Broker:
 PARAMETERS = {
     'browser.lifecycle': ({'action'}, set()),
     'authorize': ({'uid'}, set()),
+    'intake.memory-authorize': ({'uid', 'expectedGeneration'}, set()),
     'dialogues.authorize': (set(), set()),
     'identity.resolve': ({'telegramId'}, set()),
     'ingress.resolve-known': ({'telegramId'}, set()),
@@ -1132,6 +1136,8 @@ def validate_params(method, params):
     for key in ('uid', 'expectedUid', 'limit', 'offset'):
         if key in params and (type(params[key]) is not int or params[key] < (0 if key == 'offset' else 1)):
             raise ValueError('Invalid integer')
+    if 'expectedGeneration' in params and (type(params['expectedGeneration']) is not int or params['expectedGeneration'] < 0):
+        raise ValueError('Invalid generation')
     if 'messageId' in params and (not isinstance(params['messageId'], str) or not params['messageId'].isascii()
             or not params['messageId'].isdigit() or not 1 <= len(params['messageId']) <= 20 or int(params['messageId']) <= 0):
         raise ValueError('Invalid message identity')

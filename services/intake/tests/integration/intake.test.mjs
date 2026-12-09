@@ -44,3 +44,42 @@ test('real database uniqueness, immutable snapshots and broker retention',{skip:
   const stored=await m.streams.getMessage(ingressStream,{seq:ack.seq});assert.deepEqual(JSON.parse(new TextDecoder().decode(stored.data)),e);
  }finally{await nc.close();await app.end();await owner.end();}
 });
+
+test('runtime health distinguishes a stopped poller from a ready API and broker',{skip:!cfg,timeout:60000},async()=>{
+ const root=fileURLToPath(new URL('../../',import.meta.url));
+ const temp=await mkdtemp(fileURLToPath(new URL('../../../../tmp/intake-health-',import.meta.url)));
+ const natsOptionsFile=temp+'/nats.json';
+ const config=temp+'/runtime.json';
+ const taskQueue='intake-health-'+randomUUID();
+ const run=(...args)=>{
+  const child=spawn(process.execPath,args,{cwd:root,env:{...process.env,INTAKE_CONFIG:config},stdio:'ignore'});
+  const done=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});
+  return {child,done,async stop(){if(child.exitCode===null && child.signalCode===null)child.kill('SIGTERM');await done;}};
+ };
+ let api,worker;
+ try{
+  await writeFile(natsOptionsFile,JSON.stringify({user:'fixture',pass:'intake-test'}));
+  await writeFile(config,JSON.stringify({databaseUrl:cfg.databaseUrl,natsUrl:cfg.natsUrl,natsOptionsFile,
+   temporalAddress:cfg.temporalAddress,temporalNamespace:cfg.temporalNamespace,taskQueue,artifactBaseUrl:'http://127.0.0.1:9',
+   sources:{fixture:{ownerId:'fixture',types:['operation.result'],recipients:[],read:false,resume:false}},
+   ports:Object.fromEntries(['channel','contact','inbox','hermes','understand','memory','deliver'].map(name=>[name,{subject:'brai.fixture.'+name,resultSource:'fixture'}]))}));
+  const health=mode=>run('dist/health.js',mode).done;
+  assert.equal(await health('worker'),1);
+  api=run('dist/main.js');worker=run('dist/worker.js');
+  for(const [mode,service] of [['api',api],['worker',worker]]){
+   const deadline=Date.now()+15000;
+   while(await health(mode)!==0) {
+    assert.ok(Date.now()<deadline,mode+' failed to become ready');
+    assert.equal(service.child.exitCode,null);
+    assert.equal(service.child.signalCode,null);
+    await new Promise(resolve=>setTimeout(resolve,50));
+   }
+  }
+  await worker.stop();worker=undefined;
+  assert.equal(await health('worker'),1);
+  assert.equal(await health('api'),0);
+ } finally {
+  await Promise.allSettled([api?.stop(),worker?.stop()]);
+  await rm(temp,{recursive:true,force:true});
+ }
+});

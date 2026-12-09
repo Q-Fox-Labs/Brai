@@ -59,7 +59,9 @@ owner/channel IDs отправитель не задаёт:
 
 ## Самостоятельная проверка
 
-Штатные build/check выполняются через component CLI с ID intake. Интеграционный
+Штатные build/check выполняются через component CLI с ID intake.
+API и worker проверяются отдельными командами `node dist/health.js api` и
+`node dist/health.js worker` внутри соответствующих процессов установки. Интеграционный
 стенд подключает настоящие PostgreSQL, JetStream, Temporal, Artifacts и History.
 Общая приёмка подключает настоящие Каналы и Контакты. Недостающие
 Входящие, понимание, память и протокол работы Hermes

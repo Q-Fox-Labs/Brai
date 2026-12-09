@@ -1,0 +1,710 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://brai.invalid/contracts/inbox/v1/api.schema.json",
+  "title": "Inbox v1 owner API",
+  "definitions": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "uuid": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "sourceId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    },
+    "direction": {
+      "enum": [
+        "incoming",
+        "outgoing"
+      ]
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "dateTime": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "packetId",
+        "materialId",
+        "revision",
+        "inputHash"
+      ],
+      "properties": {
+        "packetId": {
+          "$ref": "#/definitions/uuid"
+        },
+        "materialId": {
+          "$ref": "#/definitions/id"
+        },
+        "revision": {
+          "$ref": "#/definitions/revision"
+        },
+        "inputHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "author": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "human",
+            "agent"
+          ]
+        },
+        "id": {
+          "$ref": "#/definitions/id"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "username": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "photoArtifactId": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "attachment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifactId",
+        "position",
+        "filename",
+        "mimeType",
+        "caption"
+      ],
+      "properties": {
+        "artifactId": {
+          "$ref": "#/definitions/uuid"
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "filename": {
+          "$ref": "#/definitions/id"
+        },
+        "mimeType": {
+          "$ref": "#/definitions/id"
+        },
+        "caption": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "contact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contactId",
+        "senderSnapshot"
+      ],
+      "properties": {
+        "contactId": {
+          "$ref": "#/definitions/uuid"
+        },
+        "senderSnapshot": {
+          "$ref": "https://brai.invalid/contracts/contacts/v1/common.schema.json#/definitions/snapshot"
+        }
+      }
+    },
+    "saveRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operationId",
+        "ownerId",
+        "provenance",
+        "sourceId",
+        "eventId",
+        "direction",
+        "conversationId",
+        "replyToMessageId",
+        "occurredAt",
+        "receivedAt",
+        "correlationId",
+        "causationPacketId",
+        "sourceRef",
+        "author",
+        "text",
+        "attachments",
+        "channel",
+        "contact"
+      ],
+      "properties": {
+        "operationId": {
+          "$ref": "#/definitions/id"
+        },
+        "ownerId": {
+          "$ref": "#/definitions/id"
+        },
+        "provenance": {
+          "$ref": "#/definitions/provenance"
+        },
+        "sourceId": {
+          "$ref": "#/definitions/sourceId"
+        },
+        "eventId": {
+          "$ref": "#/definitions/id"
+        },
+        "direction": {
+          "$ref": "#/definitions/direction"
+        },
+        "conversationId": {
+          "$ref": "#/definitions/id"
+        },
+        "replyToMessageId": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "externalReplyToId": {
+          "$ref": "#/definitions/telegramMessageId"
+        },
+        "occurredAt": {
+          "$ref": "#/definitions/dateTime"
+        },
+        "receivedAt": {
+          "$ref": "#/definitions/dateTime"
+        },
+        "correlationId": {
+          "$ref": "#/definitions/id"
+        },
+        "causationPacketId": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceRef": {
+          "$ref": "https://brai.invalid/contracts/channels/v1/common.schema.json#/definitions/address"
+        },
+        "author": {
+          "$ref": "#/definitions/author"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/attachment"
+          }
+        },
+        "channel": {
+          "$ref": "https://brai.invalid/contracts/channels/v1/common.schema.json#/definitions/resolution"
+        },
+        "contact": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/contact"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "native": {
+          "$ref": "#/definitions/native"
+        }
+      }
+    },
+    "saveResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerId",
+        "operationId",
+        "provenance",
+        "messageId"
+      ],
+      "properties": {
+        "ownerId": {
+          "$ref": "#/definitions/id"
+        },
+        "operationId": {
+          "$ref": "#/definitions/id"
+        },
+        "provenance": {
+          "$ref": "#/definitions/provenance"
+        },
+        "messageId": {
+          "$ref": "#/definitions/uuid"
+        }
+      }
+    },
+    "getRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerId",
+        "messageId"
+      ],
+      "properties": {
+        "ownerId": {
+          "$ref": "#/definitions/id"
+        },
+        "messageId": {
+          "$ref": "#/definitions/uuid"
+        },
+        "revision": {
+          "$ref": "#/definitions/revision"
+        }
+      }
+    },
+    "lookupRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerId",
+        "channelId",
+        "sourceId",
+        "direction",
+        "materialId"
+      ],
+      "properties": {
+        "ownerId": {
+          "$ref": "#/definitions/id"
+        },
+        "channelId": {
+          "$ref": "#/definitions/uuid"
+        },
+        "sourceId": {
+          "$ref": "#/definitions/sourceId"
+        },
+        "direction": {
+          "$ref": "#/definitions/direction"
+        },
+        "materialId": {
+          "$ref": "#/definitions/id"
+        },
+        "revision": {
+          "$ref": "#/definitions/revision"
+        }
+      }
+    },
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "messageId",
+        "ownerId",
+        "provenance",
+        "sourceId",
+        "eventId",
+        "direction",
+        "conversationId",
+        "replyToMessageId",
+        "occurredAt",
+        "receivedAt",
+        "correlationId",
+        "causationPacketId",
+        "sourceRef",
+        "author",
+        "text",
+        "attachments",
+        "channel",
+        "contact"
+      ],
+      "properties": {
+        "messageId": {
+          "$ref": "#/definitions/uuid"
+        },
+        "ownerId": {
+          "$ref": "#/definitions/id"
+        },
+        "provenance": {
+          "$ref": "#/definitions/provenance"
+        },
+        "sourceId": {
+          "$ref": "#/definitions/sourceId"
+        },
+        "eventId": {
+          "$ref": "#/definitions/id"
+        },
+        "direction": {
+          "$ref": "#/definitions/direction"
+        },
+        "conversationId": {
+          "$ref": "#/definitions/id"
+        },
+        "replyToMessageId": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "externalReplyToId": {
+          "$ref": "#/definitions/telegramMessageId"
+        },
+        "occurredAt": {
+          "$ref": "#/definitions/dateTime"
+        },
+        "receivedAt": {
+          "$ref": "#/definitions/dateTime"
+        },
+        "correlationId": {
+          "$ref": "#/definitions/id"
+        },
+        "causationPacketId": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceRef": {
+          "$ref": "https://brai.invalid/contracts/channels/v1/common.schema.json#/definitions/address"
+        },
+        "author": {
+          "$ref": "#/definitions/author"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/attachment"
+          }
+        },
+        "channel": {
+          "$ref": "https://brai.invalid/contracts/channels/v1/common.schema.json#/definitions/resolution"
+        },
+        "contact": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/contact"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "native": {
+          "$ref": "#/definitions/native"
+        }
+      }
+    },
+    "readResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "message"
+      ],
+      "properties": {
+        "message": {
+          "$ref": "#/definitions/message"
+        }
+      }
+    },
+    "statusRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {}
+    },
+    "statusResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ready"
+      ],
+      "properties": {
+        "ready": {
+          "const": true
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "retryable"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "INVALID_REQUEST",
+            "FORBIDDEN",
+            "NOT_FOUND",
+            "OPERATION_CONFLICT",
+            "MESSAGE_CONFLICT",
+            "REVISION_CONFLICT",
+            "REPLY_NOT_READY",
+            "INVALID_REPLY",
+            "DATABASE_UNAVAILABLE",
+            "RESULT_TOO_LARGE",
+            "INTERNAL",
+            "TELEGRAM_ID_CONFLICT",
+            "INVALID_DELIVERY"
+          ]
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      }
+    },
+    "telegramMessageId": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$",
+      "maxLength": 255
+    },
+    "telegramMessageIds": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/definitions/telegramMessageId"
+      }
+    },
+    "telegramLookupAddress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "botId",
+        "chatId",
+        "threadId",
+        "telegramMessageId"
+      ],
+      "properties": {
+        "botId": {
+          "$ref": "https://brai.invalid/contracts/channels/v1/common.schema.json#/definitions/address/properties/botId"
+        },
+        "chatId": {
+          "$ref": "https://brai.invalid/contracts/channels/v1/common.schema.json#/definitions/address/properties/chatId"
+        },
+        "threadId": {
+          "$ref": "https://brai.invalid/contracts/channels/v1/common.schema.json#/definitions/address/properties/threadId"
+        },
+        "telegramMessageId": {
+          "$ref": "#/definitions/telegramMessageId"
+        }
+      }
+    },
+    "telegramConfirmation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "botId",
+        "chatId",
+        "threadId",
+        "messageIds"
+      ],
+      "properties": {
+        "botId": {
+          "$ref": "https://brai.invalid/contracts/channels/v1/common.schema.json#/definitions/address/properties/botId"
+        },
+        "chatId": {
+          "$ref": "https://brai.invalid/contracts/channels/v1/common.schema.json#/definitions/address/properties/chatId"
+        },
+        "threadId": {
+          "$ref": "https://brai.invalid/contracts/channels/v1/common.schema.json#/definitions/address/properties/threadId"
+        },
+        "messageIds": {
+          "$ref": "#/definitions/telegramMessageIds"
+        }
+      }
+    },
+    "native": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "messageIds"
+      ],
+      "properties": {
+        "messageIds": {
+          "$ref": "#/definitions/telegramMessageIds"
+        }
+      }
+    },
+    "telegramLookupRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerId",
+        "telegram"
+      ],
+      "properties": {
+        "ownerId": {
+          "$ref": "#/definitions/id"
+        },
+        "telegram": {
+          "$ref": "#/definitions/telegramLookupAddress"
+        },
+        "channelId": {
+          "$ref": "#/definitions/uuid"
+        }
+      }
+    },
+    "telegramLookupResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerId",
+        "messageId",
+        "channelId",
+        "direction",
+        "telegram"
+      ],
+      "properties": {
+        "ownerId": {
+          "$ref": "#/definitions/id"
+        },
+        "messageId": {
+          "$ref": "#/definitions/uuid"
+        },
+        "channelId": {
+          "$ref": "#/definitions/uuid"
+        },
+        "direction": {
+          "$ref": "#/definitions/direction"
+        },
+        "telegram": {
+          "$ref": "#/definitions/telegramLookupAddress"
+        }
+      }
+    },
+    "telegramRecordDeliveryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerId",
+        "operationId",
+        "provenance",
+        "messageId",
+        "receiptRef",
+        "telegram"
+      ],
+      "properties": {
+        "ownerId": {
+          "$ref": "#/definitions/id"
+        },
+        "operationId": {
+          "$ref": "#/definitions/id"
+        },
+        "provenance": {
+          "$ref": "#/definitions/provenance"
+        },
+        "messageId": {
+          "$ref": "#/definitions/uuid"
+        },
+        "receiptRef": {
+          "$ref": "#/definitions/id"
+        },
+        "telegram": {
+          "$ref": "#/definitions/telegramConfirmation"
+        }
+      }
+    },
+    "telegramRecordDeliveryResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerId",
+        "operationId",
+        "provenance",
+        "messageId",
+        "receiptRef"
+      ],
+      "properties": {
+        "ownerId": {
+          "$ref": "#/definitions/id"
+        },
+        "operationId": {
+          "$ref": "#/definitions/id"
+        },
+        "provenance": {
+          "$ref": "#/definitions/provenance"
+        },
+        "messageId": {
+          "$ref": "#/definitions/uuid"
+        },
+        "receiptRef": {
+          "$ref": "#/definitions/id"
+        }
+      }
+    }
+  }
+}

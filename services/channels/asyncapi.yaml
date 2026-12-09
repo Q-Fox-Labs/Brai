@@ -123,6 +123,15 @@ channels:
       request:
         payload:
           $ref: './schemas/api.schema.json#/definitions/operations.getRequest'
+  telegram_ensure:
+    address: brai.channels.v1.telegram.ensure.{callerId}
+    parameters:
+      callerId:
+        description: Trusted Root Telegram gateway identity with a fixed source and bot
+    messages:
+      request:
+        payload:
+          $ref: './schemas/api.schema.json#/definitions/telegram.ensureRequest'
   status:
     address: brai.channels.v1.status
     messages:
@@ -172,6 +181,9 @@ channels:
       operations_get:
         payload:
           $ref: './schemas/api.schema.json#/definitions/operations.getResponse'
+      telegram_ensure:
+        payload:
+          $ref: './schemas/api.schema.json#/definitions/telegram.ensureResponse'
       status:
         payload:
           $ref: './schemas/api.schema.json#/definitions/statusResponse'
@@ -267,6 +279,13 @@ operations:
     action: receive
     channel:
       $ref: '#/channels/operations_get'
+    reply:
+      channel:
+        $ref: '#/channels/replies'
+  telegram_ensure:
+    action: receive
+    channel:
+      $ref: '#/channels/telegram_ensure'
     reply:
       channel:
         $ref: '#/channels/replies'

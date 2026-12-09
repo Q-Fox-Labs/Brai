@@ -28,7 +28,7 @@ test('messages have independent durable workflows; worker restart and delayed me
  const native=await NativeConnection.connect({address:cfg.temporalAddress});
  const binding={ownerId:'fixture',types:['message.incoming','event.recorded'],recipients:['logs'],read:true,resume:false};
  const portsConfig=Object.fromEntries(['channel','contact','inbox','hermes','understand','memory','deliver'].map(k=>[k,{subject:'brai.fixture.'+k,...(['hermes','understand','memory','deliver'].includes(k)?{resultSource:'fixture_'+k}:{})}]));
- const sources={telegram:binding};
+ const sources={telegram:binding,scope_fixture:{trustedOwner:true,jobRead:true,read:false,resume:false,types:[],recipients:[]}};
  for(const k of ['hermes','understand','memory','deliver'])sources['fixture_'+k]={...binding,types:k==='hermes'?['operation.result','message.outgoing']:['operation.result']};
  const runtimeConfig={...cfg,sources,ports:portsConfig,taskQueue:'intake-test-'+randomUUID(),artifactBaseUrl:'http://127.0.0.1:9'};
  const store=createStore(app),ports=createPorts(serviceNc,client,runtimeConfig),activities=createActivities(store,ports,portsConfig);
@@ -65,6 +65,15 @@ test('messages have independent durable workflows; worker restart and delayed me
   await eventually(async()=>(await store.get(outgoing.id)).state==='completed',60000);
   await client.workflow.getHandle(p.workflowId).result();
   await client.workflow.getHandle(outgoing.workflowId).result();
+  const scope=(await store.get(outgoing.id));
+  const delivered=Object.values(scope.jobs).find(j=>j.kind==='deliver');
+  const query={ownerId:scope.ownerId,packetId:scope.id,operationId:delivered.id};
+  const scopeRead=body=>nc.request('brai.intake.v1.get.scope_fixture',Buffer.from(JSON.stringify(body)),{timeout:5000});
+  const allowed=await scopeRead(query);
+  assert.equal(allowed.headers?.get('Nats-Service-Error-Code'),undefined,allowed.headers?.get('Nats-Service-Error'));
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(allowed.data)),{...query,botId:'123',expectedSource:'fixture_deliver'});
+  assert.equal((await scopeRead({...query,ownerId:'foreign'})).headers.get('Nats-Service-Error-Code'),'404');
+  assert.equal((await scopeRead({source:'telegram',eventId:incoming.eventId,ownerId:'fixture'})).headers.get('Nats-Service-Error-Code'),'403');
   const jobsBefore=Number((await owner.query('SELECT count(*) AS n FROM intake_fixture.jobs')).rows[0].n);
   await nc.jetstream().publish('brai.intake.v1.ingress.telegram',Buffer.from(JSON.stringify(incoming)));
   await new Promise(r=>setTimeout(r,150));

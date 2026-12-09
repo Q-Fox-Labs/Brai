@@ -1,16 +1,19 @@
 // ABOUTME: Определяет границу ядра Каналов и его транзакционного хранилища.
 // ABOUTME: Не импортирует SQL, NATS или внутренний код соседей.
 export type Data=Record<string,any>;
-export interface Caller { ownerIds:string[]; operations:string[]; sourceIds:string[]; replySourceIds:string[]; connectionIds:string[] | null; }
-export interface Entity { id:string; ownerId:string; currentVersion:number; [key:string]:any; }
+export interface TelegramBootstrap {sourceId:string;botId:string;credentialsRef:string;}
+export interface Caller { ownerIds:string[]; operations:string[]; sourceIds:string[]; replySourceIds:string[]; connectionIds:string[] | null; trustedOwner?:true;telegramBootstrap?:TelegramBootstrap|TelegramBootstrap[]; }
+export interface Entity { id:string; ownerId:string; currentVersion:number; sharedGateway?:boolean;[key:string]:any; }
 export interface Context { deadline:number; }
 export interface Repository {
  lockKey(key:string):Promise<void>; now(previous?:string):Promise<string>; timestamp(value:string):Promise<string>; ready():Promise<void>;
  profile(type?:Data):Promise<Data|null>;
  connection(id:string,lock?:'read'|'write'):Promise<Entity|null>;
- connectionBySource(source:string):Promise<Entity|null>;
+ connectionBySource(source:string,ownerId:string,botId?:string):Promise<Entity|null>;
+ connectionConflicts(source:string,botId:string):Promise<boolean>;
  channel(id:string,lock?:'read'|'write'):Promise<Entity|null>;
- channelByAddress(connectionId:string,address:Data):Promise<Entity|null>;
+ channelByAddress(connectionId:string,address:Data,lock?:'read'|'write'):Promise<Entity|null>;
+ gatewayManaged(channelId:string,version:number):Promise<boolean>;
  version(kind:'connection'|'channel',id:string,version?:number,asOf?:string):Promise<Data|null>;
  insertIdentity(kind:'connection'|'channel',entity:Entity):Promise<void>;
  insertVersion(kind:'connection'|'channel',entity:Entity,value:Data):Promise<void>;

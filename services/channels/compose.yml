@@ -17,6 +17,8 @@ services:
     mem_limit: ${CHANNELS_MEMORY:-256m}
     cpus: ${CHANNELS_CPUS:-1}
     restart: unless-stopped
+    healthcheck:
+      test: [CMD, node, dist/health.js]
     networks: [private]
   migrate:
     image: ${CHANNELS_IMAGE:?}

@@ -1,0 +1,109 @@
+{
+  "formatVersion": 1,
+  "id": "inbox",
+  "type": "container",
+  "status": "active",
+  "environments": [
+    "dev"
+  ],
+  "executableSources": [
+    "services/inbox/src/main.ts",
+    "services/inbox/src/migrate.ts",
+    "services/inbox/src/health.ts"
+  ],
+  "inputs": {
+    "build": [
+      "services/inbox/tsconfig.json"
+    ],
+    "runtime": [
+      "services/inbox/schemas/api.schema.json",
+      "services/inbox/src/types.ts",
+      "services/inbox/src/contracts.ts",
+      "services/inbox/src/storage.ts",
+      "services/inbox/src/domain.ts",
+      "services/inbox/src/migrate.ts",
+      "services/inbox/src/config.ts",
+      "services/inbox/src/nats.ts",
+      "services/inbox/src/main.ts",
+      "services/inbox/src/health.ts",
+      "services/inbox/migrations/001.sql",
+      "services/inbox/migrations/002-telegram-index.sql",
+      "services/inbox/package.json",
+      "services/inbox/compose.yml",
+      "services/inbox/asyncapi.yaml",
+      "services/inbox/README.md",
+      "services/inbox/CONTRACT.md"
+    ],
+    "checks": [
+      "services/inbox/tests/unit.test.mjs",
+      "services/inbox/tests/integration.test.mjs",
+      "services/inbox/tests/fixture.mjs"
+    ]
+  },
+  "dependencies": [
+    {
+      "id": "channels",
+      "inputs": [
+        "services/channels/schemas/common.schema.json"
+      ],
+      "delivery": [
+        "services/channels/schemas/common.schema.json"
+      ]
+    },
+    {
+      "id": "contacts",
+      "inputs": [
+        "services/contacts/schemas/common.schema.json"
+      ],
+      "delivery": [
+        "services/contacts/schemas/common.schema.json"
+      ]
+    }
+  ],
+  "commands": {
+    "build": "npm run build",
+    "check": "node --test tests/unit.test.mjs"
+  },
+  "delivery": {
+    "kind": "oci-context",
+    "files": [
+      "services/inbox/dist",
+      "services/inbox/package.json",
+      "services/inbox/schemas",
+      "services/inbox/migrations",
+      "services/inbox/README.md",
+      "services/inbox/CONTRACT.md",
+      "services/inbox/asyncapi.yaml",
+      "services/inbox/compose.yml"
+    ],
+    "entrypoints": [
+      "services/inbox/dist/main.js",
+      "services/inbox/dist/migrate.js",
+      "services/inbox/dist/health.js"
+    ],
+    "smokeImports": [
+      "services/inbox/dist/domain.js",
+      "services/inbox/dist/config.js",
+      "services/inbox/dist/migrate.js"
+    ],
+    "systemRequirements": [
+      "Node.js 24.22.1",
+      "Dedicated PostgreSQL database and NATS identities"
+    ]
+  },
+  "deploy": {
+    "units": [
+      "inbox",
+      "inbox-migrate"
+    ],
+    "migrations": [
+      "services/inbox/migrations"
+    ],
+    "health": "node dist/health.js"
+  },
+  "npm": {
+    "workspaces": [
+      "services/inbox"
+    ]
+  }
+}

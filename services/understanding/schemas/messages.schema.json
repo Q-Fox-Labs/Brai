@@ -1,0 +1,342 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Uuid": {
+      "type": "string",
+      "pattern": "^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$"
+    },
+    "Hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "Code": {
+      "type": "string",
+      "pattern": "^[A-Z0-9_]{1,64}$"
+    },
+    "UnderstandRequest": {
+      "type": "object",
+      "properties": {
+        "packetId": {
+          "$ref": "#/definitions/Uuid"
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ownerId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127}$"
+        },
+        "workflowVersion": {
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "provenance": {
+          "$ref": "../../intake/schemas/messages.schema.json#/definitions/Provenance"
+        },
+        "event": {
+          "$ref": "../../intake/schemas/messages.schema.json"
+        },
+        "prepared": {
+          "type": "object"
+        },
+        "context": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inboxRef": {
+          "$ref": "../../intake/schemas/messages.schema.json#/definitions/InboxReceipt"
+        },
+        "scenario": {
+          "type": "string",
+          "minLength": 1
+        },
+        "priorResults": {
+          "type": "array"
+        }
+      },
+      "required": [
+        "packetId",
+        "operationId",
+        "ownerId",
+        "provenance",
+        "event",
+        "prepared",
+        "inboxRef"
+      ],
+      "additionalProperties": true
+    },
+    "ResultRequest": {
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127}$"
+        },
+        "resultRef": {
+          "$ref": "#/definitions/Uuid"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "ownerId",
+        "resultRef"
+      ],
+      "additionalProperties": false
+    },
+    "Result": {
+      "type": "object",
+      "properties": {
+        "resultRef": {
+          "$ref": "#/definitions/Uuid"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "provenance": {
+          "$ref": "../../intake/schemas/messages.schema.json#/definitions/Provenance"
+        },
+        "agentReady": {
+          "type": "boolean"
+        },
+        "representations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Representation"
+          }
+        },
+        "coverage": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Coverage"
+          }
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Summary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summaryFailure": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Code"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "type": "object",
+          "properties": {
+            "inboxRef": {
+              "$ref": "#/definitions/Uuid"
+            },
+            "direction": {
+              "enum": [
+                "incoming",
+                "outgoing"
+              ]
+            }
+          },
+          "required": [
+            "inboxRef",
+            "direction"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "resultRef",
+        "version",
+        "provenance",
+        "agentReady",
+        "representations",
+        "coverage",
+        "summary",
+        "summaryFailure",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "Representation": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "original",
+            "caption",
+            "transcript",
+            "extracted_text",
+            "ocr",
+            "image_description"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artifactId": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "handler": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "downstreamId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "$ref": "#/definitions/Hash"
+        }
+      },
+      "required": [
+        "kind",
+        "text",
+        "artifactId",
+        "handler",
+        "model"
+      ],
+      "additionalProperties": false
+    },
+    "Coverage": {
+      "type": "object",
+      "properties": {
+        "artifactId": {
+          "$ref": "#/definitions/Uuid"
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "enum": [
+            "covered",
+            "unavailable"
+          ]
+        },
+        "code": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Code"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "artifactId",
+        "position",
+        "status",
+        "code"
+      ],
+      "additionalProperties": false
+    },
+    "Summary": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "short": {
+          "type": "string",
+          "minLength": 1
+        },
+        "detailed": {
+          "type": "string",
+          "minLength": 1
+        },
+        "handler": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "downstreamId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "title",
+        "short",
+        "detailed",
+        "handler",
+        "model",
+        "downstreamId"
+      ],
+      "additionalProperties": false
+    },
+    "StatusResponse": {
+      "type": "object",
+      "properties": {
+        "ready": {
+          "const": true
+        }
+      },
+      "required": [
+        "ready"
+      ],
+      "additionalProperties": false
+    },
+    "Error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/definitions/Code"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

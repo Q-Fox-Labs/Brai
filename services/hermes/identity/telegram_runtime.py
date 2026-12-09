@@ -403,6 +403,7 @@ class Resolver:
         self.turn_locks = {}
         self.ledger = ledger if ledger is not None else RouteLedger()
         self.reply_outbox = None
+        self.intake_egress = None
         self.operator_assignment = None
         if self.mirror is not None and self.mirror.restartable:
             from .reply_outbox import ReplyOutbox
@@ -708,6 +709,8 @@ class Resolver:
         """Проверить каждого active worker после удержания входного транспорта."""
         blocked = {'operationId': operationId, 'state': 'blocked', 'reason': 'worker_control_unavailable'}
         try:
+            if self.intake_egress is not None and self.intake_egress.busy:
+                return {'operationId': operationId, 'state': 'draining', 'reason': 'telegram_intake_delivery'}
             if self.operator_assignment is not None and (self.operator_assignment.tasks or self.operator_assignment.deliveries):
                 return {'operationId': operationId, 'state': 'draining', 'reason': 'operator_assignments'}
             # Native batch callbacks outlive PTB queue.task_done and can still dispatch.
@@ -902,6 +905,8 @@ class Resolver:
                         await self.mirror.pump()
                     if self.reply_outbox is not None:
                         await self.reply_outbox.flush()
+                    if self.intake_egress is not None:
+                        await self.intake_egress.pump()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -1094,8 +1099,27 @@ class Resolver:
             if input_id:
                 body['loginInputId'] = input_id
         if ident is None:
+            if self.intake_egress is not None and action == 'edit_message' and payload.get('finalize') is True:
+                return await self._finalize_intake_edit(profile, owner, payload, source_id)
             # Предупреждение актуально только сейчас и не должно попасть в outbox.
             return await self._deliver_saved_reply(body)
+        if self.intake_egress is not None:
+            from .intake_egress import CONTENT_ACTIONS
+            if (action in CONTENT_ACTIONS and not self.reply_outbox.owns(ident)
+                    and (self.intake_egress.owns(ident) or not body.get('loginDeliveryId')
+                         and not await self._native_service_output(profile, payload, source_id))):
+                source = details['source']
+                route_owner = ('intake' if self.intake_egress.owns(ident) else await asyncio.to_thread(
+                    self.mirror.transport.intake_route, source['bot_id'], source['update_id']))
+                if route_owner == 'intake':
+                    from .delivery_journal import delivery_id
+                    digest = delivery_id([self.ledger.owner(profile), details['auth'], source_id, action, payload])
+                    staged = await self.intake_egress.stage(ident, source_id, body, details['route'], digest)
+                    if staged is None:
+                        raise PermissionError('Missing durable Intake input binding')
+                    return staged
+                if route_owner != 'legacy':
+                    raise PermissionError('Unknown output delivery owner')
         if (action == 'send_file_set' and any(item.get('presentation') == 'video_note'
                 for item in payload.get('items', []))):
             # Older ingress treats this reserved non-UUID assignment as a terminal
@@ -1143,6 +1167,105 @@ class Resolver:
             return previous
         await self.reply_outbox.flush_owner(key)
         return self.reply_outbox.result(ident) or {'success': False, 'retryable': True, 'error': 'Delivery pending'}
+
+    async def _finalize_intake_edit(self, profile, owner, payload, source_id):
+        """Сохранить финальную правку; временные native preview edits сюда не входят."""
+        from .delivery_journal import delivery_id
+        ident = delivery_id(['intake-final-edit', source_id, payload.get('message_id'), payload.get('content')])
+        receipt = await self.durable_reply(profile, owner, 'edit_message', payload, ident, source_id)
+        if receipt.get('error_kind') == 'intake_pending':
+            # Native streaming must not send the final text again while the edit is queued.
+            return {**receipt, 'retryable': False, 'error_kind': 'delivery_pending'}
+        return receipt
+
+    async def _native_service_output(self, profile, payload, source_id):
+        """Сохранить собственные квитанции согласования и служебных ответов."""
+        metadata = payload.get('metadata') or {}
+        if any(metadata.get(flag) is True for flag in ('_interim_send', 'is_approval_prompt')):
+            return True
+        turn = self.turns.get(profile['uid'])
+        if (turn is None or request_scope.get() != turn['id']
+                or (turn.get('delivery') or {}).get('delivery_id') != source_id):
+            return False
+        state = await broker_call('ingress.status', {'uid': profile['uid'], 'turnId': turn['id'],
+                                                    'inputId': turn['inputId']})
+        return state.get('suppressFinal') is True or state.get('needsAccountConsent') is True
+
+    async def intake_attachment_metadata(self, profile, body):
+        """Получить проверенные имена и MIME, сохраняя исходные IDs Артефактов."""
+        payload = body['payload']
+        items = payload.get('items', ()) if body['action'] == 'send_file_set' else (
+            [payload] if payload.get('artifact') else [])
+        result = []
+        for item in items:
+            artifact, handle = await receive_artifact({'uid': profile['uid'],
+                'artifactId': item['artifact']['artifact_id']}, timeout=120)
+            with closing(handle):
+                result.append({key: artifact[key] for key in ('artifactId', 'filename', 'mimeType')})
+            if item.get('caption'):
+                result[-1]['caption'] = item['caption']
+        return result
+
+    async def deliver_intake(self, body, destination, permission, record_messages):
+        """Исполнить точный сохранённый маршрут через штатный Bot и Artifacts transport."""
+        profile, payload, action = body['profile'], body['payload'], body['action']
+        if str(self.adapter._bot.id) != destination['botId']:
+            raise PermissionError('Native Telegram bot changed')
+        route, _ = self.authorize_delivery(profile, action, payload)
+        metadata = payload['metadata']
+        topic = route[1] or None
+        if (route[0], topic) != (destination['chatId'], destination['threadId']):
+            raise PermissionError('Native Telegram route changed')
+
+        def current():
+            self._chat_generation(profile, route, body['generation'])
+        current.generation = body['generation']
+
+        def available():
+            if self.release_gate is not None and self.release_gate.operation is not None:
+                raise ConnectionError('Intake delivery waiting for release resume')
+            current()
+
+        async def before_send():
+            available()
+            active = await self._account(profile, profile['telegramId'] if group_chat_id(route[0]) else route[0])
+            if any(active.get(key) != profile.get(key) for key in ('role', 'generation')):
+                raise PermissionError('Native Telegram author changed')
+            self.authorize_delivery(profile, action, payload)
+            available()
+            await permission(available)
+
+        from .intake_telegram import send_text
+        if action in ('send', 'edit_message'):
+            with self.journal.scope(profile, thread=route[1]) if self.journal is not None else nullcontext():
+                message_id = await send_text(self.adapter, action, payload, metadata, before_send)
+            record_messages([message_id], complete=True)
+            self._index_delivery(profile, route, message_id, current.generation, created=action == 'send')
+            return {'success': True, 'message_id': message_id}
+        if body.get('inputMessageId'):
+            metadata = {**metadata, '_brai_input_message_id': body['inputMessageId']}
+
+        async def deliver_long_captions(prepared):
+            from files.native import telegram_format, text_units
+            from .long_reply import CAPTION_MAX_UNITS, needs_pdf
+            captions = [item for item in prepared
+                        if text_units(telegram_format(self.adapter, item['caption'])) > CAPTION_MAX_UNITS]
+            if any(needs_pdf(self.adapter, item['caption']) for item in captions):
+                raise ValueError('Rich captions must be prepared as documents by the worker')
+            ids = []
+            for item in captions:
+                text = {'chat_id': payload['chat_id'], 'reply_to': payload.get('reply_to'), 'content': item['caption']}
+                with self.journal.scope(profile, thread=route[1]) if self.journal is not None else nullcontext():
+                    ident = await send_text(self.adapter, 'send', text, metadata, before_send)
+                record_messages([ident])
+                self._index_delivery(profile, route, ident, current.generation, created=True)
+                ids.append(ident)
+                item['caption'] = ''
+            return ids
+
+        return await self._deliver_route(profile, action, payload, route, metadata, None, current,
+            before_send=before_send, before_retry=before_send, require_reply=False,
+            before_media=deliver_long_captions, record_messages=record_messages)
 
     async def _recover_reply_admission(self, profile, route, source, original, reply_to, metadata):
         """Восстановить запись только для подтверждённого входа сохранённого ответа."""
@@ -1622,6 +1745,9 @@ class Resolver:
         route, metadata, turn, current, suppress = await self.delivery_context(profile, owner, payload)
         if suppress:
             return {'success': True}
+        if (self.intake_egress is not None and action == 'edit_message' and payload.get('finalize') is True
+                and turn is not None and (turn.get('delivery') or {}).get('delivery_id')):
+            return await self._finalize_intake_edit(profile, owner, payload, turn['delivery']['delivery_id'])
         if action == 'send_draft':
             if not re.fullmatch(r'[1-9][0-9]{0,19}', route[0]):
                 raise PermissionError('Drafts require owner private chat')
@@ -1651,7 +1777,8 @@ class Resolver:
         return await self._deliver_route(profile, action, payload, route, metadata, turn, current)
 
     async def _deliver_route(self, profile, action, payload, route, metadata, turn, current, *,
-                             before_send=None, before_retry=None, require_reply=True):
+                             before_send=None, before_retry=None, require_reply=True,
+                             before_media=None, record_messages=None):
         """Отправить в уже проверенный маршрут и сохранить только фактические квитанции."""
         uid = profile['uid']
         input_id = turn.get('inputId') if turn else None
@@ -1715,6 +1842,7 @@ class Resolver:
                             await recheck_anchor(anchor)
 
                     parameters.update(before_retry=check_retry, topic_anchor=anchor)
+                prefix_ids = await before_media(prepared) if before_media is not None else []
                 try:
                     original_message = turn.get('messageId') if turn else metadata.get('_brai_input_message_id')
                     scope = (self.journal.scope(profile, prepared, route[1], input_message_id=original_message)
@@ -1733,10 +1861,12 @@ class Resolver:
                         or len({int(value) for value in ids}) != len(ids)):
                     return {'success': False, 'retryable': False, 'error_kind': 'delivery_unknown'}
                 ids = [str(value) for value in ids]
+                if record_messages is not None:
+                    record_messages(ids, complete=True)
                 for message_id in ids:
                     self._index_delivery(profile, route, message_id, current.generation, created=True)
-                return {'success': True, 'message_id': ids[-1], 'continuation_message_ids': ids[:-1],
-                        'raw_response': {'message_ids': ids}}
+                return {'success': True, 'message_id': ids[-1], 'continuation_message_ids': [*prefix_ids, *ids[:-1]],
+                        'raw_response': {'message_ids': [*prefix_ids, *ids]}}
             finally:
                 for stream in opened:
                     stream.close()

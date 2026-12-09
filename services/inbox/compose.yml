@@ -1,0 +1,30 @@
+# ABOUTME: Starts the Inbox runtime from a prepared image and protected inputs.
+services:
+  inbox:
+    image: ${INBOX_IMAGE:?}
+    pull_policy: never
+    command: [node, dist/main.js]
+    user: "${INBOX_UID:?}:${INBOX_GID:?}"
+    environment:
+      INBOX_CONFIG: /run/brai-intake-inputs/config.json
+    volumes:
+      - ${INBOX_INPUTS:?}:/run/brai-intake-inputs:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    networks: [private]
+  inbox-migrate:
+    image: ${INBOX_IMAGE:?}
+    pull_policy: never
+    command: [node, dist/migrate.js]
+    profiles: [setup]
+    env_file: ["${INBOX_MIGRATION_ENV:?}"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [private]
+networks:
+  private:
+    external: true
+    name: ${INBOX_NETWORK:?}

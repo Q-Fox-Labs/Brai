@@ -49,8 +49,9 @@ export function contactError(value:unknown,status:number):Fault {
  return new Fault(v.code,v.retryable);
 }
 /** Подтверждение append должно соответствовать сохранённому факту, а не любому JSON. */
-export function checkContactHistory(q:Data,value:Data):void {
- if(!representable(value)||!historyOutput(value)||Buffer.byteLength(JSON.stringify(value))>524288)throw new Fault('INVALID_CONTACT_HISTORY_RESULT');
+export function checkHistoryReceipt(q:Data,value:Data,source:'service_contacts'|'service_intake'):void {
+ const code=source==='service_contacts'?'INVALID_CONTACT_HISTORY_RESULT':'INVALID_HISTORY_RESULT';
+ if(!representable(value)||!historyOutput(value)||Buffer.byteLength(JSON.stringify(value))>524288)throw new Fault(code);
  const e=(value as Data).event as Data;
- if(!e||e.source!=='service_contacts'||e.id!==q.id||e.type_id!==q.type_id||e.scope_type!==q.scope_type||e.scope_id!==q.scope_id||e.object_type!==q.object_type||e.object_id!==q.object_id||e.actor_id!==q.actor_id||instant(String(e.occurred_at))!==instant(String(q.occurred_at))||inputHash(e.data)!==inputHash(q.data))throw new Fault('INVALID_CONTACT_HISTORY_RESULT');
+ if(!e||e.source!==source||e.id!==q.id||e.type_id!==q.type_id||e.scope_type!==q.scope_type||e.scope_id!==q.scope_id||e.object_type!==q.object_type||e.object_id!==q.object_id||e.actor_id!==q.actor_id||instant(String(e.occurred_at))!==instant(String(q.occurred_at))||inputHash(e.data)!==inputHash(q.data))throw new Fault(code);
 }

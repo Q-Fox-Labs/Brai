@@ -1,0 +1,136 @@
+asyncapi: 3.0.0
+info:
+  title: Brai Inbox
+  version: 1.0.0
+defaultContentType: application/json
+channels:
+  save:
+    address: brai.inbox.v1.save.{callerId}
+    parameters:
+      callerId:
+        description: Operator-controlled NATS caller binding.
+    messages:
+      request:
+        payload:
+          $ref: './schemas/api.schema.json#/definitions/saveRequest'
+  get:
+    address: brai.inbox.v1.get.{callerId}
+    parameters:
+      callerId:
+        description: Operator-controlled NATS caller binding.
+    messages:
+      request:
+        payload:
+          $ref: './schemas/api.schema.json#/definitions/getRequest'
+  lookup:
+    address: brai.inbox.v1.lookup.{callerId}
+    parameters:
+      callerId:
+        description: Operator-controlled NATS caller binding.
+    messages:
+      request:
+        payload:
+          $ref: './schemas/api.schema.json#/definitions/lookupRequest'
+  telegramLookup:
+    address: brai.inbox.v1.telegram.lookup.{callerId}
+    parameters:
+      callerId:
+        description: Operator-controlled NATS caller binding.
+    messages:
+      request:
+        payload:
+          $ref: './schemas/api.schema.json#/definitions/telegramLookupRequest'
+  telegramRecordDelivery:
+    address: brai.inbox.v1.telegram.record-delivery.{callerId}
+    parameters:
+      callerId:
+        description: NATS caller binding for the confirmed Telegram delivery owner.
+    messages:
+      request:
+        payload:
+          $ref: './schemas/api.schema.json#/definitions/telegramRecordDeliveryRequest'
+  status:
+    address: brai.inbox.v1.status
+    messages:
+      request:
+        payload:
+          $ref: './schemas/api.schema.json#/definitions/statusRequest'
+  replies:
+    address: null
+    description: Dynamic NATS request inbox.
+    messages:
+      saved:
+        payload:
+          $ref: './schemas/api.schema.json#/definitions/saveResult'
+      message:
+        payload:
+          $ref: './schemas/api.schema.json#/definitions/readResult'
+      telegramLink:
+        payload:
+          $ref: './schemas/api.schema.json#/definitions/telegramLookupResult'
+      telegramDeliveryRecorded:
+        payload:
+          $ref: './schemas/api.schema.json#/definitions/telegramRecordDeliveryResult'
+      ready:
+        payload:
+          $ref: './schemas/api.schema.json#/definitions/statusResult'
+      error:
+        headers:
+          type: object
+          required: [Nats-Service-Error, Nats-Service-Error-Code]
+          properties:
+            Nats-Service-Error:
+              type: string
+            Nats-Service-Error-Code:
+              type: string
+        payload:
+          $ref: './schemas/api.schema.json#/definitions/error'
+operations:
+  save:
+    action: receive
+    channel: { $ref: '#/channels/save' }
+    reply:
+      channel: { $ref: '#/channels/replies' }
+      messages:
+        - { $ref: '#/channels/replies/messages/saved' }
+        - { $ref: '#/channels/replies/messages/error' }
+  get:
+    action: receive
+    channel: { $ref: '#/channels/get' }
+    reply:
+      channel: { $ref: '#/channels/replies' }
+      messages:
+        - { $ref: '#/channels/replies/messages/message' }
+        - { $ref: '#/channels/replies/messages/error' }
+  lookup:
+    action: receive
+    channel: { $ref: '#/channels/lookup' }
+    reply:
+      channel: { $ref: '#/channels/replies' }
+      messages:
+        - { $ref: '#/channels/replies/messages/message' }
+        - { $ref: '#/channels/replies/messages/error' }
+  telegramLookup:
+    action: receive
+    channel: { $ref: '#/channels/telegramLookup' }
+    reply:
+      channel: { $ref: '#/channels/replies' }
+      messages:
+        - { $ref: '#/channels/replies/messages/telegramLink' }
+        - { $ref: '#/channels/replies/messages/error' }
+  telegramRecordDelivery:
+    action: receive
+    channel: { $ref: '#/channels/telegramRecordDelivery' }
+    reply:
+      channel: { $ref: '#/channels/replies' }
+      messages:
+        - { $ref: '#/channels/replies/messages/telegramDeliveryRecorded' }
+        - { $ref: '#/channels/replies/messages/error' }
+  status:
+    action: receive
+    channel: { $ref: '#/channels/status' }
+    reply:
+      channel: { $ref: '#/channels/replies' }
+      messages:
+        - { $ref: '#/channels/replies/messages/ready' }
+        - { $ref: '#/channels/replies/messages/error' }

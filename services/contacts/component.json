@@ -3,10 +3,13 @@
   "id": "contacts",
   "type": "container",
   "status": "active",
-  "environments": [],
+  "environments": [
+    "dev"
+  ],
   "executableSources": [
     "services/contacts/src/main.ts",
-    "services/contacts/src/migrate.ts"
+    "services/contacts/src/migrate.ts",
+    "services/contacts/src/health.ts"
   ],
   "inputs": {
     "build": [
@@ -23,6 +26,7 @@
       "services/contacts/src/migrate.ts",
       "services/contacts/src/config.ts",
       "services/contacts/src/main.ts",
+      "services/contacts/src/health.ts",
       "services/contacts/src/nats.ts",
       "services/contacts/package.json",
       "services/contacts/compose.yml",
@@ -36,6 +40,7 @@
       "services/contacts/tests/domain.test.mjs",
       "services/contacts/tests/integration/fixture.mjs",
       "services/contacts/tests/integration/service.test.mjs",
+      "services/contacts/tests/integration/shared-regression.mjs",
       "services/intake/tests/integration/contacts.test.mjs",
       "deploy/compose.intake-test.yml",
       "deploy/intake-test-database.sql",
@@ -75,7 +80,8 @@
     ],
     "entrypoints": [
       "services/contacts/dist/main.js",
-      "services/contacts/dist/migrate.js"
+      "services/contacts/dist/migrate.js",
+      "services/contacts/dist/health.js"
     ],
     "smokeImports": [
       "services/contacts/dist/domain.js",
@@ -94,7 +100,7 @@
     "migrations": [
       "services/contacts/migrations"
     ],
-    "health": "NATS brai.contacts.v1.status"
+    "health": "node dist/health.js"
   },
   "npm": {
     "workspaces": [

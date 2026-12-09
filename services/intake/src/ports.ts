@@ -1,10 +1,12 @@
 // ABOUTME: Подключает NATS Services, Artifacts HTTP и Temporal к потребностям Приёма.
 // ABOUTME: Ни адрес назначения, ни файловый URL не берутся из входного payload.
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { headers, type NatsConnection } from 'nats';
 import { Client } from '@temporalio/client';
-import {contactInput,checkContact,checkContactHistory,contactError} from './contact-contract.js';
+import {contactInput,checkContact,checkHistoryReceipt,contactError} from './contact-contract.js';
 import {channelRequest,checkResolution,channelError} from './channel-contract.js';
+import {needsAgentRepresentation,provenance} from './contracts.js';
 import type { Config } from './config.js';
 import { Fault, type Attachment, type Data, type Message, type Packet, type Ports } from './types.js';
 const timeout=15000;
@@ -18,6 +20,7 @@ export function createPorts(nc:NatsConnection,client:Client,cfg:Config):Ports {
   const bytes=Buffer.from(JSON.stringify(input));if(bytes.length>(isChannel||isContact?65536:1048576))throw new Fault('DEPENDENCY_REQUEST_TOO_LARGE');
   try { reply=await nc.request(subject,bytes,{timeout:deadline}); } catch {throw new Fault('DEPENDENCY_UNAVAILABLE',true);}
   if(subject==='brai.history.v1.append.service_contacts'&&reply.data.length>524288)throw new Fault('INVALID_CONTACT_HISTORY_RESULT');
+  if(subject==='brai.history.v1.append.service_intake'&&reply.data.length>524288)throw new Fault('INVALID_HISTORY_RESULT');
   if((isChannel||isContact)&&reply.data.length>131072)throw new Fault(isContact?'INVALID_CONTACT_RESULT':'INVALID_CHANNEL_RESULT');
   if(reply.headers?.get('Nats-Service-Error-Code')) {
    const status=Number(reply.headers.get('Nats-Service-Error-Code'));
@@ -39,7 +42,31 @@ export function createPorts(nc:NatsConnection,client:Client,cfg:Config):Ports {
     const result=await rpc(cfg.ports.channel.subject,channelRequest(p,reply),true);checkResolution(p,result,reply);return result;
    }
    if(name==='contact'){if(!p.contactRequest)throw new Fault('CONTACT_CONTEXT_VERSION_UNSUPPORTED');const result=await rpc(cfg.ports.contact.subject,p.contactRequest,false,true);checkContact(p,result);return result;}
-   return rpc(cfg.ports[name].subject,{packetId:p.id,operationId,ownerId:p.ownerId,scenario:p.scenario,event:p.original,prepared:p.prepared??null,context:p.context??null,inboxRef:p.inboxRef??null,priorResults:Object.values(p.jobs).filter(j=>name==='memory' && j.kind==='understand' && j.state==='succeeded').map(j=>({kind:j.kind,result:j.result})),...extra});
+   if(name==='inbox') {
+    const prepared=p.prepared!;
+    const {botId,chatId,threadId,telegramMessageIds,telegramMessageId,telegramReplyToMessageId}=prepared.sourceRef as Data;
+    const incoming=p.scenario==='incoming.v1';
+    const nativeIds=Array.isArray(telegramMessageIds) ? telegramMessageIds : typeof telegramMessageId==='string' ? [telegramMessageId] : [];
+    return rpc(cfg.ports.inbox.subject,{
+     ownerId:p.ownerId,operationId,provenance:provenance(p),sourceId:p.source,eventId:p.eventId,
+     direction:incoming?'incoming':'outgoing',conversationId:prepared.conversationId,
+     replyToMessageId:prepared.replyToMessageId,occurredAt:p.original.occurredAt,receivedAt:p.receivedAt,
+     correlationId:p.original.correlationId,causationPacketId:p.original.causationId,
+     sourceRef:{botId,chatId,threadId:threadId??null},author:prepared.author,text:prepared.text,
+     ...(incoming && nativeIds.length ? {native:{messageIds:nativeIds}} : {}),
+     ...(incoming && typeof telegramReplyToMessageId==='string' ? {externalReplyToId:telegramReplyToMessageId} : {}),
+     attachments:prepared.attachments,channel:p.context,
+     contact:p.contact?{contactId:p.contact.contactId,senderSnapshot:p.contact.senderSnapshot}:null
+    });
+   }
+   const understanding=Object.values(p.jobs).find(j=>j.kind==='understand' && j.attempt===(p.attempts.understand??0) && j.state==='succeeded');
+   const prior = name==='memory' ? understanding?.result : name==='hermes'&&p.workflowVersion===2&&needsAgentRepresentation(p) ? p.agentInput : undefined;
+   return rpc(cfg.ports[name].subject,{
+    packetId:p.id,operationId,ownerId:p.ownerId,scenario:p.scenario,workflowVersion:p.workflowVersion??1,event:p.original,
+    prepared:p.prepared??null,context:p.context??null,inboxRef:p.inboxRef??null,
+    priorResults:prior?[{kind:'understand',result:prior}]:[],
+    provenance:provenance(p)
+   });
   },
   async prepareContact(p,signal){
    signal?.throwIfAborted();
@@ -60,7 +87,8 @@ export function createPorts(nc:NatsConnection,client:Client,cfg:Config):Ports {
     const item:Attachment=items[position];let a:Data;
     if(item.artifactId) {a=await artifact(item.artifactId,p.ownerId);}
     else {
-     const base=cfg.sources[p.source].fileBaseUrl;
+     const binding=cfg.sources[p.source];
+     const base=binding.fileBaseUrl;
      if(!base) throw new Fault('SOURCE_FILES_NOT_CONFIGURED');
      if(item.fileId==='.' || item.fileId==='..') throw new Fault('INVALID_ARGUMENT');
      const prefix=new URL(base);prefix.pathname=prefix.pathname.replace(/\/$/,'')+'/';
@@ -74,7 +102,15 @@ export function createPorts(nc:NatsConnection,client:Client,cfg:Config):Ports {
      if(a.status!=='ready') {
       const upload=new URL(String(prepared.uploadUrl));
       if(upload.origin!==new URL(cfg.artifactBaseUrl).origin) throw new Fault('INVALID_ARTIFACT_ORIGIN');
-      const input=await fetch(sourceUrl,{signal:signal?AbortSignal.any([signal,AbortSignal.timeout(1800000)]):AbortSignal.timeout(1800000),redirect:'error'});
+      const sourceHeaders: Record<string,string> = {};
+      if(binding.trustedOwner) {
+       const botId=(p.context?.destination as Data|undefined)?.botId;
+       if(!binding.fileTokenFile || typeof botId!=='string' || !/^[1-9][0-9]{0,19}$/.test(botId)) throw new Fault('SOURCE_FILES_NOT_CONFIGURED');
+       const token=readFileSync(binding.fileTokenFile,'utf8').trim();
+       if(!/^[\x21-\x7e]+$/.test(token)) throw new Fault('SOURCE_FILES_NOT_CONFIGURED');
+       Object.assign(sourceHeaders,{Authorization:'Bearer '+token,'Brai-Owner-Id':p.ownerId,'Brai-Bot-Id':botId});
+      }
+      const input=await fetch(sourceUrl,{headers:sourceHeaders,signal:signal?AbortSignal.any([signal,AbortSignal.timeout(1800000)]):AbortSignal.timeout(1800000),redirect:'error'});
       if(!input.ok || !input.body) throw new Fault('SOURCE_FILE_UNAVAILABLE',input.status>=500);
       let size=0;
       const body=input.body.pipeThrough(new TransformStream({transform(chunk,controller){size+=chunk.length;if(size>2147483648)throw new Fault('FILE_TOO_LARGE');controller.enqueue(chunk);}}));
@@ -92,7 +128,7 @@ export function createPorts(nc:NatsConnection,client:Client,cfg:Config):Ports {
   },
   async publish(subject,event,id,ownerId) {const h=headers();h.set('Brai-Owner-Id',ownerId);h.set('Brai-Intake-Packet-Id',id.split('/')[0]);await nc.jetstream().publish(subject,Buffer.from(JSON.stringify(event)),{msgID:id,headers:h});},
   async startWorkflow(p) {
-   try {await client.workflow.start('intakeMessageV1',{workflowId:p.workflowId!,taskQueue:cfg.taskQueue,args:[p.id],workflowIdConflictPolicy:'USE_EXISTING',workflowIdReusePolicy:'REJECT_DUPLICATE'});}
+   try {await client.workflow.start(p.workflowVersion===2?'intakeMessageV2':'intakeMessageV1',{workflowId:p.workflowId!,taskQueue:cfg.taskQueue,args:[p.id],workflowIdConflictPolicy:'USE_EXISTING',workflowIdReusePolicy:'REJECT_DUPLICATE'});}
    catch(e) {
     if(!(e instanceof Error) || e.name!=='WorkflowExecutionAlreadyStartedError') throw e;
     const status=await client.workflow.getHandle(p.workflowId!).describe();
@@ -101,8 +137,9 @@ export function createPorts(nc:NatsConnection,client:Client,cfg:Config):Ports {
   },
   async signalWorkflow(p) {await client.workflow.getHandle(p.workflowId!).signal('changed');},
   async history(p,phase) {
-   if(phase==='complete'&&p.original.type==='message.incoming'&&p.contact){checkContact(p,p.contact);for(const event of p.contact.historyEvents as Data[]){const saved=await rpc('brai.history.v1.append.service_contacts',event);checkContactHistory(event,saved);}}
-   await rpc('brai.history.v1.append.service_intake',{id:uuid(p.id+'/'+phase),type_id:phase==='receive'?1105:1106,occurred_at:phase==='receive'?p.receivedAt:p.completedAt,actor_id:null,scope_type:'user',scope_id:p.ownerId,object_type:'intake_packet',object_id:p.id,data:{phase:phase==='receive'?'registered':'completed',scenario:p.scenario}});
+   if(phase==='complete'&&p.original.type==='message.incoming'&&p.contact){checkContact(p,p.contact);for(const event of p.contact.historyEvents as Data[]){const saved=await rpc('brai.history.v1.append.service_contacts',event);checkHistoryReceipt(event,saved,'service_contacts');}}
+   const event={id:uuid(p.id+'/'+phase),type_id:phase==='receive'?1105:1106,occurred_at:phase==='receive'?p.receivedAt:p.completedAt!,actor_id:null,scope_type:'user',scope_id:p.ownerId,object_type:'intake_packet',object_id:p.id,data:{phase:phase==='receive'?'registered':'completed',scenario:p.scenario}};
+   checkHistoryReceipt(event,await rpc('brai.history.v1.append.service_intake',event),'service_intake');
   }
  };
 }

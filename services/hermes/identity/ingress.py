@@ -161,6 +161,9 @@ class Bridge:
         # AIDEV-NOTE: Внутри профиля автор канонический; исходный личный chat_id
         # сохраняет Telegram-аккаунт и отдельную native session. Права задаёт Auth.
         data['source']['user_id'] = self.worker_telegram_id
+        intake_attachments = getattr(event, '_brai_intake_attachments', None)
+        if intake_attachments is not None:
+            data['intake_attachments'] = intake_attachments
         raw = getattr(event, 'raw_message', None)
         if raw is not None:
             original = getattr(raw, 'text', None)
@@ -417,7 +420,7 @@ async def serve_chat_control(path, handler, release=None, operator_assignment=No
             target.unlink()
 
 
-def install(runner, adapter, resolve_bridge):
+def install(runner, adapter, resolve_bridge, *, redirect=None):
     """Допустить broker-resolved sender до native guard и личного worker."""
     original_authorize = runner._is_user_authorized_for_source
 
@@ -470,10 +473,14 @@ def install(runner, adapter, resolve_bridge):
             if event is not original_event and binding is not None:
                 event._brai_release_binding = binding
                 event._brai_release_updates = list(getattr(original_event, '_brai_release_updates', []))
+                event._brai_identity_inputs = list(getattr(original_event, '_brai_identity_inputs', []))
             if (internal or str(getattr(source, 'user_id', '')) != sender
                     or getattr(getattr(source, 'platform', None), 'value', None) != 'telegram'
                     or (str(getattr(source, 'chat_id', '') or ''), str(getattr(source, 'thread_id', '') or '')) != original_route):
                 raise PermissionError('Admission changed event identity')
+            if redirect is not None and await redirect(event, bridge):
+                event._gateway_accepted = True
+                return
             receipt = await bridge.dispatch(event)
             event._gateway_accepted = bool(receipt.get('accepted'))
         finally:

@@ -90,6 +90,22 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['file'], saved['file'])
         self.assertEqual(sum(method == 'files.publish' for method, _ in self.backend.calls), 1)
 
+    def test_intake_attachment_reuses_ready_owner_artifact_and_rejects_changed_content(self):
+        aid = str(uuid.uuid4())
+        data = b'bytes originally staged by ingress'
+        self.backend.remote[aid] = data, 'intake-prepared.txt'
+        reference = {'artifactId': aid, 'sha256': sha256(data).hexdigest(), 'itemId': '50:0'}
+        saved = self.store.ingest(self.source, '50:0', str(self.input / 'placeholder'),
+                                  group_id='album', intake_attachment=reference)
+        self.assertEqual(saved['file']['artifactId'], aid)
+        self.assertEqual({call[0] for call in self.backend.calls}, {'files.fetch'})
+        with self.assertRaisesRegex(FileError, 'HASH_MISMATCH'):
+            self.store.ingest(self.source, '50:0', str(self.input / 'placeholder'),
+                              group_id='album', intake_attachment={**reference, 'sha256': '0' * 64})
+        with self.assertRaisesRegex(FileError, 'SOURCE_CONFLICT'):
+            self.store.ingest(self.source, '50:0', str(self.input / 'placeholder'),
+                              group_id='album', intake_attachment={**reference, 'artifactId': str(uuid.uuid4())})
+
     def test_replied_artifacts_use_exact_source_without_fetching_bytes(self):
         path = self.input / 'photo.png'
         path.write_bytes(b'test image')

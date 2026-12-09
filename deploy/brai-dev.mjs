@@ -102,12 +102,37 @@ async function prepareComponent(root, id, graph, status, ports, timed) {
   if (!artifact?.path) fail(`ARTIFACT_INVALID: ${id}`);
   if (!/^[a-f0-9]{64}$/.test(artifact.payloadHash ?? '')) fail(`ARTIFACT_INVALID: ${id}`);
   const manifest = await ports.manifestInfo(artifact.path,id,artifact.payloadHash);
-  const before = status.current?.components?.[id]?.schema?.after ?? status.supportedComponents[id].schemaRef ?? 'unchanged';
+  const before = status.current?.components?.[id]?.schema?.after ?? status.supportedComponents[id]?.schemaRef ?? 'unchanged';
   return {id,
     artifact: {path: artifact.path, digest: `sha256:${artifact.payloadHash}`, metadata: {payloadHash: artifact.payloadHash}},
     schema: {before, after: manifest.schemaRef, rollbackCompatible: true},
     checks: [{kind: 'artifact-manifest', sha256: manifest.sha256}],
     fingerprints: await ports.fingerprint(root, graph.components.get(id))};
+}
+
+/** Собирает пять поставок для первоначальной регистрации у владельца DEV. */
+async function prepareIntake({root, source, expected}, ports) {
+  await ports.assertSource(root, source);
+  const status = await ports.operator('status');
+  assertSameBase(status, expected);
+  if (!status.current || status.operatorStopped) fail('ACTIVE_DEV_BASE_REQUIRED');
+  await ports.assertAncestry(root, status.current.sourceSha, source);
+  const ids = ['channels', 'contacts', 'inbox', 'understanding', 'intake'];
+  const graph = await ports.graph(root, status.current.sourceSha);
+  for (const id of ids) {
+    const component = graph.components.get(id);
+    if (status.current.components[id] || component?.status !== 'active' || !component.environments.includes('dev')) {
+      fail(`INITIAL_INTAKE_COMPONENT_REQUIRED: ${id}`);
+    }
+  }
+  const components = [], timings = [], timed = phaseTimer(timings, ports);
+  for (const id of ids) components.push(await prepareComponent(root, id, graph, status, ports, timed));
+  await ports.assertSource(root, source);
+  assertSameBase(await ports.operator('status'), expected);
+  const releaseId = ports.uuid();
+  const candidatePath = await ports.saveCandidate(root, {version:1, target:'dev', releaseId, sourceSha:source,
+    expectedBase:expected, components});
+  return {state:'prepared', releaseId, sourceSha:source, expectedBase:expected, candidatePath, components:ids};
 }
 
 /** Выполняет выпуск через явные порты; ошибка никогда не превращается в accepted/успешный пустой выпуск. */
@@ -282,8 +307,8 @@ export async function localPorts() {
 /** Разбирает только документированные команды; unknown/missing/duplicate options отклоняются до внешних действий. */
 export function parseArguments(args) {
   const [command, ...rest] = args;
-  const allowed = {release: ['source'], status: [], reconcile: [], rollback: ['release'], preview: ['slot', 'source', 'expected'], 'preview-stop': ['slot', 'expected']};
-  if (!Object.hasOwn(allowed, command ?? '')) fail('USAGE: brai-dev release --source SHA | status [operation-id] | reconcile <operation-id> | rollback --release ID | preview --slot 01|02 --source SHA [--expected ID|none] | preview-stop --slot 01|02 [--expected ID|none]');
+  const allowed = {'prepare-intake': ['source', 'expected'], release: ['source'], status: [], reconcile: [], rollback: ['release'], preview: ['slot', 'source', 'expected'], 'preview-stop': ['slot', 'expected']};
+  if (!Object.hasOwn(allowed, command ?? '')) fail('USAGE: brai-dev release --source SHA | prepare-intake --source SHA --expected RELEASE_ID | status [operation-id] | reconcile <operation-id> | rollback --release ID | preview --slot 01|02 --source SHA [--expected ID|none] | preview-stop --slot 01|02 [--expected ID|none]');
   const result = {command};
   if (['status', 'reconcile'].includes(command) && rest.length && !rest[0].startsWith('--')) result.operation = rest.shift();
   if (command === 'reconcile' && !result.operation) fail('OPERATION_ID_REQUIRED');
@@ -292,9 +317,10 @@ export function parseArguments(args) {
     if (rest[i] !== `--${key}` || !allowed[command].includes(key) || Object.hasOwn(result, key) || !rest[i + 1] || rest[i + 1].startsWith('--')) fail(`INVALID_OPTION: ${rest[i]}`);
     result[key] = rest[i + 1];
   }
-  const required = {release: ['source'], rollback: ['release'], preview: ['slot', 'source'], 'preview-stop': ['slot']};
+  const required = {'prepare-intake': ['source', 'expected'], release: ['source'], rollback: ['release'], preview: ['slot', 'source'], 'preview-stop': ['slot']};
   for (const key of required[command] ?? []) if (!Object.hasOwn(result, key)) fail(`OPTION_REQUIRED: --${key}`);
   if (result.source && !sha.test(result.source)) fail('SOURCE_SHA_REQUIRED');
+  if (command === 'prepare-intake' && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(result.expected)) fail('EXPECTED_RELEASE_ID_REQUIRED');
   if (result.slot && !['01', '02'].includes(result.slot)) fail('INVALID_SLOT');
   if (result.expected === 'none') result.expected = null;
   return result;
@@ -303,6 +329,7 @@ export function parseArguments(args) {
 /** Выполняет CLI и возвращает структурированный результат для журналирования и тестов. */
 export async function main(args = process.argv.slice(2), ports, root = process.cwd()) {
   const options = parseArguments(args); ports ??= await localPorts(); root = resolve(root);
+  if (options.command === 'prepare-intake') return prepareIntake({root, ...options}, ports);
   if (options.command === 'release') return release({root, source: options.source}, ports);
   if (options.command === 'status') {
     const status = await ports.operator('status', ...(options.operation ? [options.operation] : []));

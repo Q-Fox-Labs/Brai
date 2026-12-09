@@ -37,7 +37,7 @@ export async function startChannels(){
  const m=migrate();if(await m.done!==0)throw Error(m.output());
  const binding={ownerIds:['fixture'],operations:[],sourceIds:[],replySourceIds:[],connectionIds:null};
  const callers={
-  admin_test:{...binding,ownerIds:['fixture','foreign'],operations:operations.filter(x=>x!=='status'),sourceIds:['telegram','telegram_other'],replySourceIds:['fixture_hermes']},
+  admin_test:{...binding,ownerIds:['fixture','foreign'],operations:operations.filter(x=>!['status','telegram.ensure'].includes(x)),sourceIds:['telegram','telegram_other'],replySourceIds:['fixture_hermes']},
   reader_test:{...binding,operations:['types.list','types.get','connections.get','connections.list','channels.get','channels.list']},
   intake_test:{...binding,operations:['resolve'],sourceIds:['telegram'],replySourceIds:['fixture_hermes']},
   delivery_test:{...binding,operations:['delivery.check']}

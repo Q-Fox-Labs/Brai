@@ -321,6 +321,9 @@ class ReleaseWorkersTest(unittest.IsolatedAsyncioTestCase):
         async def broker(method, params):
             return {'profiles': [{'uid': 1}, {'uid': 2}]}
         with patch('identity.telegram_runtime.broker_call', broker):
+            resolver.intake_egress = SimpleNamespace(busy=True)
+            self.assertEqual((await resolver.release_status('one'))['reason'], 'telegram_intake_delivery')
+            resolver.intake_egress = None
             resolver.adapter._media_group_tasks['pending'] = object()
             self.assertEqual((await resolver.release_status('one'))['reason'], 'telegram_batches')
             resolver.adapter._media_group_tasks.clear()

@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {contactInput,checkContact,contactError} from '../dist/contact-contract.js';
 import {contactResult} from './contact-fixture.mjs';
 import {createPorts} from '../dist/ports.js';
-const packet=()=>({id:randomUUID(),ownerId:'owner',source:'telegram',receivedAt:'2026-10-31T00:00:00.000001Z',original:{type:'message.incoming',data:{author:{kind:'human',id:'123',name:'',username:null},text:'private',attachments:[]}}});
+const packet=()=>({id:randomUUID(),ownerId:'owner',source:'telegram',scenario:'incoming.v1',receivedAt:'2026-10-31T00:00:00.000001Z',original:{type:'message.incoming',data:{author:{kind:'human',id:'123',name:'',username:null},text:'private',attachments:[]}}});
 test('empty strings omitted, null kept and original unchanged across five profile cases',()=>{
  for(const input of [{},{name:'',username:''},{name:null,username:null},{name:' Alice ',username:'Alice'},{name:'',username:null}]){
   const p=packet();Object.assign(p.original.data,{author:{kind:'human',id:'123',...input}});const old=JSON.stringify(p.original),q=contactInput(p).request;
@@ -42,6 +42,12 @@ test('malformed Contact audit receipts never allow the Intake complete fact',asy
  }
  const oversizedCalls=[],oversized={async request(subject){oversizedCalls.push(subject);return {data:Buffer.from(' '.repeat(524289)+JSON.stringify(valid))};}};
  await assert.rejects(createPorts(oversized,null,{}).history(p,'complete'),{code:'INVALID_CONTACT_HISTORY_RESULT'});assert.deepEqual(oversizedCalls,['brai.history.v1.append.service_contacts']);
- const calls=[],nc={async request(subject){calls.push(subject);return {data:Buffer.from(JSON.stringify(subject.endsWith('service_contacts')?valid:{}))};}};
+ const calls=[],nc={async request(subject,bytes){
+  calls.push(subject);
+  const saved={event:{...JSON.parse(bytes),source:'service_intake',recorded_at:p.receivedAt}};
+  return {data:Buffer.from(JSON.stringify(subject.endsWith('service_contacts')?valid:saved))};
+ }};
  await createPorts(nc,null,{}).history(p,'complete');assert.deepEqual(calls,['brai.history.v1.append.service_contacts','brai.history.v1.append.service_intake']);
+ const failing={async request(subject){return {data:Buffer.from(JSON.stringify(subject.endsWith('service_contacts')?valid:{event:{...valid.event,scope_id:'foreign'}}))};}};
+ await assert.rejects(createPorts(failing,null,{}).history(p,'complete'),{code:'INVALID_HISTORY_RESULT'});
 });

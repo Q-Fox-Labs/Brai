@@ -6,6 +6,301 @@
   },
   "methods": [
     {
+      "name": "understanding.summarize-material",
+      "summary": "Только основной ingress. Формирует саммари проверенного материала в исходном личном профиле через тот же модельный relay.",
+      "params": [
+        {
+          "name": "owner",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        {
+          "name": "profileId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "profileGeneration",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        {
+          "name": "operationId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "materialHash",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        {
+          "name": "material",
+          "required": true,
+          "schema": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "text",
+                "artifactId"
+              ],
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "original",
+                    "caption",
+                    "ocr",
+                    "extracted_text",
+                    "transcript",
+                    "image_description"
+                  ]
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "artifactId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "result": {
+        "name": "materialSummary",
+        "schema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "operationId",
+                "handler",
+                "model",
+                "responseId",
+                "materialHash",
+                "title",
+                "short",
+                "detailed"
+              ],
+              "properties": {
+                "state": {
+                  "const": "succeeded"
+                },
+                "operationId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "handler": {
+                  "const": "hermes.profile-summary.v1"
+                },
+                "model": {
+                  "const": "gpt-6.1-terra"
+                },
+                "responseId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "materialHash": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "short": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "detailed": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "code"
+              ],
+              "properties": {
+                "state": {
+                  "enum": [
+                    "unavailable",
+                    "unknown",
+                    "pending"
+                  ]
+                },
+                "code": {
+                  "type": "string",
+                  "pattern": "^SUMMARY_[A-Z_]+$"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "understanding.describe-image",
+      "summary": "Только основной ingress. Описывает один проверенный Артефакт текущего профиля через его модельный relay. Повтор после неизвестного исхода не вызывает модель.",
+      "params": [
+        {
+          "name": "owner",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        {
+          "name": "profileId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "profileGeneration",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        {
+          "name": "artifactId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "operationId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "sha256",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      ],
+      "result": {
+        "name": "description",
+        "schema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "operationId",
+                "artifactId",
+                "sha256",
+                "handler",
+                "model",
+                "text",
+                "responseId"
+              ],
+              "properties": {
+                "state": {
+                  "const": "succeeded"
+                },
+                "operationId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "artifactId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "handler": {
+                  "const": "hermes.profile-vision.v1"
+                },
+                "model": {
+                  "const": "gpt-6.1-terra"
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "responseId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "code"
+              ],
+              "properties": {
+                "state": {
+                  "enum": [
+                    "unavailable",
+                    "unknown",
+                    "pending"
+                  ]
+                },
+                "code": {
+                  "type": "string",
+                  "pattern": "^VISION_[A-Z_]+$"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "telegram_topic_rename",
       "summary": "Личный worker передаёт текущий ход. Адрес темы определяет общий ingress.",
       "params": [

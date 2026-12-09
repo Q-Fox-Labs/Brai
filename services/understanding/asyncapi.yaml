@@ -1,0 +1,59 @@
+# ABOUTME: Описывает owner API Понимания и ссылочные результаты Приёма.
+# ABOUTME: Привязывает проверяемые сообщения к определениям рядом с владельцами.
+asyncapi: 3.0.0
+info:
+  title: Brai Understanding
+  version: 1.0.0
+defaultContentType: application/json
+channels:
+  understand:
+    address: brai.understanding.v1.understand
+    messages:
+      request:
+        payload: {$ref: './schemas/messages.schema.json#/definitions/UnderstandRequest'}
+  result:
+    address: brai.understanding.v1.result.get
+    messages:
+      request:
+        payload: {$ref: './schemas/messages.schema.json#/definitions/ResultRequest'}
+  status:
+    address: brai.understanding.v1.status
+    messages:
+      request:
+        payload: {type: object, additionalProperties: false}
+  notification:
+    address: brai.intake.v1.ingress.understanding
+    messages:
+      result:
+        payload: {$ref: '../intake/schemas/messages.schema.json'}
+  replies:
+    address: null
+    description: NATS response inbox. Error replies carry both NATS Service error headers.
+    messages:
+      accepted:
+        payload: {$ref: '../intake/schemas/messages.schema.json#/definitions/JobReceipt'}
+      result:
+        payload: {$ref: './schemas/messages.schema.json#/definitions/Result'}
+      status:
+        payload: {$ref: './schemas/messages.schema.json#/definitions/StatusResponse'}
+      error:
+        payload: {$ref: './schemas/messages.schema.json#/definitions/Error'}
+operations:
+  admit:
+    action: receive
+    channel: {$ref: '#/channels/understand'}
+    reply:
+      channel: {$ref: '#/channels/replies'}
+  lookup:
+    action: receive
+    channel: {$ref: '#/channels/result'}
+    reply:
+      channel: {$ref: '#/channels/replies'}
+  probe:
+    action: receive
+    channel: {$ref: '#/channels/status'}
+    reply:
+      channel: {$ref: '#/channels/replies'}
+  publish:
+    action: send
+    channel: {$ref: '#/channels/notification'}

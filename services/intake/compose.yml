@@ -5,6 +5,8 @@ services:
     image: ${INTAKE_IMAGE:?}
     pull_policy: never
     command: [node, dist/main.js]
+    healthcheck:
+      test: ["CMD", "node", "dist/health.js", "api"]
     user: "${INTAKE_UID:?}:${INTAKE_GID:?}"
     environment:
       INTAKE_CONFIG: /run/intake-secrets/config.json
@@ -22,6 +24,8 @@ services:
     image: ${INTAKE_IMAGE:?}
     pull_policy: never
     command: [node, dist/worker.js]
+    healthcheck:
+      test: ["CMD", "node", "dist/health.js", "worker"]
     user: "${INTAKE_UID:?}:${INTAKE_GID:?}"
     environment:
       INTAKE_CONFIG: /run/intake-secrets/config.json

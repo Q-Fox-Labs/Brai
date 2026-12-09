@@ -57,6 +57,12 @@
     },
     "data": {
       "type": "object"
+    },
+    "ownerId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "\\S"
     }
   },
   "allOf": [
@@ -161,7 +167,17 @@
                 }
               },
               "sourceRef": {
-                "type": "object"
+                "type": "object",
+                "properties": {
+                  "auth": {
+                    "$ref": "#/definitions/TelegramAuthSnapshot"
+                  },
+                  "chatGeneration": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                }
               },
               "text": {
                 "type": [
@@ -372,7 +388,8 @@
                 "enum": [
                   "succeeded",
                   "failed",
-                  "unknown"
+                  "unknown",
+                  "ready"
                 ]
               },
               "result": {
@@ -440,6 +457,12 @@
         "sequence": {
           "type": "integer",
           "minimum": 1
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
         }
       },
       "oneOf": [
@@ -571,6 +594,9 @@
               "type": "string"
             }
           }
+        },
+        {
+          "$ref": "#/definitions/JobScopeResponse"
         }
       ]
     },
@@ -589,40 +615,21 @@
           "pattern": "\\S"
         },
         "provenance": {
-          "type": "object",
-          "required": [
-            "packetId",
-            "materialId",
-            "revision",
-            "inputHash"
-          ],
-          "additionalProperties": false,
-          "properties": {
-            "packetId": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "materialId": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255
-            },
-            "revision": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 2147483647
-            },
-            "inputHash": {
-              "type": "string",
-              "pattern": "^[a-f0-9]{64}$"
-            }
-          }
+          "$ref": "#/definitions/Provenance"
         },
         "understandingRef": {
           "type": "string",
           "minLength": 1,
           "maxLength": 255,
           "pattern": "\\S"
+        },
+        "agentReady": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
         }
       }
     },
@@ -637,6 +644,392 @@
           ]
         }
       ]
+    },
+    "Provenance": {
+      "type": "object",
+      "required": [
+        "packetId",
+        "materialId",
+        "revision",
+        "inputHash"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "packetId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "materialId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "inputHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "InboxReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerId",
+        "operationId",
+        "provenance",
+        "messageId"
+      ],
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        },
+        "provenance": {
+          "$ref": "#/definitions/Provenance"
+        },
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "JobReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerId",
+        "operationId",
+        "provenance",
+        "accepted",
+        "receiptRef"
+      ],
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        },
+        "provenance": {
+          "$ref": "#/definitions/Provenance"
+        },
+        "accepted": {
+          "const": true
+        },
+        "receiptRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "HermesOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "eventId"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "HermesResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerId",
+        "operationId",
+        "provenance",
+        "receiptRef",
+        "outputs"
+      ],
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        },
+        "provenance": {
+          "$ref": "#/definitions/Provenance"
+        },
+        "receiptRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        },
+        "outputs": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/definitions/HermesOutput"
+          }
+        },
+        "noReply": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "reason"
+          ],
+          "properties": {
+            "reason": {
+              "enum": [
+                "suppressed",
+                "no_reply"
+              ]
+            }
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "outputs": {
+              "minItems": 1
+            }
+          },
+          "not": {
+            "required": [
+              "noReply"
+            ]
+          }
+        },
+        {
+          "required": [
+            "noReply"
+          ],
+          "properties": {
+            "outputs": {
+              "maxItems": 0
+            }
+          }
+        }
+      ]
+    },
+    "DeliveryResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerId",
+        "operationId",
+        "provenance",
+        "receiptRef",
+        "telegram"
+      ],
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        },
+        "provenance": {
+          "$ref": "#/definitions/Provenance"
+        },
+        "receiptRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        },
+        "telegram": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "botId",
+            "chatId",
+            "threadId",
+            "messageIds"
+          ],
+          "properties": {
+            "botId": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,19}$"
+            },
+            "chatId": {
+              "type": "string",
+              "pattern": "^-?[1-9][0-9]{0,19}$"
+            },
+            "threadId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]{0,19}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "messageIds": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,19}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "TelegramAuthSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "userId",
+        "profileId",
+        "actorTelegramId",
+        "authorTelegramId",
+        "role",
+        "generation"
+      ],
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        },
+        "profileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        },
+        "actorTelegramId": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}$"
+        },
+        "authorTelegramId": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}$"
+        },
+        "role": {
+          "enum": [
+            "creator",
+            "admin",
+            "user",
+            "guest",
+            "welcome"
+          ]
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "GetJobScopeRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerId",
+        "packetId",
+        "operationId"
+      ],
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        },
+        "packetId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "JobScopeResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerId",
+        "packetId",
+        "operationId",
+        "botId",
+        "expectedSource"
+      ],
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        },
+        "packetId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        },
+        "botId": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}$"
+        },
+        "expectedSource": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$"
+        }
+      }
     }
   }
 }

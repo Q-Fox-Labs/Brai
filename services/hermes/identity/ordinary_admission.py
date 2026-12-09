@@ -185,6 +185,7 @@ class Mirror:
         self.input_routes = {}
         self.service_updates = {}
         self.observe_topic_edit = None
+        self.intake = None
         self.tracker = Tracker(self._authorize, self._stage, self._release_snapshot)
 
     def register_snapshot(self, key, snapshot):
@@ -492,7 +493,13 @@ class Mirror:
                     staged.append((update, snapshot))
                 # Global binding precedes every profile insert and Telegram ack.
                 if self.transport is not None:
-                    global_states = await asyncio.to_thread(self.transport.capture_batch, staged, bot_id)
+                    options = {}
+                    if self.intake is not None:
+                        from .transport_inbox import VOICE_RETRY_BASE
+                        options['intake_updates'] = {update.update_id for update, snapshot in staged
+                            if self.intake.mode == 'active' and update.update_id < VOICE_RETRY_BASE
+                            and self.intake.ordinary(update)}
+                    global_states = await asyncio.to_thread(self.transport.capture_batch, staged, bot_id, **options)
                     if len(global_states) != len(staged):
                         raise ValueError('TRANSPORT_CAPTURE_UNAVAILABLE')
                     filtered = []
@@ -598,7 +605,11 @@ class Mirror:
             return True
         if self.restartable:
             from .durable_inputs import ordinary
-            if ordinary(update):
+            managed_by_intake = (self.transport is not None and
+                await asyncio.to_thread(self.transport.intake_route, self.bot_id, update.update_id) == 'intake')
+            if managed_by_intake and self.intake is None:
+                return True
+            if managed_by_intake or ordinary(update):
                 self.auto_inputs.add(key)
                 row = await asyncio.to_thread(self.inbox.observe, profile, self.bot_id, update.update_id)
                 route = (row['chat'], message_thread(update.effective_chat, update.effective_message))
@@ -607,6 +618,8 @@ class Mirror:
                 consent = await asyncio.to_thread(self.inbox.journal.chat_state, profile, (row['chat'], row['thread']))
                 if consent['paused'] or consent['generation'] != row['chat_generation']:
                     return True
+                if managed_by_intake:
+                    return False
                 if self.input_routes.get(uid, route) != route or self.input_ready is not None and not await self.input_ready(profile, route):
                     return True
                 self.input_routes[uid] = route
@@ -643,6 +656,8 @@ class Mirror:
         """Повторить ожидающую доставку без нового пользовательского сообщения."""
         if self.restartable:
             from .durable_inputs import pump
+            if self.intake is not None:
+                await self.intake.pump()
             await pump(self)
 
     async def before_delivery(self, event):
@@ -662,9 +677,15 @@ class Mirror:
         if self.input_ready is not None and not await self.input_ready(profile, route):
             return {'deferred': True}
         result = await asyncio.to_thread(self.inbox.bind_delivery, profile, self.bot_id, ids)
+        intake_job = getattr(event, '_brai_intake_job', False)
         for ident in ids:
+            if intake_job:
+                observed = await asyncio.to_thread(self.inbox.observe, profile, self.bot_id, ident)
+                if observed['state'] == 'handing_off':
+                    continue
             await asyncio.to_thread(self.inbox.claim_for_delivery, profile, self.bot_id, ident)
-            await asyncio.to_thread(self.transport.transition, self.bot_id, ident, 'captured', 'handing_off')
+            if not intake_job:
+                await asyncio.to_thread(self.transport.transition, self.bot_id, ident, 'captured', 'handing_off')
         return result
 
     async def handled(self, update):
@@ -716,7 +737,7 @@ class Mirror:
             else:
                 await asyncio.to_thread(self.inbox.markhandled, profile, self.bot_id, update_id)
                 terminal = 'handled'
-            if self.transport is not None:
+            if self.transport is not None and not getattr(event, '_brai_intake_job', False):
                 await asyncio.to_thread(self.transport.transition, self.bot_id, update_id, 'handing_off',terminal)
             self.terminal_inputs.add(key)
             if key in self.tracker.tickets:
@@ -779,14 +800,20 @@ class BatchOwnership:
         raw = getattr(event, 'raw_message', None)
         reply = (getattr(event, 'reply_to_message_id', None) is not None
                  or getattr(raw, 'external_reply', None) is not None)
-        return self.avatar_key(self.native_text_key(event), event, raw, getattr(raw, 'text', None), reply)
+        key = self.avatar_key(self.native_text_key(event), event, raw, getattr(raw, 'text', None), reply)
+        return self.route_key(key, event)
 
     def photo_key(self, event, raw):
         """Не смешивать отдельное фото аватара с соседними снимками."""
-        key = self.native_photo_key(event, raw)
+        key = self.route_key(self.native_photo_key(event, raw), event)
         if getattr(raw, 'media_group_id', None):
             return key
         return self.avatar_key(key, event, raw, getattr(raw, 'caption', None), True)
+
+    @staticmethod
+    def route_key(key, event):
+        owner = getattr(event, '_brai_intake_route', None)
+        return f'{key}:transport:{owner}' if owner is not None else key
 
     @staticmethod
     def avatar_key(key, event, raw, text, has_attachment):
@@ -834,9 +861,13 @@ class BatchOwnership:
                  profile.get('telegramId'), profile.get('authorTelegramId'), profile.get('role'), profile.get('generation'))
         event._brai_release_binding = value
         event._brai_release_updates = [update_id]
+        if getattr(self.mirror, 'intake', None) is not None:
+            event._brai_intake_route = self.mirror.transport.intake_route(self.adapter._bot.id, update_id)
         self.binding(event)
 
     def merge(self, existing, event):
+        if getattr(existing, '_brai_intake_route', None) != getattr(event, '_brai_intake_route', None):
+            raise PermissionError('Telegram batch crosses Intake ownership')
         if self.binding(existing) != self.binding(event):
             self.poisoned = True
             raise PermissionError('INGRESS_BATCH_BINDING_CHANGED')

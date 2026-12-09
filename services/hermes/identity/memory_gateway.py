@@ -35,6 +35,8 @@ ADMIN_TEXT_BYTES = 2048
 MAX_SPOOL = 2 * 1024 * 1024 * 1024
 SPOOL_SLOTS = threading.BoundedSemaphore(2)
 MAX_IDS = 1000
+INTAKE_EVENT_PREFIX = 'intake-memory/'
+INTAKE_INFO_PREFIX = 'hermes_intake_'
 _SCOPE = {
     'info.hermes_home_scope': 'homeScope',
     'info.hermes_memory_epoch': 'memoryEpoch',
@@ -109,11 +111,12 @@ class Boundary:
     """Собрать проверяемую область; внешние операции передаются через порты."""
 
     def __init__(self, registry, upstream, *, authorize, cursor_key, admin_uid=0,
-                 registry_loader=load_registry, clients=None, spool_dir=None, quarantine_profile=None):
+                 registry_loader=load_registry, clients=None, spool_dir=None, quarantine_profile=None, intake_journal=None):
         self.registry = registry
         self.upstream = upstream
         self.spool_dir = spool_dir
         self.quarantine_profile = quarantine_profile
+        self.intake_journal = intake_journal
         self.authorize = authorize
         self.cursor_key = cursor_key
         self.admin_uid = admin_uid
@@ -395,6 +398,9 @@ class Boundary:
             client = self.client(profile, cube)
             physical = physical_cube(profile, cube)
             info = dict(body.get('info') or {})
+            if (any(key.startswith(INTAKE_INFO_PREFIX) for key in info)
+                    or str(info.get('hermes_event_id', '')).startswith(INTAKE_EVENT_PREFIX)):
+                raise Denied('INTAKE_MEMORY_METADATA_RESERVED')
             for field, expected in (('hermes_owner_id', profile['userId']), ('hermes_profile_id', profile['profileId'])):
                 if field in info and info[field] != expected:
                     raise Denied('OWNER_DENIED')
@@ -574,9 +580,19 @@ class Boundary:
         raise Denied('OPERATION_DENIED')
 
     def admin(self, uid, path, body):
-        """Читать целевой профиль только от отдельного доверенного control процесса."""
+        """Выполнить закрытую операцию целевого профиля от доверенного процесса."""
         if uid != self.admin_uid or not isinstance(body, dict):
             raise Denied('ADMIN_PEER_DENIED')
+        if path in ('/admin/intake/commit', '/admin/intake/status'):
+            from .intake_memory import MemoryInputError, memory_record, memory_status
+            try:
+                if path == '/admin/intake/status':
+                    return memory_status(self, body)
+                if self.intake_journal is None:
+                    raise Denied('INTAKE_MEMORY_DISABLED')
+                return memory_record(self, body)
+            except MemoryInputError as error:
+                raise Denied(str(error)) from None
         allowed = {'userId', 'query', 'cursor', 'limit'} if path == '/admin/list' else {'userId', 'memoryId'}
         if path not in ('/admin/list', '/admin/read') or set(body) - allowed or not isinstance(body.get('userId'), str):
             raise Denied('INVALID_ADMIN_REQUEST')
@@ -799,8 +815,12 @@ class Handler(BaseHTTPRequestHandler):
 def validate_config(config):
     """Проверить операторский конфиг без обращения к реестру или MemOS."""
     keys = {'registryPath', 'upstream', 'authorizationSocket', 'cursorKey', 'socketPath', 'adminSocket'}
-    if not isinstance(config, dict) or not keys <= set(config) or set(config) - keys - {'spoolDirectory', 'quarantineProfile'}:
+    optional = {'spoolDirectory', 'quarantineProfile', 'intakeLedgerDirectory'}
+    if not isinstance(config, dict) or not keys <= set(config) or set(config) - keys - optional:
         raise ValueError('Invalid memory gateway configuration')
+    if 'intakeLedgerDirectory' in config:
+        from .intake_memory import protected_directory
+        protected_directory(config['intakeLedgerDirectory'])
     if 'spoolDirectory' in config:
         directory = config['spoolDirectory']
         if not isinstance(directory, str) or not directory.startswith('/') or '\x00' in directory or '..' in Path(directory).parts:
@@ -851,7 +871,7 @@ def validate_config(config):
 
 def broker_authorizer(registry_path, socket_path):
     """Проверять текущий UID через root broker для каждого обращения."""
-    def authorize(user_id, profile_id):
+    def authorize(user_id, profile_id, expected_generation=None):
         try:
             profiles = load_registry(registry_path)
             matches = [uid for uid, profile in profiles.items()
@@ -859,29 +879,39 @@ def broker_authorizer(registry_path, socket_path):
                        and profile['status'] == 'active']
             if len(matches) != 1:
                 return False
-            request = {'jsonrpc': '2.0', 'id': 1, 'method': 'authorize', 'params': {'uid': matches[0]}}
+            params = {'uid': matches[0]}
+            method = 'authorize'
+            if expected_generation is not None:
+                method = 'intake.memory-authorize'
+                params['expectedGeneration'] = expected_generation
+            request = {'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params}
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
                 connection.settimeout(4)
                 connection.connect(socket_path)
                 peer = struct.unpack('3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
                 if peer[1] != 0:
-                    return False
+                    raise ConnectionError('Unexpected memory broker peer')
                 connection.sendall(json.dumps(request, separators=(',', ':')).encode() + b'\n')
                 raw = bytearray()
                 while b'\n' not in raw and len(raw) <= 8192:
                     chunk = connection.recv(8193 - len(raw))
                     if not chunk:
-                        return False
+                        raise ConnectionError('Incomplete memory authorization')
                     raw.extend(chunk)
             if len(raw) > 8192 or not raw.endswith(b'\n') or raw.count(b'\n') != 1:
-                return False
+                raise ConnectionError('Invalid memory authorization framing')
             response = json.loads(raw)
             result = response.get('result') if isinstance(response, dict) else None
-            return (isinstance(response, dict) and response.get('jsonrpc') == '2.0'
-                    and type(response.get('id')) is int and response['id'] == 1
-                    and 'error' not in response and isinstance(result, dict)
-                    and set(result) == {'allowed'} and result['allowed'] is True)
+            valid = (isinstance(response, dict) and response.get('jsonrpc') == '2.0'
+                     and type(response.get('id')) is int and response['id'] == 1
+                     and 'error' not in response and isinstance(result, dict)
+                     and set(result) == {'allowed'} and type(result['allowed']) is bool)
+            if not valid:
+                raise ConnectionError('Invalid memory authorization result')
+            return result['allowed']
         except Exception:
+            if expected_generation is not None:
+                raise UnconfirmedWrite from None
             return False
     return authorize
 
@@ -970,11 +1000,15 @@ def close_listener(server, path, identity):
 def serve(config):
     """Запустить оба listener и завершить их после SIGINT/SIGTERM."""
     bootstrap(config)
+    journal = None
+    if 'intakeLedgerDirectory' in config:
+        from .intake_memory import Journal
+        journal = Journal(config['intakeLedgerDirectory'])
     boundary = Boundary(config['registryPath'], config['upstream'],
                         authorize=broker_authorizer(config['registryPath'], config['authorizationSocket']),
                         cursor_key=config['cursorKey'], admin_uid=0,
                         spool_dir=config.get('spoolDirectory'),
-                        quarantine_profile=config.get('quarantineProfile'))
+                        quarantine_profile=config.get('quarantineProfile'), intake_journal=journal)
     stopped = threading.Event()
     def stop(_signum, _frame):
         stopped.set()

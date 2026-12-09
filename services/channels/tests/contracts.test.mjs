@@ -9,12 +9,29 @@ import {validateConfig} from '../dist/config.js';
 import {encodeCursor,decodeCursor} from '../dist/cursor.js';
 const id='11111111-1111-4111-8111-111111111111';
 const input={operationId:'op',packetId:id,ownerId:'owner',sourceId:'telegram',asOf:'2026-10-31T00:00:00Z',eventType:'message.incoming',direction:'incoming',sourceRef:{botId:'123',chatId:'456',threadId:null},author:{kind:'human',id:'456'},facts:{hasText:true,contentKinds:['text']},replyTo:null};
-test('all fourteen operations have closed schemas and declared profile',()=>{
- assert.equal(operations.length,14);assert.ok(validate('profile',profile,true));
+test('all fifteen operations have closed schemas and declared profile',()=>{
+ assert.equal(operations.length,15);assert.ok(validate('profile',profile,true));
  assert.ok(validate('resolveRequest',input,true));assert.equal(validate('resolveRequest',{...input,token:'secret'},true),false);
  for(const sourceRef of [{botId:'123',chatId:'456',threadId:0},{botId:'123',chatId:'456',threadId:'0'},{botId:'123',chatId:456,threadId:null}])assert.equal(validate('resolveRequest',{...input,sourceRef},true),false);
  const q=request('resolve',input);assert.deepEqual(q.initialFields,{});assert.deepEqual(input.initialFields,undefined);
  assert.throws(()=>request('types.get',{type:{code:'mail',version:1}}),{code:'UNSUPPORTED_PROFILE'});
+});
+test('trusted owner scope cannot enable unrestricted administrative or gateway operations',()=>{
+ const gateway={ownerIds:[],trustedOwner:true,operations:['telegram.ensure'],sourceIds:['telegram'],replySourceIds:[],connectionIds:null,
+  telegramBootstrap:{sourceId:'telegram',botId:'123',credentialsRef:'telegram_active'}};
+ const cfg={databaseUrl:'postgresql://localhost/test',natsUrl:'nats://localhost:4222',natsOptionsFile:'/protected/nats',cursorKeyFile:'/protected/key',callers:{gateway}};
+ assert.deepEqual(validateConfig(cfg),cfg);
+ const pair=[gateway.telegramBootstrap,{...gateway.telegramBootstrap,botId:'124',credentialsRef:'telegram_second'}];
+ assert.deepEqual(validateConfig({...cfg,callers:{gateway:{...gateway,telegramBootstrap:pair}}}).callers.gateway.telegramBootstrap,pair);
+ for(const invalid of [{trustedOwner:false},{trustedOwner:undefined},{ownerIds:['ordinary']},
+  {operations:['telegram.ensure','channels.publish']},{sourceIds:['telegram','other']},
+  {telegramBootstrap:{...gateway.telegramBootstrap,sourceId:'other'}},{telegramBootstrap:undefined},
+  {telegramBootstrap:[...pair,{...pair[0],credentialsRef:'forged'}]}]){
+  assert.throws(()=>validateConfig({...cfg,callers:{gateway:{...gateway,...invalid}}}),/INVALID_CALLER_BINDING/);
+ }
+ const input={ownerId:'owner',sourceId:'telegram',sourceRef:{botId:'123',chatId:'456',threadId:null},actorId:'456'};
+ assert.equal(validate('telegram.ensureRequest',input),true);
+ assert.equal(validate('telegram.ensureRequest',{...input,allowedActorIds:['999']}),false);
 });
 test('normalization only sorts the author set, keeps rule arrays and null',()=>{
  const q={requestId:id,ownerId:'owner',actorId:null,reason:'test',type:{code:'telegram',version:1},sourceId:'source',botId:'123',settings:{name:'test',enabled:true,credentialsRef:'bot_main',allowedActorIds:['2','1'],extensions:{}}};

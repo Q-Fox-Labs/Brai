@@ -3,12 +3,15 @@
   "id": "intake",
   "type": "container",
   "status": "active",
-  "environments": [],
+  "environments": [
+    "dev"
+  ],
   "executableSources": [
     "services/intake/src/main.ts",
     "services/intake/src/worker.ts",
     "services/intake/src/migrate.ts",
-    "services/intake/deploy/provision.mjs"
+    "services/intake/deploy/provision.mjs",
+    "services/intake/src/health.ts"
   ],
   "inputs": {
     "build": [
@@ -39,7 +42,8 @@
       "services/intake/deploy/broker.json",
       "services/intake/migrations/002.sql",
       "services/intake/src/channel-contract.ts",
-      "services/intake/src/contact-contract.ts"
+      "services/intake/src/contact-contract.ts",
+      "services/intake/src/health.ts"
     ],
     "checks": [
       "deploy/compose.intake-test.yml",
@@ -63,7 +67,8 @@
       "services/intake/tests/integration/channels.test.mjs",
       "services/intake/tests/contact-fixture.mjs",
       "services/intake/tests/contact-contract.test.mjs",
-      "services/intake/tests/integration/contacts.test.mjs"
+      "services/intake/tests/integration/contacts.test.mjs",
+      "services/intake/tests/primary/**"
     ]
   },
   "dependencies": [
@@ -101,7 +106,7 @@
   ],
   "commands": {
     "build": "npm run build",
-    "check": "node --test tests/*.test.mjs"
+    "check": "node --test tests/*.test.mjs tests/primary/*.test.mjs"
   },
   "delivery": {
     "kind": "oci-context",
@@ -121,7 +126,8 @@
       "services/intake/dist/main.js",
       "services/intake/dist/worker.js",
       "services/intake/dist/migrate.js",
-      "services/intake/deploy/provision.mjs"
+      "services/intake/deploy/provision.mjs",
+      "services/intake/dist/health.js"
     ],
     "smokeImports": [
       "services/intake/dist/channel-contract.js",

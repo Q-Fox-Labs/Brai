@@ -2,7 +2,7 @@
 // ABOUTME: Транзакционные блокировки защищают параллельные результаты; очередей повторов нет.
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { Fault, type Binding, type Event, type Packet, type Reject, type Store } from './types.js';
+import { Fault, type ScopedBinding, type Event, type Packet, type Reject, type Store } from './types.js';
 /** Создаёт PostgreSQL адаптер; пул принадлежит вызывающей программе. */
 export function createStore(pool: Pool): Store {
  async function transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -15,8 +15,13 @@ export function createStore(pool: Pool): Store {
  const find = async (source: string, eventId: string): Promise<Packet | null> => (await pool.query('SELECT body FROM intake.intake_packets WHERE source=$1 AND event_id=$2',[source,eventId])).rows[0]?.body ?? null;
  return {
   get, find,
-  async ready() { await pool.query('SELECT id FROM intake.intake_packets LIMIT 0'); await pool.query('SELECT source FROM intake.intake_control_events LIMIT 0'); },
-  async register(event: Event, binding: Binding, hash: string, acceptedAt?: string) {
+  async ready() {
+   await pool.query('SELECT id,body FROM intake.intake_packets LIMIT 0');
+   await pool.query('SELECT id,current_revision FROM intake.intake_receipts LIMIT 0');
+   await pool.query('SELECT source,sequence FROM intake.intake_rejections LIMIT 0');
+   await pool.query('SELECT source,event_id FROM intake.intake_control_events LIMIT 0');
+  },
+  async register(event: Event, binding: ScopedBinding, hash: string, acceptedAt?: string) {
    return transaction(async c => {
     // AIDEV-NOTE: Advisory lock живёт только в транзакции; это сериализация ключа, не lease/очередь.
     await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[event.source + '/' + event.eventId]);
@@ -33,7 +38,7 @@ export function createStore(pool: Pool): Store {
     }
     const id = randomUUID();
     const receivedAt = acceptedAt ?? (await c.query('SELECT now() AS time')).rows[0].time.toISOString();
-    const packet: Packet = {id,ownerId:binding.ownerId,source:event.source,eventId:event.eventId,inputHash:hash,original:event,receiptId,receivedAt,mode,scenario:mode === 'jetstream' ? 'forward.v1' : event.type === 'message.incoming' ? 'incoming.v1' : 'outgoing.v1',state:'registered',workflowId:mode === 'temporal' ? 'intake/v1/' + id : null,jobs:{},attempts:{},dispatch:{},resumeVersion:0,reason:null};
+    const packet: Packet = {id,...(mode==='temporal'?{workflowVersion:2 as const}:{}),ownerId:binding.ownerId,source:event.source,eventId:event.eventId,inputHash:hash,original:event,receiptId,receivedAt,mode,scenario:mode === 'jetstream' ? 'forward.v1' : event.type === 'message.incoming' ? 'incoming.v1' : 'outgoing.v1',state:'registered',workflowId:mode === 'temporal' ? 'intake/v1/' + id : null,jobs:{},attempts:{},dispatch:{},resumeVersion:0,reason:null};
     await c.query('INSERT INTO intake.intake_packets(id,owner_id,source,event_id,input_hash,receipt_id,body) VALUES($1,$2,$3,$4,$5,$6,$7)',[id,binding.ownerId,event.source,event.eventId,hash,receiptId,packet]);
     return packet;
    });
@@ -53,9 +58,10 @@ export function createStore(pool: Pool): Store {
     const p = (await c.query('SELECT body FROM intake.intake_packets WHERE id=$1 FOR UPDATE',[id])).rows[0]?.body as Packet | undefined;
     if (!p || (control && p.ownerId!==control.ownerId)) throw new Fault('NOT_FOUND');
     if(replay) return p;
+    const inboxRef = p.inboxRef && JSON.stringify(p.inboxRef), agentInput = p.agentInput && JSON.stringify(p.agentInput);
     const original = JSON.stringify(p.original), prepared = p.prepared && JSON.stringify(p.prepared), context=p.context && JSON.stringify(p.context),contactRequest=p.contactRequest&&JSON.stringify(p.contactRequest),contact=p.contact&&JSON.stringify(p.contact),contactDiagnostics=p.contactDiagnostics&&JSON.stringify(p.contactDiagnostics);
     change(p);
-    if (JSON.stringify(p.original) !== original || (prepared && JSON.stringify(p.prepared) !== prepared) || (context && JSON.stringify(p.context)!==context) || (contactRequest && JSON.stringify(p.contactRequest)!==contactRequest) || (contact && JSON.stringify(p.contact)!==contact) || (contactDiagnostics && JSON.stringify(p.contactDiagnostics)!==contactDiagnostics)) throw new Fault('IMMUTABLE_INPUT');
+    if (JSON.stringify(p.original) !== original || (inboxRef && JSON.stringify(p.inboxRef)!==inboxRef) || (agentInput && JSON.stringify(p.agentInput)!==agentInput) || (prepared && JSON.stringify(p.prepared) !== prepared) || (context && JSON.stringify(p.context)!==context) || (contactRequest && JSON.stringify(p.contactRequest)!==contactRequest) || (contact && JSON.stringify(p.contact)!==contact) || (contactDiagnostics && JSON.stringify(p.contactDiagnostics)!==contactDiagnostics)) throw new Fault('IMMUTABLE_INPUT');
     await c.query('UPDATE intake.intake_packets SET body=$2 WHERE id=$1',[id,p]);
     if(control) await c.query('INSERT INTO intake.intake_control_events(source,event_id,owner_id,input_hash,packet_id) VALUES($1,$2,$3,$4,$5)',[control.source,control.eventId,control.ownerId,control.inputHash,id]);
     return p;

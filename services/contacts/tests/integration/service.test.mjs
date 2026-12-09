@@ -4,10 +4,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
-import {startContacts,observation,enabled,eventually} from './fixture.mjs';
+import {startContacts,observation,enabled,eventually,run} from './fixture.mjs';
+import {verifySharedContacts} from './shared-regression.mjs';
 const options={skip:!enabled,timeout:45000};let f;
 test.before(async()=>{if(enabled)f=await startContacts();});
 test.after(async()=>{await f?.close();});
+test('trusted Intake preserves independent contact history for each Auth owner',options,async()=>{
+ await verifySharedContacts(f.app);
+});
 test('six operations, isolated owners, two bots, current profile and receipts',options,async()=>{
  assert.equal((await f.rpc('status')).ready,true);
  const q=observation({identity:{namespace:'telegram',externalId:'10001'}}),one=await f.rpc('resolve',q);
@@ -59,6 +63,7 @@ test('rollback before receipt leaves no contact or identity; runtime cannot edit
  for(const sql of ["UPDATE contacts.contact_operations SET input_hash='bad'","DELETE FROM contacts.contact_operations","UPDATE contacts.contact_identities SET external_id='9'","UPDATE contacts.contacts SET owner_id='foreign'","CREATE TABLE contacts.forbidden(id int)"])await assert.rejects(f.app.query(sql),{code:'42501'});
 });
 test('SQL lock deadline, overload and connection termination release resources without crash',options,async()=>{
+ const health=()=>run('services/contacts/dist/health.js',{CONTACTS_CONFIG:f.temp+'/runtime.json'});
  const q=observation({identity:{namespace:'telegram',externalId:'10006'}});
  const holder=await f.owner.connect();await holder.query('BEGIN');
  await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1,67312))",['identity/'+JSON.stringify(['fixture','telegram','10006'])]);
@@ -70,7 +75,13 @@ test('SQL lock deadline, overload and connection termination release resources w
  try{const results=await Promise.all(Array.from({length:20},()=>f.rpc('resolve',observation({identity:{namespace:'telegram',externalId:'10007'}})).catch(e=>e)));assert.ok(results.some(x=>x.code==='BUSY'));assert.ok(results.some(x=>x.code==='DEADLINE_EXCEEDED'));}
  finally{await h.query('ROLLBACK');h.release();}
  assert.equal((await f.rpc('status')).ready,true);
- await f.restart('postgresql://contacts_test:intake-test@127.0.0.1:1/brai_contacts_test');assert.equal((await f.rpc('status')).ready,false);await f.restart();assert.equal((await f.rpc('status')).ready,true);
+ assert.equal(await health().done,0);
+ await f.restart('postgresql://contacts_test:intake-test@127.0.0.1:1/brai_contacts_test');
+ assert.equal((await f.rpc('status')).ready,false);
+ const failed=health();assert.equal(await failed.done,1);assert.equal(failed.output().trim(),'CONTACTS_NOT_READY');
+ await f.restart();
+ assert.equal((await f.rpc('status')).ready,true);
+ assert.equal(await health().done,0);
 });
 test('wire limits, closed DTO, malformed UTF-8 and uppercase input UUID replay policy',options,async()=>{
  await assert.rejects(f.rpc('resolve',{...observation(),extra:true}),{code:'INVALID_REQUEST'});
