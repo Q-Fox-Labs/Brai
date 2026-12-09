@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sqlite3
 from tempfile import NamedTemporaryFile
 from types import SimpleNamespace
 
@@ -657,7 +658,7 @@ class IntakeIngress:
     async def _release_files(self, operation=None):
         try:
             await asyncio.to_thread(self.store.release_completed_files, self.root, operation)
-        except OSError:
+        except (OSError, sqlite3.OperationalError):
             self.reconcile_files = True
             _LOG.warning('INTAKE_STAGED_FILE_CLEANUP_PENDING')
 

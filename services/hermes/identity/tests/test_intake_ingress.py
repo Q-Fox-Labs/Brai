@@ -1,6 +1,7 @@
 # ABOUTME: Проверяет журнал допуска Telegram и неизменные заявки Hermes в Приёме.
 # ABOUTME: SQLite настоящая, Telegram, NATS и native IPC используют синтетические порты.
 import os
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
@@ -282,6 +283,9 @@ class IntakeIngressTests(unittest.IsolatedAsyncioTestCase):
         with patch('identity.intake_ingress_store.os.unlink', side_effect=OSError('synthetic busy file')):
             await recovered.pump()
         self.assertTrue(all(recovered.store.file(ident) for ident in first_ids))
+        with patch.object(recovered.store, 'release_completed_files', side_effect=sqlite3.OperationalError('database is locked')):
+            await recovered.pump()
+        self.assertTrue(recovered.reconcile_files)
         recovered = self.make_intake('prepared')
         recovered.call, recovered.peer, recovered._dispatch = self.call, self.peer, dispatch
         await recovered.pump()
