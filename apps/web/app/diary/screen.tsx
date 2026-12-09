@@ -75,6 +75,9 @@ function DiaryAccount({userId, onUnauthorized}: Props) {
     if (response.status === 401) {unauthorized.current(); throw new Error("Войдите снова, чтобы открыть Дневник.");}
     if (!response.ok) {
       const value = await response.json().catch(() => ({}));
+      if (response.status === 413 && value.code === "OWNER_QUOTA_EXCEEDED") {
+        throw Object.assign(new Error("Личное хранилище заполнено. Освободите место и продолжите загрузку."), {status:413});
+      }
       throw Object.assign(new Error(response.status === 413 ? "Файл превышает допустимый размер." : value.code === "IDEMPOTENCY_CONFLICT" ? "Для этой попытки уже принят другой файл. Выберите исходный файл." : "Не удалось подтвердить действие. Обновите запись перед повтором."), {status: response.status});
     }
     const value = await response.json();

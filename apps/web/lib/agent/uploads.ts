@@ -84,6 +84,9 @@ async function uploadOne(scope: UploadScope, input: UploadFileInput, signal: Abo
       if (prepared.status !== "ready") throw new Error(`Хранилище не подтвердило «${input.filename}». Файл сохранён в черновике; повторите отправку.`);
       return prepared.id;
     }
+    if (upload?.status === 413 && upload.headers.get("X-Artifact-Error") === "OWNER_QUOTA_EXCEEDED") {
+      throw new Error("Личное хранилище заполнено. Освободите место и отправьте файл снова. Черновик сохранён.");
+    }
     if (upload && upload.status !== 409) throw new Error(`Не удалось загрузить «${input.filename}» (HTTP ${upload.status}). Файл и текст сохранены; повторите отправку.`);
     if (signal.aborted) throw new Error("Загрузка отменена после смены чата или аккаунта. Черновик сохранён.");
     prepared = await prepare(scope, input.requestId, input.kind, input.filename, input.file, signal, fetcher);

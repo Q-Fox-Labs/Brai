@@ -199,21 +199,23 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
   async function finishResumable(session:StoreSession,record:ArtifactRecord){
     const partial=record.resumable;
     if(!partial||partial.offset!==partial.totalBytes)return;
+    files.verifyTemp(partial.tempName, record.artifact);
     const inspected=await files.inspectTemp(partial.tempName);
     if(inspected.sizeBytes!==partial.totalBytes)throw new ArtifactError("STORAGE_UNAVAILABLE");
     record.publication={tempName:partial.tempName,...inspected};await save(session,record);
-    await files.publish(record.artifact.artifactId,record.publication);
+    await files.publish(record.artifact.artifactId,record.publication,record.artifact.ownerId);
     record.artifact.status="ready";record.artifact.sizeBytes=inspected.sizeBytes;record.artifact.sha256=inspected.sha256;
     delete record.publication;await save(session,record);
   }
   async function recover(session:StoreSession,record:ArtifactRecord):Promise<"ready"|"failed"|undefined> {
     if(record.artifact.status!=="pending"&&record.artifact.status!=="failed")return;
     if(record.publication){
+      files.verifyTemp(record.publication.tempName, record.artifact);
       let published=await files.inspect(record.artifact.artifactId);
       if(!published&&record.resumable&&record.resumable.offset===record.resumable.totalBytes){
         const temporary=await files.inspectTemp(record.publication.tempName);
         if(temporary.sizeBytes===record.publication.sizeBytes&&temporary.sha256===record.publication.sha256){
-          await files.publish(record.artifact.artifactId,record.publication);published=temporary;
+          await files.publish(record.artifact.artifactId,record.publication,record.artifact.ownerId);published=temporary;
         }
       }
       if(published&&published.sizeBytes===record.publication.sizeBytes&&published.sha256===record.publication.sha256){
@@ -247,7 +249,7 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
       // AIDEV-NOTE: Намерение фиксируется до FS; при потерянном commit ответ не считаем успехом.
       await save(session,record);
       combined.throwIfAborted();
-      await files.publish(record.artifact.artifactId,publication);
+      await files.publish(record.artifact.artifactId,publication,record.artifact.ownerId);
       record.artifact.status="ready";record.artifact.sizeBytes=publication.sizeBytes;record.artifact.sha256=publication.sha256;record.artifact.internalUrl=base(config.internalBaseURL)+"/files/"+record.artifact.artifactId;
       delete record.publication;await save(session,record);return view(record);
     }))!;
@@ -280,7 +282,7 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
       const partial=record.resumable;
       if(partial.offset!==input.offset||partial.totalBytes!==input.totalBytes||partial.chain!==input.chain)throw conflict();
       const length=Math.min(chunkBytes,input.totalBytes-input.offset);
-      const digest=await files.append(partial.tempName,source,input.offset,length,combined);
+      const digest=await files.append(partial.tempName,source,input.offset,length,combined,record.artifact);
       partial.chain=createHash("sha256").update(Buffer.from(partial.chain+digest,"hex")).digest("hex");partial.offset+=length;
       await save(session,record);
       await finishResumable(session,record);

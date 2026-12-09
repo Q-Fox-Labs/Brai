@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {mkdtemp,mkdir,stat,rm,readdir,readFile,writeFile} from "node:fs/promises";
-import {constants,tmpdir} from "node:os";
+import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {randomUUID,createHash} from "node:crypto";
 import {getEventListeners} from "node:events";
@@ -50,16 +50,18 @@ test("owner quota staging persists across restart and publication preserves the 
   const stale = [];
   for await (const item of reopened.staleTemps(Infinity)) stale.push(item);
   assert.deepEqual(stale, [{artifactId:id, tempName:entry.tempName}]);
-  await assert.rejects(reopened.publish(randomUUID(), entry), {code:"INVALID_ARGUMENT"});
-  await reopened.publish(id, entry);
+  await assert.rejects(reopened.publish(randomUUID(), entry, owner), {code:"INVALID_ARGUMENT"});
+  await assert.rejects(reopened.publish(id, entry, "other-owner"), {code:"STORAGE_UNAVAILABLE"});
+  await assert.rejects(reopened.append(entry.tempName, bytes(), 3, 3, undefined, {artifactId:id,ownerId:"other-owner"}), {code:"STORAGE_UNAVAILABLE"});
+  await reopened.publish(id, entry, owner);
   assert.equal((await stat(join(root, "files", id))).ino, staged.ino);
   assert.deepEqual(await readFile(join(root, "files", id)), Buffer.from("abc"));
-  const flat = await legacy.write(randomUUID(), bytes(), 3);
-  await assert.rejects(reopened.append(flat.tempName, bytes(), 3, 3), {code:"STORAGE_UNAVAILABLE"});
+  const flatId = randomUUID();
+  const flat = await legacy.write(flatId, bytes(), 3);
+  await assert.rejects(reopened.append(flat.tempName, bytes(), 3, 3, undefined, {artifactId:flatId,ownerId:owner}), {code:"STORAGE_UNAVAILABLE"});
   await reopened.removeTemp(flat.tempName);
 }));
-test("Linux EDQUOT maps to a user quota error, ENOSPC remains a storage failure", () => {
-  assert.equal(storageError({errno:-constants.errno.EDQUOT}).code, "OWNER_QUOTA_EXCEEDED");
-  assert.equal(storageError({code:"EDQUOT"}).status, 413);
+test("unscoped filesystem quota errors remain storage failures", () => {
+  assert.equal(storageError({code:"EDQUOT"}).code, "STORAGE_UNAVAILABLE");
   assert.equal(storageError({code:"ENOSPC"}).code, "STORAGE_UNAVAILABLE");
 });

@@ -7,7 +7,7 @@ import {resolve,join} from 'node:path';
 import {pipeline} from 'node:stream/promises';
 import type {Pool} from 'pg';import type {NatsConnection} from 'nats';
 import type {ArtifactsCore} from './core.js';import type {Config} from './config.js';import {artifactsReadiness} from './health.js';import {ArtifactError,storageError} from './errors.js';
-const send=(res:ServerResponse,status:number,code:string,close=false)=>{if(!res.headersSent){res.writeHead(status,{'Cache-Control':'no-store',...(close?{'Connection':'close'}:{})});res.end(code);}};
+const send=(res:ServerResponse,status:number,code:string,close=false)=>{if(!res.headersSent){res.writeHead(status,{'Cache-Control':'no-store',...(code==='OWNER_QUOTA_EXCEEDED'?{'X-Artifact-Error':code}:{}),...(close?{'Connection':'close'}:{})});res.end(code);}};
 const rejectBody=(req:IncomingMessage,res:ServerResponse,status:number,code:string)=>{send(res,status,code,true);res.once('finish',()=>req.destroy());};
 const tokenPath=/^\/(upload|share)\/([A-Za-z0-9_-]{16,512})$/;
 function streamBody(req:IncomingMessage):AsyncIterable<Uint8Array>{return req;}
