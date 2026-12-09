@@ -879,12 +879,18 @@ class Broker:
             if (profile['role'] not in ('creator', 'admin') or not request_turn or not request_turn['privateChat']
                     or self.turns.get(peer_uid) is not request_turn):
                 raise PermissionError('Private manager turn required')
+            async def check_turn():
+                current = await self.authorize(peer_uid)
+                if (self.turns.get(peer_uid) is not request_turn
+                        or any(current[key] != profile[key] for key in ('userId','profileId','role','generation'))):
+                    raise PermissionError('Owner turn changed')
             result = await self.control.call(method, {'uid': peer_uid, 'telegramId': request_turn['telegramId'],
-                'requestId': request_turn['inputId'], 'args': params['args']})
-            current = await self.authorize(peer_uid)
-            if (self.turns.get(peer_uid) is not request_turn
-                    or any(current[key] != profile[key] for key in ('userId','profileId','role','generation'))):
-                raise PermissionError('Owner turn changed')
+                'requestId': request_turn['inputId'], 'args': params['args']}, timeout=None)
+            await check_turn()
+            if 'prepared' in result:
+                commit = await self.control.call('telegram.access-commit', {'uid':peer_uid, 'prepared':result['prepared']})
+                await check_turn()
+                return commit if 'code' in commit else {**commit, 'account':result['account']}
             return result
         if method == 'telegram.accounts' and not params:
             scope = {'uid': peer_uid}

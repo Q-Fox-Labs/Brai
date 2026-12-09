@@ -963,6 +963,9 @@
                       "users",
                       "applications"
                     ]
+                  },
+                  "cursor": {
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -1019,7 +1022,59 @@
             },
             {
               "required": [
+                "prepared",
                 "account"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "telegram.access-commit",
+      "description": "Commit the exact grant prepared for a verified private manager turn. Called only by the root broker.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "uid",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        {
+          "name": "prepared",
+          "required": true,
+          "schema": {
+            "type": "object",
+            "required": [
+              "actorId",
+              "sender",
+              "action",
+              "telegramId",
+              "expectedUser",
+              "role",
+              "requestId"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object",
+          "oneOf": [
+            {
+              "required": [
+                "code"
+              ]
+            },
+            {
+              "required": [
+                "role",
+                "status",
+                "preparation"
               ]
             }
           ]

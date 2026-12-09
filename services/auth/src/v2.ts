@@ -29,8 +29,9 @@ const trusted={
  "telegram-code-issue":z.strictObject({telegramId,requestId:id}),
  "identity-provision":z.strictObject({requestId:id,telegramId,name:z.string().min(1).max(200).optional(),role,userId:id.optional(),profileId:id.optional(),status}),
  "telegram-access":z.discriminatedUnion('action',[
-  z.strictObject({action:z.literal('directory'),actorId:id,sender:adminTelegramId}),
-  z.strictObject({action:z.literal('grant'),actorId:id,sender:adminTelegramId,telegramId:adminTelegramId,expectedUser:id.nullable(),role:inviteRole,requestId:id}),
+  z.strictObject({action:z.literal('directory'),actorId:id,sender:adminTelegramId,after:id.optional()}),
+  z.strictObject({action:z.literal('decision-state'),actorId:id,sender:adminTelegramId,userId:id,applicationId:z.uuid(),operationId:z.uuid().optional()}),
+  z.strictObject({action:z.literal('grant'),actorId:id,sender:adminTelegramId,telegramId:adminTelegramId,expectedUser:id.nullable(),role:inviteRole,requestId:id,applicationId:z.uuid().optional()}),
  ]),
  "welcome-register":z.strictObject({requestId:id,telegramId:adminTelegramId,name:z.string().min(1).max(200).optional()}),
  "profile-ready":z.strictObject({userId:id,profileId:id}),
@@ -39,7 +40,7 @@ const trusted={
 const admin={
  "users-add":z.strictObject({requestId:id,telegramId:adminTelegramId,role:inviteRole.optional()}),
  "users-revoke":z.strictObject({requestId:id,userId:id}),
- "users-operation-get":z.strictObject({requestId:id}),
+ "users-operation-get":z.union([z.strictObject({requestId:id}),z.strictObject({operationId:z.uuid()})]),
  "users-list":z.strictObject({}),"users-get":z.strictObject({userId:id}),
  "role-set":z.strictObject({userId:id,role,requestId:id.optional()}),"status-set":z.strictObject({userId:id,status,requestId:id.optional()}),
  "sessions-revoke":z.strictObject({userId:id}),"invite-create":z.strictObject({role:inviteRole.optional()}),

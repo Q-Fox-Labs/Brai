@@ -46,6 +46,16 @@ _WAITING_TEXT = re.compile(
 )
 
 
+def shared_profile_links(message):
+    """Извлечь устойчивые ссылки из видимых Telegram-профилей без номера телефона."""
+    sender = getattr(getattr(message, 'forward_origin', None), 'sender_user', None)
+    entities = [*(getattr(message, 'entities', None) or ()), *(getattr(message, 'caption_entities', None) or ())]
+    people = [sender, *(getattr(entity, 'user', None) for entity in entities)]
+    ids = [getattr(person, 'id', None) for person in people if not getattr(person, 'is_bot', False)]
+    ids.append(getattr(getattr(message, 'contact', None), 'user_id', None))
+    return [f'tg://user?id={value}' for value in dict.fromkeys(ids) if type(value) is int and value > 0]
+
+
 def capture_attachment_name(event):
     """Добавить исходное имя одиночного вложения перед объединением набора."""
     inputs = getattr(event, '_brai_identity_inputs', None)
@@ -1463,13 +1473,7 @@ class Resolver:
                   'media_text_inlined', 'reply_to_message_id', 'reply_expected')
         data = {key: getattr(event, key) for key in fields if getattr(event, key, None) is not None}
         if private and profile.get('role') in ('creator', 'admin'):
-            raw = getattr(event, 'raw_message', None)
-            sender = getattr(getattr(raw, 'forward_origin', None), 'sender_user', None)
-            mentioned = [getattr(entity, 'user', None) for entity in
-                         (*(getattr(raw, 'entities', None) or ()), *(getattr(raw, 'caption_entities', None) or ()))]
-            ids = [getattr(person, 'id', None) for person in [sender, *mentioned] if not getattr(person, 'is_bot', False)]
-            ids.append(getattr(getattr(raw, 'contact', None), 'user_id', None))
-            links = [f'tg://user?id={value}' for value in dict.fromkeys(ids) if type(value) is int and value > 0]
+            links = shared_profile_links(getattr(event, 'raw_message', None))
             if links:
                 data['text'] = (data.get('text', '') + '\nПрофиль Telegram: ' + ', '.join(links)).strip()
         reply = self._reply_data(profile, route, private, event)

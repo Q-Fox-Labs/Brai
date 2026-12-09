@@ -9,3 +9,5 @@
 Проверка проекта выполняется командой `npm test --workspace=@brai/welcome`.
 
 Справочная получает [системную инструкцию](src/prompt.md) и [тексты справки](src/help.md) из поставки.
+
+Сквозная проверка Telegram-доступа находится в `tests/integration/telegram-access.mjs`. Она использует пустые тестовые базы `brai_auth_test` и `brai_welcome_test` после миграций Auth и Welcome. Укажите private Unix-сокет и порт PostgreSQL через PGHOST и PGPORT, а адрес отдельного локального NATS — через ACCESS_FIXTURE_NATS. В NATS нужны тестовые principals Auth, Welcome и Identity Control с правами, указанными в [контракте](CONTRACT.md). Прогон использует только синтетические профили и подменяет получение метаданных у Telegram.

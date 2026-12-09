@@ -1660,6 +1660,9 @@
                       "users",
                       "applications"
                     ]
+                  },
+                  "cursor": {
+                    "type": "string"
                   }
                 },
                 "required": [

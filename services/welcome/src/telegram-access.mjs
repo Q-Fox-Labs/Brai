@@ -12,24 +12,35 @@ export function telegramAccessHandler(pool,auth) {
   const {action,actorId,sender}=input;
   if(!['directory','grant'].includes(action))return {code:'INVALID_ACTION'};
   const scope={actorId,sender};
-  const directory=await auth.access({...scope,action:'directory'});
-  if(!Array.isArray(directory.users))return {code:directory.code??'ACCESS_UNAVAILABLE'};
   if(action==='directory'){
-   const {rows}=await pool.query(openApplications+' ORDER BY a.created_at,a.id');
+   const directory=await auth.access({...scope,action,...(input.after?{after:input.after}:{})});
+   if(!Array.isArray(directory.users))return {code:directory.code??'ACCESS_UNAVAILABLE'};
+   const {rows}=await pool.query(openApplications+' AND a.user_id::text=ANY($1::text[]) ORDER BY a.created_at,a.id',
+    [directory.users.map(user=>user.id)]);
    const users=new Map(directory.users.map(user=>[user.id,user]));
    const applications=[];
    for(const row of rows){
     const user=users.get(row.user_id);
     if(!user?.telegramIds.includes(row.telegram_id))continue;
-    if(row.status==='approving'&&user.status==='active'&&user.lifecycle?.state==='succeeded'&&
-       (user.lifecycle.id===row.operation_id||user.lifecycle.requestId==='welcome-guest:'+row.id)){
+    let preparation=null;
+    if(row.status==='approving'){
+     if(user.lifecycle && (user.lifecycle.id===row.operation_id||!row.operation_id&&user.lifecycle.requestId==='welcome-guest:'+row.id)){
+      preparation=user.lifecycle.state;
+     }else{
+      const prior=await auth.access({...scope,action:'decision-state',applicationId:row.id,userId:user.id,
+       ...(row.operation_id?{operationId:row.operation_id}:{})});
+      if(prior.code)return {code:prior.code};
+      preparation=prior.state;
+     }
+    }
+    if(preparation==='succeeded'){
      await pool.query("UPDATE welcome.applications SET status='approved' WHERE id=$1 AND status='approving'",[row.id]);
      continue;
     }
     applications.push({telegramId:row.telegram_id,name:row.name,username:row.username,occupation:row.occupation,
-     purpose:row.purpose,status:row.status,preparation:row.status==='approving'?user.lifecycle?.state:null});
+     purpose:row.purpose,status:row.status,preparation});
    }
-   return {users:directory.users,applications};
+   return {users:directory.users,applications,next:directory.next};
   }
   const {telegramId,expectedUser,role,requestId}=input;
   if(!['guest','user'].includes(role))return {code:'INVALID_ROLE'};
@@ -38,11 +49,12 @@ export function telegramAccessHandler(pool,auth) {
    await db.query('BEGIN');
    const {rows:[application]}=await db.query(openApplications+' AND a.user_id=$1 FOR UPDATE OF a',[expectedUser]);
    let result;
-   if(application && application.status==='approving' && role!==(directory.users.find(u=>u.id===expectedUser&&u.role!=='welcome')?.role??'guest')){
+   const preparing=application?.status==='approving'?await auth.resolve(telegramId):null;
+   if(application?.status==='approving' && role!==(preparing?.role==='welcome'?'guest':preparing?.role)){
     result={code:'DECISION_CONFLICT'};
    }else{
     result=await auth.access({...scope,action,telegramId,expectedUser,role,
-     requestId:application?'welcome-guest:'+application.id:requestId});
+     requestId,...(application?{applicationId:application.id}:{})});
     if(!result.code && application){
      const status=result.status==='active'?'approved':'approving';
      await db.query(`UPDATE welcome.applications SET status=$2,operation_id=$3,decided_by=coalesce(decided_by,$4),

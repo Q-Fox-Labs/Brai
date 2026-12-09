@@ -48,6 +48,20 @@ class ToolClientTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 tool_client.handle('tools/list', bad)
 
+    def test_manager_directory_catalog_and_readable_questionnaire(self):
+        for role in ('guest','user','admin','creator'):
+            with patch.object(tool_client, 'broker_call', return_value={'role':role,'tools':[]}):
+                names = {tool['name'] for tool in tool_client.handle('tools/list', {})['tools']}
+            self.assertEqual('brai_telegram_access' in names, role in ('admin','creator'))
+        record = {'applications':[{'name':'Аня','username':'anya_demo','status':'pending',
+                  'profile':'tg://user?id=723981','occupation':'Редактор','purpose':'Проверять тексты'}]}
+        with patch.object(tool_client, 'broker_call', return_value=record):
+            result = tool_client.handle('tools/call', {'name':'brai_telegram_access','arguments':{'action':'applications'}})
+        message = result['content'][0]['text']
+        for part in ('Аня @anya_demo', 'ожидает решения', 'Редактор', 'Проверять тексты'):
+            self.assertIn(part, message)
+        self.assertNotIn('723981', message)
+
     def test_login_catalog_requires_explicit_request_in_private_telegram(self):
         with patch.object(tool_client, 'broker_call', return_value={'role': 'user', 'tools': []}):
             result = tool_client.handle('tools/list', {})

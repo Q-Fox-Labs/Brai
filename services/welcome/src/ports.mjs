@@ -40,8 +40,8 @@ export function authPort(bus) {
   async approve(headers,telegramId,requestId){
    return send('users-add',{headers,body:{telegramId,requestId,role:'guest'}});
   },
-  async operation(headers,requestId){
-   return send('users-operation-get',{headers,body:{requestId}});
+  async operation(headers,requestId,operationId){
+   return send('users-operation-get',{headers,body:operationId?{operationId}:{requestId}});
   },
   async admin(headers){
    const result=await bus.request('brai.auth.v1.session',{headers,body:{}});

@@ -8,7 +8,7 @@
   "inputs": {
     "build": [],
     "runtime": ["services/welcome/package.json", "services/welcome/src/*", "services/welcome/migrations/*.sql", "services/welcome/deploy/*.service", "services/welcome/CONTRACT.md", "docs/user-agent/instructions/hermes/policies/LOCAL_VOICE.md"],
-    "checks": ["services/welcome/tests/*.test.mjs"]
+    "checks": ["services/welcome/tests/*.test.mjs", "services/welcome/tests/integration/telegram-access.mjs"]
   },
   "dependencies": [{
     "id": "dialogues",

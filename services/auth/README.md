@@ -32,6 +32,7 @@
 | `telegram-resolve` | `{telegramId}` | `{user}` или null |
 | `telegram-code-issue` | `{telegramId,requestId}` | `{code,expiresAt,origin}` |
 | `identity-provision` | `{requestId,telegramId,name?,role,userId?,profileId?,status}` | `{user}` |
+| `telegram-access` | доверенный запрос Welcome с actorId и sender, действие directory, decision-state или grant | страница профилей, состояние операции или результат выдачи |
 | `welcome-register` | `{requestId,telegramId,name?}` | `{user}` |
 | `profile-ready` | `{userId,profileId}` | `{user}` или null |
 | `invite-redeem` | `{telegramId,code,name?}` | `{user}` или null |
