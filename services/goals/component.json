@@ -19,17 +19,11 @@
       "services/goals/package.json",
       "services/goals/schemas/asyncapi.yml",
       "services/goals/schemas/messages.schema.json",
-      "services/goals/src/api.ts",
-      "services/goals/src/domain.ts",
-      "services/goals/src/health.ts",
-      "services/goals/src/main.ts",
-      "services/goals/src/mcp.ts",
-      "services/goals/src/migrate.ts",
-      "services/goals/src/nats.ts",
-      "services/goals/src/rates.ts",
-      "services/goals/src/stdio-proxy.ts"
+      "services/goals/src/*.ts"
     ],
-    "checks": ["services/goals/tests/mcp.test.mjs", "services/goals/tests/rates.test.mjs", "services/goals/tests/postgres.integration.test.mjs"]
+    "checks": [
+      "services/goals/tests/*.test.mjs"
+    ]
   },
   "dependencies": [],
   "commands": {"build": "npm run build", "check": "node --test tests/*.test.mjs"},
