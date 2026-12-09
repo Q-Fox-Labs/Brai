@@ -473,3 +473,23 @@ test('planner compares logical fingerprints while retaining actual program finge
   assert.equal(result.state, 'unchanged');
   assert.equal(state.current.components.auth.fingerprints.build, keys('previous-program').build);
 });
+
+test('bootstrap packages only the five new intake owners before registration', async () => {
+  const {ports,state} = fixture();
+  const owners = ['channels','contacts','inbox','understanding','intake'];
+  for (const id of owners) {
+    state.graph.components.set(id,component(id));
+    state.graph.order.push(id);
+    state.next[id]=keys(id);
+  }
+  const args=['prepare-intake','--source',source,'--expected',base];
+  const result=await main(args,ports,'/repository');
+  assert.deepEqual(result.components,owners);
+  assert.equal(state.candidate.expectedBase,base);
+  assert.deepEqual(state.candidate.components.map(row=>row.id),owners);
+  assert.equal(result.candidatePath,'/candidate.json');
+  assert.ok(state.calls.filter(call=>call[0]==='operator').every(call=>call[1]==='status'));
+  await assert.rejects(main(['prepare-intake','--source',source,'--expected',releaseId],ports,'/repository'),/STALE_BASE/);
+  state.current.components.intake={};
+  await assert.rejects(main(args,ports,'/repository'),/INITIAL_INTAKE_COMPONENT_REQUIRED/);
+});
