@@ -47,7 +47,10 @@ function localInput(operation:string,value:unknown,limits:{page?:number;items?:n
     case "referenceList":scope(input.scope,false);if(!Array.isArray(input.nativeItemIds))fail();if(limits.items!==undefined&&input.nativeItemIds.length>limits.items)throw new ArtifactError("PAYLOAD_TOO_LARGE");for(const id of input.nativeItemIds)str(id);break;
     case "linkCreate":if(input.expiresAt!==undefined){if(typeof input.expiresAt!=="string")fail();timestamp(input.expiresAt);}break;
     case "linkRevoke":str(input.linkId);break;
-    case "get":case "delete":case "relationList":break;
+    case "delete":
+      if(input.guard !== undefined){const g=object(input.guard);str(g.ownerId,128);if(typeof g.version!=="string"||!/^[a-f0-9]{64}$/.test(g.version))fail();}
+      break;
+    case "get":case "relationList":break;
     default:fail();
   }
 }
@@ -101,17 +104,66 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
     });
   }
   function storageVersion(a:Artifact, committedBytes:number) {
-    return createHash("sha256").update(canonical([a.artifactId,a.ownerId,a.updatedAt,a.status,a.filename,a.title,a.details ?? null,a.sha256,committedBytes])).digest("hex");
+    const metadata=[a.filename,a.title,a.mimeType,a.source,a.extension,a.materialCreatedAt ?? null,a.geotag ?? null,a.details ?? null];
+    return createHash("sha256").update(canonical([a.artifactId,a.ownerId,a.updatedAt,a.status,metadata,a.sha256,committedBytes])).digest("hex");
   }
-  async function remove(id:string) {
+  async function deletionTemps(record:ArtifactRecord):Promise<string[]> {
+    // A completed resumable upload retains its old checkpoint for HEAD. Its temporary inode
+    // was unlinked on publication, and older installations used a different temp path layout.
+    if(record.artifact.sizeBytes!==null)return [];
+    const names=new Set([record.publication?.tempName,record.resumable?.tempName].filter((name):name is string=>!!name));
+    for(const name of names) {
+      try{files.verifyTemp(name,record.artifact);}
+      catch(error){
+        if(error instanceof PendingOwnerMigration || error instanceof ArtifactError && error.code==="INVALID_ARGUMENT")
+          throw new ArtifactError("DELETE_DATA_UNVERIFIED",{cause:error});
+        throw error;
+      }
+    }
+    // A pending row can coexist with a published inode after a lost ACK. Only its saved
+    // publication intent proves that these are the bytes associated with the selection.
+    const existing=await files.inspect(record.artifact.artifactId);
+    if(existing && (!record.publication || existing.sizeBytes!==record.publication.sizeBytes ||
+                    existing.sha256!==record.publication.sha256))throw new ArtifactError("DELETE_DATA_UNVERIFIED");
+    return [...names];
+  }
+  async function finishDeletion(session:StoreSession,record:ArtifactRecord,temps:string[]) {
+    for(const name of temps)await files.removeTemp(name);
+    await files.remove(record.artifact.artifactId);
+    delete record.publication;
+    delete record.resumable;
+    if(record.deletion?.fingerprint)Object.assign(record.artifact,record.deletion.fingerprint);
+    record.artifact.status="deleted";
+    record.artifact.deletedAt=date();
+    await save(session,record);
+    return view(record);
+  }
+  async function remove(id:string,requestId:string,guard?:{ownerId:string;version:string}) {
     return locked([key(id)],async session=>{
-      const record=await required(session,id);
-      if(record.artifact.status==="deleted")return view(record);
-      if(record.artifact.status!=="ready"&&record.artifact.status!=="deleting")throw conflict();
-      if(record.artifact.status==="ready"){record.artifact.status="deleting";delete record.artifact.internalUrl;await save(session,record);}
-      // AIDEV-NOTE: deleting фиксируется до unlink, чтобы разрешения закрылись сразу.
-      await files.remove(record.artifact.artifactId);
-      record.artifact.status="deleted";record.artifact.deletedAt=date();await save(session,record);return view(record);
+      const record=await required(session,id), a=record.artifact;
+      if(guard){
+        if(a.ownerId!==guard.ownerId)throw new ArtifactError("NOT_FOUND");
+        const replay=record.deletion?.requestId===requestId && record.deletion.version===guard.version;
+        const bytes=a.sizeBytes ?? record.publication?.sizeBytes ?? record.resumable?.offset ?? 0;
+        if(!replay && (["deleted","deleting"].includes(a.status)||storageVersion(a,bytes)!==guard.version))throw conflict();
+        if(!replay)record.deletion={requestId,version:guard.version};
+      }
+      if(a.status==="deleted")return view(record);
+      if(!guard && a.status!=="ready" && a.status!=="deleting")throw conflict();
+      const temps=await deletionTemps(record);
+      if(a.status!=="deleting"){
+        if(record.deletion && a.sizeBytes===null){
+          // Preserve the established deleted DTO: report only acknowledged bytes, even if
+          // a crash left an uncommitted tail. Persist their fingerprint before unlink.
+          const publication=record.publication, partial=record.resumable;
+          if(publication)record.deletion.fingerprint={sizeBytes:publication.sizeBytes,sha256:publication.sha256};
+          else if(partial?.offset)record.deletion.fingerprint=await files.inspectTemp(partial.tempName,partial.offset);
+          else record.deletion.fingerprint={sizeBytes:0,sha256:createHash("sha256").digest("hex")};
+        }
+        a.status="deleting"; delete a.internalUrl;
+        await save(session,record);
+      }
+      return finishDeletion(session,record,temps);
     });
   }
   async function relation(input:{modelArtifactId:string;originalArtifactId:string},add:boolean) {
@@ -179,7 +231,7 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
       case "prepare":result=await prepare(input);break;
       case "get":result=await get(input.artifactId);break;
       case "update":result=await update(input);break;
-      case "delete":result=await remove(input.artifactId);break;
+      case "delete":result=await remove(input.artifactId,input.requestId,input.guard);break;
       case "list":result=await locked([],async session=>{const list=await session.list(input as ListInput),envelope={total:list.total,limit:input.limit,offset:input.offset,sort:input.sort,order:input.order};return {...envelope,items:await collect(list.items,artifact=>{
         const a=view({artifact} as ArtifactRecord);
         if(input.includeStorage===true){
@@ -324,7 +376,7 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
       for(const id of unfinished)await locked([key(id)],async session=>{
         const record=await required(session,id);
         if(record.artifact.status==="deleting"){
-          await files.remove(id);record.artifact.status="deleted";record.artifact.deletedAt=date();await save(session,record);result.deleted++;
+          await finishDeletion(session,record,await deletionTemps(record));result.deleted++;
         }else {
           try {
             const outcome = await recover(session,record);
