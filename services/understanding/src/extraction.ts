@@ -56,59 +56,154 @@ export async function artifactBytes(config: Config, artifact: Artifact, signal: 
   }
 }
 
-/** Выполняет вслепую только фиксированные PDF/OCR команды в отдельном namespace. */
-async function extract(config: Config, command: string[], input: Buffer, signal: AbortSignal): Promise<string> {
-  const abort = AbortSignal.any([signal, AbortSignal.timeout(config.requestTimeoutMs)]);
+/** Запускает фиксированную команду в изоляции и читает только ограниченный stdout. */
+function tool(command: string[], input: Buffer, maximum: number, signal: AbortSignal): Promise<Buffer> {
   const args = ['--die-with-parent', '--new-session', '--unshare-all', '--cap-drop', 'ALL', '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib',
     '--symlink', 'usr/lib64', '/lib64', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--chdir', '/tmp',
     '--clearenv', '--setenv', 'LC_ALL', 'C.UTF-8', '--setenv', 'OMP_THREAD_LIMIT', '1', '--', ...command];
   return new Promise((resolve, reject) => {
-    const child = spawn('/usr/bin/bwrap', args, { signal: abort, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn('/usr/bin/bwrap', args, { signal, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore'] });
     const chunks: Buffer[] = [];
-    let bytes = 0;
+    let size = 0;
     let tooLarge = false;
+    let spawnFailed = false;
     child.stdin.on('error', () => {});
     child.stdout.on('data', (chunk: Buffer) => {
-      bytes += chunk.length;
-      if (bytes > config.maxResultBytes) { tooLarge = true; child.kill('SIGKILL'); }
+      size += chunk.length;
+      if (size > maximum) { tooLarge = true; child.kill('SIGKILL'); }
       else if (!tooLarge) chunks.push(chunk);
     });
-    child.on('error', () => reject(new Fault('EXTRACTOR_UNAVAILABLE', 503)));
+    child.on('error', () => { spawnFailed = true; });
     child.on('close', code => {
+      if (signal.aborted) { reject(signal.reason); return; }
       if (tooLarge) { reject(new Fault('REPRESENTATION_TOO_LARGE', 413)); return; }
+      if (spawnFailed) { reject(new Fault('EXTRACTOR_UNAVAILABLE', 503)); return; }
       if (code !== 0) { reject(new Fault('EXTRACTION_FAILED', 422)); return; }
-      try { resolve(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))); }
-      catch { reject(new Fault('INVALID_EXTRACTED_TEXT', 422)); }
+      resolve(Buffer.concat(chunks, size));
     });
     child.stdin.end(input);
   });
+}
+
+function decodeText(bytes: Buffer, encodingError = 'INVALID_EXTRACTED_TEXT'): string {
+  let value: string;
+  try { value = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch { throw new Fault(encodingError, 422); }
+  if (!saneText(value)) throw new Fault('INVALID_EXTRACTED_TEXT', 422);
+  return value;
 }
 
 function asText(value: string): string {
   if (!saneText(value) || !value.trim()) throw new Fault('NO_READABLE_TEXT', 422);
   return value;
 }
+
+function pngIsStatic(bytes: Buffer): boolean {
+  const signature = Buffer.from('89504e470d0a1a0a', 'hex');
+  if (!bytes.subarray(0, signature.length).equals(signature)) return false;
+  for (let offset = signature.length; offset + 12 <= bytes.length;) {
+    const name = bytes.toString('ascii', offset + 4, offset + 8);
+    offset += 12 + bytes.readUInt32BE(offset);
+    if (name === 'acTL') return false;
+    if (name === 'IEND') return offset === bytes.length;
+  }
+  return false;
+}
+
+function webpIsStatic(bytes: Buffer): boolean {
+  if (bytes.length < 12 || bytes.toString('ascii', 0, 4) !== 'RIFF' ||
+      bytes.toString('ascii', 8, 12) !== 'WEBP' || bytes.readUInt32LE(4) !== bytes.length - 8) return false;
+  let offset = 12;
+  while (offset + 8 <= bytes.length) {
+    const name = bytes.toString('ascii', offset, offset + 4);
+    const size = bytes.readUInt32LE(offset + 4);
+    if (name === 'ANIM' || name === 'ANMF' || (name === 'VP8X' && (bytes[offset + 8] & 2))) return false;
+    offset += 8 + size + size % 2;
+  }
+  return offset === bytes.length;
+}
+
+function staticRaster(type: string, bytes: Buffer): boolean {
+  if (type === 'image/png') return pngIsStatic(bytes);
+  if (type === 'image/webp') return webpIsStatic(bytes);
+  return bytes.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'));
+}
+
+async function ocrText(bytes: Buffer, maximum: number, signal: AbortSignal): Promise<string> {
+  return decodeText(await tool(['/usr/bin/tesseract', 'stdin', 'stdout', '-l', 'rus+eng'], bytes, maximum, signal));
+}
+
+// AIDEV-NOTE: Poppler writes P5 with Maxval 255. Only a completely white raster counts as a blank page.
+function blankPage(bitmap: Buffer): boolean {
+  const dimensionsEnd = bitmap.indexOf(10, 3);
+  const headerEnd = dimensionsEnd < 0 ? -1 : bitmap.indexOf(10, dimensionsEnd + 1);
+  const header = headerEnd < 0 ? '' : bitmap.toString('ascii', 0, headerEnd + 1);
+  const match = /^P5\n([1-9][0-9]*) ([1-9][0-9]*)\n255\n$/.exec(header);
+  if (!match || Number(match[1]) * Number(match[2]) !== bitmap.length - headerEnd - 1) {
+    throw new Fault('PDF_RASTER_INVALID', 422);
+  }
+  return bitmap.subarray(headerEnd + 1).every(pixel => pixel === 255);
+}
+
+async function pdfText(bytes: Buffer, config: Config, ocr: boolean, signal: AbortSignal): Promise<{ text: string; usedOcr: boolean }> {
+  if (bytes.toString('ascii', 0, 5) !== '%PDF-') throw new Fault('ARTIFACT_FORMAT_MISMATCH', 422);
+  const native = decodeText(await tool(['/usr/bin/pdftotext', '-enc', 'UTF-8', '-', '-'], bytes, config.maxResultBytes, signal));
+  const pages = native.split('\f');
+  if (pages.at(-1) === '') pages.pop();
+  let usedOcr = false;
+  let total = 0;
+  for (let index = 0; index < pages.length; index++) {
+    signal.throwIfAborted();
+    if (!pages[index].trim()) {
+      const page = String(index + 1);
+      const bitmap = await tool(['/usr/bin/pdftoppm', '-f', page, '-l', page, '-gray', '-singlefile', '-'],
+        bytes, config.maxFileBytes, signal);
+      if (!blankPage(bitmap)) {
+        if (!ocr) throw new Fault('PDF_OCR_REQUIRED', 422);
+        pages[index] = await ocrText(bitmap, config.maxResultBytes, signal);
+        if (!pages[index].trim()) throw new Fault('PDF_PAGE_UNREADABLE', 422);
+        usedOcr = true;
+      }
+    }
+    total += Buffer.byteLength(pages[index]) + 1;
+    if (total > config.maxResultBytes) throw new Fault('REPRESENTATION_TOO_LARGE', 413);
+  }
+  return { text: pages.join('\f') + (pages.length ? '\f' : ''), usedOcr };
+}
+
+/** Извлекает текст, сохраняя исходный hash и способ обработки в представлении. */
 export async function extractFile(config: Config, policy: ModelPolicy, artifact: Artifact, signal: AbortSignal): Promise<Representation> {
   const type = artifact.mimeType.split(';', 1)[0].trim();
   const pdf = type === 'application/pdf' && policy.pdf;
-  const ocr = (type === 'image/jpeg' || type === 'image/png') && policy.ocr;
-  if (type !== 'text/plain' && !pdf && !ocr) throw new Fault('UNSUPPORTED_PRESENTATION', 422);
-  const bytes = await artifactBytes(config, artifact, signal);
+  const image = (type === 'image/jpeg' || type === 'image/png' || type === 'image/webp') && policy.ocr;
+  if (type.startsWith('video/')) throw new Fault('VIDEO_TRANSCRIPTION_UNAVAILABLE', 422);
+  if (type !== 'text/plain' && !pdf && !image) throw new Fault('UNSUPPORTED_PRESENTATION', 422);
+  const timeout = AbortSignal.timeout(config.requestTimeoutMs);
+  const deadline = AbortSignal.any([signal, timeout]);
   let text: string;
-  if (pdf) {
-    if (bytes.toString('ascii', 0, 5) !== '%PDF-') throw new Fault('ARTIFACT_FORMAT_MISMATCH', 422);
-    text = await extract(config, ['/usr/bin/pdftotext', '-enc', 'UTF-8', '-', '-'], bytes, signal);
-  } else if (ocr) {
-    const png = bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'));
-    const jpeg = bytes.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'));
-    if (!(type === 'image/png' ? png : jpeg)) throw new Fault('ARTIFACT_FORMAT_MISMATCH', 422);
-    text = await extract(config, ['/usr/bin/tesseract', 'stdin', 'stdout', '-l', 'rus+eng'], bytes, signal);
-  } else {
-    try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-    catch { throw new Fault('INVALID_UTF8_DOCUMENT', 422); }
+  let kind: Representation['kind'] = 'extracted_text';
+  let handler = 'utf8-v1';
+  try {
+    const bytes = await artifactBytes(config, artifact, deadline);
+    if (pdf) {
+      const extracted = await pdfText(bytes, config, policy.ocr, deadline);
+      text = extracted.text;
+      if (extracted.usedOcr) kind = 'ocr';
+      handler = extracted.usedOcr ? 'poppler+tesseract/rus+eng-v1' : 'poppler/pdftotext-v1';
+    } else if (image) {
+      if (!staticRaster(type, bytes)) throw new Fault('ARTIFACT_FORMAT_UNSUPPORTED', 422);
+      text = await ocrText(bytes, config.maxResultBytes, deadline);
+      kind = 'ocr';
+      handler = 'tesseract/rus+eng-v1';
+    } else {
+      text = decodeText(bytes, 'INVALID_UTF8_DOCUMENT');
+    }
+  } catch (error) {
+    signal.throwIfAborted();
+    if (timeout.aborted) throw new Fault('EXTRACTION_TIMEOUT', 504);
+    throw error;
   }
-  return { kind: ocr ? 'ocr' : 'extracted_text', text: asText(text), artifactId: artifact.id, sha256: artifact.digest,
-    handler: pdf ? 'poppler/pdftotext-v1' : ocr ? 'tesseract/rus+eng-v1' : 'utf8-v1', model: null };
+  return { kind, text: asText(text), artifactId: artifact.id, sha256: artifact.digest, handler, model: null };
 }
 
 export async function transcribe(config: Config, input: Input, receiptRef: string,

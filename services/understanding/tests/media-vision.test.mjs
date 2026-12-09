@@ -14,7 +14,7 @@ function synthetic() {
   const address = {botId:'synthetic-bot', chatId:'222', threadId:null};
   const provenance = {materialId:'synthetic-material', revision:2, packetId, inputHash};
   const attachment = {artifactId:aid, mimeType:'image/png'};
-  const input = {ownerId:owner, profileId:profile, profileGeneration:3, sourceEventId, inboxRef, provenance};
+  const input = {ownerId:owner, profileId:profile, profileGeneration:3, profileRole:'user', sourceEventId, inboxRef, provenance};
   const message = {messageId:inboxRef, eventId:sourceEventId, provenance:{...provenance}, sourceId:'telegram', ownerId:owner,
     sourceRef:address, attachments:[attachment]};
   const event = {eventId:sourceEventId, source:'telegram', ownerId:owner, type:'message.incoming',
@@ -90,4 +90,16 @@ test('profile summary accepts only representations of its owner-scoped material'
   await assert.rejects(summarize(f.input,[{kind:'transcript',artifactId:randomUUID(),text:'скрыто',sha256:f.digest}],request),
     {code:'SUMMARY_SCOPE_UNAVAILABLE'});
   assert.equal(calls,1);
+});
+
+test('guest and legacy scopes send neither image metadata nor text to the external model route', async () => {
+  const { summarize } = await import('../dist/summary.js');
+  const f = synthetic();
+  const noRequest = () => assert.fail('profile scene or private text must stay local');
+  for (const profileRole of ['guest', 'welcome', undefined]) {
+    const input = { ...f.input, profileRole };
+    await assert.rejects(fromUnderstanding(input, f.attachment, f.digest, noRequest), { code: 'VISION_SCOPE_UNAVAILABLE' });
+    await assert.rejects(summarize(input, [{ kind: 'original', artifactId: null, text: 'Частный текст' }], noRequest),
+      { code: 'SUMMARY_SCOPE_REJECTED' });
+  }
 });

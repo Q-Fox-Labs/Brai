@@ -646,7 +646,7 @@ async def _search_response(reader, writer, uid, config, body, search):
         await asyncio.gather(operation, disconnected, return_exceptions=True)
 
 
-async def _handle(reader, writer, registry_loader, config_loader, dial, resolve_provider, search, public_only=False):
+async def _handle(reader, writer, registry_loader, config_loader, dial, resolve_provider, search, public_only=False, scope=None):
     upstream = None
     response_started = False
     try:
@@ -658,6 +658,11 @@ async def _handle(reader, writer, registry_loader, config_loader, dial, resolve_
             raise Rejected(503)
         denied = set(config.get("deniedAddresses", []))
         method, target, headers, body = await _read_request(reader)
+        if scope is not None:
+            if not scope.claim(uid, method, target, body):
+                raise Rejected(403)
+            # Выданный допуск относится к фиксированным байтам и заголовкам модели.
+            headers = [(b'content-type', b'application/json'), (b'accept', b'text/event-stream')]
         if not public_only and profile.get("role") == "guest" and not (target.startswith("/model/") or target.startswith("/image/") or target.startswith("/gif/") or target == "/search/v1/query"):
             raise Rejected(403)
         if method == "CONNECT":
@@ -788,11 +793,16 @@ async def _handle(reader, writer, registry_loader, config_loader, dial, resolve_
         writer.close()
 
 
-async def _authorize_socket(path, uid):
+async def _authorize_socket(path, uid, *, generation=None):
     """Спросить брокер Auth; ошибка или неожиданный ответ запрещает доступ."""
     reader, writer = await asyncio.open_unix_connection(path, limit=8192)
     try:
         request = {"jsonrpc": "2.0", "id": 1, "method": "authorize", "params": {"uid": uid}}
+        if generation is not None:
+            peer = writer.get_extra_info('socket')
+            if struct.unpack('3i', peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1] != 0:
+                raise ConnectionError('Untrusted fixture broker')
+            request['params']['expectedGeneration'] = generation
         writer.write(json.dumps(request, separators=(",", ":")).encode() + b"\n")
         await writer.drain()
         reply = json.loads(await reader.readuntil(b"\n"))
@@ -845,7 +855,7 @@ def _shared_authorization(authorize):
 
 
 async def start_server(socket_path, registry_loader, config_loader, authorize, dial=_dial,
-                       resolve_provider=None, *, public_only=False):
+                       resolve_provider=None, *, public_only=False, fixture_scope=None):
     """Открыть UDS; доступ к каждому потоку регулярно подтверждает Auth."""
     semaphore = asyncio.Semaphore(MAX_CONNECTIONS)
     active = set()
@@ -876,7 +886,10 @@ async def start_server(socket_path, registry_loader, config_loader, authorize, d
             async with semaphore:
                 sock = writer.get_extra_info("socket")
                 _, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-                allowed = await _check_access(uid, registry_loader, authorize)
+                scope = fixture_scope(uid) if fixture_scope is not None else None
+                registry = scope.registry if scope is not None else registry_loader
+                check = _shared_authorization(scope.authorize) if scope is not None else authorize
+                allowed = await _check_access(uid, registry, check)
                 if allowed is not True:
                     status = 403 if allowed is False else 503
                     LOGGER.info('connection=%s stage=access elapsed=%.3f reason=%s',
@@ -885,8 +898,8 @@ async def start_server(socket_path, registry_loader, config_loader, authorize, d
                     writer.write(f"HTTP/1.1 {status} Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".encode())
                     await writer.drain()
                     return
-                operation = asyncio.create_task(_handle(reader, writer, registry_loader, config_loader, dial, resolve_provider, search, public_only=public_only))
-                watcher = asyncio.create_task(_watch_access(uid, registry_loader, authorize))
+                operation = asyncio.create_task(_handle(reader, writer, registry, config_loader, dial, resolve_provider, search, public_only=public_only, scope=scope))
+                watcher = asyncio.create_task(_watch_access(uid, registry, check))
                 done, _ = await asyncio.wait((operation, watcher), return_when=asyncio.FIRST_COMPLETED)
                 if watcher in done and operation not in done:
                     LOGGER.info('connection=%s stage=access elapsed=%.3f reason=%s',
@@ -953,6 +966,7 @@ async def _main():
         return await _authorize_socket(current, uid)
 
     servers = []
+    fixture_socket = None
     stopped = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -962,6 +976,22 @@ async def _main():
                                           lambda: _protected_json(args.config), authorize))
         servers.append(await start_server(args.socket + '.browser', lambda: _protected_json(args.registry),
                                           lambda: _protected_json(args.config), authorize, public_only=True))
+        if os.environ.get('BRAI_INTAKE_FIXTURE_EGRESS') == '1':
+            from .intake_fixture_egress import Fixture, LISTENER, ensure_directory
+            if (args.registry != '/etc/brai-dev/identity/registry.json'
+                    or args.config != '/etc/brai-dev/identity/egress.json' or provider.get('type') != 'codex-cli'
+                    or not re.fullmatch(r'[0-9a-f]{40}', os.environ.get('BRAI_INTAKE_FIXTURE_SOURCE_SHA', ''))):
+                raise ValueError('Fixture requires qualified DEV egress')
+            ensure_directory(LISTENER.parent)
+            def fixture(uid):
+                return Fixture(uid, _protected_json, lambda: _protected_json(args.registry), _authorize_socket)
+            def fixture_config():
+                current = _protected_json(args.config)
+                if current.get('provider', {}).get('type') != 'codex-cli':
+                    raise ValueError('Fixture subscription changed')
+                return current
+            servers.append(await start_server(str(LISTENER), None, fixture_config, None, fixture_scope=fixture))
+            fixture_socket = LISTENER, LISTENER.lstat()
         _notify_ready()
         await stopped.wait()
     finally:
@@ -969,6 +999,13 @@ async def _main():
             server.close()
         for server in servers:
             await server.wait_closed()
+        if fixture_socket:
+            path, identity = fixture_socket
+            try:
+                if os.path.samestat(path.lstat(), identity):
+                    path.unlink()
+            except FileNotFoundError:
+                pass
         tasks = [task for server in servers for task in server.active_connections]
         for task in tasks:
             task.cancel()

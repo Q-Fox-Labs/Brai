@@ -24,12 +24,17 @@ export async function accept(pool: Pool, input: Input, policy: ModelPolicy) {
   const digest = sha(stable(input));
   const { rows } = await pool.query(
     'INSERT INTO understanding.runs (operation_id,owner_id,result_ref,input_digest,input,model_policy) ' +
-    'VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (operation_id) DO NOTHING RETURNING result_ref,input_digest,owner_id',
+    "VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (operation_id) DO NOTHING RETURNING result_ref,input_digest,owner_id, input ? 'profileRole' AS has_profile_role",
     [input.operationId, input.ownerId, randomUUID(), digest, input, policy]);
   const row = rows[0] ?? (await pool.query(
-    'SELECT result_ref,input_digest,owner_id FROM understanding.runs WHERE operation_id=$1',
+    "SELECT result_ref,input_digest,owner_id, input ? 'profileRole' AS has_profile_role FROM understanding.runs WHERE operation_id=$1",
     [input.operationId])).rows[0];
-  if (row.owner_id !== input.ownerId || row.input_digest !== digest) throw new Fault('OPERATION_CONFLICT', 409);
+  const { profileRole, ...legacyInput } = input;
+  // AIDEV-NOTE: Повтор старой записи сохраняет принятый scope без добавления новых разрешений.
+  const legacyMatch = profileRole && !row.has_profile_role && row.input_digest === sha(stable(legacyInput));
+  if (row.owner_id !== input.ownerId || (row.input_digest !== digest && !legacyMatch)) {
+    throw new Fault('OPERATION_CONFLICT', 409);
+  }
   return { accepted: true, ownerId: input.ownerId, operationId: input.operationId,
     provenance: input.provenance, receiptRef: row.result_ref as string };
 }

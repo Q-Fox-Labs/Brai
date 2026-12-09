@@ -1,13 +1,13 @@
 // ABOUTME: Запрашивает смысловое саммари через разрешённый профиль Hermes.
 // ABOUTME: Не использует общий ключ провайдера и не отправляет материал напрямую внешнему API.
-import { Fault, json, saneText, sha, stable, stableId, type Input, type Representation, type Summary } from './contract.js';
+import { Fault, json, profileAllowsExternalModel, saneText, sha, stable, stableId, type Input, type Representation, type Summary } from './contract.js';
 
 export const summarySubject = 'brai.hermes.v1.intake.summarize_material';
 type Request = (subject: string, input: unknown) => Promise<unknown>;
 
 /** Читает результат узкой профильной операции и сверяет его с переданным материалом. */
 export async function summarize(input: Input, representations: Representation[], request: Request): Promise<Summary> {
-  if (!input.profileId || input.profileGeneration === null) throw new Fault('SUMMARY_SCOPE_REJECTED', 403);
+  if (!profileAllowsExternalModel(input) || !input.profileId || input.profileGeneration === null) throw new Fault('SUMMARY_SCOPE_REJECTED', 403);
   const material = representations.map(({ kind, text, artifactId, sha256 }) =>
     ({ kind, text, artifactId, ...(sha256 ? { sha256 } : {}) }));
   const materialHash = sha(stable(material));

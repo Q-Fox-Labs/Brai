@@ -39,7 +39,8 @@
       "services/understanding/tests/contracts.test.mjs",
       "services/understanding/tests/fixture.mjs",
       "services/understanding/tests/integration.test.mjs",
-      "services/understanding/tests/media-vision.test.mjs"
+      "services/understanding/tests/media-vision.test.mjs",
+      "services/understanding/tests/file-extraction.test.mjs"
     ]
   },
   "dependencies": [

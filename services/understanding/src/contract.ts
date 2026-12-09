@@ -15,10 +15,18 @@ const profilePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const hashPattern = /^[0-9a-f]{64}$/;
 export interface Provenance { packetId: string; materialId: string; revision: number; inputHash: string }
 export interface Attachment { artifactId: string; position: number; filename: string; mimeType: string; caption: string | null }
+type AuthRole = 'creator' | 'admin' | 'user' | 'guest' | 'welcome';
+function authRole(value: unknown): value is AuthRole {
+  return value === 'creator' || value === 'admin' || value === 'user' || value === 'guest' || value === 'welcome';
+}
 export interface Input {
   operationId: string; ownerId: string; provenance: Provenance; inboxRef: string; rules: Json; workflowVersion: 1 | 2;
-  correlationId: string; sourceEventId: string; conversationId: string; direction: 'incoming' | 'outgoing'; profileId: string | null; profileGeneration: number | null;
+  correlationId: string; sourceEventId: string; conversationId: string; direction: 'incoming' | 'outgoing'; profileId: string | null; profileGeneration: number | null; profileRole?: AuthRole;
   text: string | null; attachments: Attachment[]; occurredAt: string;
+}
+/** Определяет допустимость обращения к профильной внешней модели. */
+export function profileAllowsExternalModel(input: Pick<Input, 'profileRole'>): boolean {
+  return input.profileRole === 'creator' || input.profileRole === 'admin' || input.profileRole === 'user';
 }
 export interface Representation {
   kind: 'original' | 'caption' | 'transcript' | 'extracted_text' | 'ocr' | 'image_description'; text: string;
@@ -118,18 +126,24 @@ export function admit(value: unknown): Input {
   });
   let profileId: string | null = null;
   let profileGeneration: number | null = null;
+  let profileRole: AuthRole | undefined;
   if (json(event.data.sourceRef) && json(event.data.sourceRef.auth)) {
     const auth = event.data.sourceRef.auth;
     if (auth.userId !== ownerId || typeof auth.profileId !== 'string' || !profilePattern.test(auth.profileId)) fail();
     profileId = auth.profileId as string;
     if (typeof auth.generation !== 'number' || !Number.isSafeInteger(auth.generation) || auth.generation < 0) fail();
     profileGeneration = auth.generation as number;
+    // AIDEV-NOTE: Роль из контекста, автора или prepared не является снимком Auth.
+    if (event.ownerId === ownerId && authRole(auth.role)) {
+      if (sha(stable(event)) !== inputHash) throw new Fault('INVALID_PROVENANCE');
+      profileRole = auth.role;
+    }
   }
   const rules = json(context) && json(context.snapshot) ? { version: context.rulesVersion ?? null, rules: context.snapshot.rules ?? null } : {};
   return { operationId, ownerId, provenance: { packetId, materialId, revision, inputHash }, inboxRef: inboxRef.messageId,
     direction: event.type === 'message.incoming' ? 'incoming' : 'outgoing',
     correlationId: event.correlationId, sourceEventId: event.eventId, conversationId: event.data.conversationId, profileId, profileGeneration,
-    text: prepared.text, attachments, rules, workflowVersion: value.workflowVersion === 2 ? 2 : 1, occurredAt: event.occurredAt };
+    text: prepared.text, attachments, rules, ...(profileRole ? { profileRole } : {}), workflowVersion: value.workflowVersion === 2 ? 2 : 1, occurredAt: event.occurredAt };
 }
 
 /** Проверяет закрытый запрос чтения до обращения к Postgres. */

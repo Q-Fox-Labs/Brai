@@ -48,7 +48,8 @@ async def main():
     for route in config['routes']:
         profile = (await resolve(route['chatId']))['profile']
         inbox.install_v2(profile)
-    bot = Bot(config['routes'][0]['botId'] + ':synthetic', base_url=config['baseUrl'])
+    bot = Bot(config['routes'][0]['botId'] + ':synthetic', base_url=config['baseUrl'],
+              base_file_url=config['baseFileUrl'])
     queue = asyncio.Queue()
     updater = Updater(bot, queue)
     mirror = Mirror(inbox, resolve, transport=transport)
@@ -59,6 +60,10 @@ async def main():
     mirror.intake = ingress
     batch = BatchOwnership(adapter, mirror)
     serving = ingress.start('/run/intake-primary.sock', os.getuid(), os.getgid())
+    while ingress.server is None:
+        if serving.done():
+            serving.result()
+        await asyncio.sleep(0.01)
     gate = ReleaseGate(SimpleNamespace(bot=bot, updater=updater, update_queue=queue))
     gate.resolver = resolver
     await updater.initialize()
@@ -66,13 +71,23 @@ async def main():
     try:
         await request('bridge.ready', {})
         await updater.start_polling()
-        for _ in config['routes']:
+        for _ in range(config['count']):
             update = await queue.get()
             profile = (await resolve(str(update.effective_user.id)))['profile']
             msg = update.effective_message
             # The real PTB/ReleaseGate persisted these bytes before advancing the offset.
             event = SimpleNamespace(text=msg.text, message_id=str(msg.message_id), message_type='text',
                                     source=Source(chat_id=str(msg.chat.id), thread_id=str(msg.message_thread_id)))
+            media = msg.voice or msg.document
+            if media:
+                local = Path(os.environ['PRIMARY_DIR']) / f'media-{msg.message_id}'
+                await (await media.get_file()).download_to_drive(custom_path=local)
+                event.text = msg.caption
+                event.message_type = 'voice' if msg.voice else 'document'
+                event.media_urls = [str(local)]
+                event._brai_identity_inputs = [{'itemId': f'{msg.message_id}:0', 'path': str(local),
+                                                'filename': 'voice.ogg' if msg.voice else msg.document.file_name,
+                                                'caption': msg.caption}]
             key = f'{bot.id}:{update.update_id}'
             mirror.tracker.enter(key, update)
             if await mirror.tracker.classify(key, update):
@@ -89,6 +104,10 @@ async def main():
                 raise AssertionError('Gateway receipt mismatch')
             await request('accepted', {'eventId': same})
             queue.task_done()
+        # Keep the real gateway, its auth lookups and media IPC alive until Intake
+        # has read every original byte and the observer has checked both owners.
+        while not (Path(os.environ['PRIMARY_DIR']) / 'poll-finish').exists():
+            await asyncio.sleep(.05)
     finally:
         if updater.running:
             await updater.stop()

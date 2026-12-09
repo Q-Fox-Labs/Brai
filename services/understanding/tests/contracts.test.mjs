@@ -2,9 +2,9 @@
 // ABOUTME: Все входы синтетические, обращения к рабочим сервисам отсутствуют.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { admit, lookup, stableId } from '../dist/contract.js';
+import { admit, lookup, profileAllowsExternalModel, sha, stable, stableId } from '../dist/contract.js';
 import { artifactMetadata, bounded, transcribe } from '../dist/extraction.js';
-import { envelope, artifactId, messageId, ownerId } from './fixture.mjs';
+import { envelope, artifactId, messageId, ownerId, profileId } from './fixture.mjs';
 
 test('native source identifiers and a 255 character conversation preserve the accepted scope', () => {
   const request = envelope({ media: true });
@@ -15,7 +15,7 @@ test('native source identifiers and a 255 character conversation preserve the ac
   assert.equal(decoded.sourceEventId, request.event.eventId);
   assert.equal(decoded.correlationId, request.event.correlationId);
   assert.equal(decoded.attachments[0].position, 0);
-  assert.equal(decoded.profileId, 'profile-a');
+  assert.equal(decoded.profileId, profileId);
   assert.equal(decoded.profileGeneration, 1);
   assert.equal(decoded.workflowVersion, 2);
   assert.deepEqual(decoded.rules, { version: 'b'.repeat(64), rules: [{ id: 'fixture-rule' }] });
@@ -91,4 +91,20 @@ test('transcription preserves trusted profile scope and reads one persisted requ
   resultState = 'lost';
   await assert.rejects(get(), /TRANSCRIPTION_RESULT_UNAVAILABLE/);
   assert.deepEqual(calls, ['request.submit', 'request.get', 'result.get', 'request.get']);
+});
+
+test('only the pinned Auth snapshot selects model privilege; unsigned and legacy scopes fail closed', () => {
+  const guest = envelope({ role: 'guest' });
+  guest.profileRole = 'admin';
+  guest.prepared.sourceRef.auth.role = 'creator';
+  assert.equal(admit(guest).profileRole, 'guest');
+  assert.equal(profileAllowsExternalModel(admit(guest)), false);
+  const tampered = structuredClone(guest);
+  tampered.event.data.sourceRef.auth.role = 'user';
+  assert.throws(() => admit(tampered), /INVALID_PROVENANCE/);
+  assert.equal(profileAllowsExternalModel(admit(envelope())), true);
+  delete guest.event.ownerId;
+  guest.provenance.inputHash = sha(stable(guest.event));
+  assert.equal(admit(guest).profileRole, undefined);
+  assert.equal(profileAllowsExternalModel(admit(guest)), false);
 });

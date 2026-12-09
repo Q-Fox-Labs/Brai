@@ -2,16 +2,25 @@
 // ABOUTME: Повтор публикации не повторяет вычисление и использует прежний event ID.
 import type { Pool, PoolClient } from 'pg';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Fault, type Coverage, type Representation, type Result } from './contract.js';
-import { artifactMetadata, extractFile, transcribe } from './extraction.js';
+import { Fault, profileAllowsExternalModel, type Attachment, type Coverage, type Input, type Representation, type Result } from './contract.js';
+import { artifactMetadata, extractFile, transcribe, type Artifact } from './extraction.js';
 import { describeImage, isVisionImage } from './media-vision.js';
 import { summarize } from './summary.js';
 import { deferPublication, deferRun, fileRepresentation, finish, markPublished, nextPublication, nextRun,
-  rememberAudioRequest, saveFile, saveReady, work, type Lane, type Run } from './store.js';
+  rememberAudioRequest, saveFile, saveReady, work, type Lane, type ModelPolicy, type Run } from './store.js';
 import type { Config } from './config.js';
 
 export type Request = (subject: string, input: unknown) => Promise<unknown>;
 export type Publish = (event: object, ownerId: string) => Promise<void>;
+
+/** Готовит файл указанным владельцем и использует внешнюю модель только для допущенной роли. */
+export function representDocument(cfg: Config, policy: ModelPolicy, input: Input, item: Attachment, artifact: Artifact,
+  request: Request, signal: AbortSignal): Promise<Representation> {
+  if (policy.vision && isVisionImage(artifact.mimeType) && profileAllowsExternalModel(input)) {
+    return describeImage(input, { ...item, mimeType: artifact.mimeType }, artifact.digest, request);
+  }
+  return extractFile(cfg, policy, artifact, signal);
+}
 
 // AIDEV-NOTE: Входящие режимы файлов не выбирают провайдера и не повышают полномочия.
 async function prepare(db: PoolClient, cfg: Config, run: Run, request: Request, signal: AbortSignal) {
@@ -30,10 +39,8 @@ async function prepare(db: PoolClient, cfg: Config, run: Run, request: Request, 
         if (policy.transcription && artifact.mimeType.startsWith('audio/')) {
           rep = await transcribe(cfg, input, run.result_ref, artifact, signal, run.checkpoint.audioRequests?.[artifact.id],
             id => rememberAudioRequest(db, run, artifact.id, id));
-        } else if (policy.vision && isVisionImage(artifact.mimeType)) {
-          rep = await describeImage(input, { ...item, mimeType: artifact.mimeType }, artifact.digest, request);
         } else {
-          rep = await extractFile(cfg, policy, artifact, signal);
+          rep = await representDocument(cfg, policy, input, item, artifact, request, signal);
         }
         if (Buffer.byteLength(JSON.stringify(rep)) > cfg.maxResultBytes) throw new Fault('REPRESENTATION_TOO_LARGE', 413);
         await saveFile(db, run, item.artifactId, rep);

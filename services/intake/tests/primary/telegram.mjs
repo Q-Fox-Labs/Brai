@@ -12,7 +12,7 @@ function fields(request, bytes) {
 /** Принимает только синтетические токены, назначенные этому экземпляру стенда. */
 export async function startTelegram(port, routes) {
   const bots = new Map(routes.map(({ botId }) => [botId, {
-    updates: [], poll: null, nextOffset: 0, deliveries: [], nextMessage: 10000,
+    files: new Map(), updates: [], poll: null, nextOffset: 0, deliveries: [], nextMessage: 10000,
   }]));
   const faults = [];
   let loseReply = null;
@@ -26,6 +26,14 @@ export async function startTelegram(port, routes) {
   const server = createServer(async (request, response) => {
     try {
       response.setHeader('content-type', 'application/json');
+      const download = /^\/file\/bot([1-9][0-9]*):synthetic\/fixture\/([0-9]+)$/.exec(request.url.replace(/%3a/ig, ":"));
+      if (download) {
+        const file = bots.get(download[1])?.files.get(download[2]);
+        if (!file) throw Error('UNKNOWN_FILE');
+        response.setHeader('content-type', file.metadata.mime_type);
+        response.end(file.bytes);
+        return;
+      }
       const match = /^\/bot([1-9][0-9]*):synthetic\/([a-z]+)$/i.exec(request.url);
       if (!match || !bots.has(match[1])) throw Error('UNKNOWN_SYNTHETIC_BOT');
       const [, botId, method] = match;
@@ -36,6 +44,13 @@ export async function startTelegram(port, routes) {
       const identity = { id: Number(botId), first_name: 'Fixture', username: 'fixture_' + botId + '_bot', is_bot: true };
       let result;
       switch (method.toLowerCase()) {
+        case 'getfile': {
+          const file = bot.files.get(String(data.file_id));
+          if (!file) throw Error('UNKNOWN_FILE');
+          const { file_id, file_unique_id, file_size } = file.metadata;
+          result = {file_id, file_unique_id, file_size, file_path:'fixture/' + file_id};
+          break;
+        }
         case 'getme': result = { ...identity, has_topics_enabled: true }; break;
         case 'getwebhookinfo': result = { url: '', has_custom_certificate: false, pending_update_count: 0 }; break;
         case 'deletewebhook':
@@ -99,11 +114,21 @@ export async function startTelegram(port, routes) {
   await once(server, 'listening');
   return {
     port: server.address().port, faults,
-    enqueue(route, updateId, text) {
+    enqueue(route, updateId, text, file) {
       const bot = bots.get(route.botId);
       if (updateId < bot.nextOffset) throw Error('UPDATE_PRECEDES_CONFIRMED_OFFSET');
+      let content = {text};
+      if (file) {
+        const metadata = {file_id:String(updateId),file_unique_id:'fixture-' + updateId,
+          file_size:file.bytes.length,mime_type:file.mimeType};
+        if (file.kind === 'voice') metadata.duration = 1;
+        else if (file.kind === 'document') metadata.file_name = file.filename;
+        else throw Error('UNSUPPORTED_SYNTHETIC_MEDIA');
+        bot.files.set(metadata.file_id,{metadata,bytes:file.bytes});
+        content = {caption:text,[file.kind]:metadata};
+      }
       bot.updates.push({ update_id: updateId, message: { message_id: updateId, date: Math.floor(Date.now() / 1000),
-        message_thread_id: Number(route.threadId), is_topic_message: true, text,
+        message_thread_id: Number(route.threadId), is_topic_message: true, ...content,
         chat: { id: Number(route.chatId), type: 'private', first_name: 'Fixture' },
         from: { id: Number(route.chatId), is_bot: false, first_name: 'Fixture' } } });
       flush(bot);

@@ -1,8 +1,8 @@
 // ABOUTME: Запускает штатные сервисы на общей одноразовой сети и проверяет вход до Входящих.
 // ABOUTME: Отказ отсутствующих Hermes/model-портов остаётся наблюдаемым незавершённым пакетом.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { open, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -12,6 +12,7 @@ import { Pool } from 'pg';
 import { Connection } from '@temporalio/client';
 import { provision, profileReady, resolveTelegram } from '../../../auth/dist/identity.js';
 import { disposableIntakeFixture } from '../../../../deploy/intake-test-namespace.mjs';
+import { subjects } from '../../../hermes/intake/bridge.mjs';
 import { startTelegram } from './telegram.mjs';
 
 assert.equal(disposableIntakeFixture(), true);
@@ -72,17 +73,21 @@ async function makeInputs() {
   const key = await data('cursor.key', randomBytes(32));
   const binding = { trustedOwner: true, ownerIds: [], sourceIds: ['telegram'], replySourceIds: ['hermes'], connectionIds: null };
   const callers = {
-    channels: { intake: { ...binding, operations: ['resolve'] }, delivery: { ...binding, operations: ['delivery.check'] },
+    channels: { intake: { ...binding, operations: ['resolve'] }, telegram_delivery: { ...binding, operations: ['delivery.check'] },
       telegram_gateway: { ...binding, replySourceIds: [], operations: ['telegram.ensure'],
         telegramBootstrap: { sourceId: 'telegram', botId: routes[0].botId, credentialsRef: 'fixture_bot' } } },
     contacts: { intake: { trustedOwner: true, ownerIds: [], sourceIds: ['telegram'], operations: ['resolve'] } },
-    inbox: { intake: { ownerIds: null, sourceIds: ['telegram','hermes'], channelIds: null, operations: ['save'] } },
+    inbox: { intake: { ownerIds: null, sourceIds: ['telegram','hermes'], channelIds: null, operations: ['save'] },
+      hermes_bridge: { ownerIds: null, sourceIds: ['telegram','hermes'], channelIds: null,
+        operations: ['get','telegram.lookup','telegram.record-delivery'] } },
   };
   const sources = {};
   const trusted = types => ({ trustedOwner: true, types, recipients: [], read: false, resume: false });
   for (const [id, types] of Object.entries({ telegram: ['message.incoming'], hermes: ['message.outgoing'],
     hermes_result: ['operation.result'], delivery_result: ['operation.result'], understanding: ['operation.result'], memory: ['operation.result'] }))
     sources[id] = trusted(types);
+  Object.assign(sources.telegram, { read:true, jobRead:true, fileBaseUrl:'http://127.0.0.1:18191',
+    fileTokenFile:await data('file-token',randomBytes(32).toString('hex')) });
   for (const route of routes) {
     callers.inbox[route.inboxReader] = { ownerIds: [route.ownerId], sourceIds: null, channelIds: null, operations: ['get'] };
     sources[route.reader] = { ownerId: route.ownerId, types: [], recipients: [], read: true, resume: false };
@@ -129,6 +134,9 @@ async function broker() {
     '$JS.ACK.>','brai.channels.v1.resolve.intake','brai.contacts.v1.resolve.intake','brai.inbox.v1.save.intake','brai.hermes.intake.v1.*.submit',
     'brai.understanding.v1.understand','brai.hermes.v1.intake.memory','brai.history.v1.append.*','brai.artifacts.v1.*'],
   ['brai.intake.v1.get.*','brai.intake.v1.status']));
+  users.push(user('hermes_bridge', [subjects.packet,subjects.inbox,subjects.ensure,subjects.check,subjects.lookup,
+    subjects.record,subjects.material,...['telegram','hermes','hermes_result','delivery_result'].map(id=>'brai.intake.v1.ingress.'+id)],
+    [subjects.hermes,subjects.deliver,subjects.status,subjects.vision,subjects.summary]));
   users.push({ user: 'fixture', password: pass, permissions: { publish: ['>'], subscribe: ['>'] } });
   const cfg = await data('nats.conf', { listen:'127.0.0.1:24343', jetstream:{store_dir:join(dir,'nats')}, authorization:{users} });
   await launch('nats',env.INTAKE_FIXTURE_NATS,['--config',cfg]);
@@ -179,8 +187,8 @@ async function run() {
   stage='poll';
   bot=await startTelegram(18190,routes);
   const sdk=env.PRIMARY_PTB_SOFTWARE;
-  const bridgeConfig=await data('bridge.json',{ natsUrl,natsOptionsFile:await natsOptions('fixture'),
-    fileTokenFile:await data('file-token',randomBytes(32).toString('hex')), fileListenHost:'127.0.0.1',fileListenPort:18191,
+  const bridgeConfig=await data('bridge.json',{ natsUrl,natsOptionsFile:await natsOptions('hermes_bridge'),
+    fileTokenFile:join(dir,'file-token'), fileListenHost:'127.0.0.1',fileListenPort:18191,
     requestTimeoutMs:3000,reconnectDelayMs:100,gateways:[{botId:routes[0].botId,credentialsRef:'fixture_bot',
       socket:'/run/intake-primary.sock',ingressUid:process.getuid(),bridgeGid:process.getgid()}]});
   await launch('hermes-bridge',process.execPath,['services/hermes/intake/main.mjs'],{HERMES_INTAKE_CONFIG:bridgeConfig});
@@ -189,17 +197,28 @@ async function run() {
   await originalInbox.done;
   const poll=await launch('poll',join(sdk,'python/bin/python3.14'),['-s','-P','-B','services/intake/tests/primary/poll.py'],
     {BRAI_IDENTITY_INSTANCE:'dev',PYTHONPATH:[join(sdk,'site-packages'),join(process.cwd(),'services/hermes')].join(':')},true);
-  poll.child.stdin.write(JSON.stringify({routes,baseUrl:'http://127.0.0.1:'+bot.port+'/bot'})+'\n');
+  const apiOrigin='http://127.0.0.1:'+bot.port;
+  const voice=execFileSync('/usr/bin/ffmpeg',['-hide_banner','-loglevel','error','-nostdin','-f','lavfi','-i',
+    'flite=text=Synthetic voice sample:voice=slt','-c:a','libopus','-f','ogg','pipe:1']);
+  const originalMedia=new Map([
+    ['102',{kind:'document',filename:'synthetic.txt',mimeType:'text/plain',bytes:Buffer.from('Synthetic document '+randomUUID())}],
+    ['103',{kind:'voice',filename:'voice.ogg',mimeType:'audio/ogg',bytes:voice}],
+  ]);
+  const count=routes.length+originalMedia.size;
+  poll.child.stdin.write(JSON.stringify({routes,count,baseUrl:apiOrigin+'/bot',baseFileUrl:apiOrigin+'/file/bot'})+'\n');
   for(const [i,r] of routes.entries())bot.enqueue(r,100+i,'Synthetic owner '+randomUUID());
+  for(const [i,file] of [...originalMedia.values()].entries())bot.enqueue(routes[i],102+i,'Synthetic '+file.kind,file);
   const events=[];
   const observedEvents=new Map();
   const observed=nc.subscribe('brai.intake.v1.ingress.telegram',{callback:(error,msg)=>{
     if(!error){const ev=msg.json();observedEvents.set(ev.eventId, ev);}
   }});
   await nc.flush();
+  let gatePhase='fork';
   const dispatcher=(async()=>{
     for await(const raw of createInterface({input:poll.child.stdout})){
       const {method,body}=JSON.parse(raw);
+      gatePhase=method;
       let answer;
       if(method==='auth.resolve'){
         const row=await resolveTelegram(auth,body.actor);
@@ -220,11 +239,9 @@ async function run() {
       poll.child.stdin.write(JSON.stringify(answer)+'\n');
     }
   })();
-  let timer;
-  try{await Promise.race([dispatcher,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('POLL_TEST_DEADLINE')),deadline);})]);}
-  finally{clearTimeout(timer);}
-  assert.equal(await poll.done,0);
-  assert.equal(events.length,2);
+  // Continue serving Auth requests while the workflow downloads owner-bound media.
+  const pollFailed=dispatcher.then(()=>{throw Error('EARLY_POLL_EXIT_'+gatePhase);});
+  await Promise.race([wait('GATEWAY_EVENTS',()=>events.length===count),pollFailed]);
   observed.unsubscribe();
   stage='inbox-outage';
   const registered=new Map();
@@ -247,6 +264,18 @@ async function run() {
     const q={ownerId:r.ownerId,messageId:p.inboxRef.messageId};
     const {message}=await rpc('brai.inbox.v1.get.'+r.reader,q);
     assert.equal(message.text,ev.data.text);
+    const media=originalMedia.get(ev.data.sourceRef.telegramMessageId);
+    if(media){
+      assert.equal(message.attachments.length,1);
+      const [attachment]=message.attachments;
+      assert.equal(attachment.filename,media.filename);
+      assert.equal(attachment.mimeType,media.mimeType);
+      const artifact=await rpc('brai.artifacts.v1.get',{artifactId:attachment.artifactId});
+      assert.equal(artifact.ownerId,r.ownerId);
+      assert.equal(artifact.status,'ready');
+      assert.equal(artifact.sha256,createHash('sha256').update(media.bytes).digest('hex'));
+      assert.equal(artifact.sizeBytes,media.bytes.length);
+    }
     assert.equal(message.contact.contactId,p.contact.contactId);
     assert.equal(message.channel.resolutionId,p.context.resolutionId);
     assert.equal(message.provenance.inputHash,p.inputHash);
@@ -256,14 +285,17 @@ async function run() {
     assert.equal(submitted.provenance.inputHash,p.inputHash);
     assert.equal(submitted.ownerId,r.ownerId);
   }
+  await data('poll-finish','verified');
+  await dispatcher;
+  assert.equal(await poll.done,0);
   assert.deepEqual(bot.faults,[]);
   console.log(JSON.stringify({state:'verified-through-inbox',realPtb:true,authProfiles:2,topics:2,
-    ingressBridgeUds:true,inboxOutageRecovered:true,understandingAccepted:true,nativeHermes:false,memory:false,telegramDelivery:false}));
+    ingressBridgeUds:true,documentAndVoiceOriginalsVerified:true,inboxOutageRecovered:true,understandingAccepted:true,nativeHermes:false,memory:false,telegramDelivery:false}));
 }
 try{await run();}
 catch(error){
   console.error('Primary owner probe failed',stage,error.message);
-  for (const child of children.filter(p=>p.child.exitCode && p.child.exitCode!==0)) {
+  for (const child of children.filter(p=>(p.child.exitCode && p.child.exitCode!==0) || p.name==='poll' || p.name==='hermes-bridge')) {
     // Только журналы процессов, созданных на этом синтетическом стенде.
     const content=await readFile(child.logPath,'utf8');
     console.error(child.name,content.split('\n').slice(-12).join('\n').replaceAll(secret,'[fixture-key]'));
@@ -271,6 +303,8 @@ catch(error){
   process.exitCode=1;
 }finally{
   await Promise.allSettled([bot?.close(),nc?.close(),temporal?.close(),auth?.end()]);
-  for(const proc of children.reverse())if(proc.child.exitCode===null && proc.child.signalCode===null)proc.child.kill('SIGTERM');
+  // All children belong to this disposable PID namespace. Long-running workflows
+  // are deliberately unfinished during the outage case. Stop dependencies last.
+  for(const proc of children.reverse())if(proc.child.exitCode===null && proc.child.signalCode===null)proc.child.kill('SIGKILL');
   await Promise.allSettled(children.map(p=>p.done));
 }

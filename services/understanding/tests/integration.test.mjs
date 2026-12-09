@@ -12,12 +12,14 @@ import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { connect, AckPolicy, StorageType } from 'nats';
 import { Pool } from 'pg';
-import { configure, envelope, artifactId, ownerId } from './fixture.mjs';
-import { sha, stable, ingress, subjects } from '../dist/contract.js';
+import { configure, envelope, artifactId, ownerId, profileId } from './fixture.mjs';
+import { admit, sha, stable, ingress, subjects } from '../dist/contract.js';
 import { migrate } from '../dist/migrate.js';
+import { accept } from '../dist/store.js';
 import { publisher, register, requestFrom } from '../dist/nats.js';
 import { runWorker } from '../dist/worker.js';
 import { summarySubject } from '../dist/summary.js';
+import { Worker as MemoryWorker } from '../../hermes/identity/intake_memory.mjs';
 
 const { UNDERSTANDING_TEST_DISPOSABLE: disposable, UNDERSTANDING_TEST_DATABASE_URL: url,
   UNDERSTANDING_TEST_OWNER_DATABASE_URL: ownerUrl, UNDERSTANDING_TEST_NATS_URL: natsUrl } = process.env;
@@ -37,7 +39,7 @@ async function waitFor(fn) {
   assert.fail('fixture did not reach expected state');
 }
 
-test('owner-scoped ready precedes summary, retries reuse bytes and outbox replays after restart',
+test('exact read-back survives restart and guest memory does not need external summary',
   { skip, timeout: 20000 }, async (t) => {
     const pg = new Pool({ connectionString: url });
     const owner = new Pool({ connectionString: ownerUrl });
@@ -77,7 +79,7 @@ test('owner-scoped ready precedes summary, retries reuse bytes and outbox replay
     client.subscribe(summarySubject, { callback: (_error, message) => {
       modelCalls++;
       const input = message.json();
-      assert.equal(input.profileId, 'profile-a');
+      assert.equal(input.profileId, profileId);
       assert.equal(input.sourceEventId, 'tg-message:stable:ref:777');
       assert.ok(input.material.some(part => part.text === body.toString()));
       message.respond(JSON.stringify(completeSummary
@@ -111,6 +113,7 @@ test('owner-scoped ready precedes summary, retries reuse bytes and outbox replay
     assert.deepEqual((await send(subjects.understand, input)).body, accepted);
     const different = structuredClone(input);
     different.event.data.text = different.prepared.text = 'Другое содержание';
+    different.provenance.inputHash = sha(stable(different.event));
     assert.equal((await send(subjects.understand, different)).status, '409');
     const read = () => send(subjects.result, { ownerId, resultRef: accepted.receiptRef });
     assert.equal((await read()).body.code, 'RESULT_NOT_READY');
@@ -162,5 +165,55 @@ test('owner-scoped ready precedes summary, retries reuse bytes and outbox replay
     await waitFor(async () => (await pg.query(
       "SELECT published_at IS NOT NULL AS acknowledged FROM understanding.outbox WHERE stage='terminal'")).rows[0]?.acknowledged);
     assert.equal((await jsm.streams.info(stream)).state.messages, 2);
+    assert.equal(modelCalls, afterStopCalls);
+    const guest = envelope({ role: 'guest', packet: '10000000-0000-4000-a000-000000000070' });
+    const guestAck = (await send(subjects.understand, guest)).body;
+    const guestDelivery = await reader.next({ expires: 5000 });
+    assert.ok(guestDelivery);
+    const guestEvent = guestDelivery.json();
+    guestDelivery.ack();
+    assert.equal(guestEvent.data.packetId, guest.packetId);
+    assert.equal(guestEvent.data.outcome, 'succeeded');
+    const guestResult = (await send(subjects.result, { ownerId, resultRef: guestAck.receiptRef })).body;
+    assert.equal(guestResult.agentReady, true);
+    assert.equal(guestResult.summary, null);
+    assert.equal(guestResult.summaryFailure, 'SUMMARY_SCOPE_REJECTED');
+    assert.equal((await send(subjects.result, { ownerId: 'owner-b', resultRef: guestAck.receiptRef })).status, '404');
+    assert.equal(modelCalls, afterStopCalls);
+    assert.ok(!JSON.stringify(guestEvent).includes(guest.event.data.text));
+
+    const memoryDir = await mkdtemp(join(tmpdir(), 'understanding-guest-memory-'));
+    try {
+      const writes = [];
+      const memory = new MemoryWorker({ stateDirectory: memoryDir, resultSource: 'memory', trustedOwner: true }, {
+        async understanding(owner, ref) {
+          assert.equal(owner, ownerId);
+          return (await send(subjects.result, { ownerId: owner, resultRef: ref, version: guestResult.version })).body;
+        },
+        async memory(value) {
+          writes.push(value);
+          return { resultRef: 'memos:guest-fixture', provenance: guest.provenance, understandingRef: guestResult.resultRef };
+        },
+        async publish(event) { assert.ok(!JSON.stringify(event).includes(guest.event.data.text)); },
+      });
+      memory.submit({ ...guest, operationId: guest.packetId + '/memory/0', scenario: 'incoming.v1',
+        priorResults: [{ kind: 'understand', result: guestEvent.data.result }] });
+      await memory.sweep();
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0].scope.role, 'guest');
+      assert.equal(writes[0].understanding.representations[0].text, guest.event.data.text);
+      assert.equal(writes[0].understanding.summary, null);
+    } finally { await rm(memoryDir, { recursive: true, force: true }); }
+
+    const legacy = envelope({ packet: '10000000-0000-4000-a000-000000000071' });
+    const { profileRole, ...savedWithoutRole } = admit(legacy);
+    assert.equal(profileRole, 'user');
+    const oldReceipt = await accept(pg, savedWithoutRole, cfg.policy);
+    assert.deepEqual((await send(subjects.understand, legacy)).body, oldReceipt);
+    const legacyResult = await waitFor(async () => {
+      const reply = await send(subjects.result, { ownerId, resultRef: oldReceipt.receiptRef });
+      return reply.body.version === 2 && reply.body;
+    });
+    assert.equal(legacyResult.summaryFailure, 'SUMMARY_SCOPE_REJECTED');
     assert.equal(modelCalls, afterStopCalls);
   });

@@ -1,6 +1,6 @@
 // ABOUTME: Получает проверенное описание готового изображения из личного процесса Hermes.
 // ABOUTME: Передаёт только ссылку на материал и идентификаторы, без байтов или параметров провайдера.
-import { Fault, json, saneText, stableId, type Attachment, type Input, type Representation } from './contract.js';
+import { Fault, json, profileAllowsExternalModel, saneText, stableId, type Attachment, type Input, type Representation } from './contract.js';
 
 export const visionSubject = 'brai.hermes.v1.intake.describe_image';
 export function isVisionImage(mimeType: string): boolean {
@@ -9,7 +9,7 @@ export function isVisionImage(mimeType: string): boolean {
 type Request = (subject: string, body: Record<string, unknown>) => Promise<unknown>;
 
 export async function describeImage(input: Input, attachment: Attachment, sha256: string, request: Request): Promise<Representation> {
-  if (!isVisionImage(attachment.mimeType) || !input.profileId || input.profileGeneration === null ||
+  if (!isVisionImage(attachment.mimeType) || !profileAllowsExternalModel(input) || !input.profileId || input.profileGeneration === null ||
       !/^[0-9a-f]{64}$/.test(sha256)) throw new Fault('VISION_SCOPE_UNAVAILABLE');
   const operationId = stableId(['profile-vision.v1', input.ownerId, input.profileId, input.profileGeneration,
     input.provenance.packetId, input.provenance.inputHash, attachment.artifactId, sha256]);
