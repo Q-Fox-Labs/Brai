@@ -68,7 +68,7 @@ export function welcomeAdmin(pool,auth,model) {
     const {rows}=await pool.query(`SELECT a.*,v.name,v.username,v.telegram_id FROM welcome.applications a
      JOIN welcome.visitors v ON v.user_id=a.user_id ORDER BY a.created_at DESC`);
     for(const row of rows)if(row.status==='approving'){
-     const status=await auth.operation(headers,'welcome-guest:'+row.id);
+     const status=await auth.operation(headers,'welcome-guest:'+row.id,row.operation_id);
      if(status?.body?.operation?.state==='succeeded'){
       await pool.query("UPDATE welcome.applications SET status='approved' WHERE id=$1 AND status='approving'",[row.id]);
       row.status='approved';
@@ -96,6 +96,13 @@ export function welcomeAdmin(pool,auth,model) {
      await db.query('COMMIT');
     }catch(error){await db.query('ROLLBACK');throw error;}finally{db.release();}
     if(input.decision==='reject'||selected.status==='approved')return {status:input.decision==='reject'?'rejected':'approved'};
+    if(selected.status==='approving'&&selected.operation_id){
+     const prior=await auth.operation(headers,'welcome-guest:'+selected.id,selected.operation_id);
+     if(!prior.body?.operation)throw fault(409,'OPERATION_NOT_FOUND');
+     const ready=prior.body.operation.state==='succeeded';
+     if(ready)await pool.query("UPDATE welcome.applications SET status='approved' WHERE id=$1 AND status='approving'",[selected.id]);
+     return {status:ready?'approved':'approving',operation:prior.body.operation};
+    }
     const grant=await auth.approve(headers,selected.telegram_id,'welcome-guest:'+selected.id);
     if(grant.status!==200)throw fault(grant.status,'WELCOME_GRANT_FAILED');
     await pool.query('UPDATE welcome.applications SET operation_id=$2 WHERE id=$1',[selected.id,grant.body.operation.id]);

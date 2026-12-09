@@ -31,7 +31,7 @@ export async function adminAction(pool:Pool,secret:string,actor:string,operation
    const result=await requestLifecycle(client,actor,operation,body);await client.query("COMMIT");return result;
   }
   if(operation==="users-operation-get"){
-   const result=await client.query(operationSelect+" WHERE request_id=$1",[body.requestId]);
+   const result=await client.query(operationSelect+(body.operationId?' WHERE id=$1':' WHERE request_id=$1'),[body.operationId??body.requestId]);
    const operationResult=result.rows[0];
    const user=operationResult?(await client.query(userSelect+" WHERE i.user_id=$1",[operationResult.userId])).rows[0]:undefined;
    await client.query("COMMIT");return {status:200,body:{operation:operationResult??null,...(user?{user}:{})}};

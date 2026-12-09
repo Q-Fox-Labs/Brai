@@ -260,6 +260,87 @@ export class Control {
     return result;
   }
 
+  async accessPrincipal(uid, telegramId) {
+    const identity = await this.accountIdentity(uid, telegramId);
+    if (!identity || !manager(identity.user.role)) throw new Error('FORBIDDEN');
+    return identity.user.id;
+  }
+
+  /** Возвращает одну страницу либо готовит точную цель для повторной проверки хода брокером. */
+  async manageAccess({uid, telegramId, requestId, args}) {
+    const actorId = await this.accessPrincipal(uid, telegramId);
+    const {action, profile, role, cursor} = args;
+    if (action === 'grant' ? Object.keys(args).length !== 3 || typeof profile !== 'string' || !['guest','user'].includes(role)
+        : !['applications','users'].includes(action) || Object.keys(args).some(k=>!['action','cursor'].includes(k)))
+      throw new Error('INVALID_ARGUMENT');
+    const binding = {actorId, action};
+    let after = cursor === undefined ? null : this.decodeCursor(binding,cursor);
+    const display = (id,label) => ({...cleanAccountLabel(label), profile:'tg://user?id='+id});
+    const read = async () => {
+      if (await this.accessPrincipal(uid, telegramId) !== actorId) throw new Error('FORBIDDEN');
+      const page = await this.accessCall({action:'directory', view:action==='grant'?'lookup':action, actorId, sender:telegramId, ...(after?{after}:{})});
+      if (!Array.isArray(page.users) || !Array.isArray(page.applications)) throw new Error('SOURCE_UNAVAILABLE');
+      after = page.next ?? null;
+      return page;
+    };
+    if (action !== 'grant') {
+      const page = await read();
+      const result = {nextCursor:after?this.encodeCursor(binding,after):null};
+      if (action === 'applications') {
+        result.applications = page.applications.map(item => ({...display(item.telegramId,item),
+          occupation:item.occupation, purpose:item.purpose, status:item.status, preparation:item.preparation}));
+      } else {
+        result.users = await Promise.all(page.users.filter(user=>user.role !== 'welcome').map(async user => {
+          const accounts = await Promise.all(user.telegramIds.map(async id => {
+            const cached = this.telegramProfiles?.cachedLabel(id);
+            if (cached) return {...display(id,cached),metadata:'last_known'};
+            const [label] = await this.accountNames([id]);
+            return {...display(id,label), metadata:label.name||label.username?'current':'unavailable'};
+          }));
+          return {name:accounts.find(a=>a.name)?.name || user.name, role:user.role, status:user.status,
+            preparation:user.lifecycle?.state ?? null, accounts};
+        }));
+      }
+      if (await this.accessPrincipal(uid,telegramId) !== actorId) throw new Error('FORBIDDEN');
+      return result;
+    }
+    const numeric = /^tg:\/\/user\?id=([1-9][0-9]{0,19})$/i.exec(profile.trim())?.[1];
+    const handle = /^(?:@|(?:https?:\/\/)?t\.me\/)([a-z0-9_]{1,32})\/?$/i.exec(profile.trim())?.[1]?.toLowerCase();
+    if (!numeric && !handle) return {code:'PROFILE_REQUIRED'};
+    let target, unavailable = false;
+    do {
+      const page = await read();
+      const accounts = page.users.flatMap(user=>user.telegramIds.map(id=>({id, owner:user.id})));
+      if (numeric) target = accounts.find(a=>a.id===numeric);
+      else {
+        const hinted = new Set(page.applications.filter(a=>a.username?.toLowerCase()===handle).map(a=>a.telegramId));
+        const preferred = accounts.filter(a=>hinted.has(a.id)||this.telegramProfiles?.cachedLabel(a.id)?.username?.toLowerCase()===handle);
+        const first = new Set(preferred);
+        for (const batch of [preferred,accounts.filter(a=>!first.has(a))]) {
+          const matches = (await Promise.all(batch.map(async a=>{
+            try {return (await this.accountLabel(a.id)).username?.toLowerCase()===handle?a:null;}
+            catch {unavailable=true;return null;}
+          }))).filter(Boolean);
+          if (matches.length>1) return {code:'AMBIGUOUS_PROFILE'};
+          if (matches.length) {target=matches[0];break;}
+        }
+      }
+    } while (!target && after);
+    if (!target && numeric) target={id:numeric,owner:null};
+    if (!target) return {code:unavailable?'PROFILE_UNVERIFIED':'PROFILE_NOT_FOUND'};
+    let label;
+    try {label=await this.accountLabel(target.id);}
+    catch {
+      // Числовая ссылка однозначно адресует текущую привязку Auth даже без подписи Telegram.
+      if (!numeric || !target.owner) return {code:'PROFILE_UNVERIFIED'};
+      label={name:null,username:null};
+    }
+    if (handle && label.username?.toLowerCase()!==handle) return {code:'PROFILE_CHANGED'};
+    return {prepared:{actorId,sender:telegramId,action:'grant',telegramId:target.id,expectedUser:target.owner,role,
+      requestId:'tg-access:'+createHash('sha256').update(JSON.stringify([actorId,telegramId,requestId,numeric?'id:'+numeric:'@'+handle])).digest('hex')},
+      account:display(target.id,label)};
+  }
+
   /** Проверить текущие аккаунты владельца по Auth, не по автору памяти. */
   async accountIdentity(uid, telegramId) {
     const data = await this.registry(), profile = data?.version === 1 && data.profiles?.[String(uid)];
@@ -731,8 +812,8 @@ export async function startControl(config, adapters = {}) {
     authenticator: n.credsFile ? credsAuthenticator(readFileSync(n.credsFile)) : undefined,
     tls: n.caFile ? { caFile: n.caFile } : undefined, inboxPrefix: '_INBOX.brai_hermes_identity',
     name: 'brai_hermes_identity', timeout: 5000, maxReconnectAttempts: -1 });
-  const wire = async (subject, body) => {
-    const msg = await nc.request(subject, Buffer.from(JSON.stringify(body)), { timeout: 10000 });
+  const wire = async (subject, body, options = {}) => {
+    const msg = await nc.request(subject, Buffer.from(JSON.stringify(body)), { timeout: 10000, ...options });
     if (subject === 'brai.artifacts.v1.list' && body.includeStorage === true) {
       const error = ServiceError.toServiceError(msg);
       if (error?.code === 400 && error.message === 'INVALID_ARGUMENT') throw new Error('STORAGE_VIEW_UNSUPPORTED');
@@ -778,6 +859,8 @@ export async function startControl(config, adapters = {}) {
     toolCatalog: adapters.toolCatalog, perUserRuntime: adapters.perUserRuntime, historyCall: adapters.historyCall,
     chatControl: adapters.chatControl ?? (config.ingressControlSocket ? createChatControl(config.ingressControlSocket, config.telegramJournalUid) : undefined),
     quarantineProfile: config.quarantineProfile, quarantineArtifactsOwnerId: config.quarantineArtifactsOwnerId });
+  control.accessCall = input => wire('brai.welcome.v1.telegram-access', input,
+    {noMux:true, reply:'_INBOX.brai_hermes_identity.access.'+randomUUID()});
   control.avatarPhoto = (id, offset) => telegramAvatarPhoto(profileInfo, photoDownload, id, offset);
   if (config.registryPath === '/etc/brai-dev/identity/registry.json') {
     let source;
@@ -870,6 +953,19 @@ export async function privateCall(runtime, method, params) {
     catch (error) { throw new Error(telegramPhotoFailure(error)); }
     if (before !== await binding()) throw new Error('FORBIDDEN');
     return photo;
+  }
+  if (method === 'telegram.access-commit') {
+    // Этот private RPC принимает только проверенную цель от корневого брокера.
+    const {uid, prepared} = params;
+    if (!Number.isSafeInteger(uid) || uid<=0 || !object(prepared) || prepared.action!=='grant' ||
+        await control.accessPrincipal(uid,prepared.sender)!==prepared.actorId) throw new Error('FORBIDDEN');
+    const grant = await control.accessCall(prepared);
+    return grant.code ? {code:grant.code} : {role:grant.role,status:grant.status,preparation:grant.operation?.state??null};
+  }
+  if (method === 'telegram.access') {
+    if (!Number.isSafeInteger(params.uid) || params.uid <= 0 || !/^[1-9][0-9]{0,19}$/.test(params.telegramId)
+        || !text(params.requestId) || !object(params.args) || Object.keys(params).length !== 4) throw new Error('INVALID_ARGUMENT');
+    return control.manageAccess(params);
   }
   if (method === 'telegram.accounts') {
     if (Object.keys(params).some(key => !['uid', 'telegramId'].includes(key)) || !Number.isSafeInteger(params.uid) || params.uid <= 0 ||

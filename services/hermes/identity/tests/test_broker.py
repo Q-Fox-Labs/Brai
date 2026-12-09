@@ -188,6 +188,31 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(PermissionError):
             await self.broker.call(INGRESS_UID, 'ingress.status', {'uid': WORKER_UID, 'turnId': 'alias-turn'})
 
+    async def test_directory_requires_a_private_manager_turn_and_never_commits_after_it_closes(self):
+        args = {'args': {'action':'users'}}
+        self.control.role = 'admin'
+        with self.assertRaises(PermissionError):
+            await self.broker.call(WORKER_UID, 'telegram.access', args)
+        self.broker.turns[WORKER_UID] = {'privateChat':False, 'telegramId':'111222', 'inputId':'synthetic'}
+        with self.assertRaises(PermissionError):
+            await self.broker.call(WORKER_UID, 'telegram.access', args)
+        self.broker.turns[WORKER_UID]['privateChat'] = True
+        for role in ('guest','user'):
+            self.control.role = role
+            with self.assertRaises(PermissionError):
+                await self.broker.call(WORKER_UID, 'telegram.access', args)
+        self.control.role = 'creator'
+        original_call = self.control.call
+        async def close_during_lookup(method, params, **options):
+            if method == 'telegram.access':
+                self.broker.turns.pop(WORKER_UID)
+                return {'prepared':{}, 'account':{}}
+            self.assertNotEqual(method,'telegram.access-commit')
+            return await original_call(method,params,**options)
+        with mock.patch.object(self.control, 'call', side_effect=close_during_lookup):
+            with self.assertRaises(PermissionError):
+                await self.broker.call(WORKER_UID, 'telegram.access', {'args':{'action':'grant','profile':'@demo','role':'user'}})
+
     async def test_account_list_uses_worker_owner_and_actual_private_sender(self):
         self.control.aliases['333444'] = '111222'
         await self.broker.call(INGRESS_UID, 'ingress.admit', {

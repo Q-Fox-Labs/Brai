@@ -17,6 +17,16 @@ export async function messaging(config) {
    if(reply.headers?.get('Nats-Service-Error-Code')) throw Error('WELCOME_DEPENDENCY_ERROR');
    return JSON.parse(Buffer.from(reply.data).toString());
   },
+  maxAccessPayload:Math.min(1048576,nc.info.max_payload),
+  serveAccess(handler){
+   nc.subscribe('brai.welcome.v1.telegram-access',{callback:async(error,msg)=>{
+    if(error||!msg.reply?.startsWith('_INBOX.brai_hermes_identity.access.'))return;
+    let result;
+    try{result=await handler(JSON.parse(Buffer.from(msg.data).toString()));}
+    catch{result={code:'ACCESS_UNAVAILABLE'};}
+    msg.respond(Buffer.from(JSON.stringify(result)));
+   }});
+  },
   close:()=>nc.drain()
  };
 }
@@ -27,11 +37,12 @@ export function authPort(bus) {
  return {
   async resolve(telegramId){return (await send('telegram-resolve',{telegramId})).user;},
   async register(value){return (await send('welcome-register',value)).user;},
+  access:input=>send('telegram-access',input),
   async approve(headers,telegramId,requestId){
    return send('users-add',{headers,body:{telegramId,requestId,role:'guest'}});
   },
-  async operation(headers,requestId){
-   return send('users-operation-get',{headers,body:{requestId}});
+  async operation(headers,requestId,operationId){
+   return send('users-operation-get',{headers,body:operationId?{operationId}:{requestId}});
   },
   async admin(headers){
    const result=await bus.request('brai.auth.v1.session',{headers,body:{}});

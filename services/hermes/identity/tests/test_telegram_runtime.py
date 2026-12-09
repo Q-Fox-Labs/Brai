@@ -296,6 +296,13 @@ class WelcomeServiceEventTest(unittest.IsolatedAsyncioTestCase):
 
 
 class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
+    def test_shared_profile_links_preserve_visible_people_only(self):
+        person = NS(id=233, is_bot=False)
+        raw = NS(forward_origin=NS(sender_user=person), entities=[NS(user=person),NS(user=NS(id=234,is_bot=True))])
+        self.assertEqual(runtime.shared_profile_links(raw), ['tg://user?id=233'])
+        hidden = NS(forward_origin=NS(sender_user_name='Имя'), contact=NS(phone_number='555-0100'))
+        self.assertEqual(runtime.shared_profile_links(hidden), [])
+
     async def test_onboarding_callbacks_do_not_read_a_worker_binding(self):
         for callback, latest, expected in (('welcome.submit','unregistered','handled'),
                                             ('welcome.submit:12345678-1234-1234-1234-123456789abc','unregistered','handled'),

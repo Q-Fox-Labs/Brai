@@ -198,10 +198,10 @@ export function createWelcome(ports) {
    if(event.kind==='file') return answer(REJECT_FILE,false);
    if(event.kind==='audio' && (!Number.isFinite(event.duration)||event.duration<=0||event.duration>600)) return answer(REJECT_AUDIO,false);
    const existing=await auth.resolve(event.telegramId);
-   if(existing?.role==='guest'&&existing.status==='provisioning'){
+   if(['guest','user'].includes(existing?.role)&&existing.status==='provisioning'){
     const application=await pool.query(`SELECT 1 FROM welcome.applications WHERE user_id=$1 AND status='approving'`,[existing.id]);
     if(application.rowCount) return answer(settings.enabled ?
-     'Гостевой профиль ещё готовится. Напишите чуть позже.' : DISABLED,false);
+     (existing.role==='guest'?'Гостевой профиль':'Профиль пользователя')+' ещё готовится. Напишите чуть позже.' : DISABLED,false);
    }
    if(event.kind==='pending') return {pass:true};
    if(existing && !welcomeIdentity(existing)) return {pass:true};

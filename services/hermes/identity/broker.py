@@ -363,7 +363,7 @@ class Broker:
         if user['status'] != 'active':
             if user.get('role') == 'welcome' and user.get('status') == 'provisioning':
                 return {'state': 'unregistered'}
-            if user.get('role') == 'guest' and user['status'] == 'provisioning':
+            if user.get('role') in ('guest', 'user') and user['status'] == 'provisioning':
                 return {'state': 'unregistered', 'welcomePending': True}
             return {'state': 'forbidden'}
         matches = [(uid, profile) for uid, profile in self.profiles().items()
@@ -797,6 +797,8 @@ class Broker:
                 allowed = any(tool.get('name') == short for tool in catalog['tools']) or (
                     short in TOOL_POLICY['guestClient'] if state['role'] == 'guest' else short in (
                     'create_text_file','create_document_file','create_spreadsheet_file','read_text_file','fetch_file','publish_file','brai_login','brai_telegram_accounts','brai_telegram_link_account','brai_telegram_unlink_account','telegram_rename_current_topic'))
+            if name == 'mcp__brai__brai_telegram_access':
+                allowed = state['role'] in ('creator', 'admin')
             if name in ('mcp__brai__storage_usage','mcp__brai__storage_files'):
                 allowed = self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
             if name == 'mcp__brai__brai_dev_release':
@@ -835,6 +837,8 @@ class Broker:
                 allowed = any(tool.get('name') == short for tool in catalog['tools']) or (
                     short in TOOL_POLICY['guestClient'] if profile['role'] == 'guest' else short in (
                     'create_text_file','create_document_file','create_spreadsheet_file','read_text_file','fetch_file','publish_file','brai_login','brai_telegram_accounts','brai_telegram_link_account','brai_telegram_unlink_account','telegram_rename_current_topic'))
+            if name == 'mcp__brai__brai_telegram_access':
+                allowed = profile['role'] in ('creator', 'admin')
             if name in ('mcp__brai__storage_usage','mcp__brai__storage_files'):
                 allowed = self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
             if name == 'mcp__brai__brai_dev_release':
@@ -881,6 +885,23 @@ class Broker:
             if any(current.get(key) != profile.get(key) for key in ('userId', 'profileId', 'generation')):
                 raise PermissionError('Avatar binding changed')
             return photo
+        if method == 'telegram.access':
+            if (profile['role'] not in ('creator', 'admin') or not request_turn or not request_turn['privateChat']
+                    or self.turns.get(peer_uid) is not request_turn):
+                raise PermissionError('Private manager turn required')
+            async def check_turn():
+                current = await self.authorize(peer_uid)
+                if (self.turns.get(peer_uid) is not request_turn
+                        or any(current[key] != profile[key] for key in ('userId','profileId','role','generation'))):
+                    raise PermissionError('Owner turn changed')
+            result = await self.control.call(method, {'uid': peer_uid, 'telegramId': request_turn['telegramId'],
+                'requestId': request_turn['inputId'], 'args': params['args']}, timeout=None)
+            await check_turn()
+            if 'prepared' in result:
+                commit = await self.control.call('telegram.access-commit', {'uid':peer_uid, 'prepared':result['prepared']})
+                await check_turn()
+                return commit if 'code' in commit else {**commit, 'account':result['account']}
+            return result
         if method == 'telegram.accounts' and not params:
             scope = {'uid': peer_uid}
             if request_turn and request_turn.get('privateChat'):
@@ -1120,6 +1141,7 @@ PARAMETERS = {
     'files.prepare': ({'mode', 'items'}, set()),
     'login.send': (set(), set()),
     'telegram.avatar-photo': ({'telegramId', 'offset'}, set()),
+    'telegram.access': ({'args'}, set()),
     'telegram.accounts': (set(), set()),
     'telegram.link': (set(), {'message', 'confirmation'}),
     'telegram.unlink': ({'target'}, {'confirmation'}),
