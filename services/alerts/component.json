@@ -14,9 +14,11 @@
   ],
   "inputs": {
     "build": [
+      "services/shared/load-gate.d.mts",
       "services/alerts/tsconfig.json"
     ],
     "runtime": [
+      "services/shared/load-gate.mjs",
       "services/alerts/DEPLOYMENT.md",
       "services/alerts/contracts/index.mjs",
       "services/alerts/migrations/001.sql",
@@ -60,6 +62,8 @@
   "delivery": {
     "kind": "oci-context",
     "files": [
+      "services/shared/load-gate.mjs",
+      "services/shared/load-gate.d.mts",
       "services/alerts/contracts",
       "services/alerts/dist",
       "services/alerts/migrations",

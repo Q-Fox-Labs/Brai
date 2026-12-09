@@ -34,7 +34,7 @@ App и web URLs должны задавать разные SQL identities; readi
 
 `node dist/main.js` запускает ingestion и Services API. SIGTERM прекращает приём, закрывает pull, завершает активные SQL, затем закрывает NATS и пулы. `node dist/health.js` проверяет схемы PostgreSQL и exact JetStream config, не потребляя сообщений. Owner migrations запускаются отдельно как `node dist/migrate.js`.
 
-`node services/alerts/scripts/package-runtime.mjs --output tmp/alerts-runtime` собирает готовый переносимый Docker-контекст из `dist`, owner contracts/schemas, migrations, package metadata и существующих locked production dependencies. Команда не устанавливает пакеты и не обращается к сети. Все три точки входа, версии зависимостей и ESM imports проверяются из артефакта. Dockerfile только копирует готовую поставку и запускает Node под пользователем node; он не запускает npm или миграцию.
+`node services/alerts/scripts/package-runtime.mjs --output tmp/alerts-runtime` собирает готовый переносимый Docker-контекст из `dist`, общего модуля очереди `services/shared/load-gate.mjs`, owner contracts/schemas, migrations, package metadata и существующих locked production dependencies. Команда не устанавливает пакеты и не обращается к сети. Все три точки входа, версии зависимостей и ESM imports проверяются из артефакта. Dockerfile только копирует готовую поставку и запускает Node под пользователем node; он не запускает npm или миграцию.
 
 Web должен включить owner contract assets в свою серверную поставку для загрузки валидаторов. SSE передаёт только безопасный сигнал и требует восстановления summary/list каждые 15 секунд и после reconnect. Отключение consumer сохраняет события до лимита stream, а его заполнение возвращает producer ошибку PubAck и требует безопасного повторения.
 
