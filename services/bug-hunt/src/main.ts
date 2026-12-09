@@ -160,7 +160,7 @@ export async function startRuntime(cfg=loadConfig()){
         return store.operatorSummary(p);
        }
        validateOperator(action,["task-read"]);
-       return {task:await store.readRemediation(p,action.case_id)};
+       return {task:await store.readRemediation(p,action.case_id,action.include_priority===true)};
       }
       if((endpoint==="get"&&(p.source==="web"||p.source==="hermes"))||(endpoint==="report"&&p.source==="hermes"))return executeAgent(endpoint,p,input.input,ctx);
       return execute(endpoint==="operator-list"?"list":endpoint as Operation,p,input.input,ctx,endpoint==="operator-list");

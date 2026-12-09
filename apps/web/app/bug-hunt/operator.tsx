@@ -1,20 +1,24 @@
 // ABOUTME: Показывает поручение по подтверждённому сбою и показатели установленного Bug Hunt.
 import {useEffect,useRef,useState} from "react";
 import {Button} from "@/components/ui/button";
-import {type BugHuntRequest} from "./api";
+import {BugHuntError,type BugHuntRequest} from "./api";
 import {type Detail} from "./model";
 
 type Proof={source:string;observed_at:string;fact:string};
+const priorities={low:"Низкий",normal:"Обычный",high:"Высокий",urgent:"Срочный"} as const;
+type Priority=keyof typeof priorities;
 type Assignment={
+ priority?:Priority;
  task_id:string;case_id:string;investigation_id:string;source_case_id:string;title:string;component_id:string;
  description:string;operation:string;expected:string;observed:string;scope:Record<string,string>;evidence:Proof[];
  state:"prepared"|"installed";installation:null|{change_ref:string;installed_version:string;verification:string};
 };
 
-function downloadAssignment(task:Assignment) {
+function downloadAssignment(task:Assignment,priorityText:string) {
  const caseLink=new URL(window.location.pathname,window.location.origin);
  caseLink.searchParams.set("case",task.case_id);
  const lines=[task.title,"","Поручение "+task.task_id,"Карточка "+caseLink.href,
+  "Приоритет исправления "+priorityText,
   "Расследование "+task.investigation_id,"Источник вывода "+task.source_case_id,"Компонент "+task.component_id,
   ...Object.entries(task.scope).map(([key,value])=>key+" = "+value),"","Действие",task.operation,
   "Ожидалось",task.expected,"Наблюдалось",task.observed,"","Подтверждённый вывод",task.description,"","Доказательства",
@@ -30,6 +34,8 @@ export function Remediation({detail,userId,reviewer,request}:{detail:Detail;user
  const [task,setTask]=useState<Assignment|null>(null);
  const [busy,setBusy]=useState(true);
  const [error,setError]=useState("");
+ const [prioritySupported,setPrioritySupported]=useState(false);
+ const [priority,setPriority]=useState<Priority|"">("");
  const [change,setChange]=useState("");
  const [version,setVersion]=useState("");
  const [proof,setProof]=useState("");
@@ -50,15 +56,21 @@ export function Remediation({detail,userId,reviewer,request}:{detail:Detail;user
    if(cached) {
     const saved=JSON.parse(cached);
     if(saved?.input?.case_id===id && ["task-prepare","task-installed"].includes(saved.operation)) {
-     pending.current=saved;
+     pending.current=saved;setPriority(saved.input.priority??"");
      setChange(saved.input.change_ref??"");setVersion(saved.input.installed_version??"");setProof(saved.input.verification??"");
     }
    }
   } catch { /* Повтор в открытой карточке хранится также в ref. */ }
   lifetime.current=controller;setBusy(true);setError("");
-  void request<{task:Assignment|null}>("task-read",{case_id:id},controller.signal)
+  let supportsPriority=true;
+  void request<{task:Assignment|null}>("task-read",{case_id:id,include_priority:true},controller.signal)
+   .catch((failure:unknown)=>{
+    if (!(failure instanceof BugHuntError) || failure.code!=="INVALID_ARGUMENT" || controller.signal.aborted) throw failure;
+    supportsPriority=false;
+    return request<{task:Assignment|null}>("task-read",{case_id:id},controller.signal);
+   })
    .then(value=>{if(controller.signal.aborted)return;
-    setTask(value.task);
+    setPrioritySupported(supportsPriority);setTask(value.task);
     if(value.task && (pending.current?.operation==="task-prepare" || value.task.state==="installed"))clearPending();})
    .catch((failure:Error)=>{if(!controller.signal.aborted)setError(failure.message);})
    .finally(()=>{if(!controller.signal.aborted)setBusy(false);});
@@ -85,6 +97,7 @@ export function Remediation({detail,userId,reviewer,request}:{detail:Detail;user
  const versions=Object.entries(detail.report.observation).filter(([key,value])=>
   ["commit_sha","component_version","deployment_revision"].includes(key) && typeof value==="string" && value.trim() && value.trim().toLowerCase()!=="unknown");
  const versionMatches=versions.every(([key,value])=>finding?.result?.scope[key]===value);
+ const priorityText=task?.priority ? priorities[task.priority] : prioritySupported ? "не задан" : "недоступен в этой версии";
  const confirmed=versionMatches && finding?.id && finding.result?.verdict==="confirmed" && detail.case.review_state!=="archived";
  return <section className="bh-card-section" aria-label="Исправление">
   <h3>Поручение на исправление</h3>
@@ -92,7 +105,8 @@ export function Remediation({detail,userId,reviewer,request}:{detail:Detail;user
   {error && <Button variant="outline" onClick={()=>setRefresh(n=>n+1)}>Сверить состояние</Button>}
   {busy ? <p role="status">Загружаем поручение…</p> : task ? <>
    <p>{task.state==="installed"?"Исправление проверено оператором на установленной версии.":"Поручение готово. Передайте его исполнителю для отдельного запуска."}</p>
-   <Button variant="outline" onClick={()=>downloadAssignment(task)}>Скачать поручение с доказательствами</Button>
+   <p>Приоритет исправления — {priorityText}.</p>
+   <Button variant="outline" onClick={()=>downloadAssignment(task,priorityText)}>Скачать поручение с доказательствами</Button>
    {task.installation ? <dl className="bh-facts">
     <div><dt>Изменение</dt><dd>{task.installation.change_ref}</dd></div>
     <div><dt>Установленная версия</dt><dd>{task.installation.installed_version}</dd></div>
@@ -105,7 +119,19 @@ export function Remediation({detail,userId,reviewer,request}:{detail:Detail;user
     <label>Что проверили после установки<textarea required disabled={!!pending.current} value={proof} onChange={event=>setProof(event.target.value)} /></label>
     <Button type="submit" disabled={!change.trim()||!version.trim()||!proof.trim()}>Сохранить результат проверки</Button>
    </form>}
-  </> : confirmed && reviewer ? <Button onClick={()=>void save("task-prepare",{investigation_id:finding.id!})}>Подготовить отдельное поручение</Button> :
+  </> : confirmed && reviewer ? <form className="bh-fix-form" onSubmit={event=>{
+   event.preventDefault();if(!prioritySupported && priority)return;void save("task-prepare",{investigation_id:finding.id!,...(priority ? {priority} : {})});
+  }}>
+   {prioritySupported ? <label>Приоритет исправления<select value={priority} disabled={!!pending.current} onChange={event=>setPriority(event.target.value as Priority|"")}>
+    <option value="">Не задан</option>
+    {Object.entries(priorities).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+   </select></label> : <>
+    <p>Установленная версия Bug Hunt позволяет подготовить поручение без приоритета.</p>
+    {priority && !pending.current && <Button type="button" variant="outline" onClick={()=>setPriority("")}>Снять выбранный приоритет</Button>}
+    <Button type="button" variant="outline" onClick={()=>setRefresh(n=>n+1)}>Проверить версию</Button>
+   </>}
+   <Button type="submit" disabled={!prioritySupported && !!priority}>Подготовить отдельное поручение</Button>
+  </form> :
    !error && <p className="bh-muted">Поручение может подготовить проверяющий после подтверждения дефекта.</p>}
  </section>;
 }

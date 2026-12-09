@@ -101,13 +101,14 @@ export function createStore(pool:Pool,options:Options) {
     VALUES($1,$2,$3,$4,$5,$6,$7::jsonb || jsonb_build_object('recorded_at',clock_timestamp()))`,
    [installationId,card.owner_id,p.actorId,operation,card.id,digest(record),JSON.stringify(record)]);
  }
- async function remediationState(db:PoolClient,card:Record<string,any>) {
+ async function remediationState(db:PoolClient,card:Record<string,any>,includePriority=false) {
   const records=await db.query(`SELECT operation,result FROM verification_mutation WHERE installation_id=$1 AND owner_id=$2
-   AND request_id=$3 AND operation IN ('remediation-task','remediation-installed')`,[installationId,card.owner_id,card.id]);
+   AND request_id=$3 AND operation IN ('remediation-task','remediation-installed','remediation-priority')`,[installationId,card.owner_id,card.id]);
   const task=records.rows.find(row=>row.operation==="remediation-task")?.result;
   if (!task) return null;
   const installation=records.rows.find(row=>row.operation==="remediation-installed")?.result;
-  return {...task,state:installation?"installed":"prepared",installation:installation??null};
+  const priority=includePriority && records.rows.find(row=>row.operation==="remediation-priority")?.result.priority;
+  return {...task,...(priority ? {priority} : {}),state:installation?"installed":"prepared",installation:installation??null};
  }
  async function investigation(db:PoolClient, row:Record<string,any>, observation:Observation) {
   const state = await db.query(`${diagnosticRows} SELECT id,case_id,state,result,finished_at FROM diagnostics
@@ -280,10 +281,10 @@ export function createStore(pool:Pool,options:Options) {
    return mutation(p,"remediation-"+input.action,input,async db=>{
     const card=await lookup(db,p,input.case_id);
     await db.query("SELECT id FROM bug_case WHERE id=$1 FOR UPDATE",[card.id]);
-    const existing=await remediationState(db,card);
+    const existing=await remediationState(db,card,true);
     if (input.action==="prepare") {
      if (existing) {
-      if (existing.investigation_id!==input.investigation_id) throw new Fault("REVISION_CONFLICT");
+      if (existing.investigation_id!==input.investigation_id || (input.priority && input.priority!==existing.priority)) throw new Fault("REVISION_CONFLICT");
       return {task_id:existing.task_id,case_id:card.id,state:existing.state};
      }
      const report=await db.query("SELECT observation FROM report WHERE installation_id=$1 AND owner_id=$2 AND case_id=$3 ORDER BY registered_at,id LIMIT 1",[installationId,card.owner_id,card.id]);
@@ -298,6 +299,8 @@ export function createStore(pool:Pool,options:Options) {
       scope:finding.result.scope,evidence:finding.result.evidence,
       operation:report.rows[0].observation.operation,expected:report.rows[0].observation.expected,
       observed:report.rows[0].observation.observed});
+     // Старый читатель получает обычное поручение даже после отката сервиса.
+     if (input.priority) await appendRemediation(db,p,card,"remediation-priority",{task_id,priority:input.priority});
      return {task_id,case_id:card.id,state:"prepared"};
     }
     if (!existing || existing.task_id!==input.task_id || existing.state!=="prepared") throw new Fault("REVISION_CONFLICT");
@@ -307,8 +310,8 @@ export function createStore(pool:Pool,options:Options) {
     return {task_id:existing.task_id,case_id:card.id,state:"installed"};
    });
   },
-  readRemediation(p:Principal,caseId:string) {
-   return transaction(async db=>remediationState(db,await lookup(db,p,caseId)),true);
+  readRemediation(p:Principal,caseId:string,includePriority=false) {
+   return transaction(async db=>remediationState(db,await lookup(db,p,caseId),includePriority),true);
   },
   async investigationForReport(p:Principal,caseId:string,input:ReportInput) {
    return transaction(async db=>investigation(db,await lookup(db,p,caseId),input.observation),true);
