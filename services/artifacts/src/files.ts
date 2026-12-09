@@ -40,10 +40,15 @@ export async function createFileStore(root:string, ownerQuotaDirectories = false
       return new ArtifactError("OWNER_QUOTA_EXCEEDED", {cause:error});
     }
     if (ownerQuotaDirectories && cause?.code === "ENOSPC") {
-      // XFS сообщает ENOSPC при исчерпании project quota. Сверяем оба бюджета.
+      // На DEV XFS отказал в создании inode при остатке четырёх блоков проекта.
+      // При достаточном запасе у владельца или нехватке места на всём томе причина неоднозначна.
       const [owner, volume] = await Promise.all([parent, published].map(path => statfs(path, {bigint:true}))).catch(() => []);
-      if (owner && volume && owner.blocks < volume.blocks && owner.bavail < volume.bavail &&
-          owner.bavail * owner.bsize < BigInt(needed)) return new ArtifactError("OWNER_QUOTA_EXCEEDED", {cause:error});
+      if (owner && volume && owner.blocks < volume.blocks && volume.ffree > 0n) {
+        const required = BigInt(needed) + 4n * owner.bsize;
+        if (owner.bavail * owner.bsize <= required && volume.bavail * volume.bsize > required) {
+          return new ArtifactError("OWNER_QUOTA_EXCEEDED", {cause:error});
+        }
+      }
     }
     return storageError(error);
   }

@@ -1,5 +1,7 @@
 // ABOUTME: Проверяет реальные потоковые FS операции artifacts.
 // ABOUTME: Использует собственные временные директории и не касается пользовательских файлов.
+import fs from "node:fs/promises";
+import {syncBuiltinESMExports} from "node:module";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {mkdtemp,mkdir,stat,rm,readdir,readFile,writeFile} from "node:fs/promises";
@@ -65,3 +67,32 @@ test("unscoped filesystem quota errors remain storage failures", () => {
   assert.equal(storageError({code:"EDQUOT"}).code, "STORAGE_UNAVAILABLE");
   assert.equal(storageError({code:"ENOSPC"}).code, "STORAGE_UNAVAILABLE");
 });
+
+test("XFS metadata reservation failures identify only a nearly exhausted personal quota", () => fixture(async (_,root) => {
+  const ownerId = "test-storage-budget";
+  const key = createHash("sha256").update(ownerId).digest("hex");
+  await mkdir(join(root, "tmp", key));
+  const files = await createFileStore(root, true);
+  const originalOpen = fs.open, originalStatfs = fs.statfs;
+  try {
+    fs.open = async () => { throw Object.assign(new Error("full"), {code:"ENOSPC"}); };
+    for (const [ownerBlocks, ownerFree, volumeFree, volumeInodes, code] of [
+      [244140n, 4n, 539846n, 100n, "OWNER_QUOTA_EXCEEDED"],
+      [244140n, 0n, 0n, 100n, "STORAGE_UNAVAILABLE"],
+      [244140n, 0n, 539846n, 0n, "STORAGE_UNAVAILABLE"],
+      [1000000n, 0n, 1n, 100n, "STORAGE_UNAVAILABLE"],
+      [1000000n, 0n, 539846n, 100n, "STORAGE_UNAVAILABLE"],
+      [244140n, 200000n, 539846n, 100n, "STORAGE_UNAVAILABLE"],
+    ]) {
+      fs.statfs = async path => path === join(root, "files")
+        ? {blocks:1000000n, bavail:volumeFree, bsize:4096n, ffree:volumeInodes}
+        : {blocks:ownerBlocks, bavail:ownerFree, bsize:4096n, ffree:100n};
+      syncBuiltinESMExports();
+      await assert.rejects(files.write(randomUUID(), [], 1, undefined, ownerId), {code});
+    }
+  } finally {
+    fs.open = originalOpen;
+    fs.statfs = originalStatfs;
+    syncBuiltinESMExports();
+  }
+}));
