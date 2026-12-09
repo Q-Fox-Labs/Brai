@@ -161,7 +161,6 @@
       "apps/web/app/timer-history-time-editor.tsx",
       "apps/web/app/timer-history.css",
       "apps/web/app/timer-history.tsx",
-      "apps/web/app/timer-mobile-sheet.tsx",
       "apps/web/app/timer.css",
       "apps/web/app/timer.tsx",
       "apps/web/components.json",
