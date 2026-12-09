@@ -127,7 +127,15 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   const normalizedInput={request_id:randomUUID(),observation:{...versioned,component_version:'a\nb'}};
   const normalized=await store.report(principal,normalizedInput,noEvidence);
   assert.notEqual((await store.investigationForReport(principal,normalized.case_id,normalizedInput)).applicability,'exact');
-  await store.review({...principal,reviewer:true},{request_id:randomUUID(),case_id:normalized.case_id,expected_revision:1,review_state:'archived',explanation:'Fixture finished'});
+  const normalizedAttempt=await store.claimInvestigation(principal,{request_id:randomUUID(),case_id:normalized.case_id});
+  await store.finishInvestigation(principal,'complete',{request_id:randomUUID(),investigation_id:normalizedAttempt.investigation_id,
+   result:{...result,scope:{...result.scope,component_version:normalizedInput.observation.component_version}}});
+  const repeatVersioned={request_id:randomUUID(),observation:versioned};
+  const repeated=await store.report(principal,repeatVersioned,noEvidence);
+  const exact=await store.investigationForReport(principal,repeated.case_id,repeatVersioned);
+  assert.equal(exact.applicability,'exact');
+  assert.equal(exact.case_id,original.case_id);
+  await store.review({...principal,reviewer:true},{request_id:randomUUID(),case_id:repeated.case_id,expected_revision:1,review_state:'archived',explanation:'Fixture finished'});
 
   const competing = await store.claimInvestigation(principal,{request_id:randomUUID(),case_id:changed.case_id});
   await store.review({...other,reviewer:true},{request_id:randomUUID(),case_id:changed.case_id,expected_revision:1,review_state:'archived',explanation:'Manual decision'});

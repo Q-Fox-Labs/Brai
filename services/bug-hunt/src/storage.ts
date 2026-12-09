@@ -32,10 +32,14 @@ const diagnosticRows=`WITH diagnostics AS (
 function dates(row:Record<string,any>):Record<string,any> {
  return Object.fromEntries(Object.entries(row).map(([k,v])=>[k,v instanceof Date?v.toISOString():v]));
 }
-function matchesInvestigatedVersion(observation: Observation, result: DiagnosticResult) {
+function reportedVersions(observation: Observation): DiagnosticResult["scope"] {
  const fields = ["component_version", "commit_sha", "deployment_revision"] as const;
  const specified = fields.filter(key => observation[key]?.trim() && observation[key]?.trim().toLowerCase() !== "unknown");
- return specified.length > 0 && specified.every(key => observation[key] === result.scope[key]);
+ return Object.fromEntries(specified.map(key => [key, observation[key]]));
+}
+function matchesInvestigatedVersion(observation: Observation, result: DiagnosticResult) {
+ const specified = Object.entries(reportedVersions(observation));
+ return specified.length > 0 && specified.every(([key, version]) => result.scope[key as keyof DiagnosticResult["scope"]] === version);
 }
 function cursorCodec(key:string) {
  const sign=(raw:string)=>createHmac("sha256",key).update(raw).digest("base64url");
@@ -106,9 +110,9 @@ export function createStore(pool:Pool,options:Options) {
   const known = signature && await db.query(`${diagnosticRows} SELECT i.id,i.case_id,i.result,i.finished_at
     FROM diagnostics i JOIN bug_case c ON c.id=i.case_id AND c.revision=i.case_revision
     WHERE i.state='completed'
-      AND i.signature_hash=$3 AND i.signature_canonical=$4 AND c.review_state <> 'archived'
-    ORDER BY i.finished_at DESC,i.id DESC LIMIT 1`,[installationId,row.owner_id,signature.hash,signature.canonical]);
-  if (known?.rowCount && matchesInvestigatedVersion(observation, known.rows[0].result)) return {state:processing,applicability:"exact",...dates(known.rows[0])};
+      AND i.signature_hash=$3 AND i.signature_canonical=$4 AND (i.result->'scope') @> $5::jsonb AND c.review_state <> 'archived'
+    ORDER BY i.finished_at DESC,i.id DESC LIMIT 1`,[installationId,row.owner_id,signature.hash,signature.canonical,JSON.stringify(reportedVersions(observation))]);
+  if (known?.rowCount) return {state:processing,applicability:"exact",...dates(known.rows[0])};
   const similar = await db.query(`${diagnosticRows} SELECT i.case_id FROM group_membership own
     JOIN group_membership related ON (related.group_id,related.installation_id,related.owner_id)=(own.group_id,own.installation_id,own.owner_id)
     JOIN bug_case c ON c.id=related.case_id AND c.review_state <> 'archived'
