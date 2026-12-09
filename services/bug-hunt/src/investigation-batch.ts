@@ -170,7 +170,7 @@ export function diagnosticWindows(snapshot:Snapshot) {
 
 /** Uses the requested concurrency across distinct signatures, claiming work immediately before dispatch. */
 export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticBatch,parallelism:number,
-  checkProvider:()=>Promise<string|null>,resolve:Resolve,batchId?:string,requireCurrentProof=false) {
+  checkProvider:()=>Promise<string|null>,resolve:Resolve,batchId?:string,installed?:InstalledVersions) {
  if (!Number.isSafeInteger(parallelism) || parallelism<1) throw new Error("INVALID_INVESTIGATION_PARALLELISM");
  const groups=new Map<string,Candidate[]>();
  for (const card of snapshot.candidates) {
@@ -189,7 +189,11 @@ export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticB
  async function run(card:Candidate) {
   const detail=await get(call,card.id);
   if (!waiting(detail) || detail.case.revision!==card.revision) return "skipped";
-  const known=detail.investigation.applicability==="exact" && detail.investigation.result;
+  const version=installed?.components[card.component];
+  const target="hints" in detail?detail.hints.review?.target:undefined;
+  if(installed && (!version || target!==installed.environment))return "skipped";
+  const known=detail.investigation.applicability==="exact" && detail.investigation.result &&
+   (!installed || detail.investigation.result.scope.commit_sha===version) && detail.investigation.result;
   const hasProjection="hints" in detail?detail.hints.has_projection:
    !!prepareExternalProjection(detail.report.observation,[detail.case.owner_id]);
   const {component,since,until}=card;
@@ -205,7 +209,8 @@ export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticB
    const sameWindow=component===diagnostics.component && since===diagnostics.since && until===diagnostics.until;
    if (!batchId || !sameWindow || (!expected && (!hasProjection || !hasNewEvent(detail.investigation.result!,diagnostics)))) return "skipped";
   }
-  if(requireCurrentProof && !known && !expected){
+  if(installed && "facts" in diagnostics && diagnostics.current_scope.commit_sha!==version)return "skipped";
+  if(installed && !known && !expected){
    // Текст карточки и состояние службы сейчас не доказывают исход указанной операции.
    // Карточка уже вошла в общий план фактической проверки.
    if(!("facts" in diagnostics) || !eventCommit(diagnostics) || eventCommit(diagnostics)!==diagnostics.current_scope.commit_sha) return "skipped";

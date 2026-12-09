@@ -107,17 +107,16 @@ export function createStore(pool:Pool,options:Options) {
    [installationId,card.owner_id,p.actorId,operation,card.id,digest(record),JSON.stringify(record)]);
  }
  async function remediationAnchor(db:PoolClient,card:Record<string,any>):Promise<{id:string;grouped:boolean}> {
-  const existing=await db.query("SELECT 1 FROM verification_mutation WHERE installation_id=$1 AND owner_id=$2 AND operation='remediation-task' AND request_id=$3",
-   [installationId,card.owner_id,card.id]);
-  const group=await db.query(`${diagnosticRows} SELECT i.current_check->>'representative' AS representative FROM diagnostics i
-    JOIN diagnostics a ON a.case_id=(i.current_check->>'representative')::uuid AND a.current_check=i.current_check
-     AND a.state='completed' AND a.result->>'verdict'='confirmed'
-    JOIN bug_case c ON c.id=a.case_id AND c.owner_id=i.owner_id AND c.installation_id=$1 AND c.component_id=$5
-    WHERE i.case_id=$3 AND i.case_revision=$4 AND i.state='completed' AND i.result->>'verdict'='confirmed'
-     AND i.current_check IS NOT NULL ORDER BY i.created_at DESC,i.id DESC LIMIT 1`,[installationId,card.owner_id,card.id,card.revision,card.component_id]);
-  const representative=group.rows[0]?.representative;
-  if(!representative || (existing.rowCount && card.id!==representative))return {id:card.id,grouped:false};
-  return {id:representative,grouped:true};
+  const rows=await db.query(`${diagnosticRows} SELECT i.batch_id,i.current_check,i.result->>'verdict' AS verdict
+    FROM diagnostics i WHERE i.case_id=$3 AND i.case_revision=$4 ORDER BY i.created_at DESC,i.id DESC LIMIT 1`,[installationId,card.owner_id,card.id,card.revision]);
+  const latest=rows.rows[0];
+  if(latest?.current_check && latest.verdict==="confirmed")return {id:"current-check:"+latest.batch_id,grouped:true};
+  const previous=await db.query(`${diagnosticRows} SELECT task.request_id FROM diagnostics i
+    JOIN verification_mutation task ON task.installation_id=$1 AND task.owner_id=i.owner_id
+     AND task.operation='remediation-task' AND task.request_id='current-check:'||i.batch_id
+    WHERE i.case_id=$3 AND i.current_check IS NOT NULL ORDER BY i.created_at DESC,i.id DESC LIMIT 1`,[installationId,card.owner_id,card.id]);
+  if (previous.rowCount && latest?.verdict!=="confirmed")return {id:previous.rows[0].request_id,grouped:true};
+  return {id:card.id,grouped:false};
  }
  async function remediationState(db:PoolClient,card:Record<string,any>,includePriority=false) {
   const records=await db.query(`SELECT operation,result FROM verification_mutation WHERE installation_id=$1 AND owner_id=$2
@@ -164,6 +163,7 @@ export function createStore(pool:Pool,options:Options) {
     JOIN diagnostics i ON i.case_id=c.id AND i.case_revision=c.revision AND i.state='completed'
     WHERE own.installation_id=$1 AND own.owner_id=$2 AND own.case_id=$3 AND related.case_id<>own.case_id
     ORDER BY i.finished_at DESC,i.id DESC LIMIT 1`,[installationId,row.owner_id,row.id]);
+  if(processing==="failed" && current?.id)return {state:processing,id:current.id,applicability:"none"};
   return similar.rowCount ? {state:processing,applicability:"similar",case_id:similar.rows[0].case_id} : {state:processing,applicability:"none"};
  }
  const store = {

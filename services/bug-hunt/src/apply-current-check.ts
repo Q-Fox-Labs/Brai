@@ -23,7 +23,7 @@ function operationId(value:unknown) {
 }
 
 /** Доверенный оператор передаёт проверенную версию отдельно от квитанции и отчётов. */
-export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,installation:{environment:string;components:Record<string,string>}) {
+export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,installation:{environment:string;components:Record<string,string>},selected?:Set<string>) {
  if(!check||!uuid.test(check.check_id)||!Array.isArray(check.covered)||!check.covered.length||
   !["DEV","RELEASE","PROD"].includes(check.environment)||installation.environment!==check.environment||
   !/^[a-f0-9]{40}$/.test(check.commit_sha)||installation.components[check.component]!==check.commit_sha||
@@ -45,6 +45,7 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
  const actions=[];
  let owner:string|undefined;
  for(const item of members){
+  if(selected && !selected.has(item.id))continue;
   const row=await call("get",{case_id:item.id,limit:1});
   const details=row.case as {id:string;revision:number;review_state:string;component_id:string};
   const hints=(row.hints as {review?:ReviewHints})?.review;
@@ -52,16 +53,16 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
    hints.binding!==item.binding||details.review_state==="archived"||
    (hints.target!=="unspecified"&&hints.target!==check.environment)||(owner&&owner!==hints.owner_scope))throw Error("CURRENT_CHECK_SCOPE_CHANGED");
   owner=hints.owner_scope;
-  const finding=row.investigation as {result?:DiagnosticResult};
+  const finding=row.investigation as {id?:string;state?:string;result?:DiagnosticResult};
   const alreadyRecorded=finding.result?.evidence.some(entry=>entry.source===currentCheckSource&&entry.fact===result.evidence.at(-1)!.fact);
-  actions.push({item,alreadyRecorded});
+  actions.push({item,alreadyRecorded,failedAttempt:finding.state==="failed"?finding.id:undefined});
  }
  let completed=0,reused=0,unavailable=0;
- for(const {item,alreadyRecorded} of actions){
+ for(const {item,alreadyRecorded,failedAttempt} of actions){
   if(alreadyRecorded){reused++;continue;}
-  const key=[check.check_id,item.id,item.revision];
+  const key=[check.check_id,item.id,item.revision,...(failedAttempt?[failedAttempt]:[])];
   const job=await call("investigation_claim",{request_id:operationId([...key,"claim"]),batch_id:check.check_id,
-   case_id:item.id,expected_case_revision:item.revision,current_check:{representative,proof_hash:proofHash,commit_sha:check.commit_sha},...(item.previous_investigation_id?{previous_investigation_id:item.previous_investigation_id}:{})});
+   case_id:item.id,expected_case_revision:item.revision,current_check:{representative,proof_hash:proofHash,commit_sha:check.commit_sha},...(!failedAttempt&&item.previous_investigation_id?{previous_investigation_id:item.previous_investigation_id}:{})});
   if(job.state==="no_work"){unavailable++;continue;}
   if(job.state!=="running"||job.case_id!==item.id||job.case_revision!==item.revision)throw Error("CURRENT_CHECK_CLAIM_CHANGED");
   const done=await call("investigation_complete",{request_id:operationId([...key,"complete"]),investigation_id:job.investigation_id,result});

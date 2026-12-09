@@ -97,10 +97,13 @@ async function main() {
   if (action==="batch") {
    const authority=config.installation_queue===true?currentAuthority():null;
    const planned=new Set<string>((input.snapshot.review_sets??[]).flatMap((set:{members:{id:string}[]})=>set.members.map(member=>member.id)));
-   const currentChecks={checked:0,completed:0,reused:0,unavailable:0};
+   const currentChecks={checked:0,completed:0,reused:0,unavailable:0,failed:0};
    for(const check of authority?.checks??[]){
     if(authority!.installation.components[check.component]!==check.commit_sha||!check.covered.some(item=>planned.has(item.id)))continue;
-    const outcome=await applyCurrentCheck(call,check,authority!.installation);
+    let outcome;
+    try {outcome=await applyCurrentCheck(call,check,authority!.installation,planned);}
+    catch {currentChecks.failed++;continue;}
+
     currentChecks.checked++;
     currentChecks.completed+=outcome.completed;
     currentChecks.reused+=outcome.reused;
@@ -120,7 +123,7 @@ async function main() {
     } finally {
      await rm(isolated.stateRoot,{recursive:true,force:true});
     }
-   },config.installation_queue===true?randomUUID():undefined,authority!==null);
+   },config.installation_queue===true?randomUUID():undefined,authority?.installation);
    console.log(JSON.stringify({...outcome,current_checks:currentChecks}));
    return;
   }

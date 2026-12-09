@@ -1,8 +1,18 @@
 // ABOUTME: Строит локальные и модельные текстовые проекции наблюдения.
  // ABOUTME: Не отправляет данные и не считает модельный текст доверенным.
 import { createHash } from "node:crypto";
-import {reportTarget} from "./current-review.js";
 import type { Observation } from "./contracts.js";
+
+export type ReportTarget="DEV"|"RELEASE"|"PROD"|"unspecified"|"mixed";
+
+/** Старые обращения могут называть несколько контуров. Такое указание требует проверки. */
+export function reportTarget(observation:Observation):ReportTarget {
+ if(observation.target_environment)return observation.target_environment;
+ const text=[observation.title,observation.operation].join(" ");
+ const mentioned=new Set(text.match(/\b(?:DEV|RELEASE|PROD)\b/g)??[]);
+ if(mentioned.size!==1)return mentioned.size?"mixed":"unspecified";
+ return [...mentioned][0] as ReportTarget;
+}
 
 export const EMBEDDING_MODEL = { modelId: "embeddinggemma-2-q8", revision: "bfcd298762cc34d0357ece5ebdd31791a3a374d8", profileId: "embeddinggemma2_llama_cpp" } as const;
 export const PROJECTION_VERSION = "1";

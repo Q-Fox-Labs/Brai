@@ -220,6 +220,16 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   await store.remediation(reviewer,{action:"installed",request_id:randomUUID(),case_id:reviewCovered[1].id,task_id:reviewedTasks[0].task_id,
    installed_version:currentCommit,change_ref:"fixture commit",verification:"fixture deployed"});
   assert.equal((await store.readRemediation(reviewer,reviewCovered[0].id)).state,"installed");
+  const newVersion="d".repeat(40);
+  const recurrent={...shared,check_id:randomUUID(),commit_sha:newVersion,result:{...shared.result,scope:{commit_sha:newVersion}},covered:[]};
+  for(const member of reviewCovered){
+   const card=await store.readInvestigationCard(service,{case_id:member.id});
+   recurrent.covered.push({...member,previous_investigation_id:card.investigation.id});
+  }
+  assert.equal((await applyCurrentCheck(invokeCurrent,recurrent,{environment:"DEV",components:{hermes:newVersion}})).completed,2);
+  const again=await store.readInvestigationCard(service,{case_id:reviewCovered[0].id});
+  const newTask=await store.remediation(reviewer,{action:"prepare",request_id:randomUUID(),case_id:reviewCovered[0].id,investigation_id:again.investigation.id});
+  assert.notEqual(newTask.task_id,reviewedTasks[0].task_id);assert.equal(newTask.state,"prepared");
 
   // Старый открытый вывод получает доказательство без участия автора обращения.
   const openInput={request_id:randomUUID(),observation:{...input.observation,operation:"open-followup-fixture"}};

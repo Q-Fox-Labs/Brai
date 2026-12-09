@@ -1,16 +1,7 @@
 // ABOUTME: Планирует совместную проверку функциональных наблюдений одной установки.
 // ABOUTME: Предложения сходства помогают выбрать материал и не переносят вердикт.
-import type {Observation} from "./contracts.js";
-export type ReportTarget="DEV"|"RELEASE"|"PROD"|"unspecified"|"mixed";
-
-/** Старые обращения могут называть несколько контуров. Такое указание требует проверки. */
-export function reportTarget(observation:Observation):ReportTarget {
- if(observation.target_environment)return observation.target_environment;
- const text=[observation.title,observation.operation].join(" ");
- const mentioned=new Set(text.match(/\b(?:DEV|RELEASE|PROD)\b/g)??[]);
- if(mentioned.size!==1)return mentioned.size?"mixed":"unspecified";
- return [...mentioned][0] as ReportTarget;
-}
+import type {ReportTarget} from "./projection.js";
+export {reportTarget} from "./projection.js";
 
 export interface InstalledVersions {environment:string;components:Record<string,string>}
 

@@ -78,3 +78,26 @@ test('version is attached only when the workset and accepted component share an 
  assert.equal(result.find(set=>set.target==='DEV').current_commit,version);
  assert.equal(result.find(set=>set.target==='PROD').current_commit,undefined);
 });
+test('selecting one report does not claim or complete other members of an approved check',async()=>{
+ const w=worker();
+ assert.deepEqual(await applyCurrentCheck(w.call,proof(),manifest,new Set([second])),{completed:1,reused:0,unavailable:0});
+ assert.deepEqual([...w.saved.keys()],[second]);
+});
+test('an interrupted claim reconciled as failed receives a fresh stable request',async()=>{
+ const w=worker();let failedId,active;
+ const call=async(op,input)=>{
+  if(op==='get' && failedId){
+   const row=await w.call(op,input);return {...row,investigation:{state:'failed',id:failedId}};
+  }
+  if(op==='investigation_claim'){
+   if(!active)active=input.request_id;
+   else assert.notEqual(input.request_id,active);
+  }
+  if(op==='investigation_complete' && !failedId){
+   failedId=input.investigation_id;throw Error('simulated process stopped');
+  }
+  return w.call(op,input);
+ };
+ await assert.rejects(applyCurrentCheck(call,proof(),manifest,new Set([cid])),/simulated/);
+ assert.equal((await applyCurrentCheck(call,proof(),manifest,new Set([cid]))).completed,1);
+});
