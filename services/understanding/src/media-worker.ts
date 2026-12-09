@@ -25,7 +25,7 @@ async function send(socket: Socket, status: Status, output: Buffer = Buffer.allo
   await new Promise<void>(resolve => {
     socket.once('close', resolve);
     socket.write(responseHeader(status, output.length));
-    socket.end(output, () => { socket.destroy(); resolve(); });
+    socket.end(output);
   });
 }
 
@@ -80,6 +80,8 @@ export async function serveMedia(path: string, limits: Limits, signal: AbortSign
     socket.on('close', disconnected);
     deadline.addEventListener('abort', abortRead, { once: true });
     let claimed = false;
+    let status: Status = mediaStatus.ok;
+    let output: Buffer | undefined;
     try {
       let header!: RequestHeader;
       const frame = await readFrame(socket, requestHeaderBytes, frameHeader => {
@@ -89,19 +91,22 @@ export async function serveMedia(path: string, limits: Limits, signal: AbortSign
           active = claimed = true;
         }
         return header.length;
-      });
+      }, limits.maxFile);
       if (header.operation === mediaOperation.probe) {
-        await send(socket, (enabled & header.page) === header.page ? mediaStatus.ok : mediaStatus.failed);
-        return;
+        if ((enabled & header.page) !== header.page) status = mediaStatus.failed;
+      } else {
+        output = await runParserCommand(parserCommand(header.operation, header.page), frame.body, header.maximum, lifetime);
       }
-      const output = await runParserCommand(parserCommand(header.operation, header.page), frame.body, header.maximum, lifetime);
-      await send(socket, mediaStatus.ok, output);
     } catch (error) {
-      try {
-        await send(socket, deadline.aborted ? mediaStatus.timeout : error instanceof MediaError ? error.status : mediaStatus.failed);
-      } catch { socket.destroy(); }
+      status = deadline.aborted ? mediaStatus.timeout : error instanceof MediaError ? error.status : mediaStatus.failed;
     } finally {
       if (claimed) active = false;
+    }
+    try {
+      await send(socket, status, output);
+    } catch {
+      socket.destroy();
+    } finally {
       deadline.removeEventListener('abort', abortRead);
     }
   }

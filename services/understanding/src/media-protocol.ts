@@ -49,12 +49,14 @@ export function responseHeader(status: Status, length: number): Buffer {
   return header;
 }
 
-/** Читает единственный фрейм до EOF, отклоняя избыточные или неполные данные. */
-export async function readFrame(socket: Socket, size: number, bodyLength: (header: Buffer) => number) {
+/** Читает один фрейм до EOF. Сервер пропускает отвергнутое тело только в пределах бюджета сокета. */
+export async function readFrame(socket: Socket, size: number, bodyLength: (header: Buffer) => number,
+  maxWireBody?: number) {
   const header = Buffer.alloc(size);
   let headerOffset = 0;
   let body: Buffer | undefined;
   let bodyOffset = 0;
+  let rejection: MediaError | undefined;
   for await (const chunk of socket.iterator({ destroyOnReturn: false })) {
     let offset = 0;
     if (headerOffset < size) {
@@ -62,14 +64,31 @@ export async function readFrame(socket: Socket, size: number, bodyLength: (heade
       chunk.copy(header, headerOffset, 0, count);
       headerOffset += count;
       offset = count;
-      if (headerOffset === size) body = Buffer.allocUnsafe(bodyLength(header));
+      if (headerOffset === size) {
+        try { body = Buffer.allocUnsafe(bodyLength(header)); }
+        catch (error) {
+          if (maxWireBody === undefined || !(error instanceof MediaError)) throw error;
+          rejection = error;
+        }
+      }
     }
     const count = chunk.length - offset;
     if (!count) continue;
-    if (!body || bodyOffset + count > body.length) throw new MediaError(mediaStatus.invalid);
-    chunk.copy(body, bodyOffset, offset);
     bodyOffset += count;
+    if (maxWireBody !== undefined && bodyOffset > maxWireBody) {
+      socket.destroy();
+      throw new MediaError(mediaStatus.limit);
+    }
+    if (rejection) continue;
+    if (!body || bodyOffset > body.length) {
+      rejection = new MediaError(mediaStatus.invalid);
+      if (maxWireBody === undefined) throw rejection;
+      body = undefined;
+      continue;
+    }
+    chunk.copy(body, bodyOffset - count, offset);
   }
+  if (rejection) throw rejection;
   if (!body || bodyOffset !== body.length) throw new MediaError(mediaStatus.invalid);
   return { header, body };
 }

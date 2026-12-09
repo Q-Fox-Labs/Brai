@@ -74,18 +74,36 @@ test('real CLI parser uses an owner socket, verifies Poppler and refuses malform
   const output = await mediaRequest(remote, mediaOperation.pdfText, 0, pdf(), maxResult, AbortSignal.timeout(3000));
   assert.match(output.toString(), /UNIX SOCKET PDF/);
 
-  async function wire(maximum, length, bytes) {
+  async function wire(maximum, length, bytes, split = false) {
     const conn = createConnection({ path, allowHalfOpen: true });
     conn.setTimeout(3000, () => conn.destroy());
-    conn.write(requestHeader({ operation: mediaOperation.pdfText, page: 0, maximum, length }));
-    conn.end(bytes);
-    const result = await readFrame(conn, 5, header => header.readUInt32BE(1));
-    assert.equal(result.body.length, 0);
-    return result.header.readUInt8(0);
+    try {
+      const response = readFrame(conn, 5, header => header.readUInt32BE(1));
+      conn.write(requestHeader({ operation: mediaOperation.pdfText, page: 0, maximum, length }));
+      if (split) {
+        let premature = false;
+        void response.then(() => { premature = true; }, () => { premature = true; });
+        await verifyMediaParser(remote);
+        assert.equal(premature, false, 'the parser must wait for request EOF');
+      }
+      conn.end(bytes);
+      const result = await response;
+      assert.equal(result.body.length, 0);
+      return result.header.readUInt8(0);
+    } finally { conn.destroy(); }
   }
   assert.equal(await wire(maxResult, 1, Buffer.from('xy')), mediaStatus.invalid);
   assert.equal(await wire(maxResult, 5, Buffer.from('x')), mediaStatus.invalid);
   assert.equal(await wire(maxResult + 1, 2, Buffer.from('xy')), mediaStatus.limit);
+  // A whole request can span several Unix socket reads, even from a single write.
+  const fullInput = Buffer.alloc(maxFile);
+  assert.equal(await wire(maxResult + 1, fullInput.length, fullInput, true), mediaStatus.limit);
+  assert.equal(await wire(maxResult, fullInput.length - 1, fullInput), mediaStatus.invalid);
+  assert.equal(await wire(maxResult, maxFile + 1, Buffer.from('x')), mediaStatus.limit);
+  await assert.rejects(wire(maxResult, maxFile + 1, Buffer.alloc(maxFile + 1)), error =>
+    error.code === 'ECONNRESET' || error.code === 'EPIPE' || error.status === mediaStatus.invalid);
+  assert.match((await mediaRequest(remote, mediaOperation.pdfText, 0, pdf(), maxResult,
+    AbortSignal.timeout(3000))).toString(), /UNIX SOCKET PDF/);
   await assert.rejects(mediaRequest(remote, mediaOperation.pdfText, 0, pdf(), 1, AbortSignal.timeout(3000)),
     /REPRESENTATION_TOO_LARGE/);
   await assert.rejects(mediaRequest({ ...remote, toolsSocketPath: join(directory, 'absent.sock') },
