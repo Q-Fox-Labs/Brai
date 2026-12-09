@@ -3,7 +3,7 @@
 import {randomUUID,randomBytes,createHash} from "node:crypto";
 import type {Artifact, ArtifactReference, ReferenceScope, ReferenceQueryScope, ReferenceAttachment, ArtifactOutputBinding, OutputBindRequest, OutputQueryScope} from "../contracts/index.mjs";
 import type {ArtifactsStore,ArtifactFiles,StoreSession,ArtifactRecord,Metadata,ListInput,LinkRecord,StoreItems} from "./ports.js";
-import {ArtifactError,storageError} from "./errors.js";
+import {ArtifactError,PendingOwnerMigration,storageError} from "./errors.js";
 export type CoreConfig={uploadBaseURL:string;internalBaseURL:string;externalBaseURL?:string;maxUploadBytes:number;staleTempAgeMs:number;maxResultBytes?:number;maxPageSize?:number;maxReferenceItems?:number;maxReferenceAttachments?:number;maxRelations?:number;reconcileBatchSize?:number};
 export type CoreOptions={store:ArtifactsStore;files:ArtifactFiles;config:CoreConfig;now?:()=>number};
 type PrepareInput={requestId:string;ownerId:string;kind:Artifact["kind"];metadata:Metadata};
@@ -306,7 +306,7 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
   }
   /** Завершает опубликованные операции и deleting, очищает только просроченные temp. */
   async function reconcile() {
-    const result={ready:0,failed:0,deleted:0,temps:0};
+    const result:{ready:number;failed:number;deleted:number;temps:number;pendingOwnerMigration?:number}={ready:0,failed:0,deleted:0,temps:0};
     let afterId:string|undefined;
     while(true){
       const unfinished=(await locked([],session=>session.unfinished(afterId,limits.batch)))!;
@@ -315,7 +315,15 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
         const record=await required(session,id);
         if(record.artifact.status==="deleting"){
           await files.remove(id);record.artifact.status="deleted";record.artifact.deletedAt=date();await save(session,record);result.deleted++;
-        }else {const outcome=await recover(session,record);if(outcome)result[outcome]++;}
+        }else {
+          try {
+            const outcome = await recover(session,record);
+            if (outcome) result[outcome]++;
+          } catch (error) {
+            if (!(error instanceof PendingOwnerMigration)) throw error;
+            result.pendingOwnerMigration = (result.pendingOwnerMigration ?? 0) + 1;
+          }
+        }
       },true);
       afterId=unfinished.at(-1);
     }

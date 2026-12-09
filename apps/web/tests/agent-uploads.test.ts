@@ -116,3 +116,26 @@ test("completed byte transfer does not show success before finalization", async 
     assert.equal(progress.includes(1), false);
   } finally { restore(); }
 });
+
+test("owner quota message preserves attachment and retry accepts the previous failed upload", async () => {
+  const restore = fixture(), attachment = makeAttachment();
+  let failed = false;
+  const fetcher: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url === "/api/agent/attachments/prepare") {
+      return json({artifact:{artifactId:"original-id",status:failed ? "failed" : "pending"},uploadUrl:"/api/agent/uploads/abcdefghijklmnop"});
+    }
+    if (url.startsWith("https://app.test/api/agent/uploads/")) {
+      if (failed) return uploaded("original-id", png.length);
+      failed = true;
+      return new Response("OWNER_QUOTA_EXCEEDED", {status:413,headers:{"X-Artifact-Error":"OWNER_QUOTA_EXCEEDED"}});
+    }
+    if (url === "/api/agent/attachments/finalize") return json({status:"ready"});
+    throw new Error("Unexpected URL");
+  };
+  try {
+    const send = () => uploadAttachment(attachment, scope, new AbortController().signal, fetcher);
+    await assert.rejects(send(), /Личное хранилище заполнено/);
+    await send();
+  } finally { restore(); }
+});

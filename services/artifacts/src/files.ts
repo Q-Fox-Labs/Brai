@@ -6,7 +6,7 @@ import {constants as osConstants} from "node:os";
 import {basename,dirname,join,resolve} from "node:path";
 import {randomUUID,createHash} from "node:crypto";
 import type {ArtifactFiles,Publication,UploadOwner} from "./ports.js";
-import {ArtifactError,storageError} from "./errors.js";
+import {ArtifactError,PendingOwnerMigration,storageError} from "./errors.js";
 const idPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const tempPattern=/^([0-9a-f-]{36})\.([0-9a-f-]{36})\.part$/;
 function id(value:string){const lower=value.toLowerCase();if(!idPattern.test(lower))throw new ArtifactError("INVALID_ARGUMENT");return lower;}
@@ -31,7 +31,7 @@ export async function createFileStore(root:string, ownerQuotaDirectories = false
     temp(name);
     if (!basename(name).startsWith(id(owner.artifactId) + ".")) throw new ArtifactError("INVALID_ARGUMENT");
     if (ownerQuotaDirectories || name.includes("/")) {
-      if (!owner.ownerId || dirname(name) !== ownerKey(owner.ownerId)) throw new ArtifactError("STORAGE_UNAVAILABLE");
+      if (!owner.ownerId || dirname(name) !== ownerKey(owner.ownerId)) throw new PendingOwnerMigration();
     }
   }
   async function writeError(error:unknown, parent:string, needed:number) {

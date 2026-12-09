@@ -149,7 +149,17 @@ function DiaryAccount({userId, onUnauthorized}: Props) {
         }};
         xhr.onload = () => {done(); if (xhr.status === 401) unauthorized.current();
           if (xhr.status >= 200 && xhr.status < 300) {if (alive.current) setNotice("Загружаем " + file.name); resolve();}
-          else reject(Object.assign(new Error("Не удалось подтвердить часть файла."), {status: xhr.status}));
+          else {
+            let message = "Не удалось подтвердить часть файла.";
+            if (xhr.status === 413) {
+              try {
+                if (JSON.parse(xhr.responseText)?.code === "OWNER_QUOTA_EXCEEDED") {
+                  message = "Личное хранилище заполнено. Освободите место и продолжите загрузку.";
+                }
+              } catch { /* Прокси может вернуть обычный текст. */ }
+            }
+            reject(Object.assign(new Error(message), {status: xhr.status}));
+          }
         };
         xhr.onerror = xhr.ontimeout = xhr.onabort = () => {done(); reject(new Error("Соединение прервалось."));};
         signal.addEventListener("abort", stop, {once: true});

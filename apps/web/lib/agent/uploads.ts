@@ -65,7 +65,7 @@ async function uploadOne(scope: UploadScope, input: UploadFileInput, signal: Abo
   let prepared: { id: string; status: string; uploadUrl: string };
   prepared = await prepare(scope, input.requestId, input.kind, input.filename, input.file, signal, fetcher);
   if (prepared.status !== "ready") {
-    if (prepared.status !== "pending") throw new Error(`Загрузка «${input.filename}» недоступна (${prepared.status}). Удалите это вложение и добавьте файл снова.`);
+    if (prepared.status !== "pending" && prepared.status !== "failed") throw new Error(`Загрузка «${input.filename}» недоступна (${prepared.status}). Удалите это вложение и добавьте файл снова.`);
     let upload: Response | undefined;
     try {
       const target = new URL(prepared.uploadUrl, location.href);

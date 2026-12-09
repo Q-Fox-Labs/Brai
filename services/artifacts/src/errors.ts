@@ -7,6 +7,10 @@ export class ArtifactError extends Error {
   readonly status: number;
   constructor(readonly code: ArtifactErrorCode, options?: ErrorOptions) {super(code, options);this.name="ArtifactError";this.status=statuses[code];}
 }
+/** Старая привязка загрузки требует контролируемого переноса владельцем хранилища. */
+export class PendingOwnerMigration extends ArtifactError {
+  constructor() { super("STORAGE_UNAVAILABLE"); }
+}
 /** Сохраняет прикладные ошибки и скрывает детали отказов хранилища. */
 export function storageError(error: unknown): ArtifactError {
   return error instanceof ArtifactError ? error : new ArtifactError("STORAGE_UNAVAILABLE", {cause:error});
