@@ -8,11 +8,41 @@ services:
       context: ..
       dockerfile: services/artifacts/Dockerfile
     user: "0:0"
+    environment:
+      ARTIFACTS_OWNER_QUOTA_DIRECTORIES: ${ARTIFACTS_OWNER_QUOTA_DIRECTORIES:-false}
     restart: "no"
     command:
       - node
       - -e
-      - "const f=require('node:fs/promises'); const root='/var/lib/brai-artifacts'; (async()=>{await f.mkdir(root,{recursive:true}); for (const [name,mode] of [['files',0o750],['tmp',0o700]]) { const path=root+'/'+name; await f.mkdir(path,{recursive:true}); await f.chown(path,1000,1000); await f.chmod(path,mode); } await f.chown(root,1000,1000); await f.chmod(root,0o750); })().catch(()=>process.exit(1));"
+      - |
+        const fs = require('node:fs/promises');
+        const root = '/var/lib/brai-artifacts';
+        async function initialize() {
+          const mode = process.env.ARTIFACTS_OWNER_QUOTA_DIRECTORIES;
+          const marker = await fs.lstat(root + '/.owner-quotas').catch(error => {
+            if (error.code !== 'ENOENT') throw error;
+          });
+          if (mode === 'true') {
+            if (!marker?.isFile() || marker.uid !== 0 || (marker.mode & 0o777) !== 0o400) throw Error('Missing quota marker');
+            for (const [name, uid, required] of [['', 0, null], ['/tmp', 0, 0o750], ['/files', 1000, 0o750]]) {
+              const entry = await fs.lstat(root + name);
+              if (!entry.isDirectory() || entry.uid !== uid || (entry.mode & 0o022) ||
+                  (required !== null && (entry.mode & 0o777) !== required)) throw Error('Invalid prepared quota volume');
+            }
+            return;
+          }
+          if (mode !== 'false' || marker) throw Error('Invalid Artifacts quota setting');
+          await fs.mkdir(root, {recursive:true});
+          for (const [name, mode] of [['files',0o750],['tmp',0o700]]) {
+            const path = root + '/' + name;
+            await fs.mkdir(path, {recursive:true});
+            await fs.chown(path, 1000, 1000);
+            await fs.chmod(path, mode);
+          }
+          await fs.chown(root, 1000, 1000);
+          await fs.chmod(root, 0o750);
+        }
+        initialize().catch(() => process.exit(1));
     volumes:
       - type: volume
         source: artifacts_data
@@ -29,6 +59,7 @@ services:
       - ${ARTIFACTS_ENV_FILE:-./artifacts.env}
     environment:
       NODE_ENV: production
+      ARTIFACTS_OWNER_QUOTA_DIRECTORIES: ${ARTIFACTS_OWNER_QUOTA_DIRECTORIES:-false}
       ARTIFACTS_HTTP_HOST: 0.0.0.0
       ARTIFACTS_HTTP_PORT: "3004"
       ARTIFACTS_DATA_DIR: /var/lib/brai-artifacts

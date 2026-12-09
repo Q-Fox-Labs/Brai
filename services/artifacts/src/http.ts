@@ -16,7 +16,7 @@ function bounded<T>(work:Promise<T>,ms:number):Promise<T>{let timer:NodeJS.Timeo
 export function startArtifactsHttp(cfg:Config,core:ArtifactsCore,pool:Pool,nc:NatsConnection):Promise<{stop():Promise<void>}>{
  const root=resolve(cfg.dataDir,'files');let activeUploads=0;const uploads=new Set<AbortController>();const sockets=new Set<Socket>();const server=createServer((req,res)=>{void handle(req,res).catch(error=>{const safe=error instanceof ArtifactError?error:storageError(error);send(res,safe.status,safe.code);});});server.on('connection',socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));});
  async function handle(req:IncomingMessage,res:ServerResponse){const url=new URL(req.url??'/','http://localhost');
-  if(url.pathname==='/health'&&req.method==='GET'){let status:{status:'ready'|'not-ready'};try{status=await bounded(artifactsReadiness(pool,nc,cfg.dataDir),cfg.requestTimeoutMs);}catch{status={status:'not-ready'};}res.writeHead(status.status==='ready'?200:503,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(status));return;}
+  if(url.pathname==='/health'&&req.method==='GET'){let status:{status:'ready'|'not-ready'};try{status=await bounded(artifactsReadiness(pool,nc,cfg.dataDir,cfg.ownerQuotaDirectories),cfg.requestTimeoutMs);}catch{status={status:'not-ready'};}res.writeHead(status.status==='ready'?200:503,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(status));return;}
   const match=tokenPath.exec(url.pathname);if(!match){send(res,404,'NOT_FOUND');return;}
   if(match[1]==='upload'){
    if(req.method==='HEAD'){
