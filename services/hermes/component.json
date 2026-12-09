@@ -45,7 +45,9 @@
     "services/hermes/identity/guest_tools.py",
     "services/hermes/identity/guest_browser.py",
     "services/hermes/files/generated.py",
-    "services/hermes/identity/guest_generation.py"
+    "services/hermes/identity/guest_generation.py",
+    "services/hermes/intake/main.mjs",
+    "services/hermes/identity/intake_memory.mjs"
   ],
   "inputs": {
     "build": [],
@@ -294,7 +296,21 @@
       "services/hermes/identity/release-contract.json",
       "services/hermes/identity/delivery_journal.py",
       "services/hermes/identity/durable_inputs.py",
-      "services/hermes/identity/reply_outbox.py"
+      "services/hermes/identity/reply_outbox.py",
+      "services/hermes/identity/intake_egress.py",
+      "services/hermes/identity/intake_ingress.py",
+      "services/hermes/identity/intake_ingress_store.py",
+      "services/hermes/identity/intake_memory.md",
+      "services/hermes/identity/intake_memory.mjs",
+      "services/hermes/identity/intake_memory.py",
+      "services/hermes/identity/intake_telegram.py",
+      "services/hermes/identity/intake_vision.py",
+      "services/hermes/intake/README.md",
+      "services/hermes/intake/bridge.mjs",
+      "services/hermes/intake/describe-image.mjs",
+      "services/hermes/intake/files.mjs",
+      "services/hermes/intake/gateway-rpc.mjs",
+      "services/hermes/intake/main.mjs"
     ],
     "checks": [
       "services/hermes/capabilities/*.mjs",
@@ -451,7 +467,13 @@
       "services/hermes/identity/tests/test_redaction_lock.py",
       "services/hermes/identity/tests/fixtures/ordinary_release/agent/codex_app_server_session.py",
       "services/hermes/identity/tests/fixtures/ordinary_release/agent/codex_runtime.py",
-      "services/hermes/identity/tests/fixtures/ordinary_release/agent/redact.py"
+      "services/hermes/identity/tests/fixtures/ordinary_release/agent/redact.py",
+      "services/hermes/identity/tests/intake_memory.test.mjs",
+      "services/hermes/identity/tests/test_intake_egress.py",
+      "services/hermes/identity/tests/test_intake_ingress.py",
+      "services/hermes/identity/tests/test_intake_memory.py",
+      "services/hermes/identity/tests/test_intake_vision.py",
+      "services/hermes/tests/intake-bridge.test.mjs"
     ]
   },
   "dependencies": [
@@ -1056,7 +1078,21 @@
       "services/hermes/identity/reply_outbox.py",
       "services/hermes/identity/operator_assignment_control.py",
       "services/hermes/identity/operator_assignments.py",
-      "services/hermes/identity/operator_assignment_cli.py"
+      "services/hermes/identity/operator_assignment_cli.py",
+      "services/hermes/identity/intake_egress.py",
+      "services/hermes/identity/intake_ingress.py",
+      "services/hermes/identity/intake_ingress_store.py",
+      "services/hermes/identity/intake_memory.md",
+      "services/hermes/identity/intake_memory.mjs",
+      "services/hermes/identity/intake_memory.py",
+      "services/hermes/identity/intake_telegram.py",
+      "services/hermes/identity/intake_vision.py",
+      "services/hermes/intake/README.md",
+      "services/hermes/intake/bridge.mjs",
+      "services/hermes/intake/describe-image.mjs",
+      "services/hermes/intake/files.mjs",
+      "services/hermes/intake/gateway-rpc.mjs",
+      "services/hermes/intake/main.mjs"
     ],
     "entrypoints": [
       "services/hermes/tools.mjs",
@@ -1078,7 +1114,9 @@
       "services/hermes/identity/media.py",
       "services/hermes/identity/network.py",
       "services/hermes/identity/search.py",
-      "services/hermes/identity/pause_preseed.py"
+      "services/hermes/identity/pause_preseed.py",
+      "services/hermes/intake/main.mjs",
+      "services/hermes/identity/intake_memory.mjs"
     ],
     "smokeImports": [
       "services/hermes/catalog.mjs",

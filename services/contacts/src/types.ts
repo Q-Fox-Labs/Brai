@@ -1,7 +1,7 @@
 // ABOUTME: Определяет порты и ошибки самостоятельных Контактов.
 // ABOUTME: Ядро не зависит от PostgreSQL, NATS или чужого runtime.
 export type Data=Record<string,any>;
-export interface Caller {ownerIds:string[];sourceIds:string[];operations:string[];}
+export interface Caller {ownerIds:string[];sourceIds:string[];operations:string[];trustedOwner?:true;}
 export interface Context {deadline:number;}
 export interface Repository {
  lock(key:string):Promise<void>; timestamp(value?:string):Promise<string>; ready():Promise<void>;

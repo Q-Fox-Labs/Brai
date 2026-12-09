@@ -86,3 +86,19 @@ test('file reads authenticate and forward only an opaque key bound to its owner 
   assert.equal((await fetch(base+'bad/key',{headers})).status,400);
   assert.equal(await (await fetch(base+'key_A',{headers})).text(),'abc');assert.equal(calls,1);
 });
+test('even an unknown outcome can only be reported by the gateway actually assigned this job',async()=>{
+  let writes=0;
+  const operationId=packet+'/hermes/0';
+  const bridge=createBridge({jetstream:()=>({publish:async()=>{
+    writes++;return {stream:'BRAI_INTAKE_INGRESS_V1',seq:101,duplicate:false};
+  }}),request:async(subject,body)=>{
+    assert.equal(subject,subjects.packet);
+    assert.deepEqual(JSON.parse(body),{ownerId:owner,packetId:packet,operationId});
+    return {json:()=>({ownerId:owner,packetId:packet,operationId,botId:'12',expectedSource:'hermes_result'})};
+  }},{requestTimeoutMs:1000},()=>assert.fail());
+  const message={event:{version:1,ownerId:owner,type:'operation.result',source:'hermes_result',eventId:'result-1',
+    data:{outcome:'unknown',packetId:packet,operationId,result:{}}}};
+  await assert.rejects(bridge.reverse({...binding,botId:'14'},'publish',message));
+  assert.equal(writes,0);
+  assert.equal((await bridge.reverse(binding,'publish',message)).seq,101);
+});

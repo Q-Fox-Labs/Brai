@@ -15,6 +15,7 @@ export async function migrate(pool:Pool,role:string):Promise<void>{
   const flags=(await c.query('SELECT rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls FROM pg_roles WHERE rolname=$1',[role])).rows[0];
   if(!flags||Object.values(flags).some(Boolean)||(await c.query('SELECT 1 FROM pg_auth_members WHERE member=(SELECT oid FROM pg_roles WHERE rolname=$1)',[role])).rowCount)throw Error('UNSAFE_RUNTIME_ROLE');
   await c.query(await readFile(new URL('../migrations/001.sql',import.meta.url),'utf8'));
+  await c.query(await readFile(new URL('../migrations/002.sql',import.meta.url),'utf8'));
   const old=(await c.query('SELECT descriptor FROM channels.sys_channel_types WHERE code=$1 AND version=$2',[profile.type.code,profile.type.version])).rows[0]?.descriptor;
   if(old&&hash({...old,name:profile.name})!==hash(profile))throw Error('PROFILE_SEMANTICS_CONFLICT');
   if(!old)await c.query('INSERT INTO channels.sys_channel_types(code,version,name,descriptor) VALUES($1,$2,$3,$4)',[profile.type.code,profile.type.version,profile.name,profile]);

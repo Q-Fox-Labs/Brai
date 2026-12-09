@@ -26,9 +26,9 @@ function position(key:Buffer,scope:Data,value:string|null):string|null {
 /** Собирает операции вокруг транзакционного порта, не зная транспорта. */
 export function createService(store:Store,callers:Record<string,Caller>,key:Buffer){
  return {async execute(op:string,callerId:string,input:Data,ctx:Context):Promise<Data>{
-  const q=request(op,input),binding=callers[callerId];
+  const q=request(op,input),binding=Object.hasOwn(callers,callerId)?callers[callerId]:undefined;
   if(op==='status'){try{await store.transaction(ctx,r=>r.ready());return {ready:true,database:true,configuration:true,contractVersion:'1'};}catch{return {ready:false,database:false,configuration:true,contractVersion:'1'};}}
-  if(!binding||!binding.operations.includes(op)||!binding.ownerIds.includes(q.ownerId)||(['resolve','profile.observe'].includes(op)&&!binding.sourceIds.includes(q.sourceId)))throw new Fault('FORBIDDEN');
+  if(!binding||!binding.operations.includes(op)||(!binding.ownerIds.includes(q.ownerId)&&!(op==='resolve'&&binding.trustedOwner===true))||(['resolve','profile.observe'].includes(op)&&!binding.sourceIds.includes(q.sourceId)))throw new Fault('FORBIDDEN');
   return store.transaction(ctx,async r=>{
    let result:Data;
    if(op==='resolve'||op==='profile.observe'){

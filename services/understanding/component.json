@@ -1,0 +1,116 @@
+{
+  "formatVersion": 1,
+  "id": "understanding",
+  "type": "container",
+  "status": "active",
+  "environments": [
+    "dev"
+  ],
+  "executableSources": [
+    "services/understanding/src/main.ts",
+    "services/understanding/src/migrate.ts",
+    "services/understanding/src/health.ts"
+  ],
+  "inputs": {
+    "build": [
+      "services/understanding/tsconfig.json"
+    ],
+    "runtime": [
+      "services/understanding/CONTRACT.md",
+      "services/understanding/README.md",
+      "services/understanding/asyncapi.yaml",
+      "services/understanding/migrations/001.sql",
+      "services/understanding/package.json",
+      "services/understanding/schemas/config.schema.json",
+      "services/understanding/schemas/messages.schema.json",
+      "services/understanding/src/config.ts",
+      "services/understanding/src/contract.ts",
+      "services/understanding/src/extraction.ts",
+      "services/understanding/src/health.ts",
+      "services/understanding/src/main.ts",
+      "services/understanding/src/media-vision.ts",
+      "services/understanding/src/migrate.ts",
+      "services/understanding/src/nats.ts",
+      "services/understanding/src/store.ts",
+      "services/understanding/src/summary.ts",
+      "services/understanding/src/worker.ts"
+    ],
+    "checks": [
+      "services/understanding/tests/contracts.test.mjs",
+      "services/understanding/tests/fixture.mjs",
+      "services/understanding/tests/integration.test.mjs",
+      "services/understanding/tests/media-vision.test.mjs"
+    ]
+  },
+  "dependencies": [
+    {
+      "id": "auth",
+      "inputs": [
+        "services/auth/contracts/service-data-scope.mjs",
+        "services/auth/contracts/service-data-scope.d.mts"
+      ],
+      "delivery": [
+        "services/auth/contracts/service-data-scope.mjs",
+        "services/auth/contracts/service-data-scope.d.mts"
+      ]
+    },
+    {
+      "id": "intake",
+      "inputs": [
+        "services/intake/schemas/messages.schema.json"
+      ],
+      "delivery": [
+        "services/intake/schemas/messages.schema.json"
+      ]
+    }
+  ],
+  "commands": {
+    "build": "npm run build",
+    "check": "node --test tests/contracts.test.mjs tests/media-vision.test.mjs"
+  },
+  "delivery": {
+    "kind": "oci-context",
+    "files": [
+      "services/understanding/dist",
+      "services/understanding/package.json",
+      "services/understanding/migrations",
+      "services/understanding/schemas",
+      "services/understanding/README.md",
+      "services/understanding/CONTRACT.md",
+      "services/understanding/asyncapi.yaml"
+    ],
+    "entrypoints": [
+      "services/understanding/dist/main.js",
+      "services/understanding/dist/migrate.js",
+      "services/understanding/dist/health.js"
+    ],
+    "smokeImports": [
+      "services/understanding/dist/contract.js",
+      "services/understanding/dist/config.js",
+      "services/understanding/dist/extraction.js",
+      "services/understanding/dist/media-vision.js",
+      "services/understanding/dist/summary.js",
+      "services/understanding/dist/worker.js"
+    ],
+    "systemRequirements": [
+      "Node.js 24.22.1",
+      "Dedicated PostgreSQL database and NATS identity",
+      "For PDF and OCR: Bubblewrap, Poppler and Tesseract with rus and eng data"
+    ]
+  },
+  "deploy": {
+    "units": [
+      "understanding",
+      "understanding-migrate"
+    ],
+    "migrations": [
+      "services/understanding/migrations"
+    ],
+    "health": "node services/understanding/dist/health.js"
+  },
+  "npm": {
+    "workspaces": [
+      "services/understanding"
+    ]
+  }
+}

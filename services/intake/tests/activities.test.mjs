@@ -6,13 +6,13 @@ import {contactInput} from '../dist/contact-contract.js';
 import {contactResult} from './contact-fixture.mjs';
 import {channelRequest} from '../dist/channel-contract.js';
 import {channelResult} from './channel-fixture.mjs';
-import {inputHash} from '../dist/contracts.js';
+import {inputHash,provenance} from '../dist/contracts.js';
 import {createActivities} from '../dist/activities.js';
 function fixture(){
- const p={id:'11111111-1111-4111-8111-111111111111',ownerId:'owner',source:'telegram',receivedAt:'2026-10-30T00:00:00Z',scenario:'incoming.v1',state:'registered',original:{type:'message.incoming',causationId:null,data:{conversationId:'conversation',sourceRef:{botId:'123',chatId:'456',threadId:null},author:{kind:'human',id:'456'},text:'text',attachments:[]}},jobs:{},attempts:{},resumeVersion:0};
+ const p={id:'11111111-1111-4111-8111-111111111111',ownerId:'owner',workflowVersion:2,inputHash:'a'.repeat(64),source:'telegram',receivedAt:'2026-10-30T00:00:00Z',scenario:'incoming.v1',state:'registered',original:{type:'message.incoming',causationId:null,data:{materialId:'material',revision:1,conversationId:'conversation',sourceRef:{botId:'123',chatId:'456',threadId:null},author:{kind:'human',id:'456'},text:'text',attachments:[]}},jobs:{},attempts:{},resumeVersion:0};
  const rows=new Map([['packet',p]]),calls=[];
  const store={async get(id){return rows.has(id)?structuredClone(rows.get(id)):null;},async update(id,fn){const v=structuredClone(rows.get(id));fn(v);rows.set(id,v);return structuredClone(v);}};
- const ports={async call(name,packet,id){calls.push({name,id});if(name==='channel')return channelResult(channelRequest(packet));if(name==='contact')return contactResult(packet.contactRequest);if(name==='inbox')return {messageId:'saved'};return {accepted:true,operationId:id};},async prepareContact(p){return contactInput(p);},async prepareFiles(){return [];},async history(){}};
+ const ports={async call(name,packet,id){calls.push({name,id});if(name==='channel')return channelResult(channelRequest(packet));if(name==='contact')return contactResult(packet.contactRequest);const identity={ownerId:packet.ownerId,operationId:id,provenance:provenance(packet)};if(name==='inbox')return {...identity,messageId:'saved'};return {...identity,accepted:true,receiptRef:'admitted'};},async prepareContact(p){return contactInput(p);},async prepareFiles(){return [];},async history(){}};
  const configs=Object.fromEntries(['hermes','understand','memory','deliver'].map(k=>[k,{subject:'subject',resultSource:'source'}]));
  return {store,ports,rows,calls,a:createActivities(store,ports,configs)};
 }
@@ -22,7 +22,15 @@ test('snapshot and prepared input survive repeated preparation',async()=>{
  assert.equal((await f.store.get('packet')).context.rulesVersion,inputHash([]));
 });
 test('retry of a lost start response uses one operation; unknown never becomes a new execution',async()=>{
- const f=fixture();const first=await f.a.startJob('packet','deliver'),same=await f.a.startJob('packet','deliver');
+ const f=fixture(),call=f.ports.call;
+ let lost=true;
+ f.ports.call=async (...args)=>{
+  const receipt=await call(...args);
+  if(lost){lost=false;throw Error('lost');}
+  return receipt;
+ };
+ await assert.rejects(f.a.startJob('packet','deliver'),{message:'DEPENDENCY_UNAVAILABLE'});
+ const first=await f.a.startJob('packet','deliver'),same=await f.a.startJob('packet','deliver');
  assert.equal(first,same);
  await f.store.update('packet',p=>{p.jobs[first].state='unknown';});
  assert.equal(await f.a.startJob('packet','deliver'),first);
@@ -102,4 +110,26 @@ test('legacy contact stops before any new dependency without refreshing its prof
  const f=fixture();await f.store.update('packet',p=>{p.contact={contactId:'legacy'};});
  await assert.rejects(f.a.prepare('packet'),{message:'CONTACT_CONTEXT_VERSION_UNSUPPORTED'});
  assert.deepEqual((await f.store.get('packet')).contact,{contactId:'legacy'});assert.equal(f.calls.length,0);
+});
+
+test('wrong-owner inbox receipt cannot be saved or used to complete a packet',async()=>{
+ const f=fixture(),p=await f.store.get('packet');
+ f.rows.set(p.id,p);
+ const call=f.ports.call;
+ f.ports.call=async(...args)=>({...await call(...args),ownerId:'foreign'});
+ await assert.rejects(f.a.saveInbox(p.id),{message:'INVALID_INBOX_RESULT'});
+ assert.equal((await f.store.get(p.id)).inboxRef,undefined);
+ await assert.rejects(f.a.audit(p.id,'complete'),{message:'INCOMPLETE_PROCESS'});
+});
+
+test('legacy unverified receipt is preserved and cannot reset an uncertain job',async()=>{
+ const f=fixture(),p=await f.store.get('packet');
+ delete p.workflowVersion;
+ p.inboxRef={messageId:'legacy'};
+ p.jobs[p.id+'/hermes/0']={id:p.id+'/hermes/0',kind:'hermes',attempt:0,state:'pending',expectedSource:'source'};
+ f.rows.set(p.id,p);
+ await assert.rejects(f.a.saveInbox(p.id),{message:'LEGACY_INBOX_RECEIPT_UNVERIFIED'});
+ await assert.rejects(f.a.startJob(p.id,'hermes'),{message:'LEGACY_JOB_RECEIPT_UNVERIFIED'});
+ assert.deepEqual((await f.store.get(p.id)).inboxRef,{messageId:'legacy'});
+ assert.equal(f.calls.length,0);
 });

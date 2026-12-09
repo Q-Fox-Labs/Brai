@@ -1,0 +1,92 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "databaseUrl": {
+      "type": "string",
+      "minLength": 1
+    },
+    "natsUrl": {
+      "type": "string",
+      "minLength": 1
+    },
+    "natsOptionsFile": {
+      "type": "string",
+      "minLength": 1
+    },
+    "artifactsOrigin": {
+      "type": "string",
+      "minLength": 1
+    },
+    "pollMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "requestTimeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "maxFileBytes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "maxResultBytes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "transcription": {
+      "type": "object",
+      "properties": {
+        "origin": {
+          "type": "string",
+          "minLength": 1
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "origin",
+        "token"
+      ],
+      "additionalProperties": false
+    },
+    "tools": {
+      "type": "object",
+      "properties": {
+        "vision": {
+          "type": "boolean"
+        },
+        "ocr": {
+          "type": "boolean"
+        },
+        "pdf": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "vision",
+        "ocr",
+        "pdf"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "databaseUrl",
+    "natsUrl",
+    "natsOptionsFile",
+    "artifactsOrigin",
+    "pollMs",
+    "requestTimeoutMs",
+    "maxFileBytes",
+    "maxResultBytes",
+    "tools"
+  ],
+  "additionalProperties": false
+}

@@ -88,7 +88,7 @@ class TransportInbox:
             raise ValueError('TRANSPORT_PROFILE_COLLISION')
         return {'state':'known','profile':{key:profile[key] for key in keys}}
 
-    def capture_batch(self, staged, bot_id):
+    def capture_batch(self, staged, bot_id, *, intake_updates=None):
         bot_id = number(bot_id,'BOT')
         db = self._open()
         try:
@@ -119,10 +119,26 @@ class TransportInbox:
                         results.append('binding_changed')
                     else:
                         results.append(row['state'])
+                    if intake_updates is not None:
+                        # Запись без маршрута появилась до установки Intake и принадлежит прежнему входу.
+                        route = 'intake' if row is None and snapshot['state'] == 'known' and update_id in intake_updates else 'legacy'
+                        db.execute('INSERT OR IGNORE INTO intake_telegram_route VALUES(?,?,?)',
+                                   (bot_id, str(update_id), route))
         finally:
             db.close()
         self._sync()
         return results
+
+    def intake_route(self, bot_id, update_id):
+        db = self._open()
+        try:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='intake_telegram_route'").fetchone() is None:
+                return 'legacy'
+            route = db.execute('SELECT route FROM intake_telegram_route WHERE bot_id=? AND update_id=?',
+                               (number(bot_id, 'BOT'), str(update_id))).fetchone()
+            return route[0] if route else 'legacy'
+        finally:
+            db.close()
 
     def _voice_retry_input(self, bot_id, update_id):
         original = self.observe(bot_id, update_id)

@@ -41,6 +41,10 @@ class ReplyOutbox:
                 return
         raise ValueError('OUTBOX_ID_CONFLICT')
 
+    def owns(self, ident):
+        """Сохранить прежнего исполнителя уже поставленного в очередь ответа."""
+        return self.db.execute('SELECT 1 FROM reply_outbox WHERE id=?', (ident,)).fetchone() is not None
+
     def result(self, ident):
         """Квитанция относится к фактическому message ID, включая ответ после потери IPC."""
         row = self.db.execute('SELECT state,receipt FROM reply_outbox WHERE id=?', (ident,)).fetchone()

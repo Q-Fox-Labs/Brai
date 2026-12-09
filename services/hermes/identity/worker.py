@@ -146,6 +146,8 @@ class Worker:
         peer = Peer(reader, writer, {'health': check_health, 'dispatch': primary(self.dispatch),
                     'dispatch.status': primary(self.dispatch_status), 'outbox.flush': primary(self.flush_outputs),
                     'avatar.welcome': primary(self.welcome_video_note),
+                    'understanding.describe-image': primary(self.describe_image),
+                    'understanding.summarize-material': primary(self.summarize_material),
                     'operator.assignment': primary(self.run_operator_assignment),
                     'operator.assignment.cancel': primary(self.cancel_operator_assignment),
                     'cancel': primary(self.cancel), 'interactive': primary(self.interactive),
@@ -895,6 +897,26 @@ class Worker:
         self.tools_ready = True
         self.operational.set()
 
+    async def describe_image(self, owner, profileId, profileGeneration, artifactId, operationId, sha256):
+        """Обработать ссылку только через персональный FileStore текущего активного worker."""
+        from .intake_vision import describe, unavailable
+        if owner != self.user_id or profileId != os.environ.get('BRAI_IDENTITY_PROFILE_ID'):
+            return unavailable('VISION_SCOPE_UNAVAILABLE')
+        await self.ensure_user_policy()
+        import brai_files
+        return await asyncio.to_thread(describe, brai_files.store(), owner=owner, profileId=profileId,
+            profileGeneration=profileGeneration, artifactId=artifactId, operationId=operationId, sha256=sha256)
+
+    async def summarize_material(self, owner, profileId, profileGeneration, operationId, materialHash, material):
+        """Снять саммари внутри профиля с проверкой источников и поколения доступа."""
+        from .intake_vision import summarize, unavailable
+        if owner != self.user_id or profileId != os.environ.get('BRAI_IDENTITY_PROFILE_ID'):
+            return unavailable('SUMMARY_SCOPE_UNAVAILABLE')
+        await self.ensure_user_policy()
+        import brai_files
+        return await asyncio.to_thread(summarize, brai_files.store(), owner=owner, profileId=profileId,
+            profileGeneration=profileGeneration, operationId=operationId, materialHash=materialHash, material=material)
+
     async def welcome_video_note(self, owner, telegram_id, thread, message_id):
         """Подготовить один личный приветственный кружочек для доверенного ingress."""
         if owner != self.user_id or not all(
@@ -1199,14 +1221,19 @@ class Worker:
             return {**status, 'state': 'interrupted'}
         return status
 
-    async def flush_outputs(self, owner):
+    async def flush_outputs(self, owner, input_delivery_id=None):
         """Повторить только доставку готовых ответов; native задание не запускается."""
         if owner != self.user_id or self.peer is None:
             raise RpcError(-32602, 'Durable delivery unavailable')
         self._enable_delivery()
+        if input_delivery_id is not None:
+            self.delivery_journal.identity(input_delivery_id, input_delivery_id)
         sent = 0
+        unconfirmed = input_delivery_id is not None and self.delivery_journal.has_blocked_output(input_delivery_id)
         async with self.output_lock:
             for row in self.delivery_journal.pending_outputs():
+                if input_delivery_id is not None and row['payload'].get('input_delivery_id') != input_delivery_id:
+                    continue
                 method = delivery_method(row['action'], row['payload'].get('payload'))
                 try:
                     value = await self.peer.call(method,
@@ -1214,6 +1241,7 @@ class Worker:
                 except RpcError as error:
                     if method == 'send_video_note' and error.code == -32601:
                         # Older ingress cannot deliver this item; do not block ordinary replies.
+                        unconfirmed = True
                         continue
                     raise
                 if value.get('success') and value.get('message_id'):
@@ -1221,9 +1249,13 @@ class Worker:
                     sent += 1
                 elif value.get('retryable') is False:
                     self.delivery_journal.output_state(row['id'], 'blocked', value)
+                    unconfirmed = True
+                elif value.get('error_kind') == 'intake_pending':
+                    continue
                 else:
+                    unconfirmed = True
                     break
-        return {'sent': sent}
+        return {'sent': sent} if input_delivery_id is None else {'sent': sent, 'unconfirmed': unconfirmed}
 
     async def dispatch(self, event, owner, delivery_id=None, input_digest=None):
         """Закрепить фактический native приём до RPC receipt; повтор ID возвращает его состояние."""
@@ -1249,6 +1281,8 @@ class Worker:
                 self.delivery_journal.accept_input(delivery_id, input_digest, value)
                 if value.get('turn_id') and value['turn_id'] not in self.active:
                     self.delivery_journal.complete_turn(value['turn_id'])
+                if 'intake_attachments' in event and value.get('turn_id') is None:
+                    self.delivery_journal.complete_without_turn(delivery_id)
                 return {**value, 'delivery_state': 'accepted'}
             finally:
                 input_delivery.reset(context)
@@ -1278,7 +1312,7 @@ class Worker:
         if source.platform.value != 'telegram' or str(source.user_id) != self.telegram_id or source.is_bot:
             raise RpcError(-32602, 'Invalid source')
         allowed = {'text', 'user_id', 'user_name', 'message_id', 'media_urls', 'media_types', 'media_text_inlined', 'reply_to_message_id', 'reply_to_text', 'timestamp', 'reply_expected'}
-        if set(event) - allowed - {'source', 'message_type', 'identity_inputs', 'delivery_scope', 'chat_generation', 'voice_retry'}:
+        if set(event) - allowed - {'source', 'message_type', 'identity_inputs', 'delivery_scope', 'chat_generation', 'voice_retry', 'intake_attachments'}:
             raise RpcError(-32602, 'Unsupported event fields')
         fields = {key: event[key] for key in allowed if key in event}
         if 'timestamp' in fields:
@@ -1366,6 +1400,27 @@ class Worker:
             # должен повторять отказ как временную занятость исполнителя.
             return {'accepted': True, 'turn_id': None}
         inputs = event.get('identity_inputs', [])
+        intake_attachments = event.get('intake_attachments')
+        if intake_attachments is not None:
+            if (os.environ.get('BRAI_IDENTITY_INSTANCE') != 'dev' or not input_delivery.get()
+                    or inputs or not isinstance(intake_attachments, list) or len(intake_attachments) > 10):
+                raise RpcError(-32602, 'Invalid Intake attachments')
+            import brai_files
+            inputs, paths, types = [], [], []
+            files = brai_files.store()
+            for item in intake_attachments:
+                if (not isinstance(item, dict) or set(item) != {'artifactId','sha256','itemId','caption','groupId','mimeType'}
+                        or any(not isinstance(item[key], str) for key in ('artifactId','sha256','itemId','mimeType'))
+                        or not re.fullmatch(r'[0-9a-f]{64}', item['sha256'])):
+                    raise RpcError(-32602, 'Invalid Intake attachment')
+                ready = await asyncio.to_thread(files.fetch, item['artifactId'])
+                if ready['sha256'] != item['sha256']:
+                    raise RpcError(-32003, 'Intake attachment content changed')
+                paths.append(ready['localPath'])
+                types.append(item['mimeType'])
+                inputs.append({**{key: item[key] for key in ('itemId','caption','groupId')}, 'path': ready['localPath']})
+            message.media_urls, message.media_types = paths, types
+            message._brai_intake_attachments = intake_attachments
         if not isinstance(inputs, list) or len(inputs) > 10:
             raise RpcError(-32602, 'Invalid input files')
         home = os.environ.get('HERMES_HOME', '')
@@ -1373,7 +1428,8 @@ class Worker:
             if (not isinstance(item, dict) or set(item) - {'path', 'itemId', 'caption', 'groupId'}
                     or not isinstance(item.get('path'), str) or not home.startswith('/')
                     or not os.path.isabs(item['path'])
-                    or os.path.commonpath((os.path.abspath(item['path']), os.path.abspath(home))) != os.path.abspath(home)
+                    or (intake_attachments is None and
+                        os.path.commonpath((os.path.abspath(item['path']), os.path.abspath(home))) != os.path.abspath(home))
                     or not isinstance(item.get('itemId'), str) or not item['itemId']
                     or any(key in item and item[key] is not None and not isinstance(item[key], str) for key in ('caption', 'groupId'))):
                 raise RpcError(-32602, 'Invalid input file')

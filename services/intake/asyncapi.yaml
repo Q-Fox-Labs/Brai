@@ -10,12 +10,12 @@ channels:
     address: brai.intake.v1.ingress.{sourceId}
     parameters:
       sourceId:
-        description: Identity from NATS ACL and runtime binding
+        description: Exact NATS ACL and runtime binding control whether the configured owner or the trusted event owner is used
     messages:
       event:
         payload:
           $ref: ./schemas/messages.schema.json
-        description: Control event identity is durable; succeeded understand/memory results are contextually checked against MaterialResult/MemoryResult and packet provenance
+        description: Control events have durable event IDs. The assigned source publishes owner receipts and an optional understanding readiness result. See the owner schema and CONTRACT.md.
   dispatch:
     address: brai.intake.v1.dispatch.{recipientId}
     parameters:
@@ -29,11 +29,13 @@ channels:
     address: brai.intake.v1.get.{callerId}
     parameters:
       callerId:
-        description: Identity with owner-scoped read permission
+        description: Identity with owner-scoped read permission. A trusted multi-owner reader must supply the owner.
     messages:
       query:
         payload:
-          $ref: './schemas/messages.schema.json#/definitions/GetRequest'
+          oneOf:
+            - $ref: './schemas/messages.schema.json#/definitions/GetRequest'
+            - $ref: './schemas/messages.schema.json#/definitions/GetJobScopeRequest'
   replies:
     address: null
     description: NATS request reply inbox; errors carry Nats-Service-Error and Nats-Service-Error-Code

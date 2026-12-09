@@ -307,7 +307,8 @@ class FileStore:
                 db.execute("INSERT OR REPLACE INTO aliases VALUES (?,?,?)", (result["localPath"], ref["artifactId"], canonical(ref)))
             return result
 
-    def ingest(self, source, item_id, path, position=0, caption="", group_id=None, *, audio_mime="", chat_generation=None):
+    def ingest(self, source, item_id, path, position=0, caption="", group_id=None, *, audio_mime="", chat_generation=None,
+               intake_attachment=None):
         """Сохранить элемент по исходной identity до сборки альбома; порядок не входит в ключ файла."""
         required = {"platform", "account", "chat", "thread", "sender"}
         if (set(source) != required or any(not isinstance(v, str) for v in source.values())
@@ -346,7 +347,15 @@ class FileStore:
                             artifact = alias["artifact"]
                         elif Path(pending["path"]).is_file():
                             previous_path = pending["path"]
-            result = self.fetch(artifact) if artifact else self.publish(previous_path or path, ["input", identity])
+            if intake_attachment is not None:
+                admitted = artifact_id(intake_attachment['artifactId'])
+                if intake_attachment['itemId'] != item_id or artifact not in (None, admitted):
+                    raise FileError("SOURCE_CONFLICT")
+                result = self.fetch(admitted)
+                if result['sha256'] != intake_attachment['sha256']:
+                    raise FileError("HASH_MISMATCH")
+            else:
+                result = self.fetch(artifact) if artifact else self.publish(previous_path or path, ["input", identity])
             ref = self.checked(result)
             with self.db() as db:
                 db.execute("UPDATE items SET artifact=?,ref=? WHERE identity=?", (ref["artifactId"], canonical(ref), identity))

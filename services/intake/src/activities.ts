@@ -4,7 +4,7 @@ import { Context } from '@temporalio/activity';
 import { ApplicationFailure } from '@temporalio/common';
 import {checkContact,checkContactRequest} from './contact-contract.js';
 import {checkResolution} from './channel-contract.js';
-import { inputHash, isJobSuccess } from './contracts.js';
+import { inputHash, isInboxReceipt, isJobReceipt, isJobSuccess, needsAgentRepresentation } from './contracts.js';
 import { Fault, type Data, type JobKind, type Message, type Packet, type Ports, type Store, type PortConfig } from './types.js';
 /** Связывает Activities с собственным хранилищем и внешними операциями. */
 export function createActivities(store: Store, ports: Ports, configs: Record<JobKind,PortConfig>) {
@@ -17,6 +17,13 @@ export function createActivities(store: Store, ports: Ports, configs: Record<Job
    if(e instanceof Fault && !e.retryable) throw ApplicationFailure.nonRetryable(e.code,'Permanent');
    throw ApplicationFailure.retryable('DEPENDENCY_UNAVAILABLE','Transient');
   } finally {if(pulse)clearInterval(pulse);}
+ };
+ const requireComplete = (p: Packet) => {
+  const required:JobKind[]=[p.scenario==='incoming.v1'?'hermes':'deliver','understand','memory'];
+  if(Object.keys(p.attention??{}).length || !p.inboxRef || !isInboxReceipt(p,p.inboxRef) || required.some(k=>{
+   const job=Object.values(p.jobs).find(j=>j.kind===k && j.attempt===(p.attempts[k]??0));
+   return !job?.receipt || !isJobReceipt(p,job,job.receipt) || job.state!=='succeeded' || !isJobSuccess(p,job,job.result??{});
+  })) throw new Fault('INCOMPLETE_PROCESS');
  };
  return {
   prepare: guard(async(id:string) => {
@@ -70,18 +77,39 @@ export function createActivities(store: Store, ports: Ports, configs: Record<Job
   }),
   saveInbox: guard(async(id:string) => {
    const p=await read(id);
-   if(!p.inboxRef) { const ref=await ports.call('inbox',p,id+'/inbox'); if(!ref.messageId) throw new Fault('INVALID_INBOX_RESULT'); await store.update(id,v=>{v.inboxRef??=ref;}); }
+   if(p.inboxRef) {
+    if(!isInboxReceipt(p,p.inboxRef)) throw new Fault('LEGACY_INBOX_RECEIPT_UNVERIFIED');
+    return;
+   }
+   const ref=await ports.call('inbox',p,id+'/inbox');
+   if(!isInboxReceipt(p,ref)) throw new Fault('INVALID_INBOX_RESULT');
+   await store.update(id,v=>{
+    if(v.inboxRef && inputHash(v.inboxRef)!==inputHash(ref)) throw new Fault('INBOX_RECEIPT_CONFLICT');
+    v.inboxRef??=ref;
+   });
   }),
   startJob: guard(async(id:string,kind:JobKind) => {
    let p=await read(id);
    const attempt=p.attempts[kind]??0, operationId=id+'/'+kind+'/'+attempt;
-   if(!p.jobs[operationId]) p=await store.update(id,v=>{v.jobs[operationId]??={id:operationId,kind,attempt,expectedSource:configs[kind].resultSource!,state:'pending'};});
-   if(p.jobs[operationId].state==='pending') {
-    const reply=await ports.call(kind,p,operationId);
-    if(reply.operationId!==operationId || reply.accepted!==true) throw new Fault('INVALID_JOB_RECEIPT');
+   const existing=p.jobs[operationId];
+   if(!existing) p=await store.update(id,v=>{v.jobs[operationId]??={id:operationId,kind,attempt,expectedSource:configs[kind].resultSource!,...(kind==='hermes'&&configs.hermes.outputSource?{expectedOutputSource:configs.hermes.outputSource}:{}),state:'pending'};});
+   const job=p.jobs[operationId];
+   if(job.receipt) {
+    if(!isJobReceipt(p,job,job.receipt)) throw new Fault('INVALID_JOB_RECEIPT');
+    return operationId;
    }
+   if(p.workflowVersion!==2 && (existing || job.state!=='pending')) throw new Fault('LEGACY_JOB_RECEIPT_UNVERIFIED');
+   const reply=await ports.call(kind,p,operationId);
+   if(!isJobReceipt(p,job,reply)) throw new Fault('INVALID_JOB_RECEIPT');
+   await store.update(id,v=>{
+    const current=v.jobs[operationId];
+    if(current.receipt && inputHash(current.receipt)!==inputHash(reply)) throw new Fault('JOB_RECEIPT_CONFLICT');
+    current.receipt??=reply;
+   });
    return operationId;
   }),
+  agentInputReady: guard(async (id:string) => Boolean((await read(id)).agentInput)),
+  needsAgentRepresentation: guard(async (id:string) => needsAgentRepresentation(await read(id))),
   jobState: guard(async(id:string,operationId:string) => (await read(id)).jobs[operationId]?.state ?? 'pending'),
   attention: guard(async(id:string,reason:string,stage:string) => {
    const p=await store.update(id,v=>{v.attention??={};v.attention[stage]??={reason,resumeVersion:v.resumeVersion};v.state='needs_attention';v.reason=reason;});
@@ -98,20 +126,22 @@ export function createActivities(store: Store, ports: Ports, configs: Record<Job
   retryJob: guard(async(id:string,kind:JobKind,operationId:string) => {
    await store.update(id,v=>{
     const job=v.jobs[operationId];
-    if(!job || job.kind!==kind || job.state!=='failed') throw new Fault('UNSAFE_RETRY');
+    if(!job || job.kind!==kind || job.state!=='failed' || !job.receipt || !isJobReceipt(v,job,job.receipt)) throw new Fault('UNSAFE_RETRY');
     // AIDEV-NOTE: Повтор Activity после COMMIT восстанавливает тот же переход, не новую попытку.
     v.attempts[kind]=Math.max(v.attempts[kind]??0,job.attempt+1);
    });
   }),
   audit: guard(async(id:string,phase:'receive'|'complete') => {
    let p=await read(id);
-   if(phase==='complete' && !p.completedAt) p=await store.update(id,v=>{v.completedAt??=new Date().toISOString();});
+   if(phase==='complete') {
+    requireComplete(p);
+    if(!p.completedAt) p=await store.update(id,v=>{v.completedAt??=new Date().toISOString();});
+   }
    await ports.history(p,phase);
   }),
   complete: guard(async(id:string) => {
    await store.update(id,p=>{
-    const required:JobKind[]=[p.scenario==='incoming.v1'?'hermes':'deliver','understand','memory'];
-    if(Object.keys(p.attention??{}).length || !p.inboxRef || required.some(k=>!Object.values(p.jobs).some(j=>j.kind===k && j.attempt===(p.attempts[k]??0) && j.state==='succeeded' && isJobSuccess(p,j,j.result??{})))) throw new Fault('INCOMPLETE_PROCESS');
+    requireComplete(p);
     p.state='completed';p.reason=null;
    });
   })

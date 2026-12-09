@@ -9,7 +9,10 @@ export const subjects = {
   check: 'brai.channels.v1.delivery.check.telegram_delivery',
   packet: 'brai.intake.v1.get.telegram',
   inbox: 'brai.inbox.v1.get.hermes_bridge',
+  lookup: 'brai.inbox.v1.telegram.lookup.hermes_bridge',
+  record: 'brai.inbox.v1.telegram.record-delivery.hermes_bridge',
   vision: 'brai.hermes.v1.intake.describe_image',
+  summary: 'brai.hermes.v1.intake.summarize_material',
   status: 'brai.hermes.intake.v1.status',
 };
 const stream = 'BRAI_INTAKE_INGRESS_V1';
@@ -32,6 +35,7 @@ export function createBridge(nc, {requestTimeoutMs}, gateway) {
     const status = response.headers?.get('Nats-Service-Error-Code');
     const reason = response.headers?.get('Nats-Service-Error');
     if (status || reason) {
+      if (subject === subjects.lookup && status === '404' && reason === 'NOT_FOUND') return {found:false};
       if (subject === subjects.check && [['409','DISABLED'],['403','FORBIDDEN'],['409','DESTINATION_CONFLICT']]
           .some(([code, label]) => status === code && reason === label)) {
         const body = response.json();
@@ -44,7 +48,28 @@ export function createBridge(nc, {requestTimeoutMs}, gateway) {
     return result;
   }
 
+  async function assignedJob(binding, ownerId, packetId, operationId, source) {
+    const assigned = await request(subjects.packet, {ownerId, packetId, operationId});
+    requireWire(assigned.ownerId === ownerId && assigned.packetId === packetId &&
+      assigned.operationId === operationId && assigned.expectedSource === source && assigned.botId === binding.botId);
+  }
+
   async function reverse(binding, method, params) {
+    if (method === 'telegram.lookup') {
+      requireWire(uuid.test(params.ownerId) && params.telegram?.botId === binding.botId);
+      const result = await request(subjects.lookup, params);
+      if (result.found === false) return result;
+      requireWire(result.ownerId === params.ownerId && result.telegram?.botId === binding.botId &&
+        result.telegram?.chatId === params.telegram.chatId && result.telegram?.threadId === params.telegram.threadId &&
+        result.telegram?.telegramMessageId === params.telegram.telegramMessageId);
+      return result;
+    }
+    if (method === 'delivery.record') {
+      requireWire(uuid.test(params.ownerId) && params.telegram?.botId === binding.botId &&
+        uuid.test(params.provenance?.packetId) && typeof params.operationId === 'string');
+      await assignedJob(binding, params.ownerId, params.provenance.packetId, params.operationId, 'delivery_result');
+      return request(subjects.record, params);
+    }
     if (method === 'telegram.ensure') {
       requireWire(params.sourceRef?.botId === binding.botId && params.sourceId === 'telegram');
       return request(subjects.ensure, params);
@@ -64,9 +89,10 @@ export function createBridge(nc, {requestTimeoutMs}, gateway) {
     if (event.type !== 'operation.result') {
       requireWire(event.data?.sourceRef?.botId === binding.botId);
     } else {
-      // Приём повторно сверяет принадлежность, ожидаемого исполнителя и результат по operationId.
       const result = event.data?.result;
-      requireWire(typeof event.data?.operationId === 'string' && typeof event.data.packetId === 'string');
+      requireWire(typeof event.data?.operationId === 'string' && uuid.test(event.data.packetId));
+      const {operationId, packetId} = event.data;
+      await assignedJob(binding, event.ownerId, packetId, operationId, event.source);
       if (result?.telegram) requireWire(result.telegram.botId === binding.botId);
     }
     const body = json(event);

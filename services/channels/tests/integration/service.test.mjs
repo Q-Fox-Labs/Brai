@@ -8,7 +8,12 @@ import {connect} from 'nats';
 import {createStore} from '../../dist/storage.js';
 import {createService} from '../../dist/domain.js';
 import {enabled,startChannels,seed,incoming,metadata,rule,run,url,eventually} from './fixture.mjs';
-test('standalone: fourteen operations, immutable receipts, historical routing and limits',{skip:!enabled,timeout:120000},async t=>{
+import {verifySharedChannels} from './shared-regression.mjs';
+test('shared Telegram bots preserve exact routes, owners and current delivery rights',{skip:!enabled,timeout:45000},async()=>{
+ const f=await startChannels();
+ try{await verifySharedChannels(f.owner,f.app);}finally{await f.close();}
+});
+test('standalone: immutable receipts, historical routing and limits',{skip:!enabled,timeout:120000},async t=>{
  const f=await startChannels();let lock;
  try{
   await f.owner.query('TRUNCATE channels.channel_operation_receipts,channels.channel_resolutions,channels.channel_versions,channels.channels,channels.channel_connection_versions,channels.channel_connections');
@@ -121,6 +126,7 @@ test('standalone: fourteen operations, immutable receipts, historical routing an
    await eventually(async()=>(await f.rpc('status')).ready);
   });
   await t.test('active SQL connection loss does not kill the process; closed endpoint recovers',async()=>{
+   const health=()=>run('services/channels/dist/health.js',{CHANNELS_CONFIG:f.temp+'/runtime.json'});
    lock=await f.owner.connect();await lock.query('BEGIN');await lock.query('SELECT 1 FROM channels.channel_connections WHERE id=$1 FOR UPDATE',[cid]);
    const pending=f.rpc('resolve',incoming()).then(()=>null,e=>e.code);
    const pid=await eventually(async()=>(await f.app.query("SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND usename=current_user AND application_name='service_channels' AND wait_event_type='Lock'")).rows[0]?.pid);
@@ -128,11 +134,14 @@ test('standalone: fourteen operations, immutable receipts, historical routing an
    assert.equal(await pending,'NOT_READY');
    await lock.query('ROLLBACK');lock.release();lock=null;
    assert.equal((await f.rpc('status')).ready,true);
+   assert.equal(await health().done,0);
    assert.ok(process.kill(f.pid(),0));
    await f.restart('postgresql://channels_test:intake-test@127.0.0.1:1/brai_channels_test');
    assert.equal((await f.rpc('status')).ready,false);
+   const failed=health();assert.equal(await failed.done,1);assert.equal(failed.output().trim(),'CHANNELS_NOT_READY');
    await assert.rejects(f.rpc('resolve',incoming()),{code:'NOT_READY'});
    await f.restart();assert.equal((await f.rpc('status')).ready,true);
+   assert.equal(await health().done,0);
   });
   await t.test('publish and first resolve serialize to a complete historical version',async()=>{
    for(let n=0;n<5;n++){

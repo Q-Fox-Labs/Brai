@@ -17,6 +17,8 @@ services:
     mem_limit: ${CONTACTS_MEMORY:-256m}
     cpus: ${CONTACTS_CPUS:-1}
     restart: unless-stopped
+    healthcheck:
+      test: [CMD, node, dist/health.js]
     networks: [private]
   migrate:
     image: ${CONTACTS_IMAGE:?}

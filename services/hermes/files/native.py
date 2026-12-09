@@ -305,13 +305,20 @@ async def accept_event(event, admit=True):
                        for item, path in zip(inputs, paths))):
             raise FileError('INVALID_SOURCE')
         refs = []
+        intake_attachments = getattr(event, '_brai_intake_attachments', None)
+        if intake_attachments is not None and len(intake_attachments) != len(inputs):
+            raise FileError('INVALID_SOURCE')
         for position, item in enumerate(inputs):
+            attachment = intake_attachments[len(refs)] if intake_attachments is not None else None
             message_id, _, attachment_id = item['itemId'].rpartition(':')
             if message_id.isdecimal() and attachment_id.isdecimal():
                 position = int(message_id) * 1000 + int(attachment_id)
+            options = {'audio_mime': audio_mime(len(refs)), 'chat_generation': generation}
+            if attachment is not None:
+                options['intake_attachment'] = attachment
             refs.append(await asyncio.to_thread(files.ingest, source, item['itemId'], item['path'],
                 position, item.get('caption') or '', item.get('groupId') or str(event.message_id),
-                audio_mime=audio_mime(len(refs)), chat_generation=generation))
+                **options))
         event.metadata['_brai_artifacts'] = refs
         with files.db() as db:
             route = {'chat_type': getattr(event.source, 'chat_type', 'dm'), 'profile': getattr(event.source, 'profile', None)}

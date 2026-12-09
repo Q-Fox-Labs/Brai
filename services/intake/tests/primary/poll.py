@@ -1,0 +1,102 @@
+# ABOUTME: Подаёт настоящий PTB update через ReleaseGate и строит событие кодом IntakeIngress.
+# ABOUTME: В этом отдельном прогоне Auth читает тестовую БД, а NATS-адаптер работает в соседнем процессе.
+import asyncio
+import json
+import os
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+from telegram import Bot
+from telegram.ext import Updater
+from identity.chat_journal import IdentityJournal
+from identity.intake_ingress import IntakeIngress
+from identity.native_ingress import ReleaseGate
+from identity.ordinary_admission import BatchOwnership, Mirror
+from identity.transport_inbox import TransportInbox
+from identity.update_inbox import UpdateInbox
+
+
+async def request(method, body):
+    """Соединить процесс polling с портами владельцев одноразового стенда."""
+    async with rpc_lock:
+        print(json.dumps({'method': method, 'body': body}), flush=True)
+        line = await asyncio.to_thread(sys.stdin.readline)
+    if not line:
+        raise RuntimeError('Fixture owner port disconnected')
+    return json.loads(line)
+
+
+rpc_lock = asyncio.Lock()
+
+
+class Source(SimpleNamespace):
+    def to_dict(self):
+        return vars(self)
+
+
+async def main():
+    config = json.loads(sys.stdin.readline())
+    journal = IdentityJournal(Path(os.environ['PRIMARY_DIR']) / 'telegram-journal')
+    inbox = UpdateInbox(journal)
+    transport = TransportInbox(journal)
+
+    async def resolve(actor):
+        profile = await request('auth.resolve', {'actor': actor})
+        return {'state': 'known', 'profile': profile}
+
+    for route in config['routes']:
+        profile = (await resolve(route['chatId']))['profile']
+        inbox.install_v2(profile)
+    bot = Bot(config['routes'][0]['botId'] + ':synthetic', base_url=config['baseUrl'])
+    queue = asyncio.Queue()
+    updater = Updater(bot, queue)
+    mirror = Mirror(inbox, resolve, transport=transport)
+    mirror.hydrated = True
+    adapter = SimpleNamespace(_bot=bot)
+    resolver = SimpleNamespace(mirror=mirror, adapter=adapter, journal=journal, closed=False)
+    ingress = IntakeIngress(resolver, credentials_ref='fixture_bot', mode='active')
+    mirror.intake = ingress
+    batch = BatchOwnership(adapter, mirror)
+    serving = ingress.start('/run/intake-primary.sock', os.getuid(), os.getgid())
+    gate = ReleaseGate(SimpleNamespace(bot=bot, updater=updater, update_queue=queue))
+    gate.resolver = resolver
+    await updater.initialize()
+    gate.install()
+    try:
+        await request('bridge.ready', {})
+        await updater.start_polling()
+        for _ in config['routes']:
+            update = await queue.get()
+            profile = (await resolve(str(update.effective_user.id)))['profile']
+            msg = update.effective_message
+            # The real PTB/ReleaseGate persisted these bytes before advancing the offset.
+            event = SimpleNamespace(text=msg.text, message_id=str(msg.message_id), message_type='text',
+                                    source=Source(chat_id=str(msg.chat.id), thread_id=str(msg.message_thread_id)))
+            key = f'{bot.id}:{update.update_id}'
+            mirror.tracker.enter(key, update)
+            if await mirror.tracker.classify(key, update):
+                raise AssertionError('Synthetic profile not admitted')
+            batch.tag(event, update.update_id)
+            owner = SimpleNamespace(worker_uid=profile['uid'], profile_id=profile['profileId'], owner=profile['userId'])
+            if not await ingress.route(event, owner):
+                raise AssertionError('Primary route bypassed')
+            remaining, [same] = ingress.store.split_updates(str(bot.id), [update.update_id])
+            if remaining:
+                raise AssertionError('Unregistered update')
+            wire, _, ack = ingress.store.saved_event(same)
+            if wire['eventId'] != same or not ack or ack['stream'] != 'BRAI_INTAKE_INGRESS_V1':
+                raise AssertionError('Gateway receipt mismatch')
+            await request('accepted', {'eventId': same})
+            queue.task_done()
+    finally:
+        if updater.running:
+            await updater.stop()
+        await updater.shutdown()
+        if gate.restore:
+            gate.restore()
+        serving.cancel()
+        await asyncio.gather(serving, return_exceptions=True)
+
+
+asyncio.run(main())

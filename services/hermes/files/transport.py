@@ -69,6 +69,9 @@ def batch_key(event, group):
     """Разделить native albums по полному Telegram источнику."""
     source = event.source
     values = [str(getattr(source, name, '') or '') for name in ('platform', 'profile', 'chat_id', 'thread_id', 'user_id')]
+    route = getattr(event, '_brai_intake_route', None)
+    if route is not None:
+        values.append(route)
     return sha256(json.dumps([values, str(group)], ensure_ascii=False).encode()).hexdigest()
 
 

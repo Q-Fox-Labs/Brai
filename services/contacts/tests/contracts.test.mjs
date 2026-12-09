@@ -11,6 +11,14 @@ test('Telegram IDs are strings, namespace fixed, null distinct from missing and 
 test('unrepresentable JSON and invalid caller bindings rejected before startup',()=>{assert.throws(()=>request('resolve',{...q(),profile:{name:'\u0000'}}));assert.throws(()=>request('resolve',{...q(),profile:{name:'\ud800'}}));const c={databaseUrl:'postgresql://localhost/contacts',natsUrl:'nats://localhost:4222',natsOptionsFile:'/protected/nats',cursorKeyFile:'/protected/key',callers:{intake:{ownerIds:['owner'],sourceIds:['telegram'],operations:['resolve']}}};assert.deepEqual(validateConfig(c),c);assert.throws(()=>validateConfig({...c,callers:{intake:{...c.callers.intake,operations:['other']}}}));});
 test('canonical hash preserves null, arrays and UUID spelling',()=>{assert.equal(hash({b:1,a:2}),hash({a:2,b:1}));assert.notEqual(hash({}),hash({name:null}));assert.notEqual(hash({packetId:'aabb'}),hash({packetId:'AABB'}));assert.throws(()=>response('status',{ready:true}),{code:'INTERNAL'});});
 
+test('trusted owner scope admits only resolve on configured sources',()=>{
+ const caller={ownerIds:[],trustedOwner:true,sourceIds:['telegram'],operations:['resolve']};
+ const cfg={databaseUrl:'postgresql://localhost/contacts',natsUrl:'nats://localhost:4222',natsOptionsFile:'/protected/nats',cursorKeyFile:'/protected/key',callers:{intake:caller}};
+ assert.deepEqual(validateConfig(cfg),cfg);
+ for(const changed of [{ownerIds:['fixed']},{trustedOwner:false},{sourceIds:[]},{operations:[]},{operations:['resolve','operations.get']},{operations:['profile.observe']}])
+  assert.throws(()=>validateConfig({...cfg,callers:{intake:{...caller,...changed}}}),/INVALID_CALLER_BINDING/);
+});
+
 test('AsyncAPI reply inbox and every owner schema reference agree with actual operations',()=>{
  const yaml=readFileSync(new URL('../asyncapi.yaml',import.meta.url),'utf8');assert.match(yaml,/replies:\n    address: null/);
  const refs=[...yaml.matchAll(/\$ref:\s+['"]?\.\/schemas\/(api|common)\.schema\.json#\/definitions\/([A-Za-z0-9_.-]+)/g)];assert.equal(refs.length,13);

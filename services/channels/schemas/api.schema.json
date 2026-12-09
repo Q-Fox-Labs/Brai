@@ -410,6 +410,40 @@
     "delivery.checkRequest": {
       "$ref": "https://brai.invalid/contracts/channels/v1/common.schema.json#/definitions/deliveryRequest"
     },
+    "telegram.ensureRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ownerId", "sourceId", "sourceRef", "actorId"],
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        },
+        "sourceId": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$"
+        },
+        "sourceRef": {
+          "$ref": "https://brai.invalid/contracts/channels/v1/common.schema.json#/definitions/address"
+        },
+        "actorId": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$",
+          "maxLength": 255
+        }
+      }
+    },
+    "telegram.ensureResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["connectionId", "channelId"],
+      "properties": {
+        "connectionId": { "type": "string", "format": "uuid" },
+        "channelId": { "type": "string", "format": "uuid" }
+      }
+    },
     "operations.getRequest": {
       "type": "object",
       "additionalProperties": false,

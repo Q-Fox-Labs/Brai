@@ -451,6 +451,28 @@ def register(ctx, *, build_resolver=None, admit_update=None, topic_names=None, t
         gate.install_watchdogs(adapter)
         gate.install()
         resolver.release_gate = gate
+        intake = None
+        intake_socket = os.environ.get('BRAI_IDENTITY_INTAKE_SOCKET')
+        if intake_socket:
+            if os.environ.get('BRAI_IDENTITY_INSTANCE') != 'dev' or mirror is None or not mirror.restartable:
+                raise RuntimeError('Intake requires the durable DEV ingress')
+            from .intake_ingress import IntakeIngress
+            from .intake_egress import IntakeEgress
+            intake_uid = int(os.environ['BRAI_IDENTITY_INTAKE_BRIDGE_UID'])
+            intake_gid = int(os.environ['BRAI_IDENTITY_INTAKE_BRIDGE_GID'])
+            credentials_ref = os.environ['BRAI_IDENTITY_INTAKE_CREDENTIALS_REF']
+            intake_mode = os.environ['BRAI_IDENTITY_INTAKE_MODE']
+            if intake_uid <= 0 or intake_uid == os.geteuid() or intake_gid <= 0 or not credentials_ref:
+                raise RuntimeError('Invalid Intake bridge identity')
+            intake = IntakeIngress(resolver, credentials_ref=credentials_ref, mode=intake_mode)
+            resolver.intake_ingress = mirror.intake = intake
+            resolver.intake_egress = IntakeEgress(
+                resolver, bot_id=lambda: intake.bot_id, credentials_ref=credentials_ref,
+                output_source='hermes', result_source='delivery_result', binding=intake.job_context,
+                publish=intake.publish, check_delivery=intake.check_delivery,
+                record_delivery=lambda params: intake.call('delivery.record', params), active=intake_mode == 'active')
+            if intake_mode == 'active' and resolver.reply_outbox is not None:
+                resolver.reply_outbox.retry_unknown = False
         journal = getattr(resolver, 'journal', None)
         if journal is not None:
             journal.install(app.bot)
@@ -495,11 +517,18 @@ def register(ctx, *, build_resolver=None, admit_update=None, topic_names=None, t
         interactive_original = tuple(getattr(adapter, name, None) for name in (
             '_brai_identity_interactive_admit', '_brai_identity_interactive'))
         try:
-            forward = install(runner, adapter, resolver)
+            forward = (install(runner, adapter, resolver, redirect=intake.route)
+                       if intake else install(runner, adapter, resolver))
         except Exception:
             app.remove_handler(handler, group=-100)
             gate.restore()
             raise
+        intake_task = intake.start(intake_socket, intake_uid, intake_gid) if intake else None
+        if intake_task is not None:
+            def report_intake_failure(task):
+                if not task.cancelled() and task.exception() is not None:
+                    logging.getLogger(__name__).error('BRAI_IDENTITY_INTAKE_BRIDGE_FAILED')
+            intake_task.add_done_callback(report_intake_failure)
         adapter._brai_identity_ingress_ready = True
         original_disconnect = getattr(adapter, 'disconnect', None)
         async def disconnect(*args, **kwargs):
@@ -514,10 +543,16 @@ def register(ctx, *, build_resolver=None, admit_update=None, topic_names=None, t
             return result
         if callable(original_disconnect):
             adapter.disconnect = disconnect
-        installed.append((adapter, original, forward, app, handler, asyncio.get_running_loop(), interactive_original, gate, hooks, originals if hooks else {}, original_disconnect, disconnect))
+        installed.append((adapter, original, forward, app, handler, asyncio.get_running_loop(), interactive_original,
+                          gate, hooks, originals if hooks else {}, original_disconnect, intake_task, disconnect))
 
     def close():
-        for adapter, original, forward, app, handler, loop, interactive_original, gate, hooks, originals, original_disconnect, disconnect in reversed(installed):
+        for adapter, original, forward, app, handler, loop, interactive_original, gate, hooks, originals, original_disconnect, intake_task, disconnect in reversed(installed):
+            if intake_task is not None:
+                async def close_intake(task=intake_task):
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                schedule_close(close_intake, loop)
             if getattr(adapter, 'disconnect', None) is disconnect:
                 adapter.disconnect = original_disconnect
             for name, value in hooks.items():

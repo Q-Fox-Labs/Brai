@@ -2,20 +2,35 @@
 
 Приём владеет регистрацией, первичной классификацией, неизменяемым оригиналом,
 снимками назначения и связью со сквозным процессом. Вход обоих режимов — JetStream.
-Рабочий Telegram этим выпуском не переключается.
+Основной маршрут использует защищённый шлюз Telegram и реальные порты владельцев.
+Установка включает маршрут только после совместной приёмки.
 
 ## Вход и доверие
 
 Схема: [messages.schema.json](schemas/messages.schema.json), Draft-07.
 Источник публикует в brai.intake.v1.ingress.<sourceId>. NATS ACL разрешает только
 его subject. Runtime сопоставляет suffix с защищённым sources; source payload
-обязан совпасть. ownerId не принимается от отправителя.
+обязан совпасть. Обычная привязка фиксирует `ownerId` в защищённой конфигурации
+и запрещает поле `ownerId` в событии. Привязка `trustedOwner:true` не содержит
+фиксированного `ownerId`. Её точный subject выделяется доверенному gateway или
+назначенному исполнителю через отдельную NATS identity и ACL. Требуемый `ownerId`
+в верхнем уровне события доверен только на таком subject. Клиенты Telegram и
+произвольные издатели не получают эти права.
+
+Для общего входа Telegram `data.sourceRef.auth` закрепляет `userId`, `profileId`,
+`actorTelegramId`, `authorTelegramId`, `role`, `generation` из решения Auth.
+`userId` совпадает с `ownerId`, `actorTelegramId` с фактическим `author.id`;
+`sourceRef.chatGeneration` закрепляет поколение native маршрута. Приём хранит
+снимок неизменяемо. Действующие права повторно сверяют владельцы RPC и доставки.
+Исходящий источник отдельно allowlisted через `ports.hermes.outputSource`.
+Исходящий пакет должен ссылаться на исходный пакет того же владельца, сохранённый
+ID Входящих, ту же беседу, корреляцию, Auth binding и маршрут.
 message.incoming допускает human; message.outgoing — agent и готовые artifact IDs.
 event.recorded содержит recipient и payload; recipient входит в allowlist привязки.
 operation.result и processing.resume адресуются существующему пакету владельца.
 Unknown types, чужой owner, результат не назначенного исполнителя запрещены.
 
-eventId устойчив в пределах источника. Хеш включает каноническое событие целиком,
+eventId устойчив и уникален в пределах источника, включая источники с несколькими владельцами. Хеш включает каноническое событие целиком,
 сортирует ключи объектов и сохраняет порядок массивов. Строковые ID не меняются.
 Одинаковый ключ/хеш возвращает прежнюю регистрацию; иной хеш — EVENT_ID_CONFLICT.
 Это относится также к operation.result и processing.resume: их идентичность
@@ -35,8 +50,12 @@ eventId и revision; повтор вложения сохраняет своё �
 ## Передача ответственности
 
 PubAck издателю означает сохранение брокером, не успешную обработку.
-Приём сохраняет пакет, затем запускает intakeMessageV1 с ID intake/v1/<packetId>,
-после подтверждения старта ACK входа. Разрыв COMMIT/start восстанавливает JetStream;
+Приём сохраняет пакет и версию сценария, затем запускает `intakeMessageV2` с ID
+`intake/v1/<packetId>`. После подтверждения старта следует ACK входа. Для уже
+сохранённых пакетов без версии сохраняются имя `intakeMessageV1` и порядок
+команд ранее запущенного workflow. Старые непроверяемые квитанции сохраняются.
+Открытый шаг с такой квитанцией останавливается без повтора неизвестной операции;
+уже завершённые пакеты не переоткрываются и не переписываются. Разрыв COMMIT/start восстанавливает JetStream;
 потерянный ACK переиспользует тот же процесс. БД защищает и после retention Temporal.
 В режиме без Temporal ACK следует за PubAck выходной публикации.
 forwarded не означает бизнес-завершение получателя.
@@ -55,8 +74,10 @@ MaxDeliver=-1, filter brai.intake.v1.ingress.*. Получатели dispatch и
 
 ## Отдельные процессы сообщений
 
-Вход: контекст канала/расположение/правила → контакт → файлы → Входящие →
-параллельно Hermes и Понимание → память.
+Вход: контекст канала/расположение/правила → контакт → файлы → Входящие.
+Текстовый ход Hermes начинается параллельно с Пониманием. При наличии вложений
+Hermes ждёт сохранённое представление из Понимания. Ветка памяти получает итог
+Понимания после готовности материала и работает независимо от Hermes.
 Выход: контекст → проверка готовых файлов → Входящие →
 параллельно Telegram-доставка и Понимание → память.
 Hermes подтверждает свою операцию после надёжной публикации всех ответов в общий
@@ -64,7 +85,10 @@ Hermes подтверждает свою операцию после надёж�
 Аналитический результат является operation.result, не содержательным ответом.
 Содержательный ответ не запускает новый пользовательский ход.
 
-Внешние порты задаются адресами config. inbox возвращает непустой messageId.
+Внешние порты задаются адресами config. `inbox` принимает подготовленный
+материал, адрес, закреплённый контекст и снимок автора. Квитанция
+`{ownerId,operationId,provenance,messageId}` подтверждает сохранение точной
+версии и содержит устойчивый ID Входящих.
 channel использует узкий ResolveRequest и полный Resolution владельца
 [Каналов](../channels/CONTRACT.md), asOf=receivedAt; версии фиксируются.
 contact использует узкий resolve и полный ContactResolution по
@@ -83,16 +107,37 @@ contactRequest явно останавливается CONTACT_CONTEXT_VERSION_U
 Вызовы изолированы NATS ACL; ownerId в вызове является доверенным контекстом
 Приёма для downstream, а не полномочием произвольного издателя.
 
-hermes/understand/memory/deliver принимают job с operationId и отвечают
-{accepted:true, operationId}. Результат публикует только закреплённый resultSource:
-{packetId, operationId, outcome:succeeded|failed|unknown, result:{...}}.
+`hermes`, `understand`, `memory`, `deliver` получают стабильный `operationId`,
+`workflowVersion`, origin packet и `provenance:{packetId,materialId,revision,inputHash}`.
+Ответ `{accepted:true,ownerId,operationId,provenance,receiptRef}` подтверждает только
+долговечный приём задания владельцем. Приём сохраняет эту квитанцию и не вызывает
+задание повторно после неё. При неизвестном исходе первичного RPC он повторяет
+тот же ключ и вход. Ранний callback ожидает сохранения квитанции и повторной
+доставки события. Результат публикует только сохранённый при приёме `resultSource`:
+`{packetId,operationId,outcome,result}`. `outcome` равен `succeeded`, `failed` или
+`unknown`. Для промежуточной готовности Понимания доступен `ready`.
+
+`HermesResult` подтверждает `{ownerId,operationId,provenance,receiptRef,outputs}`.
+Каждая запись `{source,eventId}` должна иметь реально зарегистрированный исходящий
+пакет того же хода. Поздняя регистрация после PubAck вызывает технический повтор.
+Пустой `outputs` разрешён только с `noReply:{reason:'suppressed'|'no_reply'}`,
+установленным в квитанции владельца. `DeliveryResult` подтверждает ту же операцию
+и точный адрес `telegram:{botId,chatId,threadId,messageIds}`. Список содержит
+подтверждённые Telegram message IDs; пустой список, другой адрес и `accepted`
+порта не подтверждают доставку.
 Успешный understand возвращает MaterialResult из owner JSON Schema:
 {resultRef,provenance:{packetId,materialId,revision,inputHash}}. Все поля происхождения
 совпадают с зарегистрированным пакетом; inputHash — SHA-256 исходного события,
 не хеш текста или prepared. resultRef — непустая устойчивая ссылка на сохранённый
 результат. Успешный memory возвращает MemoryResult с теми же полями и
 understandingRef, равным resultRef успешного текущего understand.
-Оба DTO определены в schemas/messages.schema.json#/definitions; выбор схемы
+Для `outcome:'ready'` Понимание сохраняет готовые представления и возвращает
+`MaterialResult` с `agentReady:true`. Приём закрепляет первый результат готовности
+версии без завершения задания. Hermes читает этот `resultRef`, а память получает
+окончательный `succeeded`. Финальный результат той же операции подтверждает
+тот же `resultRef`. Если финальный ответ приходит первым, он одновременно
+устанавливает готовность. Общие DTO определены в
+`schemas/messages.schema.json#/definitions`; выбор схемы
 делается по сохранённому kind задания, а не по заявлению отправителя.
 Пустой/чужой/неполный результат отвергается INVALID_JOB_RESULT до изменения состояния;
 completed повторно проверяет результаты актуальных попыток.
@@ -114,8 +159,10 @@ expectedResumeVersion разрешает новую явную бизнес-по
 
 ## Файлы
 
-Входящий fileId разрешается только относительно фиксированного fileBaseUrl
-источника, без redirect; это внутренний адаптер источника, не URL от клиента.
+Входящий `fileId` разрешается только относительно фиксированного `fileBaseUrl`
+источника, без redirect. Для `trustedOwner` используется отдельный `fileTokenFile`
+и заголовки `Authorization`, `Brai-Owner-Id` и `Brai-Bot-Id`. Токен Telegram и
+upstream URL остаются у шлюза. Сервисный токен передаётся только в его fixed origin.
 fileId является одним непрозрачным сегментом пути: . и .. запрещены схемой и
 адаптером до побочных эффектов, остальные символы кодируются; нормализованный
 URL обязан оставаться внутри согласованного pathbase и origin.
@@ -161,8 +208,18 @@ receive 1105 — регистрация, deliver 1106 — завершённая
 NATS Services service_intake 1.0.0 поддерживает PING/INFO/STATS.
 get.<callerId> принимает {source,eventId,expectedHash?} либо {source,sequence}
 для безопасной диагностики отказа по квитанции входного брокера; callerId связан с read
-привязкой, доступ только своему owner. Чужое/отсутствующее — NOT_FOUND.
-status возвращает {jetstream:boolean,temporal:boolean}; готовность режимов раздельна.
+привязкой, доступ только своему owner. Для отдельно разрешённого `trustedOwner`
+читателя `ownerId` обязателен в запросе. Чужое и отсутствующее дают NOT_FOUND.
+Тот же read endpoint принимает отдельный запрос `{ownerId,packetId,operationId}`
+только при `trustedOwner:true,jobRead:true`. Ответ содержит ровно эти три ID,
+`botId` исходного пакета и `expectedSource` сохранённого задания. Разрешение
+`jobRead` само по себе не даёт права читать исходные сообщения. Шлюз использует
+этот readback до публикации любого результата, включая `failed` и `unknown`.
+`status` возвращает `{jetstream:boolean,temporal:boolean}` с готовностью режимов.
+`dist/health.js api` проверяет установленный API. `dist/health.js worker` запускается
+в namespace процесса worker, проверяет БД, очереди JetStream и реальный poll
+очередей Workflow и Activity в Temporal. Квитанцию poller прежнего процесса
+отличает сохранённый PID и время старта Linux.
 Сервисные ошибки — Nats-Service-Error и Nats-Service-Error-Code.
 Коды: INVALID_ARGUMENT/400, FORBIDDEN/403, NOT_FOUND/404,
 EVENT_ID_CONFLICT/409, INVALID_JOB_RESULT/400, BUSY/503, NOT_READY/503. Входной отказ хранит безопасный код. Глубина JSON ограничена 64 уровнями;

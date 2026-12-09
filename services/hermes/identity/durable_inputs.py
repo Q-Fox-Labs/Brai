@@ -145,7 +145,10 @@ async def pump(mirror):
                                                     (observed['chat'], observed['thread']))
                     if state['paused'] or state['generation'] != observed['chat_generation']:
                         return
-                    if mirror.input_ready is not None and not await mirror.input_ready(profile, route):
+                    intake = getattr(mirror, 'intake', None)
+                    uses_intake = (intake is not None and await asyncio.to_thread(mirror.transport.intake_route,
+                                   row['bot_id'], row['update_id']) == 'intake')
+                    if not uses_intake and mirror.input_ready is not None and not await mirror.input_ready(profile, route):
                         return
                 except (ConnectionError, TimeoutError, OSError):
                     return

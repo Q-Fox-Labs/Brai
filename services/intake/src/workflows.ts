@@ -5,8 +5,13 @@ import type { Activities } from './activities.js';
 import type { JobKind } from './types.js';
 const a=proxyActivities<Activities>({startToCloseTimeout:'35 minutes',heartbeatTimeout:'30 seconds',retry:{initialInterval:'1 second',maximumInterval:'1 minute',nonRetryableErrorTypes:['Permanent']}});
 export const changed=defineSignal('changed');
-/** Обрабатывает одно сообщение; ответы Hermes запускаются независимо через общий вход. */
-export async function intakeMessageV1(id:string):Promise<void> {
+/** Воспроизводит прежнюю историю процесса с исходным порядком команд. */
+export async function intakeMessageV1(id:string):Promise<void> { await intakeMessage(id,false); }
+
+/** Для медиа дожидается готового представления перед запуском Hermes. */
+export async function intakeMessageV2(id:string):Promise<void> { await intakeMessage(id,true); }
+
+async function intakeMessage(id:string, primary:boolean):Promise<void> {
  let generation=0;
  setHandler(changed,()=>{generation++;});
  async function pause(reason:string,stage:string):Promise<void> {
@@ -34,7 +39,18 @@ export async function intakeMessageV1(id:string):Promise<void> {
  const received=step('audit/receive',()=>a.audit(id,'receive'));
  const scenario=await step('prepare',()=>a.prepare(id));
  await step('inbox',()=>a.saveInbox(id));
- await Promise.all([
+ if(primary && scenario==='incoming.v1' && await step('agent/readiness',()=>a.needsAgentRepresentation(id))) {
+  const understanding=job('understand');
+  const agent=(async()=>{
+   for(;;) {
+    const before=generation;
+    if(await step('agent/ready',()=>a.agentInputReady(id))) break;
+    if(generation===before) await condition(()=>generation!==before);
+   }
+   await job('hermes');
+  })();
+  await Promise.all([agent,understanding.then(()=>job('memory')),received]);
+ } else await Promise.all([
   job(scenario==='incoming.v1'?'hermes':'deliver'),
   (async()=>{await job('understand');await job('memory');})(),
   received

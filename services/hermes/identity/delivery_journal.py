@@ -306,6 +306,16 @@ class DeliveryJournal:
             ids = [row[0] for row in db.execute("SELECT id FROM output_deliveries WHERE phase IN ('pending','sending') ORDER BY seq")]
         return [self.output(ident) for ident in ids]
 
+    def has_blocked_output(self, input_id):
+        with self.open() as db:
+            return db.execute("""SELECT 1 FROM output_deliveries WHERE phase='blocked'
+                AND json_extract(payload,'$.input_delivery_id')=? LIMIT 1""", (input_id,)).fetchone() is not None
+
+    def complete_without_turn(self, input_id):
+        with self.open() as db:
+            db.execute("""UPDATE input_deliveries SET phase='completed' WHERE id=? AND phase='accepted'
+                AND json_type(receipt,'$.turn_id')='null'""", (input_id,))
+
     def output_state(self, ident, state, receipt=None):
         """Сохранить реальную доставку либо доказанный постоянный запрет."""
         if state not in ('pending', 'sending', 'sent', 'blocked'):

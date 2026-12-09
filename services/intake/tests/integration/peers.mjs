@@ -51,20 +51,25 @@ export async function startPeers(nc,pool,{holdMemory=false,realChannels=false,re
   if(row.hash!==inputHash(q))throw Error('CONTACT_INPUT_CONFLICT');return row.body;
  });
  endpoint('inbox',async p=>{
-  const result=await pool.query('INSERT INTO intake_fixture.inbox(id,hash,body) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET id=EXCLUDED.id RETURNING hash',[p.packetId,inputHash(p.prepared),p.prepared]);
-  if(result.rows[0].hash!==inputHash(p.prepared))throw Error('FIXTURE_CONFLICT');
-  return {messageId:p.packetId};
+  const result=await pool.query('INSERT INTO intake_fixture.inbox(id,hash,body) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET id=EXCLUDED.id RETURNING hash',[p.operationId,inputHash(p),p]);
+  if(result.rows[0].hash!==inputHash(p))throw Error('FIXTURE_CONFLICT');
+  return {messageId:p.provenance.packetId,ownerId:p.ownerId,operationId:p.operationId,provenance:p.provenance};
  });
  for(const kind of ['hermes','understand','memory','deliver'])endpoint(kind,async p=>{
   const output=kind==='hermes'?event('fixture_hermes','message.outgoing',{materialId:'response/'+p.packetId,revision:1,conversationId:p.event.data.conversationId,replyToMessageId:p.inboxRef.messageId,author:{kind:'agent',id:'hermes'},sourceRef:p.event.data.sourceRef,text:'Ответ Hermes',attachments:[]},p):null;
-  const value=kind==='hermes'?{outputs:[output.eventId]}:kind==='deliver'?{receiptRef:randomUUID()}:{resultRef:randomUUID(),provenance:{packetId:p.packetId,materialId:p.event.data.materialId,revision:p.event.data.revision,inputHash:inputHash(p.event)},...(kind==='memory'?{understandingRef:p.priorResults.find(r=>r.kind==='understand')?.result.resultRef}:{})};
+  const identity={ownerId:p.ownerId,operationId:p.operationId,provenance:p.provenance};
+  const admission={...identity,accepted:true,receiptRef:'accepted/'+p.operationId};
+  const {botId,chatId,threadId}=p.context.destination;
+  const value=kind==='hermes'?{...identity,receiptRef:'turn/'+p.operationId,outputs:[{source:output.source,eventId:output.eventId}]}:
+   kind==='deliver'?{...identity,receiptRef:'sent/'+p.operationId,telegram:{botId,chatId,threadId,messageIds:['1']}}:
+   {resultRef:randomUUID(),provenance:p.provenance,...(kind==='memory'?{understandingRef:p.priorResults[0]?.result.resultRef}:{agentReady:true})};
   const result=event('fixture_'+kind,'operation.result',{packetId:p.packetId,operationId:p.operationId,outcome:'succeeded',result:value},p);
   const row=(await pool.query('INSERT INTO intake_fixture.jobs(id,hash,body) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET id=EXCLUDED.id RETURNING *',[p.operationId,inputHash(p),{kind,output,result,packet:p}])).rows[0];
   if(row.hash!==inputHash(p))throw Error('FIXTURE_CONFLICT');
-  launch(row);return {accepted:true,operationId:p.operationId};
+  launch(row);return admission;
  });
  if(!realHistory)service.addEndpoint('history',{subject:'brai.history.v1.append.service_intake',handler:async(_err,msg)=>{
-  try{const e=JSON.parse(new TextDecoder().decode(msg.data));if(!e.id||e.source||![1105,1106].includes(e.type_id)||e.data.text)throw Error();await pool.query('INSERT INTO intake_fixture.effects(id,kind) VALUES($1,$2) ON CONFLICT DO NOTHING',[e.id,'history']);msg.respond(Buffer.from(JSON.stringify({event:{...e,source:'service_intake'}})));}catch{msg.respondError(400,'INVALID_HISTORY');}
+  try{const e=JSON.parse(new TextDecoder().decode(msg.data));if(!e.id||e.source||![1105,1106].includes(e.type_id)||e.data.text)throw Error();await pool.query('INSERT INTO intake_fixture.effects(id,kind) VALUES($1,$2) ON CONFLICT DO NOTHING',[e.id,'history']);msg.respond(Buffer.from(JSON.stringify({event:{...e,source:'service_intake',recorded_at:e.occurred_at}})));}catch{msg.respondError(400,'INVALID_HISTORY');}
  }});
  for(const row of (await pool.query('SELECT * FROM intake_fixture.jobs WHERE NOT published')).rows)launch(row);
  return {releaseMemory(){releaseMemory?.();},errors,async close(){releaseMemory?.();await Promise.allSettled(tasks);await service.stop();}};

@@ -176,6 +176,27 @@
       ]
     },
     {
+      "name": "intake.memory-authorize",
+      "description": "Root-only admission for the bound Intake memory source and current Auth generation.",
+      "paramStructure": "by-name",
+      "params": [
+        {"name": "uid", "required": true, "schema": {"type": "integer", "minimum": 1}},
+        {"name": "expectedGeneration", "required": true, "schema": {"type": "integer", "minimum": 0}}
+      ],
+      "result": {
+        "name": "result",
+        "schema": {"type": "object", "required": ["allowed"], "additionalProperties": false,
+          "properties": {"allowed": {"type": "boolean"}}}
+      },
+      "errors": [
+        {"$ref": "#/components/errors/ParseError"},
+        {"$ref": "#/components/errors/InvalidRequest"},
+        {"$ref": "#/components/errors/MethodNotFound"},
+        {"$ref": "#/components/errors/InvalidParams"},
+        {"$ref": "#/components/errors/Unavailable"}
+      ]
+    },
+    {
       "name": "ingress.profiles-strict",
       "description": "Только ingress: авторизованные active профили и UUID всех зарегистрированных профилей; ошибка при недоступном Auth.",
       "paramStructure": "by-name",
