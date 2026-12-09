@@ -10,7 +10,6 @@ export const agentInstructions = "Факты пользователя обнов
 type Args = Record<string, unknown>;
 const requestSchema = JSON.parse(readFileSync(new URL("../schemas/messages.schema.json",import.meta.url),"utf8"));
 const validateRequest = new AjvJsonSchemaValidator().getValidator(requestSchema);
-const entities = ["goals", "focus", "entries", "resources", "needs", "allocations"] as const;
 const names: Record<string, string> = {
   goals_goal_put: "goals", goals_focus_put: "focus", goals_entry_put: "entries",
   goals_resource_put: "resources", goals_need_put: "needs", goals_allocation_put: "allocations",

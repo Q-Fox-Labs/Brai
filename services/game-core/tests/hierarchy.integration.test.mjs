@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {Pool} from 'pg';
 import {createGameHandlers} from '../dist/game.js';
 
@@ -11,7 +12,7 @@ const fields=(title,inputs=[],outputs=[])=>({title,summary:`TEST ${title}`,input
 
 test('planning PostgreSQL: Goal and Quest trees complete through child and root decisions',{skip:!process.env.GAME_CORE_OWNER_DATABASE_URL||!process.env.GAME_CORE_DATABASE_URL},async()=>{
  const admin=new Pool({connectionString:process.env.GAME_CORE_OWNER_DATABASE_URL}),app=new Pool({connectionString:process.env.GAME_CORE_DATABASE_URL});
- const owner=`hierarchy-test-${randomUUID()}`,h=createGameHandlers(app,{}),req=v=>({user_id:owner,...v});
+ const owner=`hierarchy-test-${randomUUID()}`,h=createGameHandlers(app),req=v=>({user_id:owner,...v});
  const graph=async()=>h.graphGet(req({}));
  const plannedMove=(g,predicate)=>g.moves.find(m=>m.status==='planned'&&predicate(m));
  const available=async()=> (await h.movesAvailable(req({}))).items;
@@ -20,7 +21,7 @@ test('planning PostgreSQL: Goal and Quest trees complete through child and root 
  const plan=async(attempt,packet,candidate)=>{
   const p=JSON.parse(packet.files['packet.json']),inputId=p.draft.inputs[0],quote=packet.files[`inputs/${inputId}.md`];
   const baseline={inputs:Object.fromEntries(Object.entries(packet.files).map(([k,v])=>[k,createHash('sha256').update(v).digest('hex')])),requirements:[{id:'evidence',kind:'result',text:'TEST evidence',state:{object:'TEST result',property:'state',value:'ready'},after:[],each:candidate.chain.some(x=>Object.hasOwn(x,'each')),source_file:`inputs/${inputId}.md`,quote:quote.trim()}]};
-  const diagnostic=spawnSync('/usr/bin/python3',['services/game-core/planning/runner.py'],{input:JSON.stringify({files:packet.files,baseline,candidate}),encoding:'utf8'});
+  const diagnostic=spawnSync('/usr/bin/python3',[fileURLToPath(new URL('../planning/runner.py',import.meta.url))],{input:JSON.stringify({files:packet.files,baseline,candidate}),encoding:'utf8'});
   assert.equal(diagnostic.status,0,`normative compiler rejected ${candidate.fields.title||'clarification'}: ${diagnostic.stdout}${diagnostic.stderr}`);
   try{await h.planningBind(req({attempt_id:attempt.id,baseline}));}
   catch(error){throw new Error(`planningBind failed for ${candidate.fields.title||'clarification'}: ${error.code??error.message}`);}

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { assemble, baseline, digest, planningFiles, planningId } from './planning.js';
 import type { Pool, PoolClient } from 'pg';
 import { GameCoreFault } from './domain.js';
-import type { GameCoreHandlers, GameCoreStore } from './domain.js';
+import type { GameCoreHandlers } from './domain.js';
 import type { OperationContext } from './contracts.js';
 
 type Value = Record<string, any>;
@@ -160,7 +160,7 @@ async function createMove(c:PoolClient,owner:string,v:Value,fromPlanner=false) {
  return {id};
 }
 /** Собирает совместимые транспортные обработчики; все новые записи принадлежат game_core. */
-export function createGameHandlers(pool:Pool, legacy:GameCoreStore, verifyArtifact?: (owner:string,id:string)=>Promise<void>, devStatusEnabled=false):GameCoreHandlers {
+export function createGameHandlers(pool:Pool, verifyArtifact?: (owner:string,id:string)=>Promise<void>, devStatusEnabled=false):GameCoreHandlers {
  async function run(operation:string,value:unknown,context?:OperationContext):Promise<any> {
   const v=object(value), owner=text(v.user_id,255);
   if(Buffer.byteLength(json(v))>262144) return fail('INVALID_ARGUMENT');

@@ -12,7 +12,7 @@ test('game-core PostgreSQL: цепочка, ресурсы, повторы, за
  const admin=new Pool({connectionString:process.env.GAME_CORE_OWNER_DATABASE_URL});
  const app=new Pool({connectionString:process.env.GAME_CORE_DATABASE_URL});
  const owner=`game-core-test-${randomUUID()}`;
- const h=createGameHandlers(app,{}),req=v=>({user_id:owner,...v});
+ const h=createGameHandlers(app),req=v=>({user_id:owner,...v});
  const id=()=>randomUUID();
  const goal=id(),task=id(),revG=id(),revT=id();
  const confirm=id(),start=id(),confirmT=id(),work=id(),review=id(),accept=id(),final=id(),finish=id();
@@ -126,7 +126,7 @@ test('game-core PostgreSQL: цепочка, ресурсы, повторы, за
   assert.equal((await importSnapshot(admin,snapOwner,snap)).imported,true);
   assert.equal((await importSnapshot(admin,snapOwner,snap)).imported,false);
   await assert.rejects(()=>importSnapshot(admin,owner+'-foreign',snap),/SNAPSHOT_CONFLICT/);
-  const dev=createGameHandlers(app,{},undefined,true);
+  const dev=createGameHandlers(app,undefined,true);
   const manual=id(),next=id();await h.moveCreate(req(make(manual,editable.id,editable.id,null,'operation','work')));await h.moveCreate(req(make(next,editable.id,editable.id,manual,'operation','work')));
   const counts=async()=>Promise.all(['resources','move_attempts','element_resources'].map(async table=>Number((await admin.query(`SELECT count(*) FROM game_core.${table} WHERE owner_id=$1`,[owner])).rows[0].count)));
   const initialCounts=await counts();

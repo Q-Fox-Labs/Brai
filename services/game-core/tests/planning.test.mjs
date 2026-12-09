@@ -12,7 +12,7 @@ test('личный graph показывает только явный призн
   result:{planning:{candidate:{...(approval_required===undefined?{}:{approval_required}),private_text:'не раскрывать'}}}}));
  const tables={elements:[],element_revisions:[],moves:[],move_attempts:attempts,resources:[],attempt_resources:[],element_resources:[]};
  const client={query:async sql=>{const name=/^SELECT \* FROM game_core\.(\w+)/.exec(sql)?.[1];return {rows:name?tables[name]:[]};},release:()=>{}};
- const result=await createGameHandlers({connect:async()=>client},{}).graphGet({user_id:'test-owner'});
+ const result=await createGameHandlers({connect:async()=>client}).graphGet({user_id:'test-owner'});
  assert.equal(result.attempts[0].result.planning.approval_required,true);
  assert.equal(result.attempts[1].result.planning.approval_required,false);
  assert.equal(Object.hasOwn(result.attempts[2].result.planning,'approval_required'),false);

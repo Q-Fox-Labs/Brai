@@ -1,21 +1,6 @@
 /* ABOUTME: Задаёт геометрию экрана фокуса, его контекстных панелей и крупных цифр. */
 /* ABOUTME: Таймер заполняет доступную область, а длинное содержимое прокручивается внутри ScrollArea. */
 .timer-shell { position: relative; height: 100%; min-height: 0; min-width: 0; overflow: hidden; box-sizing: border-box; padding: 14px 0 44px; font: inherit; }
-.timer-workspace { position: relative; z-index: 1; display: grid; height: 100%; min-height: 0; grid-template-rows: auto minmax(0, 1fr); gap: 8px; }
-.timer-page-header { display: grid; min-height: 56px; box-sizing: border-box; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; padding: 8px 28px; background: var(--background); }
-.timer-page-title { display: flex; min-width: 0; align-items: center; gap: 12px; color: var(--foreground); }
-.timer-page-title > svg { width: 20px; height: 20px; flex: none; }
-.timer-title-separator { width: 1px; height: 16px; margin-right: 8px; background: var(--border); }
-.timer-page-title h1 { overflow: hidden; margin: 0; font-size: 24px; font-weight: 600; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
-.timer-workspace-toolbar { display: flex; align-items: center; gap: 12px; }
-.timer-context-trigger { position: relative; width: 42px; height: 42px; flex: none; border-color: var(--border); border-radius: 8px; background: var(--card); color: var(--muted-foreground); }
-.timer-context-trigger:hover { color: var(--primary); }
-.timer-context-trigger[aria-pressed="true"] { border-color: color-mix(in srgb, var(--primary) 40%, var(--border)); background: var(--accent); color: var(--accent-foreground); }
-.timer-context-trigger svg { width: 20px; height: 20px; }
-.timer-context-body { position: relative; display: grid; height: 100%; min-height: 0; min-width: 0; margin-left: 28px; grid-template-columns: minmax(0, 1fr); gap: 0; }
-.timer-context-body.has-panel { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.timer-context-scroll { min-height: 0; }
-.timer-context-scroll .timer-goals { overflow: visible; }
 .timer-focus { position: relative; isolation: isolate; width: 100%; height: 100%; min-height: 0; min-width: 0; overflow: hidden; }
 .timer-focus.is-centered { max-width: 768px; justify-self: center; }
 .timer-focus-background { position: absolute; z-index: 0; inset: 0; overflow: hidden; pointer-events: none; background: var(--background); }
@@ -51,14 +36,6 @@
 @media (min-width: 1024px) { .timer-digits.is-centered { font-size: 6rem; } }
 @media (max-width: 860px) {
  .timer-shell { padding: 0 0 28px; }
- .timer-page-header { min-height: 44px; gap: 8px; padding: 4px 14px; }
- .timer-page-title { gap: 8px; }
- .timer-title-separator { margin-right: 4px; }
- .timer-workspace-toolbar { gap: 6px; }
- .timer-context-trigger { width: 32px; height: 32px; border-radius: 6px; }
- .timer-context-trigger svg { width: 18px; height: 18px; }
- .timer-context-body { margin-left: 14px; }
- .timer-context-body.has-panel { grid-template-columns: minmax(0, 1fr); }
  .timer-action-button { width: 100%; }
 }
 @media (min-width: 861px) {

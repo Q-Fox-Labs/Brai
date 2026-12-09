@@ -1,6 +1,6 @@
 // ABOUTME: Подключает artifacts как NATS Services request-reply API.
 // ABOUTME: Не использует JetStream и проверяет оба направления payload.
-import {connect,type NatsConnection,type Service} from 'nats';
+import {connect,type Service} from 'nats';
 import {serviceName,subjects,validateRequest,validateResponse} from '../contracts/index.mjs';
 import type {Config} from './config.js';
 import type {ArtifactsCore} from './core.js';

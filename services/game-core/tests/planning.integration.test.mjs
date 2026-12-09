@@ -5,12 +5,13 @@ import assert from 'node:assert/strict';
 import {randomUUID,createHash} from 'node:crypto';
 import {Pool} from 'pg';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createGameHandlers} from '../dist/game.js';
 import {fixture} from './planning-fixture.mjs';
 
 test('planning PostgreSQL: apply/replay/rollback, future outputs, retry, remarks and acceptance',{skip:!process.env.GAME_CORE_OWNER_DATABASE_URL||!process.env.GAME_CORE_DATABASE_URL},async()=>{
  const admin=new Pool({connectionString:process.env.GAME_CORE_OWNER_DATABASE_URL}),app=new Pool({connectionString:process.env.GAME_CORE_DATABASE_URL});
- const owner=`planning-test-${randomUUID()}`,h=createGameHandlers(app,{}),req=v=>({user_id:owner,...v});
+ const owner=`planning-test-${randomUUID()}`,h=createGameHandlers(app),req=v=>({user_id:owner,...v});
  async function prepare(artifactOnly=false){
   const f=fixture();
   if(artifactOnly){f.candidate.fields.result_types=['Артефакт'];if(artifactOnly!=='legacy')f.candidate.approval_required=false;}
@@ -18,7 +19,7 @@ test('planning PostgreSQL: apply/replay/rollback, future outputs, retry, remarks
   const a=(await h.moveClaim(req({move_id:f.move.id,idempotency_key:randomUUID(),executor_kind:'agent',input_resource_ids:[f.resource.id]}))).attempt;
   const packet=await h.planningPacket(req({attempt_id:a.id}));
   const baseline={...f.criteria,inputs:Object.fromEntries(Object.entries(packet.files).map(([k,v])=>[k,createHash('sha256').update(v).digest('hex')]))};
-  const diagnostic=spawnSync('/usr/bin/python3',['services/game-core/planning/runner.py'],{input:JSON.stringify({files:packet.files,baseline,candidate:f.candidate}),encoding:'utf8'});
+  const diagnostic=spawnSync('/usr/bin/python3',[fileURLToPath(new URL('../planning/runner.py',import.meta.url))],{input:JSON.stringify({files:packet.files,baseline,candidate:f.candidate}),encoding:'utf8'});
   assert.equal(diagnostic.status,0,diagnostic.stdout+diagnostic.stderr);
   // Отклонённая цитата не завершает попытку и не фиксирует ошибочный baseline.
   const invalid=structuredClone(baseline);invalid.requirements[0].quote='TEST цитата вне исходного поручения';
@@ -77,7 +78,7 @@ test('planning PostgreSQL: apply/replay/rollback, future outputs, retry, remarks
   await done(fix.id,'Сигнал: МАЯК');
   await done(reconsider.id,'TEST Игрок проверил точную строку без кавычек.',{stage:'final',outcome:'success'});
   await done(finish,'Сигнал: МАЯК');
-  const reloaded=await createGameHandlers(app,{}).graphGet(req({}));
+  const reloaded=await createGameHandlers(app).graphGet(req({}));
   assert.equal(reloaded.elements.find(e=>e.id===f.element.id).status,'completed');
   assert.equal(reloaded.elements.find(e=>e.id===f.element.id).output.length,1);
   assert.equal(reloaded.attempts.filter(a=>a.moveId===work).length,2);

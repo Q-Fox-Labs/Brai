@@ -1,6 +1,6 @@
 // ABOUTME: Регистрирует сервис истории и преобразует NATS сообщения в вызовы ядра.
 // ABOUTME: Источник записи удостоверяется ACL subject; SQL и проверка DTO принадлежат соседним слоям.
-import { AckPolicy, DeliverPolicy, DiscardPolicy, RetentionPolicy, ReplayPolicy, StorageType, connect, type ConsumerMessages, type JsMsg, type NatsConnection, type Service, type ServiceMsg } from "nats";
+import { AckPolicy, DeliverPolicy, RetentionPolicy, ReplayPolicy, StorageType, connect, type ConsumerMessages, type JsMsg, type NatsConnection, type Service, type ServiceMsg } from "nats";
 import { randomUUID } from "node:crypto";
 import { decodeJson, errorStatus, limits } from "./contracts.js";
 import { HistoryFault, type HistoryHandlers } from "./domain.js";
