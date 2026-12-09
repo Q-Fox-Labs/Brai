@@ -654,7 +654,7 @@ class FileStore:
                         try:
                             with worker_cache_directory(root, *path.parent.relative_to(root).parts) as directory:
                                 retire_cache_file(directory, path.name, os.getuid(), json.loads(row['ref']))
-                        except FileNotFoundError:
+                        except (FileNotFoundError, PermissionError, NotADirectoryError):
                             continue
             for row in cached:
                 aid = artifact_id(row['artifact'])
@@ -671,7 +671,7 @@ class FileStore:
                         retire_cache_file(directory, name, os.getuid(), ref)
                         if not os.listdir(directory):
                             path.rmdir()
-                except FileNotFoundError:
+                except (FileNotFoundError, PermissionError, NotADirectoryError):
                     continue
 
     def resume_publications(self):
