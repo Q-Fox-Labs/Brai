@@ -30,6 +30,7 @@
       "apps/web/app/admin/access-panel.tsx",
       "apps/web/app/admin/data-browser.tsx",
       "apps/web/app/admin/screen.tsx",
+      "apps/web/app/admin/storage.tsx",
       "apps/web/app/admin/styles.css",
       "apps/web/app/admin/personal.tsx",
       "apps/web/app/admin/welcome.tsx",

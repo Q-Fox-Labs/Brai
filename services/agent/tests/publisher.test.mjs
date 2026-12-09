@@ -108,6 +108,27 @@ test('audio signatures publish ready hashes and OGG reaches the real STT admissi
   assert.equal(f.calls.filter(call => call.http === 'PUT').length, cases.length);
 });
 
+test('confirmed owner quota reaches MCP and rejected data leaves no persistent copy', async t => {
+  const f = await fixture(t), path = join(f.input, 'upload.txt');
+  await writeFile(path, 'quota test');
+  const fetch = f.port.fetch;
+  f.port.fetch = async () => new Response(null, { status: 413, headers: { 'X-Artifact-Error': 'OWNER_QUOTA_EXCEEDED' } });
+  const request = { path, requestId: 'quota' };
+  const server = createPublisherMcpServer(f.publisher);
+  const client = new Client({ name: 'quota-test', version: '1.0.0' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  t.after(async () => { await client.close(); await server.close(); });
+  const denied = await client.callTool({ name: 'publish_file', arguments: request });
+  assert.equal(denied.isError, true);
+  assert.equal(denied.content[0].text, 'OWNER_QUOTA_EXCEEDED');
+  assert.deepEqual(await readdir(f.output), []);
+  f.port.fetch = fetch;
+  const resumed = await f.publisher.publishFile(request);
+  assert.equal(await readFile(resumed.localPath, 'utf8'), 'quota test');
+});
+
 test('lost PUT acknowledgement reads persisted ready before any byte retry', async t => {
   const f = await fixture(t), path = join(f.input, 'result.txt'); await writeFile(path, 'confirmed remotely'); f.loseAck();
   const result = await f.publisher.publishFile({ path, requestId: 'lost-ack' }); assert.equal(result.sha256, sha(Buffer.from('confirmed remotely'))); assert.ok(!result.markdown.startsWith('!'));

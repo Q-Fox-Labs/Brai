@@ -214,6 +214,8 @@
       "services/alerts/schemas/messages.schema.json",
       "services/hermes/identity/worker.py",
       "services/hermes/identity/control.mjs",
+      "services/hermes/identity/storage-catalog.mjs",
+      "services/hermes/identity/storage-usage.mjs",
       "services/hermes/identity/chat-display.mjs",
       "services/hermes/identity/telegram-profiles.mjs",
       "services/hermes/identity/EGRESS.md",
@@ -263,6 +265,7 @@
       "services/hermes/memos/README.md",
       "services/hermes/memos/embedding/adapter.test.mjs",
       "services/hermes/identity/schemas/control.schema.json",
+      "services/hermes/identity/schemas/storage.schema.json",
       "services/hermes/identity/parent_runner.py",
       "services/hermes/identity/control.openrpc.json",
       "services/hermes/identity/asyncapi.yaml",
@@ -451,7 +454,8 @@
       "services/hermes/identity/tests/test_redaction_lock.py",
       "services/hermes/identity/tests/fixtures/ordinary_release/agent/codex_app_server_session.py",
       "services/hermes/identity/tests/fixtures/ordinary_release/agent/codex_runtime.py",
-      "services/hermes/identity/tests/fixtures/ordinary_release/agent/redact.py"
+      "services/hermes/identity/tests/fixtures/ordinary_release/agent/redact.py",
+      "services/hermes/identity/tests/storage-catalog.test.mjs"
     ]
   },
   "dependencies": [
@@ -974,6 +978,8 @@
       "services/alerts/schemas/messages.schema.json",
       "services/hermes/identity/worker.py",
       "services/hermes/identity/control.mjs",
+      "services/hermes/identity/storage-catalog.mjs",
+      "services/hermes/identity/storage-usage.mjs",
       "services/hermes/identity/chat-display.mjs",
       "services/hermes/identity/telegram-profiles.mjs",
       "services/hermes/identity/EGRESS.md",
@@ -1022,6 +1028,7 @@
       "services/hermes/identity/broker.openrpc.json",
       "services/hermes/memos/README.md",
       "services/hermes/identity/schemas/control.schema.json",
+      "services/hermes/identity/schemas/storage.schema.json",
       "services/hermes/identity/parent_runner.py",
       "services/hermes/identity/control.openrpc.json",
       "services/hermes/identity/asyncapi.yaml",

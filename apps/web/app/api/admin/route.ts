@@ -9,7 +9,7 @@ import { readAdminPersonal } from "@/server/admin-personal";
 import { ssoConfig } from "@/server/sso";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-const reads = new Set(["users-list", "users-get", "user-telegram-profiles", "users-operation-get", "invite-list", "admin-memory-list", "admin-memory-get", "admin-chats-list", "admin-chats-get", "admin-artifacts-list", "admin-artifacts-get", "admin-artifacts-download", "admin-personal-get"]);
+const reads = new Set(["users-list", "admin-storage-usage", "admin-storage-files", "users-get", "user-telegram-profiles", "users-operation-get", "invite-list", "admin-memory-list", "admin-memory-get", "admin-chats-list", "admin-chats-get", "admin-artifacts-list", "admin-artifacts-get", "admin-artifacts-download", "admin-personal-get"]);
 const writes = new Set(["users-add", "users-revoke", "role-set", "status-set", "sessions-revoke", "invite-create", "invite-revoke", "admin-chats-pause", "admin-chats-resume"]);
 /** Выполняет операцию активного администратора без автоматического повтора. */
 async function handle(request: Request) {
@@ -42,6 +42,7 @@ async function handle(request: Request) {
     if (!/^(?:[1-9][0-9]?|100)$/.test(input.limit)) throw new GatewayError(400, "INVALID_ARGUMENT");
     input.limit = Number(input.limit);
   }
+  if (operation === "admin-storage-files" && input.reuse === "1") input.reuse = true;
   const nc = await natsConnection();
   if (operation === "admin-personal-get") return Response.json(await readAdminPersonal(nc, headers, input));
   // RELEASE Control reaches the file store from the host. Web streams from its own

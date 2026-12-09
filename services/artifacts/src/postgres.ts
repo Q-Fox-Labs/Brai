@@ -43,12 +43,16 @@ function session(client:PoolClient,timeout:number,onFailure:()=>void):StoreSessi
     async list(input:ListInput){
       const values:unknown[]=[input.filter.ownerId];let where="owner_id=$1";
       for(const [field,column] of [["kind","kind"],["status","status"],["source","source"]] as const)if(input.filter[field]!==undefined){values.push(input.filter[field]);where+=` AND ${column}=$${values.length}`;}
+      if(input.includeStorage)where+=" AND status<>'deleted'";
       const column=input.sort==="sizeBytes"?"size_bytes":"created_at",order=input.order==="asc"?"ASC":"DESC";
       // AIDEV-NOTE: Снимок связывает total и страницу при конкурентных изменениях.
       await query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
       try{
         const total=numeric((await query(`SELECT count(*) AS total FROM artifacts.artifacts WHERE ${where}`,values)).rows[0].total);
-        return {total,items:cursor(`SELECT document->'artifact' AS document FROM artifacts.artifacts WHERE ${where} ORDER BY ${column} ${order} NULLS LAST,artifact_id ${order} LIMIT $${values.length+1} OFFSET $${values.length+2}`,[...values,input.limit,input.offset],document=>document as ArtifactRecord["artifact"],true)};
+        const projection = input.includeStorage
+        ? "(document->'artifact') || jsonb_build_object('storage', jsonb_build_object('committedBytes', coalesce(document#>'{publication,sizeBytes}',document#>'{resumable,offset}','0'::jsonb)))"
+        : "document->'artifact'";
+      return {total,items:cursor(`SELECT ${projection} AS document FROM artifacts.artifacts WHERE ${where} ORDER BY ${column} ${order} NULLS LAST,artifact_id ${order} LIMIT $${values.length+1} OFFSET $${values.length+2}`,[...values,input.limit,input.offset],document=>document as ArtifactRecord["artifact"],true)};
       }catch(error){await query("ROLLBACK").catch(()=>{});throw error;}
     },
     async stats(ownerId){

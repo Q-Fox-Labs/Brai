@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowUpRight, ChevronRight, Search, UserPlus, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { AdminStorage, formatStorage } from "./storage";
 import { readAdminOwners } from "../agent/admin-chat-client";
 import WorkspaceLink from "../shell/workspace-link";
 import WorkspaceFrame from "../shell/workspace-frame";
@@ -59,8 +60,9 @@ function accessNotice(operation?: Operation | null): Notice {
 
 const inviteStatus = (invite: Invite) => invite.revokedAt ? "Отозвано" : invite.consumedAt ? "Использовано" : Date.parse(invite.expiresAt) <= Date.now() ? "Истекло" : "Действует";
 
-function UserDirectory({ users, actorId, selected, loading, onSelect, onAdd, onReload, onRetry, requests, busy, issue, onRefreshNames }: {
- users: User[]; actorId: string; selected: string | null; loading: boolean; onSelect: (id: string) => void; onAdd: () => void;
+type StorageUsage = { usedBytes: number; limitBytes: number | null };
+function UserDirectory({ users, usage, actorId, selected, loading, onSelect, onAdd, onReload, onRetry, requests, busy, issue, onRefreshNames }: {
+ users: User[]; usage: Record<string, StorageUsage | null>; actorId: string; selected: string | null; loading: boolean; onSelect: (id: string) => void; onAdd: () => void;
  onReload: () => void; onRetry: (record: RequestRecord) => void; requests: RequestRecord[]; busy: boolean; issue: string; onRefreshNames: () => void;
 }) {
  const [query, setQuery] = useState("");
@@ -96,7 +98,7 @@ function UserDirectory({ users, actorId, selected, loading, onSelect, onAdd, onR
   </div>)}
   {loading ? <p className="admin-muted" role="status">Загружаем пользователей…</p> : items.length ? <>
    <div className="admin-directory" aria-label="Пользователи">
-    <div className="admin-directory-heading" aria-hidden="true"><span>Аккаунт</span><span>Роль</span><span>Доступ</span><span /></div>
+    <div className="admin-directory-heading" aria-hidden="true"><span>Аккаунт</span><span>Роль</span><span>Занято места</span><span>Доступ</span><span /></div>
     <ul>{items.map(user => {
      const profiles = user.profiles ?? [];
      const labels = profiles.map(profile => [profile.name && profile.name !== userName(user) && profile.name,
@@ -106,12 +108,15 @@ function UserDirectory({ users, actorId, selected, loading, onSelect, onAdd, onR
      const secondary = !contacts.length ? "Telegram не подключён" : user.profiles === undefined ? "Загружаем имя Telegram…" :
       unavailable.length ? `Имя недоступно · Telegram ID ${unavailable.join(", ")}` : "";
      const subtitle = [...new Set(labels), secondary].filter(Boolean).join(" · ");
+     const storage = usage[user.id];
      return <li key={user.id}><button type="button" className="admin-directory-row" aria-current={user.id === selected ? "true" : undefined} onClick={() => onSelect(user.id)}>
       <span className="admin-identity"><AccountAvatar user={user} /><span>
        <strong>{userName(user)}{user.id === actorId && <small className="admin-self">Вы</small>}</strong>
        {subtitle && <span className="admin-contact">{subtitle}</span>}
       </span></span>
-      <span className="admin-role">{ROLE_NAMES[user.role]}</span><AccessStatus user={user} /><ChevronRight className="admin-row-arrow" aria-hidden="true" />
+      <span className="admin-role">{ROLE_NAMES[user.role]}</span><span className="admin-storage-count">
+       {storage ? <>{formatStorage(storage.usedBytes)} <small>{storage.limitBytes === null ? "· без лимита" : "из " + formatStorage(storage.limitBytes)}</small></> : storage === null ? "Недоступно" : "Загрузка…"}
+      </span><AccessStatus user={user} /><ChevronRight className="admin-row-arrow" aria-hidden="true" />
      </button></li>;
     })}</ul>
    </div>
@@ -131,6 +136,7 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
  const [section, setSection] = useState<Section>("users");
  const [users, setUsers] = useState<User[]>([]);
  const [directoryReady, setDirectoryReady] = useState(false);
+ const [usage, setUsage] = useState<Record<string, StorageUsage | null>>({});
  const [usersError, setUsersError] = useState("");
  const usersSequence = useRef(0);
  const [profiles, setProfiles] = useState<Record<string, TelegramProfile[]>>({});
@@ -194,6 +200,19 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
   return () => { usersSequence.current++; invitesSequence.current++; };
  }, [userId]);
  useEffect(() => { if (section === "invites") void loadInvites(); }, [section]);
+
+ useEffect(() => {
+  const controller = new AbortController();
+  setUsage({});
+  void readAdminOwners(users, controller.signal, async user => {
+   let value: StorageUsage | null = null;
+   try {
+    value = await call<StorageUsage>("admin-storage-usage", { userId: user.id }, false, controller.signal);
+   } catch { /* Список пользователей доступен и при ошибке чтения одного счётчика. */ }
+   if (!controller.signal.aborted) setUsage(previous => ({ ...previous, [user.id]: value }));
+  });
+  return () => controller.abort();
+ }, [users]);
 
  const profileTargets = JSON.stringify(users.filter(user => user.profileId && telegramContacts(user).length).map(user => [user.id, profileKey(user), telegramContacts(user)]));
  useEffect(() => {
@@ -329,14 +348,14 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
     onRestore={() => void access("status-set", { userId: active.id, status: "active" })}
     onRevoke={() => setConfirm({ operation: "users-revoke", user: active })}
     onSessions={() => setConfirm({ operation: "sessions-revoke", user: active })} />
-  </> }] : []}>
+  </> }, { id: "storage", label: "Файлы", content: <AdminStorage key={active.id} userId={active.id} read={call} /> }] : []}>
   <main className="admin-screen">
    <nav className="admin-section-nav" aria-label="Разделы админки">
     {(Object.keys(sections) as Section[]).map(key => <button key={key} type="button" aria-current={section === key ? "page" : undefined} onClick={() => openSection(key)}>{sections[key]}</button>)}
     <WorkspaceLink href="/admin/bug-hunt">Bug Hunt <ArrowUpRight aria-hidden="true" /></WorkspaceLink>
    </nav>
    {!active && !addOpen && feedback}
-   {section === "users" && <UserDirectory users={directory} actorId={userId} selected={accessId} loading={!directoryReady}
+   {section === "users" && <UserDirectory usage={usage} users={directory} actorId={userId} selected={accessId} loading={!directoryReady}
     onSelect={id => { setNotice(null); setAccessId(id); setPanelSignal(value => value + 1); }}
     onAdd={() => { setNotice(null); setAccessId(null); setAddOpen(true); }}
     onReload={() => void loadUsers()} onRetry={record => void retryRequest(record)} requests={requests} busy={busy} issue={usersError}

@@ -782,6 +782,8 @@ class Broker:
             result = await self.control.call(method, {'uid': peer_uid})
             if not isinstance(result, dict):
                 raise ValueError('Tool catalog unavailable')
+            if self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json':
+                result = {**result, 'storageUsage': True}
             if self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json' and result.get('role') in ('creator', 'admin'):
                 return {**result, 'devRelease': True}
             return result
@@ -797,6 +799,8 @@ class Broker:
                     'create_text_file','create_document_file','create_spreadsheet_file','read_text_file','fetch_file','publish_file','brai_login','brai_telegram_accounts','brai_telegram_link_account','brai_telegram_unlink_account','telegram_rename_current_topic'))
             if name == 'mcp__brai__brai_telegram_access':
                 allowed = state['role'] in ('creator', 'admin')
+            if name in ('mcp__brai__storage_usage','mcp__brai__storage_files'):
+                allowed = self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
             if name == 'mcp__brai__brai_dev_release':
                 allowed = state['role'] in ('creator', 'admin') and self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
             current = await self.control.call('permissions.bootstrap', {'uid': peer_uid})
@@ -835,6 +839,8 @@ class Broker:
                     'create_text_file','create_document_file','create_spreadsheet_file','read_text_file','fetch_file','publish_file','brai_login','brai_telegram_accounts','brai_telegram_link_account','brai_telegram_unlink_account','telegram_rename_current_topic'))
             if name == 'mcp__brai__brai_telegram_access':
                 allowed = profile['role'] in ('creator', 'admin')
+            if name in ('mcp__brai__storage_usage','mcp__brai__storage_files'):
+                allowed = self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
             if name == 'mcp__brai__brai_dev_release':
                 allowed = profile['role'] in ('creator', 'admin') and self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
             current = await self.authorize(peer_uid)
@@ -848,6 +854,10 @@ class Broker:
                 raise PermissionError('Generation port unavailable')
             action = getattr(self.generated, method.split('.')[1].removesuffix('-named'))
             return await action(peer_uid,profile,params)
+        if method == 'storage.files':
+            return await self.control.call(method, {'uid': peer_uid, **params})
+        if method == 'storage.usage' and not params:
+            return await self.control.call(method, {'uid': peer_uid})
         if method == 'files.create-text':
             result = await self.files.create_text(peer_uid, profile, params)
             current = await self.authorize(peer_uid)
@@ -1100,6 +1110,8 @@ PARAMETERS = {
     'ingress.prepare-named': ({'uid', 'turnId', 'paths', 'filenames'}, set()),
     'ingress.artifact': ({'uid', 'turnId', 'artifactId'}, set()),
     'ingress.open-artifact': ({'uid', 'artifactId'}, {'turnId', 'inputId'}),
+    'storage.files': (set(), {'sort','order','category','purpose','area','project','cursor','limit'}),
+    'storage.usage': (set(), set()),
     'dev.release': ({'action'}, {'requestId','sourceSha','expectedBase','operationId'}),
     'permissions.bootstrap': (set(), set()),
     'permissions.get': (set(), set()),

@@ -99,6 +99,8 @@ class Bridge:
                 if error["code"] == -32000 and isinstance(error.get("data"), dict) and error["data"].get("code") in {"HUMAN_FINAL_DECISION_REQUIRED", "HUMAN_OUTPUT_MAPPING_REQUIRED", "STALE_ACTION"}:
                     raise BridgeError(error["data"]["code"])
                 code = error.get("data", {}).get("code") if isinstance(error.get("data"), dict) else None
+                if method == "files.publish" and code == "OWNER_QUOTA_EXCEEDED":
+                    raise BridgeError(code)
                 if method == "files.publish" and isinstance(code, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,80}", code):
                     logging.getLogger(__name__).warning("BRAI_FILE_PUBLISH_REJECTED code=%s", code)
                 elif method.startswith("files.") and isinstance(code, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,80}", code):

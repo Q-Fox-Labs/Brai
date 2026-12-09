@@ -14,6 +14,7 @@ import sys
 import tempfile
 from types import ModuleType, SimpleNamespace as NS
 import unittest
+import uuid
 from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -1122,6 +1123,31 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
                          ['permissions.get', 'files.publish'])
         self.assertEqual(calls[1][1]['path'], '/tmp/admitted.txt')
         self.assertTrue(calls[1][1]['requestId'])
+
+    async def test_retry_preserves_one_publication_for_a_durable_delivery(self):
+        from identity.scope import input_delivery
+        saved = {}
+        replies = 0
+
+        def broker(method, params):
+            nonlocal replies
+            if method == 'permissions.get':
+                return {'role': 'user'}
+            aid = saved.setdefault(params['requestId'], str(uuid.uuid4()))
+            replies += 1
+            if replies == 1:
+                raise ConnectionError('lost after ready')
+            return {'artifactId': aid}
+
+        token = input_delivery.set('durable-input')
+        try:
+            with patch.object(native, 'reference_metadata', return_value=None):
+                with self.assertRaises(ConnectionError):
+                    await publish_delivery_file('/tmp/output.txt', broker=broker)
+                ready = await publish_delivery_file('/tmp/output.txt', broker=broker)
+            self.assertEqual(list(saved.values()), [ready['artifact_id']])
+        finally:
+            input_delivery.reset(token)
 
     async def test_user_delivery_without_alias_uses_generic_artifact_publish(self):
         calls = []

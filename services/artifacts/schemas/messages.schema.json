@@ -242,6 +242,24 @@
         },
         "deletedAt": {
           "$ref": "#/definitions/Timestamp"
+        },
+        "storage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "committedBytes",
+            "version"
+          ],
+          "properties": {
+            "committedBytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "version": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
         }
       },
       "allOf": [
@@ -656,6 +674,9 @@
         "offset": {
           "type": "integer",
           "minimum": 0
+        },
+        "includeStorage": {
+          "const": true
         }
       }
     },
