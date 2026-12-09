@@ -103,6 +103,20 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal((await store.getWithInvestigation(other,{case_id:foreign.case_id})).investigation.state,'processed');
 
 
+  for (const [index, change] of [
+   {scope:{commit_sha:'f'.repeat(40)}},
+   {verdict:'insufficient_evidence'},
+  ].entries()) {
+   const observation={...input.observation,operation:'scoped advice '+index};
+   const record=await store.report(principal,{request_id:randomUUID(),observation},noEvidence);
+   const attempt=await store.claimInvestigation(principal,{request_id:randomUUID(),case_id:record.case_id});
+   const scoped={...result,...change};
+   await store.finishInvestigation(principal,'complete',{request_id:randomUUID(),investigation_id:attempt.investigation_id,result:scoped});
+   const card=await store.getWithInvestigation(principal,{case_id:record.case_id});
+   assert.equal(card.investigation.result.advice,undefined);
+   assert.deepEqual(card.investigation.result.evidence,scoped.evidence);
+  }
+
   const competing = await store.claimInvestigation(principal,{request_id:randomUUID(),case_id:changed.case_id});
   await store.review({...other,reviewer:true},{request_id:randomUUID(),case_id:changed.case_id,expected_revision:1,review_state:'archived',explanation:'Manual decision'});
   await assert.rejects(store.finishInvestigation(principal,'complete',{...finish,request_id:randomUUID(),investigation_id:competing.investigation_id}),{code:'REVISION_CONFLICT'});
