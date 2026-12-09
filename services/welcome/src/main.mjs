@@ -5,6 +5,7 @@ import {createServer} from 'node:http';
 import {Readable} from 'node:stream';
 import {timingSafeEqual} from 'node:crypto';
 import pg from 'pg';
+import {telegramAccessHandler} from './telegram-access.mjs';
 import {welcomeAdmin} from './admin.mjs';
 import {recoverAdminSocket} from './local-admin-socket.mjs';
 import {mediaPorts} from './media.mjs';
@@ -22,6 +23,7 @@ const auth=authPort(bus);
 const model=await welcomeModel(config.codex);
 const media=mediaPorts(bus,config.media);
 const welcome=createWelcome({pool,auth,model,botName:config.botName,dialogues:dialoguesPort({origin:config.dialoguesOrigin,token:grant}),...media});
+if(config.telegramAccess??Boolean(config.adminSocket))bus.serveAccess(telegramAccessHandler(pool,auth));
 const admin=welcomeAdmin(pool,auth,model);
 const telegram=/^[1-9][0-9]{0,19}$/u;
 
@@ -83,7 +85,7 @@ const server=createServer(async (req,res)=>{
     if(target.pathname==='/telegram-access'){
      const state=!user||user.role==='welcome'&&user.status==='provisioning'?'unregistered':
       user.status==='active'?'known':'forbidden';
-     const welcomePending=user?.role==='guest'&&user.status==='provisioning';
+     const welcomePending=['guest','user'].includes(user?.role)&&user.status==='provisioning';
      res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'})
       .end(JSON.stringify(welcomePending?{state:'unregistered',welcomePending:true}:{state}));
      return;

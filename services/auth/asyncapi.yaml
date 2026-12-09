@@ -135,6 +135,15 @@ channels:
       request:
         payload:
           $ref: "./schemas/messages.schema.json#/definitions/IdentityProvisionRequest"
+  telegramAccess:
+    address: brai.auth.v2.telegram-access
+    bindings:
+      nats:
+        bindingVersion: "0.1.0"
+    messages:
+      request:
+        payload:
+          $ref: "./schemas/messages.schema.json#/definitions/TelegramAccessRequest"
   welcomeRegister:
     address: brai.auth.v2.welcome-register
     bindings:
@@ -310,6 +319,9 @@ channels:
   v2Replies:
     address: null
     messages:
+      telegramAccess:
+        payload:
+          $ref: "./schemas/messages.schema.json#/definitions/TelegramAccessResponse"
       identityDetails:
         payload:
           $ref: "./schemas/messages.schema.json#/definitions/IdentityGetResponse"
@@ -516,6 +528,19 @@ operations:
         $ref: "#/channels/v2Replies"
       messages:
         - $ref: "#/channels/v2Replies/messages/identity"
+  telegramAccess:
+    action: receive
+    channel:
+      $ref: "#/channels/telegramAccess"
+    messages:
+      - $ref: "#/channels/telegramAccess/messages/request"
+    reply:
+      address:
+        location: "$message.header#/replyTo"
+      channel:
+        $ref: "#/channels/v2Replies"
+      messages:
+        - $ref: "#/channels/v2Replies/messages/telegramAccess"
   welcomeRegister:
     action: receive
     channel:

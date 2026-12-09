@@ -1643,6 +1643,87 @@
       "paramStructure": "by-name"
     },
     {
+      "name": "telegram.access",
+      "description": "List open applications or profiles, or grant user/guest access in a private manager turn.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "args",
+          "required": true,
+          "schema": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "users",
+                      "applications"
+                    ]
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "const": "grant"
+                  },
+                  "role": {
+                    "enum": [
+                      "guest",
+                      "user"
+                    ]
+                  },
+                  "profile": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action",
+                  "role",
+                  "profile"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object",
+          "oneOf": [
+            {
+              "required": [
+                "code"
+              ]
+            },
+            {
+              "required": [
+                "users"
+              ]
+            },
+            {
+              "required": [
+                "applications"
+              ]
+            },
+            {
+              "required": [
+                "account"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "telegram.accounts",
       "description": "Read only the authenticated owner’s current Auth bindings. Telegram labels may be current, last known, or unavailable.",
       "paramStructure": "by-name",

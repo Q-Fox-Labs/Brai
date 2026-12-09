@@ -53,6 +53,7 @@
       "services/auth/src/verify-provision.ts",
       "services/auth/src/telegram-plugin.ts",
       "services/auth/src/v2.ts",
+      "services/auth/src/telegram-access.ts",
       "services/auth/contracts/service-data-scope.mjs",
       "services/auth/contracts/service-data-scope.d.mts",
       "services/auth/contracts/PERSONAL_DATA.md",

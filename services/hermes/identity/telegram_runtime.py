@@ -1462,6 +1462,16 @@ class Resolver:
         fields = ('text', 'user_name', 'message_id', 'media_urls', 'media_types',
                   'media_text_inlined', 'reply_to_message_id', 'reply_expected')
         data = {key: getattr(event, key) for key in fields if getattr(event, key, None) is not None}
+        if private and profile.get('role') in ('creator', 'admin'):
+            raw = getattr(event, 'raw_message', None)
+            sender = getattr(getattr(raw, 'forward_origin', None), 'sender_user', None)
+            mentioned = [getattr(entity, 'user', None) for entity in
+                         (*(getattr(raw, 'entities', None) or ()), *(getattr(raw, 'caption_entities', None) or ()))]
+            ids = [getattr(person, 'id', None) for person in [sender, *mentioned] if not getattr(person, 'is_bot', False)]
+            ids.append(getattr(getattr(raw, 'contact', None), 'user_id', None))
+            links = [f'tg://user?id={value}' for value in dict.fromkeys(ids) if type(value) is int and value > 0]
+            if links:
+                data['text'] = (data.get('text', '') + '\nПрофиль Telegram: ' + ', '.join(links)).strip()
         reply = self._reply_data(profile, route, private, event)
         if reply is not None:
             data['reply_to_message_id'] = reply['target']

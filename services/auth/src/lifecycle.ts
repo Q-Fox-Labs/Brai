@@ -18,7 +18,7 @@ export async function lifecycleLock(client:PoolClient) {
  await client.query("SELECT pg_advisory_xact_lock(hashtextextended('brai-identity-provision',0))");
 }
 /** Вызывается внутри авторизованной транзакции; повтор не возобновляет доступ. */
-export async function requestLifecycle(client:PoolClient,actor:string,action:string,body:Record<string,string>,requiredPolicyVersion:0|1=0) {
+export async function requestLifecycle(client:PoolClient,actor:string,action:string,body:Record<string,string>,requiredPolicyVersion:0|1=0,allowWelcomeUser=false) {
  const requestId=body.requestId??randomUUID();
  const requestIdentity:(string|number|null)[]=[actor,action,body.telegramId??null,body.userId??null,body.status??null];
  if(body.role!==undefined)requestIdentity.push(body.role);
@@ -42,12 +42,12 @@ export async function requestLifecycle(client:PoolClient,actor:string,action:str
  }
  if(roleChange&&!['creator','admin','user','guest'].includes(body.role))return {status:400,body:{code:'INVALID_ROLE'}};
  if(action==='users-add'&&body.role!==undefined&&!['user','guest'].includes(body.role))return {status:400,body:{code:'INVALID_ROLE'}};
- const grantingWelcome=user?.role==='welcome'&&action==='users-add'&&body.role==='guest';
+ const grantingWelcome=user?.role==='welcome'&&action==='users-add'&&(body.role==='guest'||allowWelcomeUser&&body.role==='user');
  const blockingWelcome=user?.role==='welcome'&&(action==='users-revoke'||action==='status-set'&&body.status==='blocked');
- // AIDEV-NOTE: Только явная выдача гостевого доступа переводит Welcome в подготовку профиля.
+ // AIDEV-NOTE: Только явная выдача роли гостя или пользователя переводит Welcome в подготовку профиля.
  if(user?.role==='welcome'&&!grantingWelcome&&!blockingWelcome)return {status:409,body:{code:'ROLE_CONFLICT'}};
  if(action==='users-add'&&user&&body.role!==undefined&&body.role!==user.role&&!grantingWelcome)return {status:409,body:{code:'ROLE_CONFLICT'}};
- const nextRole=grantingWelcome?'guest':roleChange?body.role:user?.role??body.role??'user';
+ const nextRole=grantingWelcome?body.role:roleChange?body.role:user?.role??body.role??'user';
  const manager=(role:string)=>['creator','admin'].includes(role);
  const kind=action==='users-revoke'||body.status==='blocked'||roleChange&&user.status==='blocked'?'stop':'prepare';
  const noop=user?.status==='active'&&(action==='users-add'||body.status==='active'||roleChange&&user.role===nextRole);

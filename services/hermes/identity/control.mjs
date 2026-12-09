@@ -243,6 +243,82 @@ export class Control {
     return result;
   }
 
+  /** Читает анкеты и выдаёт доступ только по актуальной Telegram-привязке управляющего. */
+  async manageAccess({uid, telegramId, requestId, args}) {
+    const principal = async () => {
+      const identity = await this.accountIdentity(uid, telegramId);
+      if (!identity || !manager(identity.user.role)) throw new Error('FORBIDDEN');
+      return identity.user.id;
+    };
+    const actorId = await principal();
+    const call = async input => {
+      if (await principal() !== actorId) throw new Error('FORBIDDEN');
+      return this.accessCall({...input, actorId, sender:telegramId});
+    };
+    const {action, profile, role} = args;
+    if (action === 'grant' ? Object.keys(args).length !== 3 || typeof profile !== 'string' || !['guest','user'].includes(role)
+        : !['applications','users'].includes(action) || Object.keys(args).length !== 1) throw new Error('INVALID_ARGUMENT');
+    const directory = await call({action:'directory'});
+    if (directory.code) return {code:directory.code};
+    if (!Array.isArray(directory.users) || !Array.isArray(directory.applications)) throw new Error('SOURCE_UNAVAILABLE');
+    const labels = new Map();
+    const account = async id => {
+      if (!labels.has(id)) {
+        try { labels.set(id, await this.accountLabel(id)); }
+        catch { labels.set(id, null); }
+      }
+      return labels.get(id);
+    };
+    const display = (id, label) => ({name:label?.name ?? null, username:label?.username ?? null, profile:'tg://user?id='+id});
+    let result;
+    if (action === 'applications') {
+      result = {applications:directory.applications.map(item => ({
+        ...display(item.telegramId, item), occupation:item.occupation, purpose:item.purpose,
+        status:item.status, preparation:item.preparation
+      }))};
+    } else if (action === 'users') {
+      const users = [];
+      for (const user of directory.users.filter(user => user.role !== 'welcome')) {
+        const accounts = [];
+        for (const id of user.telegramIds) accounts.push(display(id, await account(id)));
+        users.push({name:accounts.find(a=>a.name)?.name || user.name, role:user.role, status:user.status,
+          preparation:user.lifecycle?.state ?? null, accounts});
+      }
+      result = {users};
+    } else {
+      const ref = profile.trim();
+      const numeric = /^tg:\/\/user\?id=([1-9][0-9]{0,19})$/i.exec(ref)?.[1];
+      const handle = /^(?:@|(?:https?:\/\/)?t\.me\/)([a-z0-9_]{1,32})\/?$/i.exec(ref)?.[1]?.toLowerCase();
+      if (!numeric && !handle) return {code:'PROFILE_REQUIRED'};
+      const owners = new Map(directory.users.flatMap(user=>user.telegramIds.map(id=>[id,user])));
+      let target;
+      let unavailable = false;
+      if (numeric) {
+        if (await account(numeric)) target = numeric;
+        else unavailable = true;
+      } else {
+        // Сначала проверяем подходящую анкету, затем остальные действующие привязки.
+        const ids = new Set([...directory.applications.filter(a=>a.username?.toLowerCase()===handle).map(a=>a.telegramId), ...owners.keys()]);
+        for (const id of ids) {
+          const label = await account(id);
+          if (!label) unavailable = true;
+          if (label?.username?.toLowerCase() !== handle) continue;
+          if (target && target !== id) return {code:'AMBIGUOUS_PROFILE'};
+          target = id;
+        }
+      }
+      if (!target) return {code:unavailable?'PROFILE_UNVERIFIED':'PROFILE_NOT_FOUND'};
+      const label = await this.accountLabel(target);
+      if (handle && label.username?.toLowerCase() !== handle) return {code:'PROFILE_CHANGED'};
+      const grant = await call({action, telegramId:target, expectedUser:owners.get(target)?.id ?? null, role,
+        requestId:'tg-access:'+createHash('sha256').update(JSON.stringify([actorId,requestId,target,role])).digest('hex')});
+      result = grant.code ? {code:grant.code} : {account:display(target,label), role:grant.role,
+        status:grant.status, preparation:grant.operation?.state ?? null};
+    }
+    if (await principal() !== actorId) throw new Error('FORBIDDEN');
+    return result;
+  }
+
   /** Проверить текущие аккаунты владельца по Auth, не по автору памяти. */
   async accountIdentity(uid, telegramId) {
     const data = await this.registry(), profile = data?.version === 1 && data.profiles?.[String(uid)];
@@ -713,8 +789,8 @@ export async function startControl(config, adapters = {}) {
     authenticator: n.credsFile ? credsAuthenticator(readFileSync(n.credsFile)) : undefined,
     tls: n.caFile ? { caFile: n.caFile } : undefined, inboxPrefix: '_INBOX.brai_hermes_identity',
     name: 'brai_hermes_identity', timeout: 5000, maxReconnectAttempts: -1 });
-  const wire = async (subject, body) => {
-    const msg = await nc.request(subject, Buffer.from(JSON.stringify(body)), { timeout: 10000 });
+  const wire = async (subject, body, options = {}) => {
+    const msg = await nc.request(subject, Buffer.from(JSON.stringify(body)), { timeout: 10000, ...options });
     if (msg.data.length > 1048576) throw new Error('SOURCE_UNAVAILABLE');
     return JSON.parse(new TextDecoder().decode(msg.data));
   };
@@ -756,6 +832,8 @@ export async function startControl(config, adapters = {}) {
     toolCatalog: adapters.toolCatalog, perUserRuntime: adapters.perUserRuntime, historyCall: adapters.historyCall,
     chatControl: adapters.chatControl ?? (config.ingressControlSocket ? createChatControl(config.ingressControlSocket, config.telegramJournalUid) : undefined),
     quarantineProfile: config.quarantineProfile, quarantineArtifactsOwnerId: config.quarantineArtifactsOwnerId });
+  control.accessCall = input => wire('brai.welcome.v1.telegram-access', input,
+    {noMux:true, reply:'_INBOX.brai_hermes_identity.access.'+randomUUID()});
   control.avatarPhoto = (id, offset) => telegramAvatarPhoto(profileInfo, photoDownload, id, offset);
   control.onIdentityChanged = adapters.onIdentityChanged;
   control.bootstrapFilesConfiguration = adapters.bootstrapFilesConfiguration;
@@ -836,6 +914,11 @@ export async function privateCall(runtime, method, params) {
     catch (error) { throw new Error(telegramPhotoFailure(error)); }
     if (before !== await binding()) throw new Error('FORBIDDEN');
     return photo;
+  }
+  if (method === 'telegram.access') {
+    if (!Number.isSafeInteger(params.uid) || params.uid <= 0 || !/^[1-9][0-9]{0,19}$/.test(params.telegramId)
+        || !text(params.requestId) || !object(params.args) || Object.keys(params).length !== 4) throw new Error('INVALID_ARGUMENT');
+    return control.manageAccess(params);
   }
   if (method === 'telegram.accounts') {
     if (Object.keys(params).some(key => !['uid', 'telegramId'].includes(key)) || !Number.isSafeInteger(params.uid) || params.uid <= 0 ||

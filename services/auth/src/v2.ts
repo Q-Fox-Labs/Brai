@@ -3,6 +3,7 @@
 import { z } from "zod";
 import type { Pool } from "pg";
 import type { Config } from "./config.js";
+import { telegramAccess } from "./telegram-access.js";
 import { adminAction } from "./admin.js";
 import { lifecycleReadiness, lifecycleWorker } from "./lifecycle.js";
 import { issueCode } from "./login-code.js";
@@ -27,6 +28,10 @@ const trusted={
  "identity-get":z.strictObject({userId:id}),
  "telegram-code-issue":z.strictObject({telegramId,requestId:id}),
  "identity-provision":z.strictObject({requestId:id,telegramId,name:z.string().min(1).max(200).optional(),role,userId:id.optional(),profileId:id.optional(),status}),
+ "telegram-access":z.discriminatedUnion('action',[
+  z.strictObject({action:z.literal('directory'),actorId:id,sender:adminTelegramId}),
+  z.strictObject({action:z.literal('grant'),actorId:id,sender:adminTelegramId,telegramId:adminTelegramId,expectedUser:id.nullable(),role:inviteRole,requestId:id}),
+ ]),
  "welcome-register":z.strictObject({requestId:id,telegramId:adminTelegramId,name:z.string().min(1).max(200).optional()}),
  "profile-ready":z.strictObject({userId:id,profileId:id}),
  "invite-redeem":z.strictObject({telegramId,code:z.string().regex(/^[A-Za-z0-9_-]{43}$/),name:z.string().min(1).max(200).optional()})
@@ -67,6 +72,7 @@ export async function v2(operation:string,input:unknown,cfg:Config,pool:Pool,han
  if(operation==="lifecycle-renew")return lifecycleWorker(pool,"renew",parse(trusted[operation],input));
  if(operation==="lifecycle-complete")return lifecycleWorker(pool,"complete",parse(trusted[operation],input));
  if(operation==="telegram-resolve"){const data=parse(trusted[operation],input);return {user:await resolveTelegram(pool,data.telegramId)};}
+ if(operation==="telegram-access")return telegramAccess(pool,parse(trusted[operation],input));
  if(operation==="welcome-register")return {user:await registerWelcome(pool,cfg.secret,parse(trusted[operation],input))};
  if(operation==="telegram-code-issue"){const data=parse(trusted[operation],input);const code=await issueCode(pool,cfg.secret,data.telegramId);if(!code)throw new Error("Invalid request");return {...code,origin:cfg.origin};}
  if(operation==="identity-provision"){const data=parse(trusted[operation],input);if(data.status==="active"&&!data.profileId)throw new Error("Invalid request");return {user:await provision(pool,cfg.secret,data)};}
