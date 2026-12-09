@@ -2,7 +2,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Clipboard, Download, FileText, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { formatDate, sources, states, type Detail } from "./model";
+import { formatDate, sources, states, uuid, type Detail } from "./model";
 import { ReviewStatus } from "./queue";
 
 const metadata = [
@@ -11,20 +11,37 @@ const metadata = [
   ["conversation_ref", "Ссылка на диалог"], ["supersedes_report_id", "Предыдущее наблюдение"],
 ];
 const diagnosticStates: Record<string, string> = {
-  pending: "Расследование ещё не началось", running: "Расследование идёт", failed: "Расследование прервалось",
+  pending: "Расследование ещё не началось", running: "Расследование идёт", failed: "Технический сбой расследования. Карточка в очереди на повтор",
   outcome_unknown: "Итог расследования пока неизвестен", unavailable: "Результат расследования недоступен",
 };
 const verdicts: Record<string, string> = {
   confirmed: "Дефект подтверждён", expected_behavior: "Ожидаемое поведение",
-  fixed: "Исправлено в проверенной версии", insufficient_evidence: "Недостаточно данных",
+  fixed: "Исправлено в проверенной версии", insufficient_evidence: "Исход пока не установлен",
 };
 const adviceLabels: Record<string, string> = { correct_path: "Как выполнить действие", workaround: "Обходной путь", stop: "Когда стоит остановиться" };
+
+function followUp(detail:Detail) {
+ const observation=detail.report.observation;
+ const versioned=["commit_sha","component_version","deployment_revision"].some(key=>{
+  const value=observation[key];
+  return typeof value==="string" && value.trim() && value.trim().toLowerCase()!=="unknown";
+ });
+ const correlated=typeof observation.run_id==="string" && uuid.test(observation.run_id) &&
+  typeof observation.error_code==="string" && /^[A-Z][A-Z0-9_:.\-]{2,95}$/.test(observation.error_code);
+ const component=detail.case.component_id!=="unknown";
+ if (correlated && component) return "Bug Hunt проверяет журнал по ID операции и коду ошибки при каждом плановом разборе.";
+ if (versioned && component) return "Для поиска в журнале не хватает кода ошибки или ID операции. Bug Hunt подхватит доказанный вывод по точному повтору в этой версии.";
+ return "По сохранённым сведениям связать этот случай с проверенным событием нельзя. " +
+  (!component ? "В карточке не указан компонент." : "Для сопоставления не хватает версии и привязки к записи журнала.");
+}
 
 export function Diagnosis({ detail, onSelect }: { detail: Detail; onSelect: (id: string) => void }) {
   const diagnosis = detail.investigation;
   const result = diagnosis?.result;
   const lastReview = detail.reviews.items[0];
-  const status = diagnosis?.state === "pending" && detail.case.review_state !== "new"
+  const status = detail.case.review_state === "archived" && diagnosis?.state === "failed"
+    ? "Последняя попытка завершилась техническим сбоем"
+    : diagnosis?.state === "pending" && detail.case.review_state !== "new"
     ? "Для текущей версии наблюдения вывода нет"
     : diagnosticStates[diagnosis?.state ?? ""] ?? "Пока нет вывода";
   return <section className="bh-card-section" aria-label="Результат расследования">
@@ -41,6 +58,8 @@ export function Diagnosis({ detail, onSelect }: { detail: Detail; onSelect: (id:
       <h4>{verdicts[result.verdict] ?? result.verdict}</h4>
       {diagnosis?.applicability === "exact" && <p className="bh-muted">Вывод для совпадающего наблюдения</p>}
       <p className="bh-text">{result.description}</p>
+      {result.verdict === "insufficient_evidence" && detail.case.review_state !== "archived" &&
+        <p className="bh-muted">{followUp(detail)}</p>}
       {result.advice && <><h4>{adviceLabels[result.advice.kind] ?? "Рекомендация"}</h4><p className="bh-text">{result.advice.text}</p></>}
       <details className="bh-disclosure">
         <summary>Условия и факты</summary>

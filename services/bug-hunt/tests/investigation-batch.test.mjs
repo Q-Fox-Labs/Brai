@@ -81,7 +81,7 @@ test("batch bounds model overlap, handles exact repeats and leaves unknown outco
  assert.deepEqual(completed.map(([id])=>id).sort(),["repeat","unknown"]);
  const missing=completed.find(([id])=>id==="unknown")[1];
  assert.equal(missing.verdict,"insufficient_evidence");
- assert.match(missing.description,/операции.*время события.*строка журнала/);
+ assert.match(missing.description,/После фильтрации/);
  assert.ok(providerChecks>1);
  assert.deepEqual(outcome,{as_of:"now",examined:9,candidates:8,reused:1,completed:4,completed_without_diagnostics:3,failed:1,skipped:1,unresolved:2,blocked:0,model_started:5,model_peak:2,blocked_code:null});
 });
@@ -165,4 +165,49 @@ test("a correlated versioned contract rejection is decided locally without a mod
   {...diagnostics,facts:[{...fact,unit:"brai-dev-web"}]},{...diagnostics,component:"web"}]) {
   assert.equal(expectedReportRejection(changed,reference),null);
  }
+});
+
+test("a historical open card waits for new operation evidence without another model call", async()=>{
+ const at="2026-12-09T10:00:00Z", commit="a".repeat(40);
+ const id="26cb1355-e745-48e3-931b-86b2d96f5951";
+ const hints={has_projection:true,signature:null,client_occurred_at:null,error_code:"DATABASE_UNAVAILABLE",correlation_id:id};
+ const card={id,revision:1,component_id:"dialogues",review_state:"new",registered_at:at};
+ const finding={id:"previous",state:"processed",applicability:"investigated",result:{verdict:"insufficient_evidence",evidence:[]}};
+ const claims=[];
+ const call=async(op,input)=>{
+  if(op==="list")return {items:[card],next_cursor:null};
+  if(op==="get")return {case:card,hints,investigation:finding};
+  assert.equal(op,"investigation_claim");
+  claims.push(input);
+  return {state:"running",case_revision:1,investigation_id:"new",projection:{text:"fixture"}};
+ };
+ const plan=await snapshotQueue(call,new Date("2026-12-10"),[id]);
+ assert.equal(plan.candidates.length,1);
+ const [window]=diagnosticWindows(plan);
+ assert.equal(window.since,"1970-01-01T00:00:00Z");
+ assert.equal(window.until,at);
+ const facts={...window,current_scope:{commit_sha:commit},observed_at:at,facts:[]};
+ const batch={diagnostics:{[id]:facts},components_without_reader:[],failed_components:[]};
+ let checks=0;
+ const run=()=>runBatch(call,plan,batch,1,async()=>{checks++;return null},async()=>"completed","batch");
+ assert.equal((await run()).skipped,1);
+ assert.equal(checks,0);
+ const fact={event_matches:{"error_code+correlation_id+commit_sha":{count:1,commit_sha:commit}}};
+ facts.facts.push(fact);
+ assert.equal((await run()).completed,1);
+ assert.equal(claims[0].previous_investigation_id,"previous");
+ finding.result.evidence.push({source:"ansible:read_brai_bug_hunt_diagnostics",observed_at:at,fact:JSON.stringify({fact})});
+ assert.equal((await run()).skipped,1);
+ assert.equal(checks,1);
+ facts.facts.push({...fact,unit:"other-fixture-unit"});
+ assert.equal((await run()).completed,1);
+ hints.reported_commit="b".repeat(40);
+ assert.equal((await run()).skipped,1);
+ facts.facts.push({unit:"verified-old-unit",event_matches:{"error_code+correlation_id+previous_commit":{count:1,commit_sha:hints.reported_commit}}});
+ assert.equal((await run()).completed,1);
+ finding.result.evidence.push({source:"ansible:read_brai_bug_hunt_diagnostics",observed_at:at,
+  fact:JSON.stringify({fact:{unit:"verified-old-unit",event_matches:{"error_code+correlation_id+commit_sha":{count:1,commit_sha:hints.reported_commit}}}})});
+ assert.equal((await run()).skipped,1);
+ delete hints.correlation_id;
+ assert.equal((await snapshotQueue(call,new Date(at))).candidates.length,0);
 });

@@ -21,7 +21,10 @@ const diagnosticRows=`WITH diagnostics AS (
         (job.result->>'case_id')::uuid AS case_id,
         (job.result->>'case_revision')::int AS case_revision,
         (job.result->>'at')::timestamptz AS created_at,
-        COALESCE(done.result->>'state','running') AS state,
+        CASE WHEN done.result->>'state'='completed' AND done.result->'result' = jsonb_build_object(
+            'verdict','insufficient_evidence','scope','{}'::jsonb,'evidence','[]'::jsonb,
+            'description','Запрос был отправлен, но итог модели не прошёл проверку. Для вывода нужны результаты проверки операции или пригодный ответ модели.')
+          THEN 'failed' ELSE COALESCE(done.result->>'state','running') END AS state,
         done.result->'result' AS result, (done.result->>'at')::timestamptz AS finished_at,
         done.result->>'signature_hash' AS signature_hash, done.result->>'signature_canonical' AS signature_canonical
  FROM verification_mutation job LEFT JOIN verification_mutation done
@@ -115,10 +118,10 @@ export function createStore(pool:Pool,options:Options) {
     WHERE case_id=$3 AND case_revision=$4
     ORDER BY created_at DESC,id DESC LIMIT 1`,[installationId,row.owner_id,row.id,row.revision]);
   const current = state.rows[0];
-  if (current?.state === "completed") {
+  if (current?.state === "completed" && current.result.verdict !== "insufficient_evidence") {
    const result: DiagnosticResult = current.result;
    // Старые результаты также читаются через проверку области применимости.
-   if (result.advice && (result.verdict === "insufficient_evidence" || !matchesInvestigatedVersion(observation, result))) {
+   if (result.advice && !matchesInvestigatedVersion(observation, result)) {
     const {advice, ...findings} = result;
     return {...dates(current),result:findings,state:"processed",applicability:"investigated"};
    }
@@ -126,13 +129,16 @@ export function createStore(pool:Pool,options:Options) {
   }
   const processing = ["running","failed","outcome_unknown"].includes(current?.state) ? current.state : "pending";
   const signature = exactSignature(installationId,row.owner_id,observation);
-  if (row.review_state === "archived") return {state:processing, applicability:"none"};
+  const provisional=current?.state==="completed" ? {...dates(current),state:"processed",applicability:"investigated",
+   result:{verdict:current.result.verdict,description:current.result.description,scope:current.result.scope,evidence:current.result.evidence}} : null;
+  if (row.review_state === "archived") return provisional ?? {state:processing, applicability:"none"};
   const known = signature && await db.query(`${diagnosticRows} SELECT i.id,i.case_id,i.result,i.finished_at
     FROM diagnostics i JOIN bug_case c ON c.id=i.case_id AND c.revision=i.case_revision
     WHERE i.state='completed'
       AND i.signature_hash=$3 AND i.signature_canonical=$4 AND (i.result->'scope') @> $5::jsonb AND c.review_state <> 'archived'
     ORDER BY i.finished_at DESC,i.id DESC LIMIT 1`,[installationId,row.owner_id,signature.hash,signature.canonical,JSON.stringify(reportedVersions(observation))]);
-  if (known?.rowCount) return {state:processing,applicability:"exact",...dates(known.rows[0])};
+  if (known?.rowCount) return {state:provisional?"processed":processing,applicability:"exact",...dates(known.rows[0])};
+  if(provisional) return provisional;
   const similar = await db.query(`${diagnosticRows} SELECT i.case_id FROM group_membership own
     JOIN group_membership related ON (related.group_id,related.installation_id,related.owner_id)=(own.group_id,own.installation_id,own.owner_id)
     JOIN bug_case c ON c.id=related.case_id AND c.review_state <> 'archived'
@@ -342,7 +348,9 @@ export function createStore(pool:Pool,options:Options) {
     const reference=component_id==="bug-hunt" && reportCommand && observation.error_code==="IDEMPOTENCY_CONFLICT"
       && observation.run_id ? reportWitness(row.owner_id,reports.rows[0].actor_id,observation.run_id) : null;
     return {case:{id,component_id,review_state,revision},hints:{
-     ...(reference?{contract_ref:reference,...(observation.commit_sha?{reported_commit:observation.commit_sha}:{})}:{}),
+     ...(reference?{contract_ref:reference}:{}),
+     ...(observation.commit_sha && observation.commit_sha.trim().toLowerCase()!=="unknown" ?
+      {reported_commit:/^[a-f0-9]{40}$/.test(observation.commit_sha)?observation.commit_sha:"unmatched"} : {}),
      has_projection:!!prepareExternalProjection(observation,[row.owner_id]),
      signature:exactSignature(installationId,row.owner_id,observation)?.hash??null,
      client_occurred_at:observation.client_occurred_at??null,
@@ -399,8 +407,12 @@ export function createStore(pool:Pool,options:Options) {
   async claimInvestigation(p:Principal,request:unknown) {
    validateInvestigation("claim",request);
    const input = request as Claim;
+   if (input.previous_investigation_id && (!p.installationInvestigator || !input.case_id || !input.batch_id)) throw new Fault("INVALID_ARGUMENT");
    return mutation(p,"diagnostic-claim",input,async db=>{
-    if (input.case_id) await lookup(db,{...p,reviewer:p.installationInvestigator===true},input.case_id);
+    if (input.case_id) {
+     const card=await lookup(db,{...p,reviewer:p.installationInvestigator===true},input.case_id);
+     await db.query("SELECT id FROM bug_case WHERE installation_id=$1 AND id=$2 FOR UPDATE",[installationId,card.id]);
+    }
     const selected = await db.query(`${diagnosticRows} SELECT c.id,c.owner_id,c.revision,r.observation,r.registered_at FROM bug_case c
       JOIN LATERAL (
        SELECT observation,registered_at FROM report r WHERE r.case_id=c.id AND r.owner_id=c.owner_id AND r.installation_id=c.installation_id
@@ -408,11 +420,13 @@ export function createStore(pool:Pool,options:Options) {
       ) r ON true
       WHERE c.installation_id=$1 AND ($2::text IS NULL OR c.owner_id=$2) AND c.review_state <> 'archived'
         AND ($3::uuid IS NULL OR c.id=$3) AND ($4::text IS NULL OR c.component_id=$4)
-        AND NOT EXISTS (SELECT 1 FROM diagnostics i WHERE i.case_id=c.id
-          AND i.case_revision=c.revision AND i.state IN ('running','completed','outcome_unknown'))
+        AND COALESCE((SELECT (i.state='failed' AND $5::uuid IS NULL) OR
+          ($5::uuid IS NOT NULL AND i.id=$5 AND i.state='completed' AND i.result->>'verdict'='insufficient_evidence')
+          FROM diagnostics i WHERE i.case_id=c.id AND i.case_revision=c.revision
+          ORDER BY i.created_at DESC,i.id DESC LIMIT 1),$5::uuid IS NULL)
       ORDER BY (SELECT max(i.finished_at) FROM diagnostics i WHERE i.case_id=c.id
         AND i.case_revision=c.revision AND i.state='failed') NULLS FIRST,
-        c.registered_at,c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED`,[installationId,p.installationInvestigator?null:p.ownerId,input.case_id??null,input.component??null]);
+        c.registered_at,c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED`,[installationId,p.installationInvestigator?null:p.ownerId,input.case_id??null,input.component??null,input.previous_investigation_id??null]);
     if (!selected.rowCount) return {state:"no_work"};
     const {id:caseId,owner_id:ownerId,revision,observation,registered_at} = selected.rows[0];
     const id=randomUUID();
