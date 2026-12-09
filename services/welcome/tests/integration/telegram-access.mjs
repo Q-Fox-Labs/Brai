@@ -32,12 +32,16 @@ const authCall=(method,input)=>call('brai.auth.v2.'+method,input);
 const names={'100':'ownerDemo','200':'GuestDemo','201':'SecondDemo','202':'NoFormDemo','300':'UserDemo','400':'NewDemo'};
 const control=new Control({origin:cfg.origin,cursorKey:'x'.repeat(32),registry,authCall,telegramInfo:async(method,id)=>names[id]?{id,type:'private',first_name:names[id],username:names[id]}:null});
 control.accessCall=input=>call('brai.welcome.v1.telegram-access',input,{noMux:true,reply:'_INBOX.brai_hermes_identity.access.'+randomUUID()});
-const run=async(args,sender='100',requestId='private-input')=>{
+const prepare=async(args,sender='100',requestId='private-input')=>{
  const response=await handlePrivateRpc({control,registry,authCall},{jsonrpc:'2.0',id:'case',method:'telegram.access',params:{uid:1001,telegramId:sender,requestId,args}});
  assert.ok(response.result,JSON.stringify(response));
- if(!response.result.prepared)return response.result;
+ return response.result;
+};
+const run=async(args,sender,requestId)=>{
+ const result=await prepare(args,sender,requestId);
+ if(!result.prepared)return result;
  const commit=await handlePrivateRpc({control,registry,authCall},{jsonrpc:'2.0',id:'commit',method:'telegram.access-commit',
-  params:{uid:1001,prepared:response.result.prepared}});
+  params:{uid:1001,prepared:result.prepared}});
  assert.ok(commit.result,JSON.stringify(commit));return commit.result;
 };
 try{
@@ -54,7 +58,11 @@ try{
  const unknown=await run({action:'grant',profile:'@missing',role:'guest'});assert.equal(unknown.code,'PROFILE_NOT_FOUND');
  const userGrant=await run({action:'grant',profile:'UsErDeMo',role:'user'});assert.equal(userGrant.status,'provisioning');assert.equal(userGrant.role,'user');
  const guestGrant=await run({action:'grant',profile:'@GuestDemo',role:'guest'});assert.equal(guestGrant.role,'guest');assert.equal(guestGrant.preparation,'pending');
+ const original=await prepare({action:'grant',profile:'@GuestDemo',role:'guest'});
+ assert.equal(original.prepared.telegramId,'200');
  for (const alias of ['guestDEMO', 'https://t.me/GuestDemo/']) {
+  const equivalent=await prepare({action:'grant',profile:alias,role:'guest'});
+  assert.deepEqual(equivalent.prepared,original.prepared);
   const repeated=await run({action:'grant',profile:alias,role:'guest'});
   assert.deepEqual(repeated,guestGrant);
  }
