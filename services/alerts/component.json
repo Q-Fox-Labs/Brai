@@ -23,13 +23,23 @@
       "services/alerts/migrations/002-game-core-source.sql",
       "services/alerts/package.json",
       "services/alerts/schemas/messages.schema.json",
-      "services/alerts/src/*.ts"
+      "services/alerts/src/config.ts",
+      "services/alerts/src/domain.ts",
+      "services/alerts/src/health.ts",
+      "services/alerts/src/load.ts",
+      "services/alerts/src/main.ts",
+      "services/alerts/src/migrate.ts",
+      "services/alerts/src/nats.ts",
+      "services/alerts/src/storage.ts"
     ],
     "checks": [
-      "services/alerts/tests/*.test.mjs",
+      "services/alerts/tests/config.test.mjs",
+      "services/alerts/tests/contracts.test.mjs",
+      "services/alerts/tests/domain.test.mjs",
       "services/alerts/tests/integration/fixture.mjs",
       "services/alerts/tests/integration/nats.test.mjs",
-      "services/alerts/tests/integration/storage.test.mjs"
+      "services/alerts/tests/integration/storage.test.mjs",
+      "services/alerts/tests/load.test.mjs"
     ]
   },
   "dependencies": [

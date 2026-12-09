@@ -20,10 +20,27 @@
       "services/diary/contracts/http.openapi.json",
       "services/diary/contracts/mcp.json",
       "services/diary/migrations/001.sql",
-      "services/diary/src/*.mjs"
+      "services/diary/src/main.mjs",
+      "services/diary/src/migrate.mjs",
+      "services/diary/src/stdio-proxy.mjs",
+      "services/diary/src/domain.mjs",
+      "services/diary/src/luna.mjs",
+      "services/diary/src/adapters.mjs",
+      "services/diary/src/retry-transcription.mjs",
+      "services/diary/src/recovery.mjs",
+      "services/diary/src/store.mjs",
+      "services/diary/src/http.mjs",
+      "services/diary/src/audio.mjs"
     ],
     "checks": [
-      "services/diary/tests/*.test.mjs"
+      "services/diary/tests/recovery.test.mjs",
+      "services/diary/tests/domain.test.mjs",
+      "services/diary/tests/postgres.integration.test.mjs",
+      "services/diary/tests/proxy.test.mjs",
+      "services/diary/tests/audio.test.mjs",
+      "services/diary/tests/parts.test.mjs",
+      "services/diary/tests/retry-http.test.mjs",
+      "services/diary/tests/transcription-contract.test.mjs"
     ]
   },
   "dependencies": [
