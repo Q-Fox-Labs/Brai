@@ -335,7 +335,9 @@ def bug_hunt_dispatch(state, name, args, send):
             return send()
     if not isinstance(args,dict):
         return send()
-    if name != 'mcp__brai__bug_hunt_report' and not isinstance(args.get('request_id'), str):
+    wire_args = args.get('arguments') if name == 'mcp__brai__dialogues_exchange' else args
+    request_id = wire_args.get('request_id') if isinstance(wire_args,dict) else None
+    if name != 'mcp__brai__bug_hunt_report' and not isinstance(request_id, str):
         return send()
     try:
         key = (name, hashlib.sha256(json.dumps(args, ensure_ascii=True, sort_keys=True,
@@ -344,7 +346,7 @@ def bug_hunt_dispatch(state, name, args, send):
         return send()
     with state['lock']:
         if key in state['stopped']:
-            return json.dumps({'code':'BUG_HUNT_OPERATION_PAUSED',
+            return json.dumps({'code':'BUG_HUNT_OPERATION_PAUSED','applied':False,'outcome':'not_accepted',
                                'error':'Bug Hunt приостановил повтор этой операции с теми же параметрами до конца текущего поручения.'},ensure_ascii=False)
     result = send()
     value = bug_hunt_payload(name, result)
@@ -372,9 +374,8 @@ def bug_hunt_dispatch(state, name, args, send):
             if len(matches) == 1:
                 state['stopped'].update(matches)
         elif not name.startswith('mcp__brai__bug_hunt_'):
-            # Принимаем только отказ с определённым исходом, содержащий ID вызова.
+            # ID берём из фактического вызова. При наличии ID в ответе сверяем его.
             code = value.get('code')
-            request_id = args.get('request_id')
             if (isinstance(code,str) and (value.get('outcome') == 'not_accepted' or value.get('applied') is False)
                     and isinstance(request_id,str) and request_id == value.get('request_id',request_id)):
                 state['attempts'].setdefault((name,request_id,code),set()).add(key)
@@ -396,14 +397,15 @@ def install_executor_guard():
     denied = json.dumps({'error': 'Это действие недоступно для вашей роли.'}, ensure_ascii=False)
     changed = json.dumps({'error': 'Права доступа изменились. Результат не выдан.'}, ensure_ascii=False)
     def dispatch(agent, name, args, send):
-        if name == 'mcp__brai__dialogues_exchange' and isinstance(args, dict) and args.get('action') == 'finish':
-            from files.native import dialogues_finish
-            def can_retry(result):
-                receipt = dialogues_result(result)
-                return receipt.get('applied') is False or receipt.get('status') == 'rejected'
-            guarded = lambda: bug_hunt_dispatch(bug_hunt_turn.get(),name,args,send)
-            return dialogues_finish(agent, guarded, can_retry)
-        return bug_hunt_dispatch(bug_hunt_turn.get(),name,args,send)
+        def perform():
+            if name == 'mcp__brai__dialogues_exchange' and isinstance(args, dict) and args.get('action') == 'finish':
+                from files.native import dialogues_finish
+                def can_retry(result):
+                    receipt = dialogues_result(result)
+                    return receipt.get('applied') is False or receipt.get('status') == 'rejected'
+                return dialogues_finish(agent, send, can_retry)
+            return send()
+        return bug_hunt_dispatch(bug_hunt_turn.get(),name,args,perform)
     def guarded_common(agent, state, ref, *, execute, scope_block, display_index,
                        begin_execution, authorization_gate):
         before = execution_grant(ref.name)
