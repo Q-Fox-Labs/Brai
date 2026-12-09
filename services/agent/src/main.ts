@@ -3,7 +3,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { connect, headers, ServiceErrorHeader, ServiceErrorCodeHeader, type NatsConnection } from 'nats';
-import { createArtifactsPort, type ArtifactsPort } from './attachments.js';
+import { createArtifactsPort, type ArtifactsPort, type NatsConfig } from './attachments.js';
 import { createCodex } from './codex.js';
 import { openReadState } from './read-state.js';
 import { createApplication, type Config } from './application.js';
@@ -28,62 +28,46 @@ export async function startAgent(config: Config) {
   const nc = await connect({ ...config.nats, pass: config.nats.password, inboxPrefix: config.nats.inboxPrefix ?? '_INBOX.brai_agent', maxReconnectAttempts: -1 }).catch(async error => { await readState?.close(); await codex.close(); throw error; });
   const service = await nc.services.add({ name: 'brai_agent', version: '3.0.0', queue: 'brai_agent' });
   let closed = false, brokerConnected = true, sending = false, activeRequests = 0;
-  let artifactsNc: NatsConnection | undefined, artifactsConnecting: Promise<void> | undefined;
-  let resultsNc: NatsConnection | undefined, resultsConnecting: Promise<void> | undefined;
-  let artifactsConnected = false;
-  let resultsConnected = false;
-  async function connectResults() {
-    if (!config.artifacts?.resultsNats || resultsNc && !resultsNc.isClosed() || closed) return;
-    if (resultsConnecting) return resultsConnecting;
-    resultsConnecting = (async () => {
+  function artifactTransport(settings: NatsConfig | undefined, inboxPrefix: string, outcome: 'query' | 'not-sent', fallback: ArtifactsPort) {
+    let nc: NatsConnection | undefined;
+    let pending: Promise<void> | undefined;
+    let online = false;
+
+    async function open(options: NatsConfig) {
       try {
-        const settings = config.artifacts!.resultsNats!;
-        const connection = await connect({ ...settings, pass: settings.password, inboxPrefix: settings.inboxPrefix ?? '_INBOX.brai_agent_results', timeout: 1000, maxReconnectAttempts: -1 });
-        if (closed) await connection.close(); else {
-          resultsNc = connection; resultsConnected = true;
-          void (async () => { for await (const event of connection.status()) {
-            if (event.type === 'disconnect') resultsConnected = false;
-            if (event.type === 'reconnect') resultsConnected = true;
-          } })();
-        }
-      } catch { /* Outgoing metadata недоступна; incoming transport остаётся независимым. */ }
-    })().finally(() => { resultsConnecting = undefined; });
-    return resultsConnecting;
+        const connection = await connect({ ...options, pass: options.password, inboxPrefix: options.inboxPrefix ?? inboxPrefix, timeout: 1000, maxReconnectAttempts: -1 });
+        if (closed) { await connection.close(); return; }
+        nc = connection;
+        online = true;
+        void (async () => {
+          for await (const event of connection.status()) {
+            if (nc !== connection) return;
+            if (event.type === 'disconnect') online = false;
+            if (event.type === 'reconnect') online = true;
+          }
+        })();
+      } catch { /* Периодическая проверка повторит подключение. */ }
+    }
+
+    function refresh() {
+      if (!settings || closed || (nc && !nc.isClosed())) return;
+      return pending ??= open(settings).finally(() => { pending = undefined; });
+    }
+
+    const port: ArtifactsPort = settings ? {
+      fetch: globalThis.fetch,
+      async request(subject, value, options) {
+        if (!nc || nc.isClosed() || !online) throw Object.assign(new Error('UPSTREAM_UNAVAILABLE'), { code: 'UPSTREAM_UNAVAILABLE', outcome });
+        return createArtifactsPort(nc, config.artifacts?.timeoutMs).request(subject, value, options);
+      },
+    } : fallback;
+    return { port, refresh, close: () => [nc?.close(), pending] };
   }
-  async function connectArtifacts() {
-    if (!config.artifacts?.nats || artifactsNc && !artifactsNc.isClosed() || closed) return;
-    if (artifactsConnecting) return artifactsConnecting;
-    artifactsConnecting = (async () => {
-      try {
-        const settings = config.artifacts!.nats!;
-        const connection = await connect({ ...settings, pass: settings.password, inboxPrefix: settings.inboxPrefix ?? '_INBOX.brai_agent_artifacts', timeout: 1000, maxReconnectAttempts: -1 });
-        if (closed) await connection.close(); else {
-          artifactsNc = connection; artifactsConnected = true;
-          void (async () => { for await (const event of connection.status()) {
-            if (event.type === 'disconnect') artifactsConnected = false;
-            if (event.type === 'reconnect') artifactsConnected = true;
-          } })();
-        }
-      } catch { /* Резервирование запрещает send, пока отдельный broker недоступен. */ }
-    })().finally(() => { artifactsConnecting = undefined; });
-    return artifactsConnecting;
-  }
-  await connectArtifacts();
-  await connectResults();
-  const artifactsPort: ArtifactsPort = config.artifacts?.nats ? {
-    fetch: globalThis.fetch,
-    async request(subject, value, options) {
-      if (!artifactsNc || artifactsNc.isClosed() || !artifactsConnected) throw Object.assign(new Error('UPSTREAM_UNAVAILABLE'), { code: 'UPSTREAM_UNAVAILABLE', outcome: 'not-sent' });
-      return createArtifactsPort(artifactsNc, config.artifacts?.timeoutMs).request(subject, value, options);
-    },
-  } : createArtifactsPort(nc, config.artifacts?.timeoutMs);
-  const resultsPort: ArtifactsPort = config.artifacts?.resultsNats ? {
-    fetch: globalThis.fetch,
-    async request(subject, value, options) {
-      if (!resultsNc || resultsNc.isClosed() || !resultsConnected) throw Object.assign(new Error('UPSTREAM_UNAVAILABLE'), { code: 'UPSTREAM_UNAVAILABLE', outcome: 'query' });
-      return createArtifactsPort(resultsNc, config.artifacts?.timeoutMs).request(subject, value, options);
-    },
-  } : artifactsPort;
+
+  const incoming = artifactTransport(config.artifacts?.nats, '_INBOX.brai_agent_artifacts', 'not-sent', createArtifactsPort(nc, config.artifacts?.timeoutMs));
+  const outgoing = artifactTransport(config.artifacts?.resultsNats, '_INBOX.brai_agent_results', 'query', incoming.port);
+  await incoming.refresh();
+  await outgoing.refresh();
   const queue = new Map<string, EventEnvelope>();
   async function drain() {
     if (sending) return;
@@ -113,7 +97,7 @@ export async function startAgent(config: Config) {
     }
     queue.set(key, event);
     void drain();
-  }, artifactsPort, resultsPort, readState);
+  }, incoming.port, outgoing.port, readState);
   const codes: Record<string, number> = { INVALID_ARGUMENT: 400, REQUEST_TOO_LARGE: 413, ITEM_TOO_LARGE: 413, STALE_GENERATION: 409, STALE_ITEM: 409, STALE_REQUEST: 409, OPERATION_CONFLICT: 409, CAPACITY_EXHAUSTED: 503, UPSTREAM_UNAVAILABLE: 503, TIMEOUT: 504, NOT_FOUND: 404, UNSUPPORTED: 501 };
   service.addEndpoint('rpc', { subject: subjects.rpc, handler: (_error, message) => {
     void (async () => {
@@ -135,13 +119,13 @@ export async function startAgent(config: Config) {
       } finally { if (admitted) activeRequests--; }
     })();
   } });
-  const timer = setInterval(() => { if (!closed) { void codex.connect().catch(() => {}); void connectArtifacts(); void connectResults(); void drain(); } }, 1000);
+  const timer = setInterval(() => { if (!closed) { void codex.connect().catch(() => {}); void incoming.refresh(); void outgoing.refresh(); void drain(); } }, 1000);
   void (async () => { for await (const event of nc.status()) { if (event.type === 'disconnect') { brokerConnected = false; queue.clear(); } if (event.type === 'reconnect') brokerConnected = true; } })();
   await codex.connect().catch(() => {});
   return { status: () => codex.status(), async close() {
     if (closed) return;
     closed = true; clearInterval(timer); app.close();
-    const results = await Promise.allSettled([readState?.close(), service.stop(), codex.close(), artifactsNc?.close(), artifactsConnecting, resultsNc?.close(), resultsConnecting]);
+    const results = await Promise.allSettled([readState?.close(), service.stop(), codex.close(), ...incoming.close(), ...outgoing.close()]);
     await nc.close();
     const failed = results.find(result => result.status === 'rejected');
     if (failed?.status === 'rejected') throw failed.reason;

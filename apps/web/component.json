@@ -263,6 +263,7 @@
       "apps/web/server/hub.ts",
       "apps/web/server/request-body.ts",
       "apps/web/server/runtime.ts",
+      "apps/web/server/schema-request.ts",
       "apps/web/server/sso.ts",
       "apps/web/server/web-config.ts",
       "apps/web/server/preview.ts",

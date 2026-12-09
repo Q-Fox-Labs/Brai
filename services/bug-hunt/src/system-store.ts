@@ -2,6 +2,7 @@
 // ABOUTME: Производные данные не меняют исходные наблюдения, review или квитанции v1.
 import {createHash,createHmac,randomUUID,timingSafeEqual} from "node:crypto";
 import type {Pool,PoolClient} from "pg";
+import {createTransaction} from "./transaction.js";
 import {canonical,type Principal,type Observation} from "./contracts.js";
 import {searchProjection,exactSignature,PROJECTION_VERSION,GENERATION} from "./projection.js";
 import {SystemFault,type SystemStore,type MembershipInput,type GroupRevision,type SystemFilters} from "./system-contracts.js";
@@ -30,29 +31,7 @@ export function createSystemStore(pool:Pool,options:Options):SystemStore&{indexR
   if(value.generation!==generation)throw new SystemFault("CURSOR_STALE");
   return value;
  }
- async function tx<T>(work:(db:PoolClient)=>Promise<T>,readOnly=false):Promise<T>{
-  if(options.deadlineAt!==undefined&&Date.now()>=options.deadlineAt)throw new SystemFault("DEADLINE_EXCEEDED");
-  let db:PoolClient;try{db=await pool.connect();}catch{throw new SystemFault("DATABASE_UNAVAILABLE");}
-  let committing=false;
-  try{
-   await db.query(readOnly?"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY":"BEGIN");
-   await db.query("SET LOCAL statement_timeout='7000ms'");
-   await db.query("SET LOCAL lock_timeout='5000ms'");
-   const query=async(sql:string,values?:unknown[])=>{
-    const remaining=options.deadlineAt===undefined?7000:Math.min(7000,options.deadlineAt-Date.now());
-    if(remaining<=0)throw new SystemFault("DEADLINE_EXCEEDED");
-    await db.query("SELECT set_config('statement_timeout',$1,true)",[String(remaining)]);
-    return db.query(sql,values);
-   };
-   const value=await work({query} as PoolClient);
-   if(options.deadlineAt!==undefined&&Date.now()>=options.deadlineAt)throw new SystemFault("DEADLINE_EXCEEDED");
-   committing=true;await db.query("COMMIT");return value;
-  }catch(error){
-   let rolledBack=false;try{await db.query("ROLLBACK");rolledBack=true;}catch{}
-   if(error instanceof SystemFault)throw error;
-   throw new SystemFault("DATABASE_UNAVAILABLE",committing||!rolledBack?"unknown":"not_accepted");
-  }finally{db.release();}
- }
+ const tx=createTransaction(pool,options,SystemFault);
  async function scopeLock(db:PoolClient,owner:string){
   await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,27))",[canonical([installation,owner,"local-systematization"])]);
  }

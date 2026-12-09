@@ -24,7 +24,8 @@ const contracts = load(resolve(server, "contracts.ts")), base = createRequire(pa
 const gateway = load(resolve(server, "gateway.ts"), { nats: { ...base("nats"), connect: async () => nc }, "./contracts": contracts });
 const auth = load(resolve(server, "auth.ts"), { "./gateway": gateway, "./contracts": contracts });
 const http = load(resolve(server, "http.ts"), { "./gateway": gateway, "./auth": auth });
-const alerts = load(resolve(server, "alerts.ts"), { "./gateway": gateway, "./contracts": contracts });
+const schemaRequest = load(resolve(server, "schema-request.ts"), { "./gateway": gateway, "./contracts": contracts });
+const alerts = load(resolve(server, "alerts.ts"), { "./gateway": gateway, "./schema-request": schemaRequest });
 const alertsHttp = load(resolve(server, "alerts-http.ts"), { "./gateway": gateway, "./auth": auth, "./http": http, "./alerts": alerts, "./request-body": load(resolve(server, "request-body.ts")) });
 const overrides = { "@/server/alerts-http": alertsHttp };
 const route = (path: string, method: string) => load(resolve(root, "apps/web/app/api/alerts", path, "route.ts"), overrides)[method] as (request: Request, context?: object) => Promise<Response>;

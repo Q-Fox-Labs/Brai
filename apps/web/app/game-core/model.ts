@@ -108,8 +108,8 @@ export function readLayout(raw: string | null, defaults: Record<string, Point>, 
 
 /** Убирает повторные проекции, сортирует по predecessor и считает номер владельца. */
 export function sequenceMoves(moves: Move[]): (Move & { order: number })[] {
- const unique = [...new Map(moves.map(move => [move.id, move])).values()];
- const byId = new Map(unique.map(move => [move.id, move]));
+ const byId = new Map(moves.map(move => [move.id, move]));
+ const unique = [...byId.values()];
  const depths = new Map<string, number>();
  function depth(id: string, seen = new Set<string>()): number {
   if (depths.has(id)) return depths.get(id)!;
@@ -135,18 +135,33 @@ export function sequenceMoves(moves: Move[]): (Move & { order: number })[] {
  return unique.map(move => ({ ...move, order: localOrder(move) })).sort((a, b) => depth(a.id) - depth(b.id));
 }
 
-/** Выбирает единую запись для владельца и, только у start/accept, её дочерней цели. */
-export function projectMoves(moves: Move[], elementId: string): ProjectedMove[] {
+/** Упорядочивает ходы один раз и собирает строки всех карточек из исходных записей. */
+export function boardMoves(moves: Move[]) {
  const ordered = sequenceMoves(moves);
- const sourceById = new Map(moves.map(move => [move.id, move]));
- const shared = (move: Move) => move.kind === "operation" && move.ownerId !== move.targetId && (move.purpose === "start" || move.purpose === "accept");
- const incoming = ordered.filter(move => shared(move) && move.targetId === elementId);
- // AIDEV-NOTE: Управляющая цепь родителя не задаёт место внутренних Ходов ребёнка.
- const visible = [...incoming.filter(move => move.purpose === "start"), ...ordered.filter(move => move.ownerId === elementId), ...incoming.filter(move => move.purpose === "accept")];
- return visible.map((orderedMove, index) => {
-  const move = sourceById.get(orderedMove.id)!;
-  return { move, order: index + 1, shared: shared(move) };
- });
+ const source = new Map(moves.map(move => [move.id, move]));
+ const projections = new Map<string, ProjectedMove[]>();
+ const shared = ordered.filter(isSharedMove);
+
+ function append(elementId: string, move: Move) {
+  let rows = projections.get(elementId);
+  if (!rows) projections.set(elementId, rows = []);
+  rows.push({ move: source.get(move.id)!, order: rows.length + 1, shared: isSharedMove(move) });
+ }
+
+ // У дочерней карточки начало предшествует её собственным ходам, приёмка замыкает их.
+ for (const move of shared) if (move.purpose === "start") append(move.targetId, move);
+ for (const move of ordered) append(move.ownerId, move);
+ for (const move of shared) if (move.purpose === "accept") append(move.targetId, move);
+ return { ordered, projections, shared };
+}
+
+function isSharedMove(move: Move) {
+ return move.kind === "operation" && move.ownerId !== move.targetId && (move.purpose === "start" || move.purpose === "accept");
+}
+
+/** Возвращает строки одной карточки в порядке отображения. */
+export function projectMoves(moves: Move[], elementId: string): ProjectedMove[] {
+ return boardMoves(moves).projections.get(elementId) ?? [];
 }
 
 /** Соединяет обращённые стороны строк; при вертикальном расположении обходит их снаружи. */
@@ -175,7 +190,6 @@ export function sharedMoveLinkAnchors(parent: MoveAnchor, child: MoveAnchor) {
 export function resourceMoveLinks(moves: Move[], resources: Resource[], attempts: Attempt[] = []): ResourceMoveLink[] {
  const uniqueMoves = [...new Map(moves.map(move => [move.id, move])).values()];
  const resourceById = new Map(resources.map(resource => [resource.id, resource]));
- const isShared = (move: Move) => move.kind === "operation" && move.ownerId !== move.targetId && (move.purpose === "start" || move.purpose === "accept");
  const producedBy = new Map<string, Move[]>();
  const requiredResources = (move: Move) => {
   if (move.status !== "planned" || move.attemptId) return [];
@@ -207,7 +221,7 @@ export function resourceMoveLinks(moves: Move[], resources: Resource[], attempts
    const key = `${resourceId}:${producer.id}:${consumer.id}`;
    if (seen.has(key)) continue;
    seen.add(key);
-   links.push({ id: key, resourceId, resourceTitle: resourceById.get(resourceId)!.title, producerId: producer.id, consumerId: consumer.id, fromElementId: isShared(producer) ? producer.targetId : producer.ownerId, toElementId: isShared(consumer) ? consumer.targetId : consumer.ownerId, expected: expectedIds.has(resourceId) });
+   links.push({ id: key, resourceId, resourceTitle: resourceById.get(resourceId)!.title, producerId: producer.id, consumerId: consumer.id, fromElementId: isSharedMove(producer) ? producer.targetId : producer.ownerId, toElementId: isSharedMove(consumer) ? consumer.targetId : consumer.ownerId, expected: expectedIds.has(resourceId) });
   }
  }
  return links;

@@ -2,6 +2,7 @@
 // ABOUTME: Транзакционные блокировки сохраняют атомарность повторов и конкурентного разбора.
 import {createHash,createHmac,randomUUID,timingSafeEqual} from "node:crypto";
 import type {Pool,PoolClient} from "pg";
+import {createTransaction} from "./transaction.js";
 import {Fault,canonical,type Principal,type Observation,type ReportInput,type GetInput,type ListInput} from "./contracts.js";
 import {enqueueProcessing} from "./processing-store.js";
 import {assertReviewTransition,type Store} from "./domain.js";
@@ -50,31 +51,7 @@ function cursorCodec(key:string) {
 export function createStore(pool:Pool,options:Options) {
  const {installationId,cursorKey}=options;
  const cursors=cursorCodec(cursorKey);
- async function transaction<T>(work:(db:PoolClient)=>Promise<T>,readOnly=false):Promise<T> {
-  if(options.deadlineAt!==undefined&&Date.now()>=options.deadlineAt)throw new Fault("DEADLINE_EXCEEDED");
-  let db:PoolClient;try{db=await pool.connect();}catch{throw new Fault("DATABASE_UNAVAILABLE");}
-  let committing=false;
-  try {
-   await db.query(readOnly?"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY":"BEGIN");
-   await db.query("SET LOCAL statement_timeout = '7000ms'");
-   await db.query("SET LOCAL lock_timeout = '5000ms'");
-   const query=async(sql:string,values?:unknown[])=>{
-    const remaining=options.deadlineAt===undefined?7000:Math.min(7000,options.deadlineAt-Date.now());
-    if(remaining<=0)throw new Fault("DEADLINE_EXCEEDED");
-    await db.query("SELECT set_config('statement_timeout',$1,true)",[String(remaining)]);
-    return db.query(sql,values);
-   };
-   const value=await work({query} as PoolClient);
-   if(options.deadlineAt!==undefined&&Date.now()>=options.deadlineAt)throw new Fault("DEADLINE_EXCEEDED");
-   committing=true;
-   await db.query("COMMIT");
-   return value;
-  }catch(error){
-   let rolledBack=false;try{await db.query("ROLLBACK");rolledBack=true;}catch{}
-   if(error instanceof Fault)throw error;
-   throw new Fault("DATABASE_UNAVAILABLE",committing||!rolledBack?"unknown":"not_accepted");
-  }finally{db.release();}
- }
+ const transaction=createTransaction(pool,options,Fault);
  async function mutation<T extends Record<string,unknown>>(p:Principal,operation:string,input:{request_id:string},work:(db:PoolClient)=>Promise<T>) {
   const hash=digest(input);
   return transaction(async db=>{

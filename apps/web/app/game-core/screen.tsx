@@ -1,10 +1,10 @@
 "use client";
 // ABOUTME: Показывает карту Элементов и понятные подробности выбранной записи.
 // ABOUTME: Данные меняются через серверный API; браузер хранит только раскладку.
-import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Bot, Check, CircleDashed, Grip, Layers, Maximize, Play, UserRound, X, Ban } from "lucide-react";
-import { cardHeight, cardWidth, clampZoom, fitView, initialPositions, projectMoves, readLayout, sequenceMoves, sharedMoveLinkAnchors, siblingResourceLinks, statusPresentation, type BoardData, type CardHeights, type Layout, type MoveAnchor, type Point } from "./model";
+import { cardHeight, cardWidth, clampZoom, fitView, initialPositions, boardMoves, readLayout, sharedMoveLinkAnchors, siblingResourceLinks, statusPresentation, type BoardData, type CardHeights, type Layout, type MoveAnchor, type Point } from "./model";
 import "./game-core.css";
 import {NewTask,WorkflowAction} from "./workflow";
 
@@ -52,7 +52,7 @@ function StatusLabel({ status, kind, className }: { status: string; kind: "eleme
  return <span className={className} data-state={tone}><Icon size={16} aria-hidden="true" /><span>{label}</span></span>;
 }
 
-function ResourceDetails({ ids, label, dataset, moves, onSelectMove }: { ids: string[]; label: string; dataset: BoardData; moves: ReturnType<typeof sequenceMoves>; onSelectMove: (id: string) => void }) {
+function ResourceDetails({ ids, label, dataset, moves, onSelectMove }: { ids: string[]; label: string; dataset: BoardData; moves: BoardData["moves"]; onSelectMove: (id: string) => void }) {
  if (!ids.length) return null;
  return <section className="game-core-resources"><h3>{label}</h3>
   {ids.map(id => {
@@ -73,11 +73,10 @@ function ResourceDetails({ ids, label, dataset, moves, onSelectMove }: { ids: st
 
 /** Отображает карту с панелью подробностей и ручным выбором статуса в DEV. */
 function GameCoreBoard({ userId, dataset, onDataChange }: { userId: string; dataset: BoardData; onDataChange: (data: BoardData) => void }) {
- const orderedMoves = sequenceMoves(dataset.moves);
+ const { ordered: orderedMoves, projections, shared: sharedMoves } = useMemo(() => boardMoves(dataset.moves), [dataset.moves]);
  const canvas = useRef<HTMLDivElement>(null);
- const positionsDefault = initialPositions(dataset.elements);
  const storageKey = `brai.game-core-layout.v1:${userId}`;
- const [layout, setLayout] = useState<Layout>({ positions: positionsDefault, view: { x: 0, y: 0, zoom: 0.5 } });
+ const [layout, setLayout] = useState<Layout>(() => ({ positions: initialPositions(dataset.elements), view: { x: 0, y: 0, zoom: 0.5 } }));
  const [heights, setHeights] = useState<CardHeights>({});
  const [ready, setReady] = useState(false);
  const [selection, setSelection] = useState<{ kind: "element" | "move"; id: string; elementId?: string } | null>(null);
@@ -88,7 +87,6 @@ function GameCoreBoard({ userId, dataset, onDataChange }: { userId: string; data
  const selectedElement = selection?.kind === "element" ? dataset.elements.find(element => element.id === selection.id) : null;
  const selectedMove = selection?.kind === "move" ? orderedMoves.find(move => move.id === selection.id) : null;
  const selected = selectedElement ?? selectedMove ?? null;
- const projections = new Map(dataset.elements.map(element => [element.id, projectMoves(dataset.moves, element.id)]));
  const selectedMoveOrder = selectedMove ? (projections.get(selection?.elementId ?? selectedMove.ownerId) ?? []).find(row => row.move.id === selectedMove.id)?.order ?? selectedMove.order : null;
  const selectElement = (id: string) => setSelection({ kind: "element", id });
  const selectMove = (id: string, elementId?: string) => setSelection({ kind: "move", id, elementId });
@@ -202,8 +200,7 @@ function GameCoreBoard({ userId, dataset, onDataChange }: { userId: string; data
  }
  function stopDrag() { drag.current = null; setDragging(false); }
  const resourceName = (id: string) => readable(dataset.resources.find(resource => resource.id === id)?.title) || "Ресурс";
- const transfers = siblingResourceLinks(dataset);
- const sharedMoves = orderedMoves.filter(move => move.kind === "operation" && move.ownerId !== move.targetId && (move.purpose === "start" || move.purpose === "accept"));
+ const transfers = useMemo(() => siblingResourceLinks(dataset), [dataset]);
  async function changeStatus(kind: "element" | "move", id: string, status: string) {
   setSavingStatus(true); setStatusError("");
   try {

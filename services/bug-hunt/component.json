@@ -34,6 +34,7 @@
       "services/bug-hunt/src/mcp.ts",
       "services/bug-hunt/src/migrate.ts",
       "services/bug-hunt/src/storage.ts",
+      "services/bug-hunt/src/transaction.ts",
       "services/bug-hunt/package.json",
       "services/bug-hunt/migrations/001.sql",
       "services/bug-hunt/schemas/messages.schema.json",
@@ -94,6 +95,7 @@
     ],
     "checks": [
       "services/bug-hunt/tests/contracts.test.mjs",
+      "services/bug-hunt/tests/transaction.test.mjs",
       "services/bug-hunt/tests/domain.test.mjs",
       "services/bug-hunt/tests/identity.test.mjs",
       "services/bug-hunt/tests/load.test.mjs",
