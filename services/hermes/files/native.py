@@ -1705,8 +1705,9 @@ def _stage_final_text(text, operation, *, limit_speech=False, fallback=()):
     # но не должны перезаписывать правила доставки друг друга.
     identity = key([operation, items, 'explicit', mode]) if explicit else key([operation, items])
     scope = ['egress', identity]
-    workspace = files.cache / '.delivery' / identity
-    workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
+    delivery_root = files.cache / '.delivery'
+    delivery_root.mkdir(mode=0o700, exist_ok=True)
+    workspace = delivery_root / identity
     if workspace.resolve() != workspace:
         raise FileError('UNSAFE_DELIVERY_WORKSPACE')
     paths = []
@@ -1730,11 +1731,24 @@ def _stage_final_text(text, operation, *, limit_speech=False, fallback=()):
             suffix = Path(value['filename']).suffix
             suffix = suffix if re.fullmatch(r'\.[A-Za-z0-9]{1,16}', suffix) else '.bin'
             target = workspace / (str(index) + '-' + value['artifactId'] + suffix)
-            if not target.exists():
-                shutil.copyfile(value['localPath'], target)
-                target.chmod(0o400)
+            from .identity import copy_to_profile, open_file
+            receipt = {}
+            try:
+                source = open_file(files.cache, value['localPath'], os.getuid(),
+                                   maximum=value['sizeBytes'], private_cache=True)
+                try:
+                    copy_to_profile(source, files.cache, '.delivery', identity, target.name,
+                                    os.getuid(), value, receipt, maximum=value['sizeBytes'],
+                                    preserve_existing=True, copy_mode=0o400, private_cache=True)
+                finally:
+                    os.close(source)
+            except OSError as error:
+                raise FileError('DELIVERY_COPY_UNAVAILABLE') from error
             paths.append(str(target))
             with files.db() as db:
+                if 'identity' in receipt:
+                    db.execute('INSERT OR REPLACE INTO delivery_cache_files VALUES (?,?,?)',
+                               (str(target), value['artifactId'], canonical(receipt['identity'])))
                 db.execute('INSERT OR REPLACE INTO aliases VALUES (?,?,?)',
                            (str(target), value['artifactId'], canonical(item['file'])))
     with files.db() as db:
@@ -1792,6 +1806,9 @@ def release_set(identity):
     with store().db() as db:
         row = db.execute('SELECT payload FROM output_sets WHERE identity=?', (identity,)).fetchone()
     if row:
+        payload = json.loads(row[0])
+        if store().retired(item['file']['artifactId'] for item in payload['items']):
+            return
         path = store().cache / '.delivery' / identity
         if path.exists():
             if path.resolve() != path:
@@ -2256,7 +2273,10 @@ async def recover(adapter):
     await asyncio.sleep(0)
     files = store()
     try:
-        await asyncio.to_thread(files.resume_publications)
+        try:
+            await asyncio.to_thread(files.resume_publications)
+        except FileError:
+            logging.getLogger(__name__).warning('BRAI_FILES_PUBLICATION_RECOVERY_INCOMPLETE')
         with files.db() as db:
             groups = db.execute('SELECT g.identity,g.admitted,r.route FROM groups g LEFT JOIN routes r ON r.group_key=g.identity').fetchall()
         for group in groups:
@@ -2279,10 +2299,15 @@ async def recover(adapter):
                                    thread_id=origin['thread'] or None, user_id=origin['sender'] or None,
                                    chat_type=route.get('chat_type', 'dm'), profile=route.get('profile'))
             refs = []
-            for row in rows:
-                value = await asyncio.to_thread(files.fetch, row['artifact'])
-                refs.append({'groupId': group['identity'], 'itemId': row['identity'],
-                             'file': json.loads(row['ref']), 'localPath': value['localPath']})
+            try:
+                for row in rows:
+                    value = await asyncio.to_thread(files.fetch, row['artifact'])
+                    refs.append({'groupId': group['identity'], 'itemId': row['identity'],
+                                 'file': json.loads(row['ref']), 'localPath': value['localPath']})
+            except FileError as error:
+                if str(error) == 'ARTIFACT_DELETED':
+                    continue
+                raise
             event = MessageEvent(text=pending[0]['caption'], message_type=MessageType.DOCUMENT, source=source,
                                  message_id=origin['itemId'].rsplit(':', 1)[0],
                                  media_urls=[item['localPath'] for item in refs],

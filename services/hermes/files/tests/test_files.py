@@ -1294,6 +1294,28 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
                 result = native.result_envelope({'final_response': answer}, SimpleNamespace(platform='telegram'))
                 self.assertTrue(result['brai_attachment_preparation_failed'])
 
+    def test_delivery_accepts_legacy_owned_cache_directories_only_below_a_private_root(self):
+        from files.identity import open_file
+        source = self.input / 'old.txt'
+        source.write_bytes(b'old output')
+        ready = self.store.publish(source, 'old')
+        cached = Path(ready['localPath'])
+        folder = self.cache / '.delivery'
+        folder.mkdir(mode=0o700)
+        for old in (folder, cached.parent):
+            old.chmod(0o775)
+        self.cache.chmod(0o700)
+        with self.assertRaises(PermissionError):
+            open_file(self.cache, cached, os.getuid())
+        text = native.final_text('MEDIA:artifact:' + ready['artifactId'], 'legacy-send')
+        destination = Path(json.loads(text.removeprefix('MEDIA:')))
+        self.assertEqual(destination.read_bytes(), source.read_bytes())
+        self.assertEqual(folder.stat().st_mode & 0o777, 0o775)
+        self.assertEqual(cached.parent.stat().st_mode & 0o777, 0o775)
+        self.cache.chmod(0o755)
+        with self.assertRaises(PermissionError):
+            open_file(self.cache, cached, os.getuid(), private_cache=True)
+
     async def test_delivery_history_reuses_artifact_after_temporary_copy_is_removed(self):
         with native.conversation(SimpleNamespace(session_id='test'), 'test', 'history'):
             work = Path(native.before_tool('write_file', {'path': 'result.txt'})['path'])
