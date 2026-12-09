@@ -18,9 +18,12 @@ export async function lifecycleLock(client:PoolClient) {
  await client.query("SELECT pg_advisory_xact_lock(hashtextextended('brai-identity-provision',0))");
 }
 /** Вызывается внутри авторизованной транзакции; повтор не возобновляет доступ. */
-export async function requestLifecycle(client:PoolClient,actor:string,action:string,body:Record<string,string>) {
+export async function requestLifecycle(client:PoolClient,actor:string,action:string,body:Record<string,string>,requiredPolicyVersion:0|1=0) {
  const requestId=body.requestId??randomUUID();
- const fingerprint=createHash('sha256').update(JSON.stringify([actor,action,body.telegramId??null,body.userId??null,body.status??null,...(body.role===undefined?[]:[body.role])])).digest('hex');
+ const requestIdentity:(string|number|null)[]=[actor,action,body.telegramId??null,body.userId??null,body.status??null];
+ if(body.role!==undefined)requestIdentity.push(body.role);
+ if(requiredPolicyVersion!==0)requestIdentity.push(requiredPolicyVersion);
+ const fingerprint=createHash('sha256').update(JSON.stringify(requestIdentity)).digest('hex');
  const previous=await client.query('SELECT fingerprint,user_id FROM brai_user_operation WHERE request_id=$1',[requestId]);
  const response=async(userId:string)=>({status:200,body:{
   user:(await client.query(adminUserSelect+' WHERE i.user_id=$1',[userId])).rows[0],
@@ -80,10 +83,32 @@ export async function requestLifecycle(client:PoolClient,actor:string,action:str
  }
  const activate=roleChange?user.status==='active':body.status!=='provisioning';
  // AIDEV-NOTE: У Welcome ещё нет процесса Hermes. Отзыв завершает сама транзакция Auth.
- await client.query("INSERT INTO brai_user_operation(id,request_id,fingerprint,user_id,generation,kind,state,activate_on_success,required_policy_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",[randomUUID(),requestId,fingerprint,user.id,generation,kind,noop||blockingWelcome?'succeeded':'pending',activate,roleChange||nextRole==='guest'?1:0]);
+ await client.query("INSERT INTO brai_user_operation(id,request_id,fingerprint,user_id,generation,kind,state,activate_on_success,required_policy_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",[randomUUID(),requestId,fingerprint,user.id,generation,kind,noop||blockingWelcome?'succeeded':'pending',activate,roleChange||nextRole==='guest'?1:requiredPolicyVersion]);
  const auditRoleChange=roleChange||grantingWelcome;
  await client.query('INSERT INTO brai_identity_audit(id,actor_id,target_id,action,old_role,new_role,request_id,generation) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[randomUUID(),actor,user.id,action,auditRoleChange?user.role:null,auditRoleChange?nextRole:null,requestId,generation]);
  return response(user.id);
+}
+
+/** Проверяет схему и права обработчика очереди без захвата задания. */
+export async function lifecycleReadiness(pool:Pool) {
+ const result=await pool.query(`
+  SELECT has_table_privilege('brai_user_operation','SELECT') AS queue_read,
+         has_table_privilege('brai_user_operation','UPDATE') AS queue_write,
+         has_table_privilege('brai_identity','SELECT') AS identity_read,
+         has_table_privilege('brai_identity','UPDATE') AS identity_write,
+         has_table_privilege('"user"','SELECT') AS users_read,
+         has_table_privilege('sys_telegram_account','SELECT') AS accounts_read,
+         EXISTS(${operationSelect} LIMIT 0) AS operation_schema,
+         EXISTS(${adminUserSelect} LIMIT 0) AS user_schema,
+         EXISTS(SELECT id,lease_expires_at,required_policy_version,created_at,worker_id,lease_token,updated_at
+                FROM brai_user_operation LIMIT 0) AS queue_schema
+ `);
+ const access=result.rows[0];
+ if(!access?.queue_read||!access.queue_write||!access.identity_read||!access.identity_write
+    ||!access.users_read||!access.accounts_read||access.operation_schema!==false
+    ||access.user_schema!==false||access.queue_schema!==false)
+  throw new Error('Lifecycle queue unavailable');
+ return {ready:true as const};
 }
 
 /** Выдаёт единственную глобальную аренду на 45 секунд и отклоняет устаревшие подтверждения. */

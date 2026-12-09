@@ -281,13 +281,14 @@ channels:
           $ref: "./schemas/messages.schema.json#/definitions/AdminOperationRequest"
   lifecycleClaim:
     address: brai.auth.v2.lifecycle-claim
+    description: Доверенный обработчик может проверить схему и права очереди без захвата задания.
     bindings:
       nats:
         bindingVersion: "0.1.0"
     messages:
       request:
         payload:
-          $ref: "./schemas/messages.schema.json#/definitions/LifecycleClaimRequest"
+          $ref: "./schemas/messages.schema.json#/definitions/LifecycleClaimNatsRequest"
   lifecycleRenew:
     address: brai.auth.v2.lifecycle-renew
     bindings:
@@ -320,7 +321,7 @@ channels:
           $ref: "./schemas/messages.schema.json#/definitions/TelegramUnlinkResponse"
       lifecycleClaim:
         payload:
-          $ref: "./schemas/messages.schema.json#/definitions/LifecycleClaimResponse"
+          $ref: "./schemas/messages.schema.json#/definitions/LifecycleClaimNatsResponse"
       lifecycleRenew:
         payload:
           $ref: "./schemas/messages.schema.json#/definitions/LifecycleAcceptedResponse"
