@@ -40,21 +40,21 @@ export function Remediation({detail,userId,reviewer,request}:{detail:Detail;user
  const id=detail.case.id;
  const pendingKey="bug-hunt-remediation:"+userId+":"+id;
  function clearPending() {
-  sessionStorage.removeItem(pendingKey);
   pending.current=null;
+  try {sessionStorage.removeItem(pendingKey);} catch { /* Хранилище может быть отключено. */ }
  }
  useEffect(()=>{
   const controller=new AbortController();
-  const cached=sessionStorage.getItem(pendingKey);
-  if(cached) {
-   try {
+  try {
+   const cached=sessionStorage.getItem(pendingKey);
+   if(cached) {
     const saved=JSON.parse(cached);
     if(saved?.input?.case_id===id && ["task-prepare","task-installed"].includes(saved.operation)) {
      pending.current=saved;
      setChange(saved.input.change_ref??"");setVersion(saved.input.installed_version??"");setProof(saved.input.verification??"");
     }
-   } catch {sessionStorage.removeItem(pendingKey);}
-  }
+   }
+  } catch { /* Повтор в открытой карточке хранится также в ref. */ }
   lifetime.current=controller;setBusy(true);setError("");
   void request<{task:Assignment|null}>("task-read",{case_id:id},controller.signal)
    .then(value=>{if(controller.signal.aborted)return;
@@ -70,7 +70,8 @@ export function Remediation({detail,userId,reviewer,request}:{detail:Detail;user
   submitting.current=true;setBusy(true);setError("");
   const write=pending.current??{operation,input:{case_id:id,request_id:crypto.randomUUID(),...fields}};
   try {
-   sessionStorage.setItem(pendingKey,JSON.stringify(write));pending.current=write;
+   pending.current=write;
+   try {sessionStorage.setItem(pendingKey,JSON.stringify(write));} catch { /* Текущая попытка сохранена в памяти. */ }
    await request(write.operation,write.input,signal);
    if(signal.aborted)return;
    clearPending();setRefresh(count=>count+1);
