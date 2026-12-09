@@ -17,6 +17,7 @@ export async function messaging(config) {
    if(reply.headers?.get('Nats-Service-Error-Code')) throw Error('WELCOME_DEPENDENCY_ERROR');
    return JSON.parse(Buffer.from(reply.data).toString());
   },
+  maxAccessPayload:Math.min(1048576,nc.info.max_payload),
   serveAccess(handler){
    nc.subscribe('brai.welcome.v1.telegram-access',{callback:async(error,msg)=>{
     if(error||!msg.reply?.startsWith('_INBOX.brai_hermes_identity.access.'))return;

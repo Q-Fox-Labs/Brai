@@ -261,7 +261,7 @@ export class Control {
     const display = (id,label) => ({...cleanAccountLabel(label), profile:'tg://user?id='+id});
     const read = async () => {
       if (await this.accessPrincipal(uid, telegramId) !== actorId) throw new Error('FORBIDDEN');
-      const page = await this.accessCall({action:'directory', actorId, sender:telegramId, ...(after?{after}:{})});
+      const page = await this.accessCall({action:'directory', view:action==='grant'?'lookup':action, actorId, sender:telegramId, ...(after?{after}:{})});
       if (!Array.isArray(page.users) || !Array.isArray(page.applications)) throw new Error('SOURCE_UNAVAILABLE');
       after = page.next ?? null;
       return page;
@@ -320,7 +320,7 @@ export class Control {
     }
     if (handle && label.username?.toLowerCase()!==handle) return {code:'PROFILE_CHANGED'};
     return {prepared:{actorId,sender:telegramId,action:'grant',telegramId:target.id,expectedUser:target.owner,role,
-      requestId:'tg-access:'+createHash('sha256').update(JSON.stringify([actorId,requestId,numeric??handle])).digest('hex')},
+      requestId:'tg-access:'+createHash('sha256').update(JSON.stringify([actorId,telegramId,requestId,numeric?'id:'+numeric:'@'+handle])).digest('hex')},
       account:display(target.id,label)};
   }
 

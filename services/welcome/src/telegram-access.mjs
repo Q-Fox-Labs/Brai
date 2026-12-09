@@ -2,12 +2,25 @@
 // ABOUTME: Сериализует решение с веб-админкой. Повтор использует прежний ключ операции.
 import {randomUUID} from 'node:crypto';
 
-const openApplications = `SELECT a.id,a.user_id,a.status,a.occupation,a.purpose,a.operation_id,
- v.telegram_id,v.name,v.username FROM welcome.applications a JOIN welcome.visitors v ON v.user_id=a.user_id
+const openApplications = ` FROM welcome.applications a JOIN welcome.visitors v ON v.user_id=a.user_id
  WHERE a.status IN ('pending','approving')`;
 
+// Control принимает ответы NATS до 1 МиБ. Старые и новые анкеты передаются целиком.
+function directoryPage(directory, applications, view, maxPayload) {
+ let count=directory.users.length;
+ for (;;) {
+  const users=directory.users.slice(0,count);
+  const rows=users.map(user=>applications.get(user.id)).filter(Boolean);
+  const next=count<directory.users.length?users.at(-1).id:directory.next;
+  const page={users:view==='applications'?[]:users,applications:rows,next};
+  if(Buffer.byteLength(JSON.stringify(page))<=maxPayload)return page;
+  if(count<=1)return {code:'RESULT_TOO_LARGE'};
+  count=Math.ceil(count/2);
+ }
+}
+
 /** Доверенный Control передаёт идентичность автора отдельно от выбранного аккаунта. */
-export function telegramAccessHandler(pool,auth) {
+export function telegramAccessHandler(pool,auth,maxPayload=1048576) {
  return async input=>{
   const {action,actorId,sender}=input;
   if(!['directory','grant'].includes(action))return {code:'INVALID_ACTION'};
@@ -15,13 +28,22 @@ export function telegramAccessHandler(pool,auth) {
   if(action==='directory'){
    const directory=await auth.access({...scope,action,...(input.after?{after:input.after}:{})});
    if(!Array.isArray(directory.users))return {code:directory.code??'ACCESS_UNAVAILABLE'};
-   const {rows}=await pool.query(openApplications+' AND a.user_id::text=ANY($1::text[]) ORDER BY a.created_at,a.id',
+   const view=input.view;
+   if(!['users','lookup','applications'].includes(view))return {code:'INVALID_ACTION'};
+   const applications=new Map();
+   if(view==='users')return directoryPage(directory,applications,view,maxPayload);
+   const columns=view==='lookup'?'a.user_id,v.telegram_id,v.username':
+    'a.id,a.user_id,a.status,a.occupation,a.purpose,a.operation_id,v.telegram_id,v.name,v.username';
+   const {rows}=await pool.query('SELECT '+columns+openApplications+' AND a.user_id::text=ANY($1::text[])',
     [directory.users.map(user=>user.id)]);
    const users=new Map(directory.users.map(user=>[user.id,user]));
-   const applications=[];
    for(const row of rows){
     const user=users.get(row.user_id);
     if(!user?.telegramIds.includes(row.telegram_id))continue;
+    if(view==='lookup'){
+     applications.set(user.id,{telegramId:row.telegram_id,username:row.username});
+     continue;
+    }
     let preparation=null;
     if(row.status==='approving'){
      if(user.lifecycle && (user.lifecycle.id===row.operation_id||!row.operation_id&&user.lifecycle.requestId==='welcome-guest:'+row.id)){
@@ -37,17 +59,17 @@ export function telegramAccessHandler(pool,auth) {
      await pool.query("UPDATE welcome.applications SET status='approved' WHERE id=$1 AND status='approving'",[row.id]);
      continue;
     }
-    applications.push({telegramId:row.telegram_id,name:row.name,username:row.username,occupation:row.occupation,
+    applications.set(user.id,{telegramId:row.telegram_id,name:row.name,username:row.username,occupation:row.occupation,
      purpose:row.purpose,status:row.status,preparation});
    }
-   return {users:directory.users,applications,next:directory.next};
+   return directoryPage(directory,applications,view,maxPayload);
   }
   const {telegramId,expectedUser,role,requestId}=input;
   if(!['guest','user'].includes(role))return {code:'INVALID_ROLE'};
   const db=await pool.connect();
   try{
    await db.query('BEGIN');
-   const {rows:[application]}=await db.query(openApplications+' AND a.user_id=$1 FOR UPDATE OF a',[expectedUser]);
+   const {rows:[application]}=await db.query('SELECT a.id,a.status'+openApplications+' AND a.user_id=$1 FOR UPDATE OF a',[expectedUser]);
    let result;
    const preparing=application?.status==='approving'?await auth.resolve(telegramId):null;
    if(application?.status==='approving' && role!==(preparing?.role==='welcome'?'guest':preparing?.role)){

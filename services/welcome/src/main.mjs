@@ -23,7 +23,7 @@ const auth=authPort(bus);
 const model=await welcomeModel(config.codex);
 const media=mediaPorts(bus,config.media);
 const welcome=createWelcome({pool,auth,model,botName:config.botName,dialogues:dialoguesPort({origin:config.dialoguesOrigin,token:grant}),...media});
-if(config.telegramAccess??Boolean(config.adminSocket))bus.serveAccess(telegramAccessHandler(pool,auth));
+if(config.telegramAccess??Boolean(config.adminSocket))bus.serveAccess(telegramAccessHandler(pool,auth,bus.maxAccessPayload));
 const admin=welcomeAdmin(pool,auth,model);
 const telegram=/^[1-9][0-9]{0,19}$/u;
 

@@ -21,7 +21,7 @@ const servers=[process.env.ACCESS_FIXTURE_NATS];
 const nc=await connect({servers,user:'auth',pass:'fixture-auth',inboxPrefix:'_INBOX.brai_auth'});
 const authService=await runNats(nc,cfg,()=>{throw Error('no web session');},identity);
 const wb=await messaging({servers,user:'welcome_dev',password:'fixture-welcome',inbox:'_INBOX.welcome_dev'});
-wb.serveAccess(telegramAccessHandler(welcome,authPort(wb)));
+wb.serveAccess(telegramAccessHandler(welcome,authPort(wb),wb.maxAccessPayload));
 const bus=await connect({servers,user:'identity_control',pass:'fixture-control',inboxPrefix:'_INBOX.brai_hermes_identity'});
 const call=async(subject,input,options={})=>JSON.parse((await bus.request(subject,JSON.stringify(input),{...options,timeout:5000})).string());
 assert.equal((await identity.query('SELECT count(*)::int AS count FROM brai_identity')).rows[0].count,0,'Empty Auth fixture required');
@@ -83,13 +83,29 @@ try{
  const ordinary=await v2('telegram-access',{action:'directory',actorId:people['300'].id,sender:'300'},cfg,identity,()=>{});assert.equal(ordinary.code,'FORBIDDEN');
  const spoof=await v2('telegram-access',{action:'directory',actorId:manager,sender:'300'},cfg,identity,()=>{});assert.equal(spoof.code,'FORBIDDEN');
  const wrongTarget=await v2('telegram-access',{action:'grant',actorId:manager,sender:'100',expectedUser:people['300'].id,telegramId:'200',role:'guest',requestId:'stale'},cfg,identity,()=>{});assert.equal(wrongTarget.code,'BINDING_CHANGED');
- // Курсор передаёт следующую страницу и сохраняет привязку к исходному действию.
+ // Поля по размеру укладываются в сообщения Telegram, а все анкеты вместе больше лимита NATS.
+ const longAnswer='数据处理技术工程师 正在研究数据分析方法。'.repeat(190);
+ const observed=new Set();
  for(let i=0;i<51;i++){
   const id=String(1000+i);
   names[id]='Visitor'+id;
-  await registerWelcome(identity,cfg.secret,{telegramId:id,name:names[id],requestId:'page-'+id});
+  const user=await registerWelcome(identity,cfg.secret,{telegramId:id,name:names[id],requestId:'page-'+id});
+  await welcome.query('INSERT INTO welcome.visitors(user_id,profile_id,telegram_id,name,username,referral_code) VALUES($1,$2,$3,$4,$4,$5)',
+   [user.id,user.profileId,id,names[id],randomUUID()]);
+  await welcome.query("INSERT INTO welcome.applications(id,user_id,occupation,purpose,status) VALUES($1,$2,$3,$3,'pending')",
+   [randomUUID(),user.id,longAnswer]);
  }
- const page=await run({action:'applications'});assert.ok(page.nextCursor);
- assert.equal((await run({action:'applications',cursor:page.nextCursor})).nextCursor,null);
+ let cursor;
+ do{
+  const page=await run({action:'applications',...(cursor?{cursor}:{})});
+  for(const form of page.applications){
+   assert.equal(form.occupation,longAnswer);assert.equal(form.purpose,longAnswer);
+   assert.ok(!observed.has(form.username));observed.add(form.username);
+  }
+  cursor=page.nextCursor;
+ }while(cursor);
+ assert.equal(observed.size,51);
+ assert.ok((await run({action:'users'})).users);
+ assert.equal((await run({action:'grant',profile:'@Visitor1050',role:'guest'})).role,'guest');
  console.log('PASS: Auth + NATS + Welcome + Control, applications, two roles, same profile, repeat, conflicting decisions, linked accounts, direct grants, authorization');
 }finally{await bus.close();await wb.close();await authService.stop();await nc.close();await identity.end();await welcome.end();}
