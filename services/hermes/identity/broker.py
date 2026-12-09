@@ -1288,8 +1288,12 @@ async def serve(config):
     control = ControlPort(config['controlCommand'], config['controlConfigPath'])
     await control.start()
     broker = Broker(config, control)
-    lifecycle = (asyncio.create_task(LifecycleRunner(control, config['accessCommand']).run())
-                 if config.get('accessCommand') else None)
+    lifecycle_runner = LifecycleRunner(control, config['accessCommand']) if config.get('accessCommand') else None
+    lifecycle = asyncio.create_task(lifecycle_runner.run()) if lifecycle_runner else None
+    storage_settings = config.get('storageReconciliation')
+    storage_reconciliation = (asyncio.create_task(lifecycle_runner.reconcile_storage(
+        storage_settings['pendingDirectory'], storage_settings['command']))
+        if lifecycle_runner and storage_settings else None)
     async def reap_generated():
         while True:
             await asyncio.sleep(30)
@@ -1386,9 +1390,10 @@ async def serve(config):
             personal_server.close()
             await personal_server.wait_closed()
             personal_path.unlink(missing_ok=True)
-        if lifecycle is not None:
-            lifecycle.cancel()
-            await asyncio.gather(lifecycle, return_exceptions=True)
+        for task in (storage_reconciliation, lifecycle):
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
         generation_reaper.cancel()
         await asyncio.gather(generation_reaper,return_exceptions=True)
         await broker.generated.close()

@@ -24,10 +24,10 @@ services:
           });
           if (mode === 'true') {
             if (!marker?.isFile() || marker.uid !== 0 || (marker.mode & 0o777) !== 0o400) throw Error('Missing quota marker');
-            for (const [name, uid, required] of [['', 0, null], ['/tmp', 0, 0o750], ['/files', 1000, 0o750]]) {
+            for (const [name, uid, required] of [['', 0, 0o711], ['/tmp', 0, 0o750], ['/files', 1000, 0o750]]) {
               const entry = await fs.lstat(root + name);
               if (!entry.isDirectory() || entry.uid !== uid || (entry.mode & 0o022) ||
-                  (required !== null && (entry.mode & 0o777) !== required)) throw Error('Invalid prepared quota volume');
+                  (entry.mode & 0o777) !== required) throw Error('Invalid prepared quota volume');
             }
             return;
           }
