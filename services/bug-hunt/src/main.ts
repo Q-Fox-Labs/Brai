@@ -6,9 +6,10 @@ import {pathToFileURL} from "node:url";
 import {Pool} from "pg";
 import {connect,credsAuthenticator,type NatsConnection} from "nats";
 import {config as loadConfig,processingConfig,approvedProjection,type Config} from "./config.js";
-import {Fault,failure,limits,type Operation,type Principal,type ReportInput} from "./contracts.js";
+import {Fault,RequestContentConflict,failure,limits,type Operation,type Principal,type ReportInput} from "./contracts.js";
 import {createHandlers} from "./domain.js";
 import {createStore} from "./storage.js";
+import {validateOperator} from "./operator.js";
 import {createGate,type WorkContext} from "./load.js";
 import {codexPrincipal,natsPrincipal,activeIdentity,type Wire} from "./identity.js";
 import {startMcp} from "./mcp.js";
@@ -69,7 +70,7 @@ export async function startRuntime(cfg=loadConfig()){
   };
   const makeStore=(deadlineAt?:number)=>createStore(pool,{installationId:cfg.installationId,cursorKey:cfg.cursorKey,maxReports:cfg.maxReports,reportsPerMinute:cfg.reportsPerMinute,maxDatabaseBytes:cfg.maxDatabaseBytes,deadlineAt,targetGeneration:()=>readProcessing().targetGeneration});
   const execute=async(op:Operation,p:Principal,input:unknown,ctx:WorkContext,operator=false)=>{
-   const start=Date.now();let outcome="accepted";
+   const start=Date.now();let outcome="accepted";let contractWitness:string|undefined;
    try{
     if(ctx.signal.aborted||Date.now()>=ctx.deadlineAt)throw new Fault("DEADLINE_EXCEEDED");
     const core=createHandlers({store:makeStore(ctx.deadlineAt),evidence:(owner,ids)=>evidence(owner,ids,ctx)});
@@ -78,9 +79,10 @@ export async function startRuntime(cfg=loadConfig()){
     if(op==="report")counters[(value as any).replayed?"replayed":"accepted"]++;
     return value;
    }catch(error){
+    if(op==="report" && error instanceof RequestContentConflict)contractWitness=error.reference;
     const dto=failure(error,op==="report"||op==="review");outcome=dto.code;counters[dto.code]=(counters[dto.code]??0)+1;throw error;
    }finally{
-    console.log(JSON.stringify({service:"bug-hunt",operation:op,outcome,duration_ms:Date.now()-start,request_id_sha256:typeof (input as any)?.request_id==="string"?createHash("sha256").update((input as any).request_id).digest("hex"):undefined}));
+    console.log(JSON.stringify({service:"bug-hunt",operation:op,outcome,contract_witness:contractWitness?"request_payload_changed":undefined,contract_ref:contractWitness,duration_ms:Date.now()-start,request_id_sha256:typeof (input as any)?.request_id==="string"?createHash("sha256").update((input as any).request_id).digest("hex"):undefined}));
    }
   };
   const executeAgent=async(op:Operation,p:Principal,input:unknown,ctx:WorkContext)=>{
@@ -146,6 +148,20 @@ export async function startRuntime(cfg=loadConfig()){
       }
       if(!input||Array.isArray(input)||Object.keys(input).some(k=>!["context","input"].includes(k))||!("context" in input)||!("input" in input))throw new Fault("INVALID_ARGUMENT");
       const p=await natsPrincipal(wire,input.context);
+      if (Object.hasOwn(input.input??{},"action") && ["get","review","operator-list"].includes(endpoint)) {
+       const store=makeStore(ctx.deadlineAt);
+       const action=input.input;
+       if (endpoint==="review") {
+        validateOperator(action,["prepare","installed"]);
+        return store.remediation(p,action);
+       }
+       if (endpoint==="operator-list") {
+        validateOperator(action,["summary"]);
+        return store.operatorSummary(p);
+       }
+       validateOperator(action,["task-read"]);
+       return {task:await store.readRemediation(p,action.case_id,action.include_priority===true)};
+      }
       if((endpoint==="get"&&(p.source==="web"||p.source==="hermes"))||(endpoint==="report"&&p.source==="hermes"))return executeAgent(endpoint,p,input.input,ctx);
       return execute(endpoint==="operator-list"?"list":endpoint as Operation,p,input.input,ctx,endpoint==="operator-list");
      },mutation).then(value=>msg.respond(Buffer.from(JSON.stringify(value))),error=>{

@@ -297,6 +297,8 @@
       "apps/web/app/bug-hunt/page.tsx",
       "apps/web/app/bug-hunt/queue-search.ts",
       "apps/web/app/bug-hunt/queue.tsx",
+      "apps/web/app/bug-hunt/operator.tsx",
+      "services/bug-hunt/schemas/operator.schema.json",
       "apps/web/app/bug-hunt/repeats.tsx",
       "apps/web/app/bug-hunt/screen.tsx",
       "apps/web/app/bug-hunt/styles.css",

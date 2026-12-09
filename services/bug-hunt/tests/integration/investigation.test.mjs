@@ -6,6 +6,9 @@ import {randomUUID} from 'node:crypto';
 import {Pool} from 'pg';
 import {migrate} from '../../dist/migrate.js';
 import {createStore} from '../../dist/storage.js';
+import {RequestContentConflict} from '../../dist/contracts.js';
+import {validateOperator} from '../../dist/operator.js';
+import {requestWitnessSource} from '../../dist/investigation-contract.js';
 
 const fixture = process.env.BUG_HUNT_DIAGNOSTIC_PG_PORT;
 const source = process.env.BUG_HUNT_DIAGNOSTIC_RESTORE !== '1';
@@ -32,11 +35,19 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
    assert.equal(card.investigation.state,'processed');
    assert.equal(card.investigation.result.verdict,'confirmed');
    assert.deepEqual(card.report.observation,input.observation);
+   const task=await store.readRemediation(principal,receipt.case_id);
+   assert.equal(task.state,"installed");
+   assert.equal((await store.readRemediation(principal,receipt.case_id,true)).priority,"high");
+   assert.equal(task.installation.change_ref,"fixture-change");
+   assert.deepEqual(task.evidence,card.investigation.result.evidence);
    return;
   }
   await migrate(owner,'bug_hunt_owner','bug_hunt_app');
   await migrate(owner,'bug_hunt_owner','bug_hunt_app');
+  const empty=await store.operatorSummary({...other,source:'web',reviewer:true});
+  assert.equal(empty.observations,0);assert.equal(empty.mean_seconds,null);assert.equal(empty.metered,0);
   const receipt = await store.report(principal,input,noEvidence);
+  await assert.rejects(store.report(principal,{...input,observation:{...input.observation,title:'Changed fixture'}},noEvidence),RequestContentConflict);
   const claim = {request_id:randomUUID(), case_id:receipt.case_id};
   await assert.rejects(store.claimInvestigation(other,claim),{code:'NOT_FOUND'});
   const [job,replay] = await Promise.all([store.claimInvestigation(principal,claim),store.claimInvestigation(principal,claim)]);
@@ -45,13 +56,47 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal((await store.claimInvestigation(principal,{...claim,request_id:randomUUID()})).state,'no_work');
   const result = {verdict:'confirmed',description:'The worker was in failed state.',scope:{commit_sha:input.observation.commit_sha},
    evidence:[{source:'ansible:systemd',observed_at:'2026-11-18T00:00:00Z',fact:'ActiveState=failed'}],advice:{kind:'stop',text:'Wait for service recovery.'}};
-  const finish = {request_id:randomUUID(), investigation_id:job.investigation_id, result};
+  const finish = {request_id:randomUUID(), investigation_id:job.investigation_id,total_tokens:500, result};
   await assert.rejects(store.finishInvestigation(other,'complete',finish),{code:'NOT_FOUND'});
   await assert.rejects(store.finishInvestigation(principal,'fail',finish),{code:'INVALID_ARGUMENT'});
   assert.equal((await store.finishInvestigation(principal,'complete',finish)).state,'completed');
   assert.equal((await store.finishInvestigation(principal,'complete',finish)).replayed,true);
   assert.equal((await store.getWithInvestigation(principal,{case_id:receipt.case_id})).investigation.state,'processed');
   assert.deepEqual((await store.getWithInvestigation(principal,{case_id:receipt.case_id})).investigation.result,result);
+  const prepare={action:"prepare",priority:"high",request_id:randomUUID(),case_id:receipt.case_id,investigation_id:job.investigation_id};
+  validateOperator(prepare,["prepare"]);
+  const {priority:unusedPriority,...legacyPrepare}=prepare;
+  validateOperator(legacyPrepare,["prepare"]);
+  assert.throws(()=>validateOperator({...prepare,priority:"critical"},["prepare"]),{code:"INVALID_ARGUMENT"});
+  validateOperator({action:"task-read",case_id:receipt.case_id,include_priority:true},["task-read"]);
+  const reviewer={...other,source:"web",reviewer:true};
+  await assert.rejects(store.operatorSummary(principal),{code:"FORBIDDEN"});
+  const summary=await store.operatorSummary(reviewer);
+  assert.equal(summary.observations,1);
+  assert.equal(summary.completed_attempts,1);
+  assert.equal(summary.total_tokens,null);
+  assert.equal(summary.compared,0);
+  await assert.rejects(store.remediation(principal,prepare),{code:"FORBIDDEN"});
+  const [firstTask,secondTask]=await Promise.all([store.remediation(reviewer,prepare),
+    store.remediation(reviewer,{...prepare,request_id:randomUUID()})]);
+  assert.equal(firstTask.task_id,secondTask.task_id);
+  assert.equal((await store.remediation(reviewer,prepare)).replayed,true);
+  await assert.rejects(store.remediation(reviewer,{...prepare,request_id:randomUUID(),investigation_id:randomUUID()}),{code:"REVISION_CONFLICT"});
+  const task=await store.readRemediation(principal,receipt.case_id);
+  assert.deepEqual(task.evidence,result.evidence);
+  assert.equal(Object.hasOwn(task,"priority"),false);
+  assert.equal((await store.readRemediation(principal,receipt.case_id,true)).priority,"high");
+  await assert.rejects(store.remediation(reviewer,{...prepare,priority:"low"}),{code:"IDEMPOTENCY_CONFLICT"});
+  await assert.rejects(store.remediation(reviewer,{...prepare,priority:"low",request_id:randomUUID()}),{code:"REVISION_CONFLICT"});
+  assert.equal(task.investigation_id,job.investigation_id);
+  await assert.rejects(store.readRemediation(other,receipt.case_id),{code:"NOT_FOUND"});
+  const installed={action:"installed",request_id:randomUUID(),case_id:receipt.case_id,task_id:task.task_id,
+   change_ref:"fixture-change",installed_version:"fixture-release",verification:"Read now returns ready on the installed fixture."};
+  await assert.rejects(store.remediation(reviewer,{...installed,task_id:randomUUID()}),{code:"REVISION_CONFLICT"});
+  await store.remediation(reviewer,installed);
+  assert.equal((await store.remediation(reviewer,installed)).replayed,true);
+  assert.equal((await store.readRemediation(principal,receipt.case_id)).installation.installed_version,"fixture-release");
+  await assert.rejects(store.remediation(reviewer,{...installed,verification:"different"}),{code:"IDEMPOTENCY_CONFLICT"});
   assert.equal('investigation' in await store.get(principal,{case_id:receipt.case_id}),false);
   const secondInput = {...input,request_id:randomUUID()};
   const second = await store.report(principal,secondInput,noEvidence);
@@ -59,6 +104,10 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal(known.applicability,'exact');
   assert.equal(known.state,'pending');
   assert.equal(known.case_id,receipt.case_id);
+  await store.remediation(reviewer,{...legacyPrepare,request_id:randomUUID(),case_id:second.case_id,investigation_id:known.id});
+  const legacy=await store.readRemediation(principal,second.case_id,true);
+  assert.equal(legacy.state,"prepared");
+  assert.equal(Object.hasOwn(legacy,"priority"),false);
   const changedInput = {request_id:randomUUID(),observation:{...input.observation,commit_sha:'b'.repeat(40)}};
   const changed = await store.report(principal,changedInput,noEvidence);
   assert.equal((await store.investigationForReport(principal,changed.case_id,changedInput)).applicability,'none');
@@ -77,7 +126,10 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal(sharedJob.state,'running');
   const sharedFinish={...finish,request_id:randomUUID(),investigation_id:sharedJob.investigation_id};
   await assert.rejects(store.finishInvestigation(other,'complete',sharedFinish),{code:'NOT_FOUND'});
+  await store.markInvestigationDispatch(service,{request_id:randomUUID(),investigation_id:sharedJob.investigation_id});
   assert.equal((await store.finishInvestigation(service,'complete',sharedFinish)).state,'completed');
+  const metered=await store.operatorSummary(reviewer);
+  assert.equal(metered.dispatched,1);assert.equal(metered.metered,1);assert.equal(metered.total_tokens,'500');
   assert.equal((await store.getWithInvestigation(other,{case_id:foreign.case_id})).investigation.state,'processed');
   await assert.rejects(store.getWithInvestigation(principal,{case_id:foreign.case_id}),{code:'NOT_FOUND'});
   const orphan=await store.report(other,{...input,request_id:randomUUID()},noEvidence);
@@ -102,6 +154,61 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.notEqual(reattempt.investigation_id,interrupted.investigation_id);
   assert.equal((await store.getWithInvestigation(other,{case_id:foreign.case_id})).investigation.state,'processed');
 
+
+  const correlation=input.request_id;
+  const eventObservation={...input.observation,component_id:"bug-hunt",operation:"report",run_id:correlation,error_code:"IDEMPOTENCY_CONFLICT"};
+  let observedWitness;
+  await assert.rejects(store.report(principal,{...input,observation:{...input.observation,title:"Changed again"}},noEvidence),
+   error=>{observedWitness=error.reference;return error instanceof RequestContentConflict;});
+  for(const [p,op,match] of [[principal,"report",true],[other,"report",false],[principal,"review",false],
+   [{...principal,actorId:"codex:second"},"report",false]]){
+   const card=await store.report(p,{request_id:randomUUID(),observation:{...eventObservation,operation:op}},noEvidence);
+   const details=await store.readInvestigationCard(service,{case_id:card.case_id});
+   assert.equal(details.hints.contract_ref===observedWitness,match);
+   if(match){
+    const job=await store.claimInvestigation(service,{request_id:randomUUID(),case_id:card.case_id});
+    const witness={...result,verdict:"expected_behavior",evidence:[{...result.evidence[0],source:requestWitnessSource}]};
+    await store.finishInvestigation(service,"complete",{request_id:randomUUID(),investigation_id:job.investigation_id,result:witness});
+    const repeated={request_id:randomUUID(),observation:{...eventObservation,run_id:randomUUID()}};
+    const next=await store.report(principal,repeated,noEvidence);
+    assert.notEqual((await store.investigationForReport(principal,next.case_id,repeated)).applicability,"exact");
+   }
+  }
+
+  for (const [index, change] of [
+   {scope:{commit_sha:'f'.repeat(40)}},
+   {verdict:'insufficient_evidence'},
+  ].entries()) {
+   const observation={...input.observation,operation:'scoped advice '+index};
+   const record=await store.report(principal,{request_id:randomUUID(),observation},noEvidence);
+   const attempt=await store.claimInvestigation(principal,{request_id:randomUUID(),case_id:record.case_id});
+   const scoped={...result,...change};
+   await store.finishInvestigation(principal,'complete',{request_id:randomUUID(),investigation_id:attempt.investigation_id,result:scoped});
+   const card=await store.getWithInvestigation(principal,{case_id:record.case_id});
+   assert.equal(card.investigation.result.advice,undefined);
+   assert.deepEqual(card.investigation.result.evidence,scoped.evidence);
+   await assert.rejects(store.remediation(reviewer,{...prepare,request_id:randomUUID(),case_id:record.case_id,investigation_id:attempt.investigation_id}),{code:'REVISION_CONFLICT'});
+   const replay=await store.investigationForReport(principal,record.case_id,{observation});
+   assert.deepEqual(replay,card.investigation);
+  }
+
+  const versioned={...input.observation,component_version:'a\r\nb'};
+  const original=await store.report(principal,{request_id:randomUUID(),observation:versioned},noEvidence);
+  const attempt=await store.claimInvestigation(principal,{request_id:randomUUID(),case_id:original.case_id});
+  await store.finishInvestigation(principal,'complete',{request_id:randomUUID(),investigation_id:attempt.investigation_id,
+   result:{...result,scope:{...result.scope,component_version:versioned.component_version}}});
+  const normalizedInput={request_id:randomUUID(),observation:{...versioned,component_version:'a\nb'}};
+  const normalized=await store.report(principal,normalizedInput,noEvidence);
+  assert.notEqual((await store.investigationForReport(principal,normalized.case_id,normalizedInput)).applicability,'exact');
+  const normalizedAttempt=await store.claimInvestigation(principal,{request_id:randomUUID(),case_id:normalized.case_id});
+  await store.finishInvestigation(principal,'complete',{request_id:randomUUID(),investigation_id:normalizedAttempt.investigation_id,
+   result:{...result,scope:{...result.scope,component_version:normalizedInput.observation.component_version}}});
+  const repeatVersioned={request_id:randomUUID(),observation:versioned};
+  const repeated=await store.report(principal,repeatVersioned,noEvidence);
+  const exact=await store.investigationForReport(principal,repeated.case_id,repeatVersioned);
+  assert.equal(exact.applicability,'exact');
+  assert.equal(exact.case_id,original.case_id);
+  await store.review({...principal,reviewer:true},{request_id:randomUUID(),case_id:repeated.case_id,expected_revision:1,review_state:'archived',explanation:'Fixture finished'});
 
   const competing = await store.claimInvestigation(principal,{request_id:randomUUID(),case_id:changed.case_id});
   await store.review({...other,reviewer:true},{request_id:randomUUID(),case_id:changed.case_id,expected_revision:1,review_state:'archived',explanation:'Manual decision'});

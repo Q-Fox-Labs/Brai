@@ -1,0 +1,367 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:brai:bug-hunt:operator",
+  "definitions": {
+    "priority": {"enum": ["low", "normal", "high", "urgent"]},
+    "prepare": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "const": "prepare"
+        },
+        "request_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "case_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "investigation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "priority": {"$ref": "#/definitions/priority"}
+      },
+      "required": [
+        "action",
+        "request_id",
+        "case_id",
+        "investigation_id"
+      ],
+      "additionalProperties": false
+    },
+    "installed": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "const": "installed"
+        },
+        "request_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "case_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "task_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "change_ref": {
+          "type": "string",
+          "pattern": "\\S",
+          "minLength": 1
+        },
+        "installed_version": {
+          "type": "string",
+          "not": {"pattern": "^\\s*[Uu][Nn][Kk][Nn][Oo][Ww][Nn]\\s*$"},
+          "pattern": "\\S",
+          "minLength": 1
+        },
+        "verification": {
+          "type": "string",
+          "pattern": "\\S",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "case_id",
+        "task_id",
+        "change_ref",
+        "installed_version",
+        "verification"
+      ],
+      "additionalProperties": false
+    },
+    "task-read": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "const": "task-read"
+        },
+        "include_priority": {"type": "boolean"},
+        "case_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "action",
+        "case_id"
+      ],
+      "additionalProperties": false
+    },
+    "summary": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "const": "summary"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "task": {
+      "type": "object",
+      "properties": {
+        "priority": {"$ref": "#/definitions/priority"},
+        "task_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "case_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "investigation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "source_case_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "title": {
+          "type": "string"
+        },
+        "component_id": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "expected": {
+          "type": "string"
+        },
+        "observed": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "source": {
+                "type": "string"
+              },
+              "fact": {
+                "type": "string"
+              },
+              "observed_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "source",
+              "fact",
+              "observed_at"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "recorded_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "state": {
+          "enum": [
+            "prepared",
+            "installed"
+          ]
+        },
+        "installation": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "task_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "case_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "change_ref": {
+                  "type": "string"
+                },
+                "installed_version": {
+                  "type": "string"
+                },
+                "verification": {
+                  "type": "string"
+                },
+                "recorded_at": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "task_id",
+                "case_id",
+                "change_ref",
+                "installed_version",
+                "verification",
+                "recorded_at"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "task_id",
+        "case_id",
+        "investigation_id",
+        "source_case_id",
+        "title",
+        "component_id",
+        "description",
+        "operation",
+        "expected",
+        "observed",
+        "scope",
+        "evidence",
+        "recorded_at",
+        "state",
+        "installation"
+      ],
+      "additionalProperties": false
+    },
+    "task-response": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/task"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "additionalProperties": false
+    },
+    "mutation-response": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "case_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "state": {
+          "enum": [
+            "prepared",
+            "installed"
+          ]
+        },
+        "replayed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "task_id",
+        "case_id",
+        "state",
+        "replayed"
+      ],
+      "additionalProperties": false
+    },
+    "summary-response": {
+      "type": "object",
+      "properties": {
+        "observations": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "repeats": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "repeat_groups": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "completed_attempts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "classified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "compared": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "agreed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dispatched": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "metered": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mean_seconds": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "total_tokens": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]+$"
+        }
+      },
+      "required": [
+        "observations",
+        "repeats",
+        "repeat_groups",
+        "completed_attempts",
+        "classified",
+        "compared",
+        "agreed",
+        "dispatched",
+        "metered",
+        "mean_seconds",
+        "total_tokens"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

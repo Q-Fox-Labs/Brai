@@ -10,6 +10,7 @@ import uuid
 from contextvars import ContextVar
 from types import SimpleNamespace
 from .ipc import RpcError
+from .native_policy import bug_hunt_turn, new_bug_hunt_turn
 from .scope import (delivery_scope, input_delivery, ephemeral_input, final_text_session,
                     operator_assignment, prepared_response, prepared_voice)
 from .telegram_proxy import BotProxy
@@ -111,6 +112,7 @@ def make_adapter(config, platform, peer, publish_file):
             external = not getattr(event, 'internal', False)
             token = input_delivery.set(getattr(event, '_brai_identity_input_id', None)) if external else None
             scope_token = delivery_scope.set(getattr(event, '_brai_delivery_scope', None)) if external else None
+            stop_token = bug_hunt_turn.set(new_bug_hunt_turn()) if external else None
             response_token = prepared_response.set(None)
             voice_token = prepared_voice.set([0])
             try:
@@ -118,6 +120,8 @@ def make_adapter(config, platform, peer, publish_file):
             finally:
                 prepared_response.reset(response_token)
                 prepared_voice.reset(voice_token)
+                if stop_token is not None:
+                    bug_hunt_turn.reset(stop_token)
                 if scope_token is not None:
                     delivery_scope.reset(scope_token)
                 if token is not None:

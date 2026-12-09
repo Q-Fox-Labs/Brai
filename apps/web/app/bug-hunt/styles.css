@@ -319,3 +319,8 @@
   .bh-proposal-comparison { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .bh-last-review { display: grid; gap: 4px; padding: 10px 12px; border-inline-start: 2px solid var(--bh-green); }
+
+.bh-fix-form { display: grid; gap: .8rem; margin-top: 1rem; }
+.bh-fix-form label { display: grid; gap: .3rem; }
+.bh-fix-form input, .bh-fix-form textarea { background: var(--background); color: inherit; border: 1px solid var(--border); border-radius: .4rem; padding: .5rem; }
+.bh-fix-form button { justify-self: start; }

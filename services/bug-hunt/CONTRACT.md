@@ -194,3 +194,5 @@ verification_status=unverified сохраняют прежний смысл. К�
 критерии и ограничения: [VERIFICATION.md](VERIFICATION.md). Машинные входы:
 schemas/verification-v3.schema.json; NATS: asyncapi-v3.json; локальный runner:
 runner.openrpc.json. Capability не означает, что verification worker включён.
+
+[Команды поручений и статистики оператора](SYSTEMATIZATION.md#поручения-и-статистика-оператора).
