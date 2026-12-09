@@ -205,6 +205,9 @@ test("a historical open card waits for new operation evidence without another mo
  assert.equal((await run()).skipped,1);
  facts.facts.push({unit:"verified-old-unit",event_matches:{"error_code+correlation_id+previous_commit":{count:1,commit_sha:hints.reported_commit}}});
  assert.equal((await run()).completed,1);
+ finding.result.evidence.push({source:"ansible:read_brai_bug_hunt_diagnostics",observed_at:at,
+  fact:JSON.stringify({fact:{unit:"verified-old-unit",event_matches:{"error_code+correlation_id+commit_sha":{count:1,commit_sha:hints.reported_commit}}}})});
+ assert.equal((await run()).skipped,1);
  delete hints.correlation_id;
  assert.equal((await snapshotQueue(call,new Date(at))).candidates.length,0);
 });

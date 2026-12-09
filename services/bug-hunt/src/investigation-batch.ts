@@ -39,7 +39,7 @@ function eventSignal(raw:unknown,commit:string,kind:string) {
  const fact=raw as {unit?:string;event_matches?:Record<string,{count:number;commit_sha:string;first_at?:string}>}|null;
  const event=fact?.event_matches?.[kind];
  if (!event || event.commit_sha!==commit || !Number.isSafeInteger(event.count) || event.count<=0) return;
- return JSON.stringify([kind,fact?.unit,commit,event.first_at,event.count]);
+ return JSON.stringify([fact?.unit,commit,event.first_at,event.count]);
 }
 
 function eventVersion(input:DiagnosticInput) {
@@ -64,8 +64,11 @@ function hasNewEvent(result:DiagnosticResult,input:DiagnosticInput) {
  for (const item of result.evidence) {
   if (item.source!=="ansible:read_brai_bug_hunt_diagnostics") continue;
   try {
-   const signal=eventSignal(JSON.parse(item.fact).fact,version.commit,version.kind);
-   if (signal) prior.add(signal);
+   const {fact}=JSON.parse(item.fact);
+   for (const kind of ["error_code+correlation_id+commit_sha","error_code+correlation_id+previous_commit"]) {
+    const signal=eventSignal(fact,version.commit,kind);
+    if (signal) prior.add(signal);
+   }
   } catch { /* У прежнего сборщика мог быть текстовый формат. */ }
  }
  return input.facts.some(fact=>{
