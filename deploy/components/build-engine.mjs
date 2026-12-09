@@ -37,11 +37,11 @@ export function verifyBuildReceipt(root,c,state,build) {
   if(!state.outputDigest)throw Error(`BUILD_OUTPUT_UNVERIFIED: ${c.id}: run explicit build`);
   if(state.outputDigest!==buildOutputDigest(root,c))throw Error(`BUILD_OUTPUT_MISMATCH: ${c.id}: run explicit build`);
 }
-export function command(root,c,text) {
+export function command(root,c,text,stdio='inherit') {
   if(!text)return;
   const environment={...process.env,NEXT_TELEMETRY_DISABLED:'1'};
   delete environment.CODEX_TOOL_CALL_ID;
-  const result=spawnSync(text,{cwd:join(root,c.directory),shell:true,stdio:'inherit',env:environment});
+  const result=spawnSync(text,{cwd:join(root,c.directory),shell:true,stdio,env:environment});
   if(result.error)throw result.error;
   if(result.status!==0)throw Error(`COMMAND_FAILED: ${c.id}: ${text}: ${result.status}`);
 }

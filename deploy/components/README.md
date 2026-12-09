@@ -24,7 +24,9 @@ fixtures создают собственный Git repository перед доб�
 `delivery.files` содержит только конкретные пути. `npm.workspaces` задаёт roots
 точного transitive runtime closure из `package-lock.json`; devDependencies не входят.
 
-Из корня репозитория:
+CLI возвращает результат в stdout в формате JSON. Журнал сборки и проверок идёт в stderr.
+
+Примеры запуска из корня репозитория
 
 ```sh
 node deploy/components/cli.mjs validate --base refs/remotes/origin/dev

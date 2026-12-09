@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readlinkSync, cpSync, rmSync, chmodSync, openSync, closeSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { discover, fingerprints, checkGroupFingerprint, sourceFiles } from './graph.mjs';
 import { execute } from './cli.mjs';
 const repository=resolve(import.meta.dirname,'../..');
@@ -71,6 +71,18 @@ test('Git source boundary excludes unreadable ignored live directories and keeps
   rmSync(join(root,'tools'),{recursive:true});
   assert.deepEqual(discover(root).order,['probe']);
  } finally {for(const path of ['.private-live','services/probe/generated'])chmodSync(join(root,path),0o700);}
+});
+test('CLI keeps build and check logs out of its JSON result', t => {
+ const root = fixture(t);
+ add(root,'probe');
+ put(root,'services/probe/build.mjs',"console.log('fixture build log')");
+ put(root,'services/probe/tests.mjs',"console.log('fixture check log')");
+ execFileSync('git',['-C',root,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-qm','fixture base']);
+ const result = spawnSync(process.execPath,[join(repository,'deploy/components/cli.mjs'),'check','probe','--root',root,'--base','HEAD'],{encoding:'utf8'});
+ assert.equal(result.status,0,result.stderr);
+ assert.equal(JSON.parse(result.stdout)[0].checked,true);
+ assert.match(result.stderr,/fixture build log/);
+ assert.match(result.stderr,/fixture check log/);
 });
 test('new described component enters pipeline without workflow editing; build once across build/check/package',async t=>{
  const root=fixture(t);add(root,'probe');

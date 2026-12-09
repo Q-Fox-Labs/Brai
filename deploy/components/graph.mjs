@@ -70,22 +70,25 @@ export function discover(root, {base, allowMissingBuildOutputs = false} = {}) {
       if (old.status==='active' && current.status==='active' && old.deploy.units.some(unit=>!current.deploy.units.includes(unit)&&![...components.values()].some(c=>c.status==='retired'&&c.deploy.units.includes(unit)))) throw Error(`DEPLOY_UNIT_REMOVED_WITHOUT_RETIREMENT: ${old.id}`);
     }
   }
-  const active = [...components.values()].filter(c=>c.status==='active');
-  const owner = path => [...components.values()].filter(c => path===c.directory || path.startsWith(c.directory+'/')).sort((a,b)=>b.directory.length-a.directory.length)[0];
+  const descriptors = [...components.values()];
+  const active = descriptors.filter(c => c.status === 'active');
+  const byDirectory = descriptors.slice().sort((a, b) => b.directory.length - a.directory.length);
+  const owner = path => byDirectory.find(c => path === c.directory || path.startsWith(c.directory + '/'));
   for (const file of files) {
+    const fileOwner = owner(file);
     if ((file==='package.json' || file.endsWith('/package.json')) && !active.some(c=>c.directory===dirname(file))) {
       const manifest=json(join(root,file));
       if(manifest.bin || Object.keys(manifest.scripts??{}).some(name=>/^(start($|:)|mcp$|migrate$|health$|trusted$)/.test(name))) throw Error(`MISSING_COMPONENT: ${file}`);
     }
-    if (/^(apps|services)\/[^/]+\/package\.json$/.test(file) && ![...components.values()].some(c=>c.directory===dirname(file))) throw Error(`MISSING_COMPONENT: ${file}`);
+    if (/^(apps|services)\/[^/]+\/package\.json$/.test(file) && !descriptors.some(c=>c.directory===dirname(file))) throw Error(`MISSING_COMPONENT: ${file}`);
     // Retired source can remain for history; its package cannot expose runtime scripts or bins.
-    if (owner(file)?.status==='retired') continue;
+    if (fileOwner?.status==='retired') continue;
     // New executable entrypoints must be explicitly admitted by their owner, including nested Python programs.
     const executable = (lstatSync(join(root,file)).mode & 0o111) && readFileSync(join(root,file),'utf8').startsWith('#!');
     if ((executable || /(^|\/)(main\.(ts|mjs|js|py)|runner\.py)$/.test(file)) && !file.includes('/tests/') && !file.includes('/test/')) {
-      if (!owner(file)?.executableSources.includes(file)) throw Error(`MISSING_EXECUTABLE: ${file}`);
+      if (!fileOwner?.executableSources.includes(file)) throw Error(`MISSING_EXECUTABLE: ${file}`);
     }
-    if (/(^|\/)Dockerfile$/.test(file) && /^(apps|services|dependencies)\//.test(file) && !owner(file)) throw Error(`MISSING_COMPONENT: ${file}`);
+    if (/(^|\/)Dockerfile$/.test(file) && /^(apps|services|dependencies)\//.test(file) && !fileOwner) throw Error(`MISSING_COMPONENT: ${file}`);
   }
   for (const c of components.values()) {
     if (c.renamedTo && (!components.has(c.renamedTo) || c.status!=='retired' || components.get(c.renamedTo).status!=='active')) throw Error(`INVALID_RENAME: ${c.id}`);
@@ -142,8 +145,9 @@ export function discover(root, {base, allowMissingBuildOutputs = false} = {}) {
   // Literal imports are checked as actual files, so a direct neighbor import cannot hide behind a broad graph edge.
   for (const c of active) {
     const admitted = new Set(c.dependencies.flatMap(d=>expand(root,d.inputs)));
-    const localInputs = new Set(expand(root,[...c.inputs.runtime,...c.inputs.build]));
-    for (const file of expand(root,c.inputs.runtime).filter(f=>/\.(mjs|js|ts|tsx)$/.test(f))) {
+    const runtimeInputs = expand(root,c.inputs.runtime);
+    const localInputs = new Set([...runtimeInputs, ...expand(root,c.inputs.build)]);
+    for (const file of runtimeInputs.filter(f=>/\.(mjs|js|ts|tsx)$/.test(f))) {
       const source = readFileSync(join(root,file),'utf8');
       const specifiers = [...source.matchAll(/(?:from\s*|import\s*\(|import\s*|new URL\s*\()(['"])([^'"\n]+)\1/g)].map(m=>m[2]);
       for (const specifier of specifiers) {

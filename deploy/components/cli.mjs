@@ -12,6 +12,7 @@ import {verifiedProof} from './web-build-cache.mjs';
 import {sealedInventory} from './sealed-dependencies.mjs';
 import {buildOutputDigest, verifyBuildReceipt as verifyPreparedBuild, command} from './build-engine.mjs';
 export {buildOutputInventory, buildOutputDigest} from './build-engine.mjs';
+const isCommandLine = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
 const defaultRoot=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
 export function verifyBuildReceipt(root,c,state,build) {
   if(!c.commands.build)return;
@@ -22,14 +23,15 @@ function saveState(path,state) {
   writeFileSync(temporary,JSON.stringify(state)+'\n');
   renameSync(temporary,path);
 }
+function componentStdio() {
+  // CLI оставляет stdout для JSON. При импорте модуля потоками управляет вызывающий.
+  const stdio = ['inherit', isCommandLine ? 2 : 'inherit', 'inherit'];
+  if (process.env.BRAI_PUBLISHER_PROOF_FD === '3') stdio.push(3);
+  return stdio;
+}
+/** Запускает сборку компонента с настроенными потоками и дескриптором подтверждения. */
 export function runComponentCommand(root,c,text) {
-  if(process.env.BRAI_PUBLISHER_PROOF_FD!=='3')return command(root,c,text);
-  if(!text)return;
-  const environment={...process.env,NEXT_TELEMETRY_DISABLED:'1'};
-  delete environment.CODEX_TOOL_CALL_ID;
-  const result=spawnSync(text,{cwd:join(root,c.directory),shell:true,stdio:['inherit','inherit','inherit',3],env:environment});
-  if(result.error)throw result.error;
-  if(result.status!==0)throw Error(`COMMAND_FAILED: ${c.id}: ${text}: ${result.status}`);
+  return command(root,c,text,componentStdio());
 }
 function checkEnvironment() {
   const environment={...process.env,NEXT_TELEMETRY_DISABLED:'1'};
@@ -40,9 +42,8 @@ function checkEnvironment() {
 function runCheckCommand(root,c,text,active) {
   if(!text)return Promise.resolve();
   const environment=checkEnvironment();
-  const stdio=process.env.BRAI_PUBLISHER_PROOF_FD==='3'?['inherit','inherit','inherit',3]:'inherit';
   return new Promise((resolve,reject)=>{
-    const child=spawn(text,{cwd:join(root,c.directory),shell:true,stdio,env:environment,detached:process.platform!=='win32'});
+    const child=spawn(text,{cwd:join(root,c.directory),shell:true,stdio:componentStdio(),env:environment,detached:process.platform!=='win32'});
     let failure;
     active.add(child);
     child.once('error',error=>{failure=error;});
@@ -344,4 +345,4 @@ export async function main(args=process.argv.slice(2)) {
   }
   console.log(JSON.stringify(await execute(root,action,ids,{base,includeDependencies}),null,2));
 }
-if (process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href) main().catch(error=>{console.error(error.message);process.exitCode=1;});
+if (isCommandLine) main().catch(error=>{console.error(error.message);process.exitCode=1;});
