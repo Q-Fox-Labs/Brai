@@ -13,11 +13,12 @@ import { Control, controlSubjects, respondControl, handlePrivateRpc } from '../c
 const root = new URL('../', import.meta.url);
 const json = async path => JSON.parse(await readFile(new URL(path, root), 'utf8'));
 const schema = await json('schemas/control.schema.json');
+const storage = await json('schemas/storage.schema.json');
 const auth = await json('../../auth/schemas/messages.schema.json');
 const rpc = await json('control.openrpc.json');
 const asyncapi = await readFile(new URL('asyncapi.yaml', root), 'utf8');
 const ajv = new Ajv({ strict: false });
-ajv.addSchema(auth); ajv.addSchema(schema);
+ajv.addSchema(auth); ajv.addSchema(schema); ajv.addSchema(storage);
 
 test('AsyncAPI parses and declares exact subjects and valid references', () => {
   const api = yaml.load(asyncapi);
@@ -30,6 +31,7 @@ test('AsyncAPI parses and declares exact subjects and valid references', () => {
       const ref = node.$ref;
       let target;
       if (ref.startsWith('./schemas/control.schema.json#/definitions/')) target = schema.definitions[ref.split('/').at(-1)];
+      else if (ref.startsWith('./schemas/storage.schema.json#/definitions/')) target = storage.definitions[ref.split('/').at(-1)];
       else if (ref.startsWith('#/')) target = ref.slice(2).split('/').reduce((value, key) => value?.[key], api);
       assert.notEqual(target, undefined, ref);
     }

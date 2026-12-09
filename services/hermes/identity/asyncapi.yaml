@@ -77,7 +77,7 @@ channels:
     messages:
       request:
         payload:
-          $ref: "./schemas/control.schema.json#/definitions/StorageFilesRequest"
+          $ref: "./schemas/storage.schema.json#/definitions/StorageFilesRequest"
   adminStorageUsage:
     address: brai.hermes.identity.v1.admin-storage-usage
     bindings:
@@ -86,7 +86,7 @@ channels:
     messages:
       request:
         payload:
-          $ref: "./schemas/control.schema.json#/definitions/StorageUsageRequest"
+          $ref: "./schemas/storage.schema.json#/definitions/StorageUsageRequest"
   adminArtifactsList:
     address: brai.hermes.identity.v1.admin-artifacts-list
     bindings:
@@ -138,10 +138,10 @@ channels:
           $ref: "./schemas/control.schema.json#/definitions/ChatControlResponse"
       adminStorageFiles:
         payload:
-          $ref: "./schemas/control.schema.json#/definitions/StorageFilesResponse"
+          $ref: "./schemas/storage.schema.json#/definitions/StorageFilesResponse"
       adminStorageUsage:
         payload:
-          $ref: "./schemas/control.schema.json#/definitions/StorageUsageResponse"
+          $ref: "./schemas/storage.schema.json#/definitions/StorageUsageResponse"
       adminArtifactsList:
         payload:
           $ref: "./schemas/control.schema.json#/definitions/ArtifactsListResponse"
