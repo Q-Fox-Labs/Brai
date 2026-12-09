@@ -136,7 +136,8 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
    ...("hints" in detail && detail.hints.reported_commit?{reported_commit:detail.hints.reported_commit}:{}),
    ...("hints" in detail && detail.hints.contract_ref?{contract_ref:detail.hints.contract_ref}:{}),
    since:second(new Date(historical?occurred:beforeReport?0:registered)),until:second(historical || beforeReport?new Date(registered):now),
-   known:detail.investigation.applicability==="exact" && !!detail.investigation.result});
+   known:detail.investigation.applicability==="exact" && !!detail.investigation.result &&
+    (!installed || (target===installed.environment && !!current && detail.investigation.result.scope.commit_sha===current))});
  }
  return {as_of,examined,outcome_unknown:unknown,candidates,review_sets:currentReviewSets(reviewCases,installed)};
 }
