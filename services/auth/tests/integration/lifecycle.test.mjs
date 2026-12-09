@@ -30,8 +30,8 @@ test("admin lifecycle serializes grants, revokes, leases and explicit retries",a
  let userId;
  try {
   await promisify(execFile)(process.execPath,[new URL("../../dist/migrate.js",import.meta.url).pathname],{env:{...process.env,AUTH_DATABASE_URL:ownerURL,AUTH_OWNER_ROLE:"auth_owner",AUTH_APP_ROLE:"auth_app",AUTH_SECRET:secret,AUTH_ORIGIN:"https://fixture.example",AUTH_EMAIL_FROM:"Fixture <test@example.com>"},timeout:30000});
-  await owner.query('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,$2,$3,false,now(),now())',[actor,"Fixture admin",actor+"@fixture.example"]);
-  await owner.query("INSERT INTO brai_identity(user_id,telegram_id,profile_id,role,status) VALUES($1,$2,$3,'admin','active')",[actor,telegramId+"1",randomUUID()]);
+  await owner.query('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,$2,$3,false,now(),now())',[actor,"Fixture creator",actor+"@fixture.example"]);
+  await owner.query("INSERT INTO brai_identity(user_id,telegram_id,profile_id,role,status) VALUES($1,$2,$3,'creator','active')",[actor,telegramId+"1",randomUUID()]);
   const grants=await Promise.all(Array.from({length:6},()=>action("users-add",{requestId,telegramId})));
   assert.ok(grants.every(r=>r.status===200));
   assert.equal(new Set(grants.map(r=>r.body.operation.id)).size,1);
@@ -61,9 +61,8 @@ test("admin lifecycle serializes grants, revokes, leases and explicit retries",a
   assert.equal(stopped.kind,"stop");
   assert.equal((await lifecycleWorker(app,"complete",{operationId:stopped.id,leaseToken:stopped.leaseToken,success:true})).accepted,true);
   await owner.query('UPDATE "user" SET name=$2 WHERE id=$1',[userId,"Preserved fixture"]);
-  await action("role-set",{userId,role:"admin"});
   const restored=await action("users-add",{requestId:randomUUID(),telegramId});
-  assert.equal(restored.body.user.id,userId);assert.equal(restored.body.user.profileId,profileId);assert.equal(restored.body.user.role,"admin");assert.equal(restored.body.user.name,"Preserved fixture");
+  assert.equal(restored.body.user.id,userId);assert.equal(restored.body.user.profileId,profileId);assert.equal(restored.body.user.role,"user");assert.equal(restored.body.user.name,"Preserved fixture");
   const failure=(await lifecycleWorker(app,"claim",{workerId:"failure"})).operation;
   const failed=await lifecycleWorker(app,"complete",{operationId:failure.id,leaseToken:failure.leaseToken,success:false,errorCode:"PROFILE_FAILED"});
   assert.equal(failed.operation.state,"failed");
@@ -77,6 +76,16 @@ test("admin lifecycle serializes grants, revokes, leases and explicit retries",a
   assert.equal((await lifecycleWorker(app,"complete",{operationId:expired.id,leaseToken:expired.leaseToken,success:true})).accepted,false);
   assert.equal((await lifecycleWorker(app,"complete",{operationId:resumed.id,leaseToken:resumed.leaseToken,success:true})).accepted,true);
   assert.equal((await profileReady(app,userId,profileId)).status,"active");
+  assert.equal(await issueCode(app,secret,telegramId),null);
+  const promotion=await action("role-set",{userId,role:"creator"});
+  assert.equal(promotion.status,200);
+  assert.equal(promotion.body.user.status,"provisioning");
+  assert.equal(promotion.body.user.profileId,profileId);
+  assert.equal((await lifecycleWorker(app,"claim",{workerId:"legacy-promotion"})).operation,null);
+  const promotionTask=(await lifecycleWorker(app,"claim",{workerId:"promotion",rolePolicyVersion:1})).operation;
+  assert.equal(promotionTask.id,promotion.body.operation.id);
+  assert.equal((await lifecycleWorker(app,"complete",{operationId:promotionTask.id,leaseToken:promotionTask.leaseToken,success:true})).accepted,true);
+  assert.equal((await profileReady(app,userId,profileId)).role,"creator");
   const cfg={identityMode:"telegram",origin:"https://fixture.example",trustedOrigins:["https://fixture.example"],secret};
   const engine=createAuth(cfg,app);
   const login=async(code)=>engine.handler(new Request(cfg.origin+"/api/auth/brai/telegram-redeem",{method:"POST",headers:{origin:cfg.origin,"content-type":"application/json","x-forwarded-for":"192.0.2.77"},body:JSON.stringify({code})}));
