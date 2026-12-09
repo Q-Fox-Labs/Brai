@@ -167,6 +167,7 @@ class CacheRevocation(unittest.IsolatedAsyncioTestCase):
         delivery=self.results/'.delivery'/('b'*64)/('12-'+self.aid+'.mov')
         delivery.parent.mkdir(parents=True)
         delivery.write_bytes(b'old delivery')
+        deleted_id = self.aid
         class Port:
             def __init__(self):
                 self.calls=[]
@@ -174,7 +175,8 @@ class CacheRevocation(unittest.IsolatedAsyncioTestCase):
             def call(self, method,args,**kwargs):
                 self.calls.append(method)
                 if method=='files.get':
-                    return dict(artifactId=args['artifactId'],status=self.status)
+                    status = 'deleted' if args['artifactId'] == deleted_id else self.status
+                    return dict(artifactId=args['artifactId'],status=status)
                 raise RuntimeError('NOT_READY')
         backend=Port()
         files=FileStore(self.base/'state',self.results,'owner',backend)

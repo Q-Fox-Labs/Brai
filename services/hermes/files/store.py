@@ -102,7 +102,6 @@ class FileStore:
                 CREATE TABLE IF NOT EXISTS deliveries (identity TEXT PRIMARY KEY, payload TEXT NOT NULL, state TEXT NOT NULL, receipts TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS delivery_latest (fingerprint TEXT PRIMARY KEY, identity TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS leases (operation TEXT NOT NULL, artifact TEXT NOT NULL, pid INTEGER NOT NULL, started TEXT NOT NULL, PRIMARY KEY(operation, artifact));
-                CREATE TABLE IF NOT EXISTS retired_artifacts (artifact TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS aliases (path TEXT PRIMARY KEY, artifact TEXT NOT NULL, ref TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS publications (identity TEXT PRIMARY KEY, path TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS routes (group_key TEXT PRIMARY KEY, route TEXT NOT NULL);
@@ -289,8 +288,6 @@ class FileStore:
         metadata = self.call("files.get", {"artifactId": aid})
         if not isinstance(metadata, dict) or metadata.get("artifactId") != aid or metadata.get("status") != "deleted":
             return False
-        with self.db() as db:
-            db.execute("INSERT OR IGNORE INTO retired_artifacts VALUES (?)", (aid,))
         return metadata
 
     def retire_delivery_copies(self, aid):
@@ -321,17 +318,10 @@ class FileStore:
                 continue
         return results
 
-    def retired(self, aids):
-        with self.db() as db:
-            return any(db.execute("SELECT 1 FROM retired_artifacts WHERE artifact=?", (aid,)).fetchone()
-                       for aid in aids)
-
     def fetch(self, aid):
         """Каждый доступ подтверждает ready/owner у publisher; локальный кэш не authority."""
         with self.lock("cache"):
             aid = artifact_id(aid)
-            if self.retired((aid,)):
-                raise FileError("ARTIFACT_DELETED")
             try:
                 result = self.call("files.fetch", {"artifactId": aid})
             except FileError as unavailable:
@@ -635,8 +625,6 @@ class FileStore:
                     if process_start(row["pid"]) != row["started"]:
                         db.execute("DELETE FROM leases WHERE operation=?", (row["operation"],))
                 leased = {row[0] for row in db.execute("SELECT artifact FROM leases")}
-                retired = {row[0] for row in db.execute("SELECT artifact FROM retired_artifacts")}
-                retired_paths = {row[0] for row in db.execute("SELECT path FROM aliases JOIN retired_artifacts USING(artifact)")}
                 cached = db.execute("SELECT artifact, ref FROM aliases UNION SELECT artifact, ref FROM items "
                                     "WHERE artifact IS NOT NULL AND ref IS NOT NULL").fetchall()
             work = self.work / key([self.owner, operation])
@@ -654,7 +642,7 @@ class FileStore:
             for row in originals:
                 original = row['path']
                 path = Path(original)
-                if (original not in retired_paths and original not in pending and path.is_absolute() and path.exists() and not path.is_symlink()
+                if (original not in pending and path.is_absolute() and path.exists() and not path.is_symlink()
                         and path.is_file() and not path.is_relative_to(self.cache)
                         and not any(path.resolve().is_relative_to(root) for root in retained)
                         and any(path.resolve().is_relative_to(root) for root in self.temporary_roots)
@@ -666,11 +654,11 @@ class FileStore:
                         try:
                             with worker_cache_directory(root, *path.parent.relative_to(root).parts) as directory:
                                 retire_cache_file(directory, path.name, os.getuid(), json.loads(row['ref']))
-                        except FileNotFoundError:
+                        except (FileNotFoundError, PermissionError, NotADirectoryError):
                             continue
             for row in cached:
                 aid = artifact_id(row['artifact'])
-                if aid in retired or aid in leased:
+                if aid in leased:
                     continue
                 ref = json.loads(row['ref'])
                 name = ref.get('filename')
@@ -683,7 +671,7 @@ class FileStore:
                         retire_cache_file(directory, name, os.getuid(), ref)
                         if not os.listdir(directory):
                             path.rmdir()
-                except FileNotFoundError:
+                except (FileNotFoundError, PermissionError, NotADirectoryError):
                     continue
 
     def resume_publications(self):

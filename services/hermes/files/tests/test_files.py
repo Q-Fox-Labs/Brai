@@ -627,6 +627,20 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         self.store.cleanup('other')
         self.assertEqual(original.read_bytes(), b'edited by the owner')
 
+    def test_shared_temporary_root_cannot_interrupt_other_cleanup(self):
+        shared = self.root / 'shared-input'
+        shared.mkdir()
+        shared.chmod(0o775)
+        self.store.temporary_roots += (shared,)
+        self.store.read_roots += (shared,)
+        source = shared / 'video.mov'
+        source.write_bytes(b'original')
+        published = self.store.publish(source, 'shared')
+        source.write_bytes(b'edit')
+        self.store.cleanup('other')
+        self.assertEqual(source.read_bytes(), b'edit')
+        self.assertFalse(Path(published['localPath']).exists())
+
     def test_published_file_stays_in_conversation_workspace_after_cleanup(self):
         source = SimpleNamespace(platform='telegram', chat_id='chat', thread_id='topic', user_id='alice', profile='dev')
         agent = SimpleNamespace(session_id='session')
