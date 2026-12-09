@@ -90,6 +90,12 @@ Worker обновляет send_typing каждые две секунды от п
 
 Оператор может открыть дополнительное соединение того же доверенного ingress UID только для bootstrap `health` без `require_tools`. Оно не получает dispatch/cancel/interactive, не меняет основной peer и не останавливает native lifecycle при закрытии. Полная operational-проверка выполняется по основному duplex каналу. Native `/bg` и `/btw` снимают только истекающий turn scope при создании отдельной задачи; поздняя доставка заново проверяет владельца и сохранённый маршрут.
 
+В ответе `health` поле `policyReady` равно `true`, если worker перешёл в
+рабочее состояние (`operational=true`) и подготовка политики завершилась без
+ошибки. Во время отложенной подготовки `operational` уже может быть `true`,
+а `policyReady` остаётся `false`. Вызов `health` не ждёт этой подготовки.
+При остановке worker отклоняет `health`.
+
 Bridge публикует основной канал только после `health(require_tools=true)` с
 `operational=true` и совпадением владельца и канонического Telegram ID. До этого
 не отправляются `dispatch`, interactive и release RPC. Меню команд Telegram скрыто

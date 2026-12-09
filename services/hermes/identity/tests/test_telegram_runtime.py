@@ -1446,6 +1446,28 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual([c.args[0] for c in call.await_args_list], expected_calls)
                     notice.assert_awaited_once()
 
+    async def test_invite_welcome_offers_web_login_only_to_creator(self):
+        for role in ('guest', 'user', 'admin', 'creator'):
+            with self.subTest(role=role):
+                adapter = NS(_bot=NS(id=11))
+                update = NS(update_id=42, effective_user=NS(id=123, is_bot=False, full_name='Fixture'),
+                            effective_chat=NS(id=123, type='private'), effective_message=NS(
+                                sender_chat=None, business_connection_id=None, text='/start invite_abcdefghijklmnop'))
+                snapshot = {'state': 'unregistered'}
+                resolver = NS(mirror=NS(snapshot=Mock(return_value=snapshot)), schedule_welcome=Mock())
+                invited_profile = {**profile(), 'role': role}
+                broker = AsyncMock(side_effect=[snapshot, invited_profile])
+                with patch.dict(runtime._resolvers, {id(adapter): resolver}), \
+                        patch.object(runtime, 'broker_call', broker), \
+                        patch.object(runtime, '_control_reply', AsyncMock(return_value=True)) as notice:
+                    self.assertFalse(await runtime.admit_update(update, adapter))
+                self.assertEqual([c.args[0] for c in broker.await_args_list],
+                                 ['ingress.resolve-known', 'identity.invite-redeem'])
+                text = notice.await_args.args[3]
+                self.assertIn('Профиль готов.', text)
+                self.assertEqual('Для входа на сайт' in text, role == 'creator')
+                resolver.schedule_welcome.assert_called_once_with(invited_profile, update.effective_message)
+
     async def test_disabled_commands_do_not_resolve_profile_or_dispatch(self):
         for text in ['/help', '/commands', '/cancel', '/unlink', '/startnot', '/start_any', '/HELP args', '/help@brai_bot',
                      '/new@bot/anything', '/new@', '/start@bot/anything', '@file:/tmp/x\n/new']:

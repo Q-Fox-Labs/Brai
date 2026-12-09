@@ -310,7 +310,11 @@ async def admit_update(update, adapter):
         try:
             invited_profile = await broker_call('identity.invite-redeem', {'telegramId': telegram, 'code': code,
                 'name': str(getattr(user, 'full_name', '') or 'Пользователь')[:120]}, timeout=700)
-            sent = await _control_reply(adapter, telegram, message, 'Профиль готов. Администраторы этого сервиса могут просматривать вашу переписку, память и файлы. Напишите, с чем помочь. Для входа на сайт попросите меня прислать код.')
+            text = ('Профиль готов. Администраторы этого сервиса могут просматривать вашу переписку, '
+                    'память и файлы. Напишите, с чем помочь.')
+            if invited_profile.get('role') == 'creator':
+                text += ' Для входа на сайт попросите меня прислать код.'
+            sent = await _control_reply(adapter, telegram, message, text)
             if sent and resolver is not None:
                 resolver.schedule_welcome(invited_profile, message)
         except Exception:
