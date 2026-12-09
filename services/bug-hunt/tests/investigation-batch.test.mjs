@@ -140,13 +140,15 @@ test("loss of authorization mid-batch blocks the next claim",async()=>{
 test("a correlated versioned contract rejection is decided locally without a model dispatch",async()=>{
  const sha="a".repeat(40), at="2026-12-09T01:00:00Z";
  const observation={component_id:"bug-hunt",title:"Repeated registration",operation:"report",expected:"receipt",observed:"IDEMPOTENCY_CONFLICT"};
- const candidate={id:"card",component:"bug-hunt",error_code:"IDEMPOTENCY_CONFLICT",correlation_id:"69ebce11-6571-43a4-b9b8-47014eac68ac",revision:1,since:at,until:at};
- const event={count:1,commit_sha:sha};
+ const reference="c".repeat(64);
+ const candidate={id:"card",component:"bug-hunt",contract_ref:reference,error_code:"IDEMPOTENCY_CONFLICT",correlation_id:"69ebce11-6571-43a4-b9b8-47014eac68ac",revision:1,since:at,until:at};
+ assert.equal(diagnosticWindows({candidates:[candidate]})[0].contract_ref,reference);
+ const event={count:1,commit_sha:sha,contract_ref:reference};
  const fact={unit:"brai-dev-bug-hunt",event_matches:{report_changed_payload_rejected:event}};
  const diagnostics={component:"bug-hunt",since:at,until:at,observed_at:at,current_scope:{commit_sha:sha},facts:[fact]};
  let completed;
  const call=async(op,input)=>{
-  if(op==="get")return {case:{owner_id:"fixture-owner",revision:1,review_state:"new"},report:{observation},investigation:{state:"pending",applicability:"none"}};
+  if(op==="get")return {case:{owner_id:"fixture-owner",revision:1,review_state:"new"},hints:{contract_ref:reference,has_projection:true},investigation:{state:"pending",applicability:"none"}};
   if(op==="investigation_claim")return {state:"running",case_revision:1,investigation_id:"job",projection:{}};
   if(op==="investigation_complete"){completed=input.result;return {state:"completed"};}
   assert.fail(op);
@@ -157,8 +159,10 @@ test("a correlated versioned contract rejection is decided locally without a mod
  assert.equal(completed.verdict,"expected_behavior");
  assert.deepEqual(completed.scope,{commit_sha:sha});
  assert.equal(completed.evidence.length,1);
+ assert.equal(expectedReportRejection(diagnostics,"d".repeat(64)),null);
+ assert.equal(expectedReportRejection(diagnostics,reference,"f".repeat(40)),null);
  for(const changed of [{...diagnostics,current_scope:{commit_sha:"b".repeat(40)}},{...diagnostics,facts:[]},
   {...diagnostics,facts:[{...fact,unit:"brai-dev-web"}]},{...diagnostics,component:"web"}]) {
-  assert.equal(expectedReportRejection(changed),null);
+  assert.equal(expectedReportRejection(changed,reference),null);
  }
 });

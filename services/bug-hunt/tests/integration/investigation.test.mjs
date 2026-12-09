@@ -105,6 +105,18 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal((await store.getWithInvestigation(other,{case_id:foreign.case_id})).investigation.state,'processed');
 
 
+  const correlation=input.request_id;
+  const eventObservation={...input.observation,component_id:"bug-hunt",operation:"report",run_id:correlation,error_code:"IDEMPOTENCY_CONFLICT"};
+  let observedWitness;
+  await assert.rejects(store.report(principal,{...input,observation:{...input.observation,title:"Changed again"}},noEvidence),
+   error=>{observedWitness=error.reference;return error instanceof RequestContentConflict;});
+  for(const [p,op,match] of [[principal,"report",true],[other,"report",false],[principal,"review",false],
+   [{...principal,actorId:"codex:second"},"report",false]]){
+   const card=await store.report(p,{request_id:randomUUID(),observation:{...eventObservation,operation:op}},noEvidence);
+   const details=await store.readInvestigationCard(service,{case_id:card.case_id});
+   assert.equal(details.hints.contract_ref===observedWitness,match);
+  }
+
   for (const [index, change] of [
    {scope:{commit_sha:'f'.repeat(40)}},
    {verdict:'insufficient_evidence'},

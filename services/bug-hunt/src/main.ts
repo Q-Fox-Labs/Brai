@@ -78,10 +78,10 @@ export async function startRuntime(cfg=loadConfig()){
     if(op==="report")counters[(value as any).replayed?"replayed":"accepted"]++;
     return value;
    }catch(error){
-    if(op==="report" && error instanceof RequestContentConflict)contractWitness="request_payload_changed";
+    if(op==="report" && error instanceof RequestContentConflict)contractWitness=error.reference;
     const dto=failure(error,op==="report"||op==="review");outcome=dto.code;counters[dto.code]=(counters[dto.code]??0)+1;throw error;
    }finally{
-    console.log(JSON.stringify({service:"bug-hunt",operation:op,outcome,contract_witness:contractWitness,duration_ms:Date.now()-start,request_id_sha256:typeof (input as any)?.request_id==="string"?createHash("sha256").update((input as any).request_id).digest("hex"):undefined}));
+    console.log(JSON.stringify({service:"bug-hunt",operation:op,outcome,contract_witness:contractWitness?"request_payload_changed":undefined,contract_ref:contractWitness,duration_ms:Date.now()-start,request_id_sha256:typeof (input as any)?.request_id==="string"?createHash("sha256").update((input as any).request_id).digest("hex"):undefined}));
    }
   };
   const executeAgent=async(op:Operation,p:Principal,input:unknown,ctx:WorkContext)=>{

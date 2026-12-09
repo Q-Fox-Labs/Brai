@@ -29,7 +29,7 @@ export class Fault extends Error {
 }
 /** Свидетельство возникает только после сравнения сохранённого и поступившего содержимого. */
 export class RequestContentConflict extends Fault {
- constructor() { super("IDEMPOTENCY_CONFLICT"); }
+ constructor(public readonly reference:string) { super("IDEMPOTENCY_CONFLICT"); }
 }
 const ajv = new Ajv.default({allErrors:false,strict:true});
 addFormats.default(ajv);
