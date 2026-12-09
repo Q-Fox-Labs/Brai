@@ -7,6 +7,7 @@ import {Pool} from 'pg';
 import {migrate} from '../../dist/migrate.js';
 import {createStore} from '../../dist/storage.js';
 import {RequestContentConflict} from '../../dist/contracts.js';
+import {validateOperator} from '../../dist/operator.js';
 import {requestWitnessSource} from '../../dist/investigation-contract.js';
 
 const fixture = process.env.BUG_HUNT_DIAGNOSTIC_PG_PORT;
@@ -36,6 +37,7 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
    assert.deepEqual(card.report.observation,input.observation);
    const task=await store.readRemediation(principal,receipt.case_id);
    assert.equal(task.state,"installed");
+   assert.equal((await store.readRemediation(principal,receipt.case_id,true)).priority,"high");
    assert.equal(task.installation.change_ref,"fixture-change");
    assert.deepEqual(task.evidence,card.investigation.result.evidence);
    return;
@@ -61,7 +63,12 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal((await store.finishInvestigation(principal,'complete',finish)).replayed,true);
   assert.equal((await store.getWithInvestigation(principal,{case_id:receipt.case_id})).investigation.state,'processed');
   assert.deepEqual((await store.getWithInvestigation(principal,{case_id:receipt.case_id})).investigation.result,result);
-  const prepare={action:"prepare",request_id:randomUUID(),case_id:receipt.case_id,investigation_id:job.investigation_id};
+  const prepare={action:"prepare",priority:"high",request_id:randomUUID(),case_id:receipt.case_id,investigation_id:job.investigation_id};
+  validateOperator(prepare,["prepare"]);
+  const {priority:unusedPriority,...legacyPrepare}=prepare;
+  validateOperator(legacyPrepare,["prepare"]);
+  assert.throws(()=>validateOperator({...prepare,priority:"critical"},["prepare"]),{code:"INVALID_ARGUMENT"});
+  validateOperator({action:"task-read",case_id:receipt.case_id,include_priority:true},["task-read"]);
   const reviewer={...other,source:"web",reviewer:true};
   await assert.rejects(store.operatorSummary(principal),{code:"FORBIDDEN"});
   const summary=await store.operatorSummary(reviewer);
@@ -77,6 +84,10 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   await assert.rejects(store.remediation(reviewer,{...prepare,request_id:randomUUID(),investigation_id:randomUUID()}),{code:"REVISION_CONFLICT"});
   const task=await store.readRemediation(principal,receipt.case_id);
   assert.deepEqual(task.evidence,result.evidence);
+  assert.equal(Object.hasOwn(task,"priority"),false);
+  assert.equal((await store.readRemediation(principal,receipt.case_id,true)).priority,"high");
+  await assert.rejects(store.remediation(reviewer,{...prepare,priority:"low"}),{code:"IDEMPOTENCY_CONFLICT"});
+  await assert.rejects(store.remediation(reviewer,{...prepare,priority:"low",request_id:randomUUID()}),{code:"REVISION_CONFLICT"});
   assert.equal(task.investigation_id,job.investigation_id);
   await assert.rejects(store.readRemediation(other,receipt.case_id),{code:"NOT_FOUND"});
   const installed={action:"installed",request_id:randomUUID(),case_id:receipt.case_id,task_id:task.task_id,
@@ -93,6 +104,10 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal(known.applicability,'exact');
   assert.equal(known.state,'pending');
   assert.equal(known.case_id,receipt.case_id);
+  await store.remediation(reviewer,{...legacyPrepare,request_id:randomUUID(),case_id:second.case_id,investigation_id:known.id});
+  const legacy=await store.readRemediation(principal,second.case_id,true);
+  assert.equal(legacy.state,"prepared");
+  assert.equal(Object.hasOwn(legacy,"priority"),false);
   const changedInput = {request_id:randomUUID(),observation:{...input.observation,commit_sha:'b'.repeat(40)}};
   const changed = await store.report(principal,changedInput,noEvidence);
   assert.equal((await store.investigationForReport(principal,changed.case_id,changedInput)).applicability,'none');

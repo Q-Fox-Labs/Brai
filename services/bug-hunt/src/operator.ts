@@ -5,7 +5,7 @@ import formats from "ajv-formats";
 import {Fault,limits,validUnicode} from "./contracts.js";
 
 type TaskKey = {request_id:string;case_id:string};
-export type RemediationInput = (TaskKey & {action:"prepare"; investigation_id:string}) |
+export type RemediationInput = (TaskKey & {action:"prepare"; investigation_id:string;priority?:"low"|"normal"|"high"|"urgent"}) |
  (TaskKey & {action:"installed";task_id:string;change_ref:string;installed_version:string;verification:string});
 
 const schema=JSON.parse(readFileSync(new URL("../schemas/operator.schema.json",import.meta.url),"utf8"));
