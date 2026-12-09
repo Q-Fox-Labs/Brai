@@ -83,7 +83,13 @@ class ExchangeTest(unittest.TestCase):
                 a.share('private-card-a',{**record,'revision':5})
                 control=Installation(root/'a.db','fixture-a')
                 try:
-                    a.sync(port, after_publish=lambda:control.consent(False))
+                    transmit=a.request
+                    def revoke_during_request(port, path, data):
+                        control.register('concurrent-local-card', 'Частные данные при неполадке узла')
+                        control.consent(False)
+                        return transmit(port,path,data)
+                    with patch.object(a,'request',side_effect=revoke_during_request):
+                        a.sync(port)
                 finally:
                     control.db.close()
                 self.assertEqual(a.db.execute('SELECT count(*) FROM outgoing').fetchone()[0],0)

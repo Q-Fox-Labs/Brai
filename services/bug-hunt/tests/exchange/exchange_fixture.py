@@ -143,7 +143,7 @@ class Installation:
 
         epoch, = self.db.execute('SELECT epoch FROM settings').fetchone()
         while True:
-            # Смена согласия и каждая передача упорядочены одним lock локальной установки.
+            # Выбор следующей отправки и отзыв упорядочены. Сеть работает вне локальной транзакции.
             with self.db:
                 self.db.execute('BEGIN IMMEDIATE')
                 if not still_enabled(epoch):
@@ -152,8 +152,8 @@ class Installation:
                 if row is None:
                     break
                 product, revision, body = row
-                if self.request(port, '/v1/publish', json.loads(body)) != {'accepted': True}:
-                    raise ValueError('invalid receipt')
+            if self.request(port, '/v1/publish', json.loads(body)) != {'accepted': True}:
+                raise ValueError('invalid receipt')
             if after_publish:
                 after_publish()
             with self.db:
@@ -166,7 +166,12 @@ class Installation:
             if not still_enabled(epoch):
                 return
             cursor, = self.db.execute('SELECT cursor FROM settings').fetchone()
-            for seq, origin, record in self.request(port, '/v1/pull', cursor):
+        rows = self.request(port, '/v1/pull', cursor)
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            if not still_enabled(epoch):
+                return
+            for seq, origin, record in rows:
                 validate(record)
                 if origin not in PEERS or type(seq) is not int or seq <= cursor:
                     raise ValueError('invalid receipt sequence')
@@ -175,4 +180,4 @@ class Installation:
                       DO UPDATE SET revision=excluded.revision,body=excluded.body WHERE excluded.revision>received.revision""",
                       (origin,key(record),record['revision'],encode(record)))
                 cursor = seq
-            self.db.execute('UPDATE settings SET cursor=?', (cursor,))
+            self.db.execute('UPDATE settings SET cursor=max(cursor,?)', (cursor,))
