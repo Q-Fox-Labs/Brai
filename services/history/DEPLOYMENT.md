@@ -7,11 +7,11 @@
 Сначала соберите TypeScript-сервис с закреплёнными Node.js 24.22.1 и npm 11.19.1 и установленными зависимостями корневого lockfile:
 
 ```sh
-npm run build --workspace=@brai/history
-node services/history/scripts/package-runtime.mjs
+node deploy/components/cli.mjs build history
+history_context="$(node services/history/scripts/package-runtime.mjs)"
 ```
 
-Помощник упаковки формирует `tmp/history-runtime/`, проверяет наличие `dist/main.js`, `dist/migrate.js`, `dist/health.js`, схем, миграций и каждого пакета рабочей среды из lockfile. Он копирует только транзитивные рабочие зависимости с сохранением вложенных версий и разыменованием ссылок. Он не устанавливает пакеты и не обращается к сети. Артефакт служит контекстом Docker-сборки и не входит в Git.
+Упаковщик проверяет квитанцию сборки, точки входа, схемы, миграции и зависимости из lockfile. В `history_context` записывается полный путь к готовому Docker-контексту вида `tmp/history-runtime/history-<хеш>`.
 
 Передайте Compose через отдельный защищённый файл интерполяции имена существующих внешних сетей и пути к runtime env-файлу, миграционному env-файлу и файлу ключа. Используются переменные `BRAI_NATS_NETWORK`, `BRAI_DATABASE_NETWORK`, `HISTORY_ENV_FILE`, `HISTORY_MIGRATION_ENV_FILE`, `BRAI_HISTORY_CURSOR_KEY_FILE`, а также необязательные `BRAI_HISTORY_IMAGE` и `BRAI_HISTORY_MCP_HOST_PORT`. В защищённом runtime env-файле задаются `HISTORY_APP_DATABASE_URL`, `HISTORY_WEB_DATABASE_URL`, `NATS_URL` (список через запятую), `NATS_USER`, `NATS_PASSWORD`, `NATS_INBOX_PREFIX=_INBOX.brai_history` и параметры MCP `HISTORY_MCP_ALLOWED_HOSTS`, `HISTORY_MCP_ALLOWED_ORIGINS`, `HISTORY_MCP_MAX_SESSIONS`, `HISTORY_MCP_SESSION_IDLE_MS`. Compose задаёт внутренний bind `0.0.0.0:3006` и путь ключа `/run/secrets/history_cursor_hmac_key`.
 
@@ -26,9 +26,10 @@ node services/history/scripts/package-runtime.mjs
 Команды выполняются из корня репозитория. В защищённом файле Compose заданы пути/env-переменные экземпляра; он не должен содержать пароли, если их уже хранят отдельные защищённые env-файлы:
 
 ```sh
-docker compose --env-file ./instance.compose.env -f deploy/compose.history.yml build history
+export BRAI_HISTORY_IMAGE="${BRAI_HISTORY_IMAGE:?Укажите тег собираемого образа History}"
+docker build --tag "$BRAI_HISTORY_IMAGE" "$history_context"
 docker compose --env-file ./instance.compose.env -f deploy/compose.history.yml --profile migration run --rm --no-deps history-migrate
-docker compose --env-file ./instance.compose.env -f deploy/compose.history.yml up -d --no-deps --wait history
+docker compose --env-file ./instance.compose.env -f deploy/compose.history.yml up -d --no-deps --no-build --pull never --wait history
 ```
 
 Миграция запускается отдельно до runtime и завершается до запуска приложения. Она атомарно создаёт собственные таблицы, seed и grants; повтор безопасен и не пересоздаёт исходный журнал аудита. После запуска Compose показывает readiness по успешной проверке PostgreSQL и NATS. NATS Service discovery PING отдельно не заменяет healthcheck.
