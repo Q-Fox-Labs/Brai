@@ -42,13 +42,5 @@ pg_args=()
 pg "$pgbin/initdb" "${pg_args[@]}" -D "$stand/pg" -U postgres --auth-host=scram-sha-256 --auth-local=trust --locale=C --encoding=UTF8 >/dev/null
 pg "$pgbin/pg_ctl" -w -D "$stand/pg" -l "$stand/postgres.log" -o "-h 127.0.0.1 -p 25643 -k $stand -c jit=off" start >/dev/null
 trap 'pg "$pgbin/pg_ctl" -w -D "$stand/pg" stop >/dev/null' EXIT
-psql() { pg "$pgbin/psql" -X -U postgres -d postgres -h "$stand" -p 25643 -v ON_ERROR_STOP=1 "$@" >/dev/null; }
-psql -f deploy/intake-test-database.sql
-for service in auth inbox understanding; do
-    psql -c "CREATE ROLE ${service}_test_owner LOGIN PASSWORD 'intake-test'"
-    psql -c "CREATE ROLE ${service}_test LOGIN PASSWORD 'intake-test'"
-    psql -c "CREATE DATABASE brai_${service}_test OWNER ${service}_test_owner"
-    psql -c "REVOKE ALL ON DATABASE brai_${service}_test FROM PUBLIC"
-    psql -c "GRANT CONNECT ON DATABASE brai_${service}_test TO ${service}_test"
-done
+/bin/bash services/intake/tests/primary/database.sh "$stand" yes
 node services/intake/tests/primary/owners.mjs

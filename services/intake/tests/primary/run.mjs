@@ -2,39 +2,15 @@
 // ABOUTME: Не реализует ни одного порта Brai; свидетельства берутся у их владельцев.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFile, lstat, writeFile, realpath } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { connect } from 'nats';
 import { Client, Connection } from '@temporalio/client';
-import { disposableIntakeFixture } from '../../../../deploy/intake-test-namespace.mjs';
 import { startTelegram } from './telegram.mjs';
-
-function requireThat(ok, code) { if (!ok) throw Error(code); }
-const subjectId = /^[a-z][a-z0-9_]{0,63}$/;
-const uuid = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-function validPort(port) { return Number.isSafeInteger(port) && port >= 1024 && port <= 65535; }
-
-function validate(c) {
-  requireThat(uuid.test(c.runId) && Array.isArray(c.routes) && c.routes.length === 2, 'TWO_SYNTHETIC_ROUTES_REQUIRED');
-  for (const p of ['natsPort', 'botApiPort', 'temporalPort']) requireThat(validPort(c[p]), 'INVALID_FIXTURE_PORT');
-  requireThat(new Set([c.natsPort, c.botApiPort, c.temporalPort]).size === 3, 'DUPLICATE_FIXTURE_PORT');
-  requireThat(Number.isSafeInteger(c.waitMs) && c.waitMs > 0 && c.temporalNamespace === 'intake_test',
-    'DISPOSABLE_TEMPORAL_AND_TEST_DEADLINE_REQUIRED');
-  requireThat(typeof c.natsUser === 'string' && c.natsUser && typeof c.natsPassword === 'string' && c.natsPassword,
-    'FIXTURE_NATS_IDENTITY_REQUIRED');
-  for (const r of c.routes) {
-    requireThat(['botId', 'chatId', 'threadId'].every(k => /^[1-9][0-9]*$/.test(r[k]) &&
-      Number.isSafeInteger(Number(r[k]))) && r.threadId !== '1', 'INVALID_SYNTHETIC_ADDRESS');
-    requireThat(uuid.test(r.profileId) && typeof r.ownerId === 'string' && r.ownerId &&
-      Number.isInteger(r.uid) && r.uid >= 62000 && r.uid < 64000, 'INVALID_SYNTHETIC_PROFILE');
-    requireThat(subjectId.test(r.reader) && subjectId.test(r.inboxReader), 'INVALID_READER');
-  }
-  for (const field of ['uid', 'profileId', 'ownerId', 'chatId', 'threadId', 'reader', 'inboxReader'])
-    requireThat(c.routes[0][field] !== c.routes[1][field], 'DISTINCT_PROFILES_AND_TOPICS_REQUIRED');
-}
+import { readStand, requireThat } from './stand.mjs';
 
 function job(packet, kind) {
   const matches = Object.values(packet.jobs).filter(value => value.kind === kind);
@@ -117,12 +93,14 @@ async function exercise(c, bot, observer, temporal) {
     return { id: memory.result.resultRef.slice(6), understandingRef: understood.result.resultRef, provenance };
   };
   const cases = [];
+  let ambiguous;
   await observer.flush();
   try {
     const ready = await rpc(observer, 'brai.intake.v1.status', {});
     requireThat(ready.jetstream === true && ready.temporal === true, 'INTAKE_NOT_READY');
-    for (let i = 0; i < 3; i++) {
-      const route = c.routes[i % 2], foreign = c.routes[(i + 1) % 2], lost = i === 2;
+    // Следующая успешная отправка после unknown подтверждает продвижение того же gateway.
+    for (const [i, owner, lost] of [[0, 0, false], [1, 0, true], [2, 1, false]]) {
+      const route = c.routes[owner], foreign = c.routes[1 - owner];
       const marker = randomUUID();
       const prompt = 'Ответь одним сообщением. Напиши только этот код без форматирования: ' + marker;
       if (lost) bot.loseNextReply(marker);
@@ -159,6 +137,14 @@ async function exercise(c, bot, observer, temporal) {
         const after = await getPacket(route, output);
         assert.equal(job(after, 'deliver').state, 'unknown');
         assert.equal(bot.deliveries(route, marker).length, 1);
+        ambiguous = { route, output, marker, operationId: delivered.id };
+        const incl = await until('UNKNOWN_OUTBOUND_MEMORY', c, async () => {
+          const packet = await getPacket(route, output);
+          return Object.values(packet.jobs).some(j => j.kind === 'memory' && j.state === 'succeeded') && packet;
+        });
+        const entries = await Promise.all([[incoming, 'incoming'], [incl, 'outgoing']].map(([packet, direction]) =>
+          checkMaterial(route, packet, foreign, direction)));
+        cases[owner].records.push(...entries);
         continue;
       }
       assert.equal(delivered.state, 'succeeded');
@@ -189,6 +175,10 @@ async function exercise(c, bot, observer, temporal) {
       assert.equal(bot.deliveries(route, marker).length, 1);
       cases.push({ marker, route, records });
     }
+    const after = await getPacket(ambiguous.route, ambiguous.output);
+    assert.equal(job(after, 'deliver').id, ambiguous.operationId);
+    assert.equal(job(after, 'deliver').state, 'unknown');
+    assert.equal(bot.deliveries(ambiguous.route, ambiguous.marker).length, 1);
     for (const [i, own] of cases.entries()) {
       const other = cases[1 - i];
       const config = { runId: c.runId, ...own.route, marker: own.marker, foreignMarker: other.marker,
@@ -206,28 +196,21 @@ async function exercise(c, bot, observer, temporal) {
 async function main() {
   const [configPath] = process.argv.slice(2);
   requireThat(process.argv.length === 3 && configPath, 'ONE_SYNTHETIC_STAND_CONFIG_REQUIRED');
-  requireThat(disposableIntakeFixture(), 'DISPOSABLE_NETWORK_NAMESPACE_REQUIRED');
-  requireThat(process.getuid() === 0, 'DISPOSABLE_OWNER_WITNESS_UID_LAUNCHER_REQUIRED');
-  requireThat(/^\/var\/lib\/brai-tests\/telegram\/[a-f0-9-]{36}\/workflow\/primary\.json$/.test(configPath) &&
-    await realpath(configPath) === configPath, 'CONFIG_OUTSIDE_DISPOSABLE_STAND');
-  for (let path = dirname(configPath); path !== '/'; path = dirname(path)) {
-    const dir = await lstat(path);
-    requireThat(dir.isDirectory() && dir.uid === 0 && !(dir.mode & 0o022), 'UNPROTECTED_STAND_DIRECTORY');
-  }
-  const info = await lstat(configPath);
-  requireThat(info.isFile() && info.uid === 0 && !(info.mode & 0o077), 'PROTECTED_FIXTURE_CONFIG_REQUIRED');
-  const c = JSON.parse(await readFile(configPath, 'utf8'));
-  validate(c);
-  const runRoot = '/var/lib/brai-tests/telegram/' + c.runId + '/workflow';
-  requireThat(configPath === join(runRoot, 'primary.json'), 'CONFIG_OUTSIDE_DISPOSABLE_STAND');
+  const c = await readStand(configPath);
   // Exclusive per-run start marker also protects against inspecting a previous run's data.
-  await writeFile(join(runRoot, 'primary-started'), '', { flag: 'wx', mode: 0o600 });
+  await writeFile(join(c.root, 'primary-started'), '', { flag: 'wx', mode: 0o600 });
   const bot = await startTelegram(c.botApiPort, c.routes);
   let nc, connection;
   try {
     nc = await connect({ servers: 'nats://127.0.0.1:' + c.natsPort, user: c.natsUser, pass: c.natsPassword });
     connection = await Connection.connect({ address: '127.0.0.1:' + c.temporalPort });
     console.log(JSON.stringify({ stage: 'telegram-listening', runId: c.runId }));
+    await until('NATIVE_GATEWAY', c, async () => {
+      try {
+        const status = await rpc(nc, 'brai.hermes.intake.v1.status', {});
+        return status.ready === true && status.mode === 'active';
+      } catch (error) { if (error.status !== 503) throw error; }
+    });
     await exercise(c, bot, nc, new Client({ connection, namespace: c.temporalNamespace }));
     console.log(JSON.stringify({ state: 'verified', runId: c.runId, routes: 2, nativeAndMemory: true, deliveryUnknown: true }));
   } finally {

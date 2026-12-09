@@ -71,39 +71,55 @@ async def main():
     try:
         await request('bridge.ready', {})
         await updater.start_polling()
-        for _ in range(config['count']):
-            update = await queue.get()
-            profile = (await resolve(str(update.effective_user.id)))['profile']
-            msg = update.effective_message
-            # The real PTB/ReleaseGate persisted these bytes before advancing the offset.
-            event = SimpleNamespace(text=msg.text, message_id=str(msg.message_id), message_type='text',
-                                    source=Source(chat_id=str(msg.chat.id), thread_id=str(msg.message_thread_id)))
-            media = msg.voice or msg.document
-            if media:
-                local = Path(os.environ['PRIMARY_DIR']) / f'media-{msg.message_id}'
-                await (await media.get_file()).download_to_drive(custom_path=local)
-                event.text = msg.caption
-                event.message_type = 'voice' if msg.voice else 'document'
-                event.media_urls = [str(local)]
-                event._brai_identity_inputs = [{'itemId': f'{msg.message_id}:0', 'path': str(local),
-                                                'filename': 'voice.ogg' if msg.voice else msg.document.file_name,
-                                                'caption': msg.caption}]
-            key = f'{bot.id}:{update.update_id}'
-            mirror.tracker.enter(key, update)
-            if await mirror.tracker.classify(key, update):
-                raise AssertionError('Synthetic profile not admitted')
-            batch.tag(event, update.update_id)
+        for count in config['batchSizes']:
+            updates = [await queue.get() for _ in range(count)]
+            first = updates[0].effective_message
+            if count > 1 and (not first.media_group_id or any(
+                    item.effective_message.media_group_id != first.media_group_id
+                    or item.effective_chat.id != first.chat.id
+                    or item.effective_message.message_thread_id != first.message_thread_id for item in updates)):
+                raise AssertionError('Fixture batch crosses Telegram route')
+            event = None
+            for update in updates:
+                profile = (await resolve(str(update.effective_user.id)))['profile']
+                msg = update.effective_message
+                # PTB and ReleaseGate already persisted these updates before advancing the offset.
+                item = SimpleNamespace(text=msg.text, message_id=str(msg.message_id), message_type='text',
+                                       source=Source(chat_id=str(msg.chat.id), thread_id=str(msg.message_thread_id)),
+                                       media_urls=[], _brai_identity_inputs=[])
+                media = msg.voice or msg.document or (msg.photo[-1] if msg.photo else None)
+                if media:
+                    local = Path(os.environ['PRIMARY_DIR']) / f'media-{msg.message_id}'
+                    await (await media.get_file()).download_to_drive(custom_path=local)
+                    item.text = msg.caption
+                    item.message_type = 'voice' if msg.voice else 'document' if msg.document else 'photo'
+                    filename = 'voice.ogg' if msg.voice else msg.document.file_name if msg.document else 'telegram.jpg'
+                    item.media_urls = [str(local)]
+                    item._brai_identity_inputs = [{'itemId': f'{msg.message_id}:0', 'path': str(local),
+                                                   'filename': filename, 'caption': msg.caption}]
+                key = f'{bot.id}:{update.update_id}'
+                mirror.tracker.enter(key, update)
+                if await mirror.tracker.classify(key, update):
+                    raise AssertionError('Synthetic profile not admitted')
+                batch.tag(item, update.update_id)
+                if event is None:
+                    event = item
+                else:
+                    batch.merge(event, item)
+                    event.media_urls.extend(item.media_urls)
+                    event._brai_identity_inputs.extend(item._brai_identity_inputs)
             owner = SimpleNamespace(worker_uid=profile['uid'], profile_id=profile['profileId'], owner=profile['userId'])
             if not await ingress.route(event, owner):
                 raise AssertionError('Primary route bypassed')
-            remaining, [same] = ingress.store.split_updates(str(bot.id), [update.update_id])
+            remaining, [same] = ingress.store.split_updates(str(bot.id), [update.update_id for update in updates])
             if remaining:
                 raise AssertionError('Unregistered update')
             wire, _, ack = ingress.store.saved_event(same)
             if wire['eventId'] != same or not ack or ack['stream'] != 'BRAI_INTAKE_INGRESS_V1':
                 raise AssertionError('Gateway receipt mismatch')
             await request('accepted', {'eventId': same})
-            queue.task_done()
+            for _ in updates:
+                queue.task_done()
         # Keep the real gateway, its auth lookups and media IPC alive until Intake
         # has read every original byte and the observer has checked both owners.
         while not (Path(os.environ['PRIMARY_DIR']) / 'poll-finish').exists():

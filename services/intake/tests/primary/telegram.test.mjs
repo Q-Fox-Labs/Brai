@@ -18,6 +18,12 @@ test('Telegram fixture retains accepted sends after connection loss and acknowle
     assert.equal(updates[0].message.message_thread_id, 22);
     assert.deepEqual((await (await post('getUpdates', { offset: 101 })).json()).result, updates);
     assert.deepEqual((await (await post('getUpdates', { offset: 102 })).json()).result, []);
+    const bytes = Buffer.from('synthetic original');
+    api.enqueue(b, 102, 'document', {kind:'document',filename:'example.txt',mimeType:'text/plain',bytes});
+    const document = (await (await post('getUpdates', {offset:102})).json()).result[0].message.document;
+    const file = (await (await post('getFile', {file_id:document.file_id})).json()).result;
+    const actual = await fetch('http://127.0.0.1:' + api.port + '/file/bot7512%3Asynthetic/' + file.file_path);
+    assert.deepEqual(Buffer.from(await actual.arrayBuffer()),bytes);
     const data = { chat_id: a.chatId, message_thread_id: a.threadId, text: 'a\\-b', parse_mode: 'MarkdownV2' };
     api.loseNextReply('a-b');
     await assert.rejects(() => post('sendMessage', data));

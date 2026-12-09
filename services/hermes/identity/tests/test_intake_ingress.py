@@ -185,6 +185,81 @@ class IntakeIngressTests(unittest.IsolatedAsyncioTestCase):
         await self.intake.route(self.native_event(first, second), self.bridge)
         self.assertEqual(self.published.await_count, 2)
 
+    async def test_busy_album_worker_restarts_without_redispatching_first_fragment(self):
+        from uuid import uuid4
+
+        def album_job(event):
+            job = self.job(event)
+            packet = str(uuid4())
+            job.update(packetId=packet, operationId=packet + '/hermes/0')
+            job['context']['packetId'] = job['provenance']['packetId'] = packet
+            prepared = [dict(file, position=index, artifactId=str(uuid4()))
+                        for index, file in enumerate(event['data']['attachments'])]
+            job['prepared'] = {'attachments': prepared}
+            job['priorResults'] = [{'kind': 'understand', 'result': {
+                'agentReady': True, 'provenance': job['provenance'], 'source': {'inboxRef': MESSAGE_ID},
+                'coverage': [{'artifactId': file['artifactId'], 'position': file['position'], 'status': 'covered'}
+                             for file in prepared], 'representations': [],
+            }}]
+            return job
+
+        dispatched = []
+        states = {}
+
+        async def dispatch(job, _profile, _bridge, native):
+            delivery = job['workerBinding']['delivery_id']
+            files = IntakeIngress._job_files(job, native)
+            dispatched.append([file['itemId'] for file in files])
+            states[delivery] = 'accepted'
+
+        async def peer_call(method, params):
+            if method == 'dispatch.status':
+                state = states.get(params['delivery_id'], 'not_received')
+                return {'state': state, 'receipt': {'accepted': True}}
+            self.assertEqual(method, 'outbox.flush')
+            return {'sent': 0, 'unconfirmed': False}
+
+        self.peer.call.side_effect = peer_call
+        self.intake.peer = self.peer
+        self.intake._dispatch = dispatch
+        self.bridge.known_turns = {'busy'}
+        all_parts = [update(100 + index, file=True) for index in range(11)]
+        await self.capture(*all_parts[:10])
+        await self.intake.route(self.native_event(*all_parts[:10]), self.bridge)
+        first_event = self.published.await_args.args[0]
+        first_job = album_job(first_event)
+        first = await self.intake.submit(**first_job)
+        await self.intake.pump()
+        self.assertEqual(dispatched, [])
+        self.bridge.known_turns.clear()
+        await self.intake.pump()
+        expected_first = [f'{100 + index}:0' for index in range(10)]
+        self.assertEqual(dispatched, [expected_first])
+
+        await self.capture(all_parts[-1])
+        await self.intake.route(self.native_event(*all_parts), self.bridge)
+        late_event = self.published.await_args.args[0]
+        late_job = album_job(late_event)
+        late = await self.intake.submit(**late_job)
+        self.assertEqual(late_event['data']['sourceRef']['telegramMessageIds'], ['110'])
+        await self.intake.pump()
+        self.assertEqual(dispatched, [expected_first])
+
+        recovered = self.make_intake('prepared')
+        recovered.call, recovered.peer, recovered._dispatch = self.call, self.peer, dispatch
+        self.assertEqual(await recovered.submit(**first_job), first)
+        self.assertEqual(await recovered.submit(**late_job), late)
+        await recovered.pump()
+        self.assertEqual(dispatched, [expected_first])
+        states[first['receiptRef'].removeprefix('telegram-ingress/')] = 'completed'
+        await recovered.pump()
+        self.assertEqual(dispatched, [expected_first, ['110:0']])
+        states[late['receiptRef'].removeprefix('telegram-ingress/')] = 'completed'
+        await recovered.pump()
+        await recovered.pump()
+        self.assertEqual(dispatched, [expected_first, ['110:0']])
+        self.assertEqual(recovered.store.pending_jobs(), [])
+
     async def test_completed_job_refers_only_to_confirmed_outputs_and_never_dispatches_again(self):
         value = update(31)
         await self.capture(value)

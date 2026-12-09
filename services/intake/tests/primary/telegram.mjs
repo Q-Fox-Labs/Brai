@@ -123,9 +123,11 @@ export async function startTelegram(port, routes) {
           file_size:file.bytes.length,mime_type:file.mimeType};
         if (file.kind === 'voice') metadata.duration = 1;
         else if (file.kind === 'document') metadata.file_name = file.filename;
+        else if (file.kind === 'photo') Object.assign(metadata, {width:24,height:24});
         else throw Error('UNSUPPORTED_SYNTHETIC_MEDIA');
         bot.files.set(metadata.file_id,{metadata,bytes:file.bytes});
-        content = {caption:text,[file.kind]:metadata};
+        content = {caption:text,[file.kind]:file.kind === 'photo' ? [metadata] : metadata};
+        if (file.mediaGroupId) content.media_group_id = file.mediaGroupId;
       }
       bot.updates.push({ update_id: updateId, message: { message_id: updateId, date: Math.floor(Date.now() / 1000),
         message_thread_id: Number(route.threadId), is_topic_message: true, ...content,
