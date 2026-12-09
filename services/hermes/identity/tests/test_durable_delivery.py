@@ -1557,6 +1557,73 @@ class PumpTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.mirror.app.update_queue.empty())
         self.assertEqual(self.transport.observe(123, 1)['state'], 'handing_off')
 
+    async def test_blocked_profile_input_stays_blocked_after_restart_and_does_not_replay(self):
+        self.handing_off()
+        self.inbox.markblocked(PROFILE, 123, 1)
+        self.capture(2)
+        self.mirror = self.new_mirror()
+        self.mirror.reconcile_delivery = AsyncMock(return_value={'state': 'not_received'})
+        await self.mirror.pump()
+        self.mirror.reconcile_delivery.assert_not_awaited()
+        self.assertEqual(self.inbox.observe(PROFILE, 123, 1)['state'], 'blocked')
+        self.assertEqual(self.transport.observe(123, 1)['state'], 'blocked')
+        self.assertEqual(self.mirror.app.update_queue.get_nowait().update_id, 2)
+        self.mirror = self.new_mirror()
+        self.mirror.reconcile_delivery = AsyncMock(return_value={'state': 'not_received'})
+        await self.mirror.pump()
+        self.mirror.reconcile_delivery.assert_not_awaited()
+        self.assertEqual(self.mirror.app.update_queue.get_nowait().update_id, 2)
+        self.assertTrue(self.mirror.app.update_queue.empty())
+
+    async def test_blocked_profile_input_with_captured_transport_is_not_replayed(self):
+        binding = self.handing_off()
+        row = self.transport.observe(123, 1)
+        self.transport.not_received(123, 1, row['digest'])
+        self.inbox.markblocked(PROFILE, 123, 1)
+        self.mirror = self.new_mirror()
+        self.mirror.reconcile_delivery = AsyncMock(return_value={'state': 'not_received'})
+        await self.mirror.pump()
+        self.mirror.reconcile_delivery.assert_not_awaited()
+        self.assertEqual(self.transport.observe(123, 1)['state'], 'blocked')
+        self.assertEqual(self.inbox.delivery_for(PROFILE, 123, 1), binding)
+        self.assertTrue(self.mirror.app.update_queue.empty())
+
+    async def test_blocked_private_reaction_stays_blocked_in_both_journals(self):
+        message = update(1).to_dict()['message']
+        reaction = Update.de_json({'update_id': 1, 'message_reaction': {
+            'chat': message['chat'], 'message_id': 1, 'date': 1, 'user': message['from'],
+            'old_reaction': [], 'new_reaction': [{'type': 'emoji', 'emoji': '👍'}],
+        }}, self.bot)
+        self.transport.capture_batch([(reaction, {'state': 'known', 'profile': PROFILE})], 123)
+        self.inbox.capture(PROFILE, reaction, 123)
+        self.inbox.markblocked(PROFILE, 123, 1)
+        await self.mirror.pump()
+        self.assertEqual(self.inbox.observe(PROFILE, 123, 1)['state'], 'blocked')
+        self.assertEqual(self.transport.observe(123, 1)['state'], 'blocked')
+        self.assertTrue(self.mirror.app.update_queue.empty())
+
+    async def test_changed_generation_keeps_known_block_but_unknown_handoff_waits(self):
+        self.handing_off(1)
+        self.handing_off(2)
+        self.inbox.markblocked(PROFILE, 123, 1)
+        self.resolve.return_value = {'state': 'known', 'profile': {**PROFILE, 'generation': PROFILE['generation'] + 1}}
+        self.mirror.reconcile_delivery = AsyncMock()
+        await self.mirror.pump()
+        self.mirror.reconcile_delivery.assert_not_awaited()
+        self.assertEqual(self.transport.observe(123, 1)['state'], 'blocked')
+        self.assertEqual(self.transport.observe(123, 2)['state'], 'handing_off')
+        self.assertTrue(self.mirror.app.update_queue.empty())
+
+    async def test_changed_owner_does_not_reconcile_a_previous_handoff(self):
+        self.handing_off()
+        self.inbox.markblocked(PROFILE, 123, 1)
+        self.resolve.return_value = {'state': 'known', 'profile': {**PROFILE, 'userId': 'changed'}}
+        self.mirror.reconcile_delivery = AsyncMock()
+        await self.mirror.pump()
+        self.mirror.reconcile_delivery.assert_not_awaited()
+        self.assertEqual(self.transport.observe(123, 1)['state'], 'handing_off')
+        self.assertTrue(self.mirror.app.update_queue.empty())
+
     async def test_pause_and_changed_identity_never_replay(self):
         self.capture()
         self.inbox.journal.set_chat_pause(PROFILE, ('42', ''), True)

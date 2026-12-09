@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from identity.lifecycle import LifecycleRunner
+from identity.lifecycle import LifecycleRunner, terminate
 from identity.broker import rpc_request
 
 
@@ -68,6 +68,23 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(control.calls[-1][1]['errorCode'], 'PROFILE_TIMEOUT')
         self.assertNotIn('private token', '\n'.join(captured.output))
 
+    async def test_final_lease_timeout_does_not_mark_successful_worker_failed(self):
+        class TimeoutControl(Control):
+            async def call(self, method, params, timeout=12):
+                if method == 'identity.lifecycle-renew':
+                    self.calls.append((method, params))
+                    raise TimeoutError('private token')
+                return await super().call(method, params, timeout)
+
+        control = TimeoutControl()
+        script = 'print(\'{"rolePolicyVersion":1,"role":"user"}\')'
+        runner = LifecycleRunner(control, [sys.executable, '-c', script])
+        with self.assertLogs('identity.lifecycle', level='WARNING') as captured:
+            self.assertFalse(await runner.once())
+        self.assertEqual([method for method, _ in control.calls],
+                         ['identity.lifecycle-claim', 'identity.lifecycle-renew'])
+        self.assertNotIn('private token', '\n'.join(captured.output))
+
     async def test_missing_entrypoint_has_distinct_failure(self):
         control = Control()
         runner = LifecycleRunner(control, ['/nonexistent/brai-lifecycle-test'])
@@ -89,6 +106,28 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(runner.once(), 3)
         self.assertFalse(any(params.get('success') for _, params in control.calls))
         self.assertEqual(control.calls[-1][1]['errorCode'], 'PROFILE_LEASE_LOST')
+
+    async def test_background_renewal_failure_stops_child_and_leaves_stop_job_for_auth_retry(self):
+        control = Control()
+        control.operation['kind'] = 'stop'
+        original_call = control.call
+
+        async def unknown_renewal(method, params, timeout=12):
+            result = await original_call(method, params, timeout)
+            if method == 'identity.lifecycle-renew':
+                return {'unexpected': 'malformed reply'}
+            return result
+
+        runner = LifecycleRunner(control, [sys.executable, '-c', 'import time; time.sleep(120)'],
+                                 renew_interval=0.02)
+        with patch.object(control, 'call', side_effect=unknown_renewal), \
+                patch('identity.lifecycle.terminate', wraps=terminate) as stop_child, \
+                self.assertLogs('identity.lifecycle', level='WARNING'):
+            self.assertFalse(await asyncio.wait_for(runner.once(), 3))
+        stop_child.assert_awaited_once()
+        self.assertIsNotNone(stop_child.await_args.args[0].returncode)
+        self.assertEqual([method for method, _ in control.calls],
+                         ['identity.lifecycle-claim', 'identity.lifecycle-renew'])
 
     async def test_shutdown_cancels_own_work_without_success(self):
         control = Control()

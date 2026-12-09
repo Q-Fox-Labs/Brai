@@ -49,9 +49,17 @@ async def pump(mirror):
                     current = fresh.get('profile') if isinstance(fresh, dict) and fresh.get('state') == 'known' else None
                     if not isinstance(current, dict):
                         return
-                    if any(current.get(k) != profile.get(k) for k in ('uid', 'profileId', 'userId', 'telegramId', 'authorTelegramId', 'role', 'generation')):
-                        if row['state'] == 'captured':
-                            await asyncio.to_thread(mirror.transport.transition, row['bot_id'], row['update_id'], 'captured', 'blocked')
+                    same_owner = all(current.get(k) == profile.get(k) for k in
+                                     ('uid', 'profileId', 'userId', 'telegramId', 'authorTelegramId'))
+                    same_access = all(current.get(k) == profile.get(k) for k in ('role', 'generation'))
+                    if not (same_owner and same_access):
+                        blocked = row['state'] == 'captured'
+                        if same_owner and not blocked:
+                            # Из прежнего поколения переносится только уже записанный запрет.
+                            prior = await asyncio.to_thread(mirror.inbox.observe, profile, row['bot_id'], row['update_id'])
+                            blocked = prior['state'] == 'blocked'
+                        if blocked:
+                            await asyncio.to_thread(mirror.transport.transition, row['bot_id'], row['update_id'], row['state'], 'blocked')
                         return
                     profile = current
                     from .update_inbox import ignored_reaction
@@ -66,6 +74,9 @@ async def pump(mirror):
                                 def dispose_reaction():
                                     mirror.inbox.capture(profile, update, mirror.app.bot.id)
                                     observed = mirror.inbox.observe(profile, row['bot_id'], row['update_id'])
+                                    if observed['state'] == 'blocked':
+                                        mirror.transport.transition(row['bot_id'], row['update_id'], 'captured', 'blocked')
+                                        return
                                     if operation is not None:
                                         if observed['state'] == 'captured':
                                             mirror.inbox.disposition(profile, row['bot_id'], row['update_id'],
@@ -105,6 +116,10 @@ async def pump(mirror):
                         return
                     await asyncio.to_thread(mirror.inbox.capture, profile, update, mirror.app.bot.id)
                     observed = await asyncio.to_thread(mirror.inbox.observe, profile, row['bot_id'], row['update_id'])
+                    if observed['state'] == 'blocked':
+                        # AIDEV-NOTE: Запрет профиля сохраняет неопределённый вход и после перезапуска транспорта.
+                        await asyncio.to_thread(mirror.transport.transition, row['bot_id'], row['update_id'], row['state'], 'blocked')
+                        return
                     binding = await asyncio.to_thread(mirror.inbox.delivery_for, profile, row['bot_id'], row['update_id'])
                     if row['state'] == 'handing_off' or observed['state'] == 'handing_off' or binding is not None:
                         if binding is None or mirror.reconcile_delivery is None:
