@@ -11,7 +11,7 @@ export const EXTERNAL_PROJECTION_POLICY = "technical-fields-v1";
 const digest = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const normalize = (text: string) => text.replace(/\r\n/g, "\n");
 const searchFields = ["title", "operation", "expected", "observed", "steps", "diagnostic_text", "component_id", "component_version", "commit_sha", "deployment_revision", "error_code"] as const;
-const exactFields = ["component_id", "component_version", "commit_sha", "deployment_revision", "operation", "error_code", "expected", "observed", "steps", "diagnostic_text"] as const;
+const exactFields = ["target_environment", "component_id", "component_version", "commit_sha", "deployment_revision", "operation", "error_code", "expected", "observed", "steps", "diagnostic_text"] as const;
 const modelFields = ["title", "component_id", "operation", "component_version", "commit_sha", "deployment_revision", "expected", "observed", "error_code"] as const;
 
 // AIDEV-NOTE: Общий guard известных форм применяется и к ручному state, и к автоматическим полям.

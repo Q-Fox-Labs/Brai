@@ -4,6 +4,7 @@ import {mkdtemp,rm} from "node:fs/promises";
 import {createHash, randomUUID} from "node:crypto";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {applyCurrentCheck} from "./apply-current-check.js";
 import {readPrivate} from "./config.js";
 import {canonical} from "./contracts.js";
 import {resultSchema,validateInvestigation} from "./investigation-contract.js";
@@ -67,6 +68,11 @@ async function main() {
   const invoke = (operation:string,args:Record<string,unknown>) => call("investigation_"+operation,args);
   let catalogCheck:Promise<string|null>|undefined;
   const checkProvider=async()=>await investigatorOwnerBlock(native) ?? await (catalogCheck??=probeCatalog(native));
+  if (action==="apply-current-check") {
+   if(config.installation_queue!==true) throw new Error("INVESTIGATOR_INSTALLATION_QUEUE_REQUIRED");
+   console.log(JSON.stringify(await applyCurrentCheck(call,input.check,input.installation)));
+   return;
+  }
   if (action==="recover") {
    if(config.installation_queue!==true) throw new Error("INVESTIGATOR_INSTALLATION_QUEUE_REQUIRED");
    console.log(JSON.stringify(await invoke("recover",{request_id:randomUUID()})));

@@ -12,7 +12,7 @@ export type ReviewState = "new" | "triaged" | "archived";
 export type Source = "codex" | "hermes" | "web";
 export interface Principal { ownerId: string; actorId: string; source: Source; reviewer: boolean; installationInvestigator?: true }
 export interface Observation {
- title:string; operation:string; expected:string; observed:string; component_id?:string;
+ title:string; operation:string; expected:string; observed:string; component_id?:string; target_environment?:"DEV"|"RELEASE"|"PROD";
  steps?:string|null; component_version?:string|null; commit_sha?:string|null; deployment_revision?:string|null;
  error_code?:string|null; diagnostic_text?:string|null; client_occurred_at?:string|null;
  run_id?:string|null; conversation_ref?:string|null; supersedes_report_id?:string|null; evidence_artifact_ids?:string[];

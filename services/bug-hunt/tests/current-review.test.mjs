@@ -1,0 +1,69 @@
+// ABOUTME: Проверяет общий план разбора, источники и границы применимости.
+// ABOUTME: Проверка плана не создаёт вывод по похожему сообщению.
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {currentReviewSets,reportTarget} from '../dist/current-review.js';
+
+const item=(id,extra={})=>({id,revision:1,owner_scope:'one',binding:'binding-'+id,component:'dialogues',target:'DEV',
+ source:'codex',group_id:null,related:[],excluded:false,suspected_type:null,suspected_impact:null,...extra});
+test('one comparison for an accepted group and its direct candidates, with individual origins',()=>{
+ const a=item('a',{group_id:'g',related:['c'],suspected_impact:'high'});
+ const b=item('b',{group_id:'g',source:'hermes'}),c=item('c');
+ const [set]=currentReviewSets([c,b,a]);
+ assert.equal(set.representative,'a');
+ assert.deepEqual(set.members.map(m=>[m.id,m.source]),[['a','codex'],['b','hermes'],['c','codex']]);
+});
+test('candidate graph does not join a chain into one problem or cross owner, target or component',()=>{
+ const rows=[item('a',{related:['b','foreign','prod','other','excluded']}),item('b',{related:['c']}),
+ item('c',{related:['d']}),item('d'),item('foreign',{owner_scope:'two'}),item('prod',{target:'PROD'}),
+ item('other',{component:'hermes'}),item('excluded',{excluded:true})];
+ const result=currentReviewSets(rows);
+ assert.equal(result.flatMap(set=>set.members).length,8);
+ assert.ok(result.every(set=>set.members.length<=3));
+ for(const id of ['prod','foreign','other','excluded'])assert.equal(result.find(set=>set.members.some(m=>m.id===id)).members.length,1);
+ assert.deepEqual(currentReviewSets([...rows].reverse()),result);
+});
+test('the reporter does not determine the reported deployment',()=>{
+ assert.equal(reportTarget({title:'Ошибка',operation:'Проверка текущего RELEASE'}),'RELEASE');
+ assert.equal(reportTarget({title:'DEV после RELEASE',operation:'Сравнение'}),'mixed');
+ assert.equal(reportTarget({title:'Ошибка',operation:'sqlite'}),'unspecified');
+});
+
+import {applyCurrentCheck,currentCheckSource} from '../dist/apply-current-check.js';
+const cid='0fb2a7ea-bcab-443f-9f57-df57652839f4';
+const second='e0a1aa5d-c771-4c13-81ed-2479a03436d4';
+const version='1'.repeat(40);
+const manifest={environment:'DEV',components:{dialogues:version}};
+const covered=id=>({id,revision:1,binding:'a'.repeat(64)});
+const proof=()=>({component:'dialogues',environment:'DEV',commit_sha:version,check_id:'417faca4-329e-4656-8833-aba6fd34de60',
+ covered:[covered(cid),covered(second)],result:{scope:{commit_sha:version},verdict:'fixed',description:'Проверен сценарий',
+ evidence:[{source:'functional-check:test',observed_at:'2026-12-09T10:00:00Z',fact:'Обе страницы прошли проверку.'}]}});
+function worker(replacement={}){
+ const saved=new Map(),writes=[];
+ const call=async(op,input)=>{
+  if(op==='get')return {case:{id:input.case_id,revision:1,component_id:'dialogues',review_state:'new'},
+   hints:{review:{owner_scope:'scope',target:'DEV',binding:'a'.repeat(64),...(input.case_id===second?replacement:{})}},
+   investigation:{result:saved.get(input.case_id)}};
+  if(op==='investigation_claim'){writes.push(input);return {state:'running',case_id:input.case_id,case_revision:1,investigation_id:input.case_id};}
+  if(op==='investigation_complete'){
+   saved.set(input.investigation_id,input.result);return {state:'completed',case_id:input.investigation_id};
+  }
+  assert.fail(op);
+ };
+ return {call,saved,writes};
+}
+test('one reviewed proof covers named members only and repeated publication is idempotent',async()=>{
+ const w=worker();const check=proof();
+ assert.deepEqual(await applyCurrentCheck(w.call,check,manifest),{completed:2,reused:0,unavailable:0});
+ assert.equal(w.saved.get(cid).evidence.at(-1).source,currentCheckSource);
+ assert.deepEqual(await applyCurrentCheck(w.call,check,manifest),{completed:0,reused:2,unavailable:0});
+ assert.equal(w.writes.length,2);assert.equal(w.writes[0].expected_case_revision,1);
+});
+test('foreign, moved and stale observations are rejected before writing any member',async()=>{
+ for(const change of [{owner_scope:'another'},{target:'PROD'},{target:'mixed'},{binding:'f'.repeat(64)}]){
+  const w=worker(change);await assert.rejects(applyCurrentCheck(w.call,proof(),manifest),/SCOPE_CHANGED/);assert.equal(w.writes.length,0);
+ }
+ const w=worker();await assert.rejects(applyCurrentCheck(w.call,proof(),{...manifest,components:{}}),/INVALID/);
+ const check=proof();check.result.evidence=[];await assert.rejects(applyCurrentCheck(w.call,check,manifest),/INVALID/);
+ assert.equal(w.writes.length,0);
+});

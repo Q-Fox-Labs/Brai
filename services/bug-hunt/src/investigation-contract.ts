@@ -23,7 +23,7 @@ export const investigationSchemas = {
  card: object({case_id: uuid}),
  recover: object({request_id: uuid}),
  dispatch: object({request_id: uuid, investigation_id: uuid}),
- claim: object({request_id: uuid, batch_id: uuid, previous_investigation_id: uuid, case_id: uuid, component: {enum:["agent","hermes"]}}, ["request_id"]),
+ claim: object({request_id: uuid, batch_id: uuid, expected_case_revision:{type:"integer",minimum:1,maximum:2147483647}, previous_investigation_id: uuid, case_id: uuid, component: {enum:["agent","hermes"]}}, ["request_id"]),
  complete: object({request_id: uuid, investigation_id: uuid, result: resultSchema,total_tokens:{type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER}},["request_id","investigation_id","result"]),
  fail: object({request_id: uuid, investigation_id: uuid, total_tokens:{type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER}}, ["request_id","investigation_id"]),
 };
@@ -37,7 +37,7 @@ export type DiagnosticResult = {
  scope: Partial<Record<"component_version" | "commit_sha" | "deployment_revision", string>>;
  advice?: {kind: "correct_path" | "workaround" | "stop"; text: string};
 };
-export type Claim = {request_id: string; batch_id?:string; previous_investigation_id?:string; case_id?: string; component?: "agent"|"hermes"};
+export type Claim = {request_id: string; batch_id?:string; expected_case_revision?:number; previous_investigation_id?:string; case_id?: string; component?: "agent"|"hermes"};
 export type Complete = {request_id: string; investigation_id: string; result: DiagnosticResult; total_tokens?:number};
 export type Fail = {request_id: string; investigation_id: string; total_tokens?:number};
 

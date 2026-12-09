@@ -5,12 +5,14 @@ import {limits,type Observation} from "./contracts.js";
 import {requestWitnessSource,type DiagnosticResult} from "./investigation-contract.js";
 import {exactSignature,prepareExternalProjection} from "./projection.js";
 
+import {currentReviewSets,type ReviewCase,type ReviewHints,type ReviewSet} from "./current-review.js";
+
 export type CallTool = (tool:string,args:Record<string,unknown>)=>Promise<Record<string,unknown>>;
 type Card = {id:string; owner_id:string; installation_id:string; component_id:string; revision:number; review_state:string; registered_at:string};
 type Investigation = {id?:string;state:string; applicability:string; result?:DiagnosticResult};
 type CardDetail = {case:Card; investigation:Investigation} & (
  {report:{observation:Observation}} |
- {hints:{has_projection:boolean;signature:string|null;client_occurred_at:string|null;error_code?:string;correlation_id?:string;contract_ref?:string;reported_commit?:string}}
+ {hints:{review?:ReviewHints;has_projection:boolean;signature:string|null;client_occurred_at:string|null;error_code?:string;correlation_id?:string;contract_ref?:string;reported_commit?:string}}
 );
 type Job = {state:string; replayed:boolean; investigation_id:string; case_id:string; case_revision:number; component:string|null; projection:unknown};
 type Window = {component:string; since:string; until:string; error_code?:string; correlation_id?:string;contract_ref?:string;reported_commit?:string};
@@ -18,7 +20,7 @@ type Facts = Window & {current_scope:DiagnosticResult["scope"]; observed_at:stri
 export type DiagnosticInput = Facts | (Window & {unavailable:"no_reader"|"read_failed"|"not_collected"});
 type DiagnosticBatch = {diagnostics:Record<string,Facts>; failed_components:string[]; components_without_reader:string[]};
 type Candidate = Window & {id:string; revision:number; signature:string|null; known:boolean};
-type Snapshot = {as_of:string; examined:number; outcome_unknown?:number; candidates:Candidate[]};
+type Snapshot = {as_of:string; examined:number; outcome_unknown?:number; review_sets?:ReviewSet[]; candidates:Candidate[]};
 type Resolve = (job:Job,diagnostics:DiagnosticInput,onDispatch:()=>void)=>Promise<string>;
 const second = (date:Date)=>date.toISOString().slice(0,19)+"Z";
 
@@ -89,6 +91,7 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[])
  } while (cursor);
  const selectedIds=selected && new Set(selected);
  const candidates:Candidate[]=[];
+ const reviewCases:ReviewCase[]=[];
  let examined=0;
  let unknown=0;
  for (const card of cards) {
@@ -97,6 +100,9 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[])
   examined++;
   if (detail.investigation.state==="outcome_unknown") unknown++;
   if (!waiting(detail)) continue;
+  if ("hints" in detail && detail.hints.review) {
+   reviewCases.push({...detail.hints.review,previous_investigation_id:provisionalId(detail),id:card.id,revision:detail.case.revision,component:card.component_id});
+  }
   // Без старого ID операции просмотр исторического журнала не даст привязанного свидетельства.
   if (provisionalId(detail) && "hints" in detail && (!detail.hints.correlation_id || !detail.hints.error_code)) continue;
   const observedAt="hints" in detail?detail.hints.client_occurred_at:detail.report.observation.client_occurred_at;
@@ -120,7 +126,7 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[])
    since:second(new Date(historical?occurred:beforeReport?0:registered)),until:second(historical || beforeReport?new Date(registered):now),
    known:detail.investigation.applicability==="exact" && !!detail.investigation.result});
  }
- return {as_of,examined,outcome_unknown:unknown,candidates};
+ return {as_of,examined,outcome_unknown:unknown,candidates,...(reviewCases.length?{review_sets:currentReviewSets(reviewCases)}:{})};
 }
 
 /** Подтверждает только конкретный контракт регистрации по факту от установленного владельца. */

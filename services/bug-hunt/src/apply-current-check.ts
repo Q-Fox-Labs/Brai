@@ -1,0 +1,70 @@
+// ABOUTME: Применяет одну проверенную оператором квитанцию к явному списку наблюдений.
+// ABOUTME: Совпадение группы, оценки сходства или класса не разрешает закрыть карточку.
+import {createHash} from "node:crypto";
+import {canonical} from "./contracts.js";
+import {validateInvestigation,type DiagnosticResult} from "./investigation-contract.js";
+import type {CallTool} from "./investigation-batch.js";
+import type {ReviewHints} from "./current-review.js";
+
+interface Covered {id:string; revision:number; binding:string; previous_investigation_id?:string}
+export interface CurrentCheck {
+ check_id:string; component:string; environment:"DEV"|"RELEASE"|"PROD"; commit_sha:string;
+ result:DiagnosticResult; covered:Covered[];
+}
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const currentCheckSource="bug-hunt:current-functional-check";
+
+function operationId(value:unknown) {
+ const bytes=createHash("sha256").update(canonical(value)).digest().subarray(0,16);
+ bytes[6]=(bytes[6]&15)|80;
+ bytes[8]=(bytes[8]&63)|128;
+ const hex=bytes.toString("hex");
+ return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join("-");
+}
+
+/** Доверенный оператор передаёт проверенную версию отдельно от квитанции и отчётов. */
+export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,installation:{environment:string;components:Record<string,string>}) {
+ if(!check||!uuid.test(check.check_id)||!Array.isArray(check.covered)||!check.covered.length||
+  !["DEV","RELEASE","PROD"].includes(check.environment)||installation.environment!==check.environment||
+  !/^[a-f0-9]{40}$/.test(check.commit_sha)||installation.components[check.component]!==check.commit_sha||
+  !check.result||check.result.scope?.commit_sha!==check.commit_sha||check.result.verdict==="insufficient_evidence"||
+  !Array.isArray(check.result.evidence)||!check.result.evidence.length||
+  check.result.evidence.some(entry=>entry.source===currentCheckSource))throw Error("CURRENT_CHECK_INVALID");
+ const ids=new Set<string>();
+ for(const item of check.covered){
+  if(!item||!uuid.test(item.id)||ids.has(item.id)||!Number.isSafeInteger(item.revision)||item.revision<1||
+   !/^[a-f0-9]{64}$/.test(item.binding)||(item.previous_investigation_id!==undefined&&!uuid.test(item.previous_investigation_id)))throw Error("CURRENT_CHECK_INVALID");
+  ids.add(item.id);
+ }
+ const proofHash=createHash("sha256").update(canonical([check.check_id,check.component,check.environment,check.commit_sha,check.result])).digest("hex");
+ const result={...check.result,evidence:[...check.result.evidence,{source:currentCheckSource,
+  observed_at:check.result.evidence[0].observed_at,fact:JSON.stringify({check_id:check.check_id,environment:check.environment,proof_hash:proofHash})}]};
+ validateInvestigation("complete",{request_id:check.check_id,investigation_id:check.check_id,result});
+ const actions=[];
+ let owner:string|undefined;
+ for(const item of check.covered){
+  const row=await call("get",{case_id:item.id,limit:1});
+  const details=row.case as {id:string;revision:number;review_state:string;component_id:string};
+  const hints=(row.hints as {review?:ReviewHints})?.review;
+  if(!hints||!hints.owner_scope||details.id!==item.id||details.component_id!==check.component||details.revision!==item.revision||
+   hints.binding!==item.binding||details.review_state==="archived"||
+   (hints.target!=="unspecified"&&hints.target!==check.environment)||(owner&&owner!==hints.owner_scope))throw Error("CURRENT_CHECK_SCOPE_CHANGED");
+  owner=hints.owner_scope;
+  const finding=row.investigation as {result?:DiagnosticResult};
+  const alreadyRecorded=finding.result?.evidence.some(entry=>entry.source===currentCheckSource&&entry.fact===result.evidence.at(-1)!.fact);
+  actions.push({item,alreadyRecorded});
+ }
+ let completed=0,reused=0,unavailable=0;
+ for(const {item,alreadyRecorded} of actions){
+  if(alreadyRecorded){reused++;continue;}
+  const key=[check.check_id,item.id,item.revision];
+  const job=await call("investigation_claim",{request_id:operationId([...key,"claim"]),batch_id:check.check_id,
+   case_id:item.id,expected_case_revision:item.revision,...(item.previous_investigation_id?{previous_investigation_id:item.previous_investigation_id}:{})});
+  if(job.state==="no_work"){unavailable++;continue;}
+  if(job.state!=="running"||job.case_id!==item.id||job.case_revision!==item.revision)throw Error("CURRENT_CHECK_CLAIM_CHANGED");
+  const done=await call("investigation_complete",{request_id:operationId([...key,"complete"]),investigation_id:job.investigation_id,result});
+  if(done.state!=="completed"||done.case_id!==item.id)throw Error("CURRENT_CHECK_NOT_RECORDED");
+  completed++;
+ }
+ return {completed,reused,unavailable};
+}
