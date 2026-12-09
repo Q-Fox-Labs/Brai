@@ -7,7 +7,7 @@ import {Fault,canonical,type Principal,type Observation,type ReportInput,type Ge
 import {enqueueProcessing} from "./processing-store.js";
 import {assertReviewTransition,type Store} from "./domain.js";
 import {exactSignature,prepareExternalProjection} from "./projection.js";
-import {validateInvestigation,type Claim,type Complete,type Fail} from "./investigation-contract.js";
+import {validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
 
 interface Options {targetGeneration?:()=>string;installationId:string;cursorKey:string;maxReports:number;reportsPerMinute:number;deadlineAt?:number;maxDatabaseBytes?:number}
 interface Cursor {at:string;id:string;binding:string}
@@ -31,6 +31,15 @@ const diagnosticRows=`WITH diagnostics AS (
 )`;
 function dates(row:Record<string,any>):Record<string,any> {
  return Object.fromEntries(Object.entries(row).map(([k,v])=>[k,v instanceof Date?v.toISOString():v]));
+}
+function reportedVersions(observation: Observation): DiagnosticResult["scope"] {
+ const fields = ["component_version", "commit_sha", "deployment_revision"] as const;
+ const specified = fields.filter(key => observation[key]?.trim() && observation[key]?.trim().toLowerCase() !== "unknown");
+ return Object.fromEntries(specified.map(key => [key, observation[key]]));
+}
+function matchesInvestigatedVersion(observation: Observation, result: DiagnosticResult) {
+ const specified = Object.entries(reportedVersions(observation));
+ return specified.length > 0 && specified.every(([key, version]) => result.scope[key as keyof DiagnosticResult["scope"]] === version);
 }
 function cursorCodec(key:string) {
  const sign=(raw:string)=>createHmac("sha256",key).update(raw).digest("base64url");
@@ -86,15 +95,23 @@ export function createStore(pool:Pool,options:Options) {
     WHERE case_id=$3 AND case_revision=$4
     ORDER BY created_at DESC,id DESC LIMIT 1`,[installationId,row.owner_id,row.id,row.revision]);
   const current = state.rows[0];
-  if (current?.state === "completed") return {...dates(current),state:"processed",applicability:"investigated"};
+  if (current?.state === "completed") {
+   const result: DiagnosticResult = current.result;
+   // Старые результаты также читаются через проверку области применимости.
+   if (result.advice && (result.verdict === "insufficient_evidence" || !matchesInvestigatedVersion(observation, result))) {
+    const {advice, ...findings} = result;
+    return {...dates(current),result:findings,state:"processed",applicability:"investigated"};
+   }
+   return {...dates(current),state:"processed",applicability:"investigated"};
+  }
   const processing = ["running","failed","outcome_unknown"].includes(current?.state) ? current.state : "pending";
   const signature = exactSignature(installationId,row.owner_id,observation);
   if (row.review_state === "archived") return {state:processing, applicability:"none"};
   const known = signature && await db.query(`${diagnosticRows} SELECT i.id,i.case_id,i.result,i.finished_at
     FROM diagnostics i JOIN bug_case c ON c.id=i.case_id AND c.revision=i.case_revision
     WHERE i.state='completed'
-      AND i.signature_hash=$3 AND i.signature_canonical=$4 AND c.review_state <> 'archived'
-    ORDER BY i.finished_at DESC,i.id DESC LIMIT 1`,[installationId,row.owner_id,signature.hash,signature.canonical]);
+      AND i.signature_hash=$3 AND i.signature_canonical=$4 AND (i.result->'scope') @> $5::jsonb AND c.review_state <> 'archived'
+    ORDER BY i.finished_at DESC,i.id DESC LIMIT 1`,[installationId,row.owner_id,signature.hash,signature.canonical,JSON.stringify(reportedVersions(observation))]);
   if (known?.rowCount) return {state:processing,applicability:"exact",...dates(known.rows[0])};
   const similar = await db.query(`${diagnosticRows} SELECT i.case_id FROM group_membership own
     JOIN group_membership related ON (related.group_id,related.installation_id,related.owner_id)=(own.group_id,own.installation_id,own.owner_id)
@@ -193,11 +210,9 @@ export function createStore(pool:Pool,options:Options) {
    if (row.state !== "running") throw new Fault("REVISION_CONFLICT");
    const result = "result" in input ? input.result : null;
    if (result && (row.case_revision !== row.revision || row.review_state === "archived")) throw new Fault("REVISION_CONFLICT");
-   const claimedVersions = ["component_version","commit_sha","deployment_revision"] as const;
-   const specified = claimedVersions.filter(key=>row.observation[key]?.trim() && row.observation[key].trim().toLowerCase() !== "unknown");
-   const sameVersion = specified.length > 0 && specified.every(key=>row.observation[key] === result?.scope[key]);
    const state = result ? "completed" : "failed";
-   const signature = sameVersion && result?.verdict !== "insufficient_evidence" ? exactSignature(installationId,row.owner_id,row.observation) : null;
+   const signature = result && result.verdict !== "insufficient_evidence" && matchesInvestigatedVersion(row.observation, result)
+    ? exactSignature(installationId,row.owner_id,row.observation) : null;
    await appendDiagnostic(db,{...p,ownerId:row.owner_id},"diagnostic-result",row.id,{state,result,signature_hash:signature?.hash??null,signature_canonical:signature?.canonical??null});
    return {investigation_id:row.id,case_id:row.case_id,state};
   });
