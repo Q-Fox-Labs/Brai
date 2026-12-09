@@ -145,19 +145,19 @@ class LifecycleRunner:
         if not directory.is_absolute() or not isinstance(command, list) or not command or not Path(command[0]).is_absolute():
             raise ValueError('Invalid storage reconciliation configuration')
         while True:
-            if directory.is_dir() and any(directory.iterdir()):
-                child = None
-                try:
+            child = None
+            try:
+                if directory.is_dir() and any(directory.iterdir()):
                     child = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.DEVNULL,
                         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, start_new_session=True,
                         env={'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'})
                     if await child.wait() != 0:
                         logger.warning('Storage role reconciliation remains pending')
-                except OSError:
-                    logger.warning('Storage role reconciliation could not start')
-                finally:
-                    if child is not None:
-                        await terminate(child)
+            except OSError:
+                logger.warning('Storage role reconciliation temporarily unavailable')
+            finally:
+                if child is not None:
+                    await terminate(child)
             await asyncio.sleep(self.interval)
 
     async def run(self):
