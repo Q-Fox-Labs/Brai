@@ -58,6 +58,8 @@ class ExchangeTest(unittest.TestCase):
             self.addCleanup(a.db.close)
             with hub(root/'hub.db') as port:
                 a.sync(port)
+                with self.assertRaisesRegex(ValueError,'revision conflict'):
+                    a.share('private-card-a',{**record,'state':'fixed'})
                 b.consent(True)
                 b.sync(port)
                 b.sync(port)
@@ -78,10 +80,15 @@ class ExchangeTest(unittest.TestCase):
                 self.assertEqual((origin,revision,json.loads(body)['state']),('fixture-a',3,'fixed'))
                 self.assertEqual(b.db.execute('SELECT verification FROM local_cases').fetchone()[0],'Проверено независимо на B')
                 a.share('private-card-a',{**record,'revision':4})
-                a.consent(False)
+                a.share('private-card-a',{**record,'revision':5})
+                control=Installation(root/'a.db','fixture-a')
+                try:
+                    a.sync(port, after_publish=lambda:control.consent(False))
+                finally:
+                    control.db.close()
                 self.assertEqual(a.db.execute('SELECT count(*) FROM outgoing').fetchone()[0],0)
             with sqlite3.connect(root/'hub.db') as db:
-                self.assertEqual(db.execute('SELECT count(*) FROM events').fetchone()[0],4)
+                self.assertEqual(db.execute('SELECT count(*) FROM events').fetchone()[0],5)
                 self.assertEqual(db.execute('SELECT count(DISTINCT product) FROM events').fetchone()[0],1)
                 exported = '\n'.join(db.iterdump())
                 self.assertNotIn(canary,exported)

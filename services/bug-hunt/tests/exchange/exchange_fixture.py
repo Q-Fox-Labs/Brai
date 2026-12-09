@@ -89,16 +89,17 @@ class Installation:
         self.origin = origin
         self.db = sqlite3.connect(path)
         self.db.executescript("""
-          CREATE TABLE IF NOT EXISTS settings(singleton INTEGER PRIMARY KEY CHECK(singleton=1), enabled INTEGER, cursor INTEGER);
-          INSERT OR IGNORE INTO settings VALUES(1,0,0);
+          CREATE TABLE IF NOT EXISTS settings(singleton INTEGER PRIMARY KEY CHECK(singleton=1), enabled INTEGER, cursor INTEGER, epoch INTEGER);
+          INSERT OR IGNORE INTO settings VALUES(1,0,0,0);
           CREATE TABLE IF NOT EXISTS local_cases(id TEXT PRIMARY KEY, private_text TEXT, verification TEXT);
+          CREATE TABLE IF NOT EXISTS versions(product TEXT, revision INTEGER, body TEXT, PRIMARY KEY(product,revision));
           CREATE TABLE IF NOT EXISTS outgoing(product TEXT, revision INTEGER, body TEXT, PRIMARY KEY(product,revision));
           CREATE TABLE IF NOT EXISTS received(origin TEXT, product TEXT, revision INTEGER, body TEXT, PRIMARY KEY(origin,product));
         """)
 
     def consent(self, enabled):
         with self.db:
-            self.db.execute('UPDATE settings SET enabled=?', (bool(enabled),))
+            self.db.execute('UPDATE settings SET enabled=?,epoch=epoch+1 WHERE enabled<>?', (bool(enabled),bool(enabled)))
             if not enabled:
                 self.db.execute('DELETE FROM outgoing')
 
@@ -113,14 +114,17 @@ class Installation:
     def share(self, card, record):
         validate(record)
         with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
             if not self.db.execute('SELECT enabled FROM settings').fetchone()[0]:
                 raise ValueError('opt-in required')
             if not self.db.execute('SELECT 1 FROM local_cases WHERE id=? AND verification IS NOT NULL', (card,)).fetchone():
                 raise ValueError('local verification required')
-            old = self.db.execute('SELECT body FROM outgoing WHERE product=? AND revision=?', (key(record), record['revision'])).fetchone()
+            old = self.db.execute('SELECT body FROM versions WHERE product=? AND revision=?', (key(record), record['revision'])).fetchone()
             if old and old[0] != encode(record):
                 raise ValueError('revision conflict')
-            self.db.execute('INSERT OR IGNORE INTO outgoing VALUES(?,?,?)', (key(record),record['revision'],encode(record)))
+            fields = (key(record),record['revision'],encode(record))
+            self.db.execute('INSERT OR IGNORE INTO versions VALUES(?,?,?)', fields)
+            self.db.execute('INSERT OR IGNORE INTO outgoing VALUES(?,?,?)', fields)
 
     def request(self, port, path, value):
         conn = http.client.HTTPConnection('127.0.0.1', port)
@@ -134,17 +138,34 @@ class Installation:
             conn.close()
 
     def sync(self, port, after_publish=None):
-        enabled, cursor = self.db.execute('SELECT enabled,cursor FROM settings').fetchone()
-        if not enabled:
-            return
-        for product, revision, body in self.db.execute('SELECT product,revision,body FROM outgoing ORDER BY revision').fetchall():
-            if self.request(port, '/v1/publish', json.loads(body)) != {'accepted': True}:
-                raise ValueError('invalid receipt')
+        def still_enabled(epoch):
+            return self.db.execute('SELECT 1 FROM settings WHERE enabled=1 AND epoch=?',(epoch,)).fetchone()
+
+        epoch, = self.db.execute('SELECT epoch FROM settings').fetchone()
+        while True:
+            # Смена согласия и каждая передача упорядочены одним lock локальной установки.
+            with self.db:
+                self.db.execute('BEGIN IMMEDIATE')
+                if not still_enabled(epoch):
+                    return
+                row = self.db.execute('SELECT product,revision,body FROM outgoing ORDER BY revision,product LIMIT 1').fetchone()
+                if row is None:
+                    break
+                product, revision, body = row
+                if self.request(port, '/v1/publish', json.loads(body)) != {'accepted': True}:
+                    raise ValueError('invalid receipt')
             if after_publish:
                 after_publish()
             with self.db:
+                self.db.execute('BEGIN IMMEDIATE')
+                if not still_enabled(epoch):
+                    return
                 self.db.execute('DELETE FROM outgoing WHERE product=? AND revision=?', (product,revision))
         with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            if not still_enabled(epoch):
+                return
+            cursor, = self.db.execute('SELECT cursor FROM settings').fetchone()
             for seq, origin, record in self.request(port, '/v1/pull', cursor):
                 validate(record)
                 if origin not in PEERS or type(seq) is not int or seq <= cursor:
