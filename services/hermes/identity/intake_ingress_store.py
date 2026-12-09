@@ -31,9 +31,6 @@ class IntakeIngressStore:
             db.execute('''CREATE TABLE IF NOT EXISTS intake_hermes_job (
                 operation_id TEXT PRIMARY KEY, delivery_id TEXT NOT NULL UNIQUE, wire TEXT NOT NULL,
                 result TEXT, ack TEXT)''')
-            db.execute("""CREATE INDEX IF NOT EXISTS intake_hermes_completed_event
-                ON intake_hermes_job(json_extract(wire,'$.event.eventId'))
-                WHERE ack IS NOT NULL AND json_extract(result,'$.data.outcome')='succeeded'""")
         self.transport._sync()
 
     @contextmanager
@@ -143,12 +140,19 @@ class IntakeIngressStore:
             row = db.execute('SELECT event_id,size FROM intake_telegram_file WHERE file_id=?', (file_id,)).fetchone()
             return tuple(row) if row else None
 
-    def release_completed_files(self, directory):
+    def release_completed_files(self, directory, operation_id=None):
         """Убрать копии загрузки после подтверждённой успешной обработки их Артефактов."""
         with self.open() as db:
-            files = db.execute("""SELECT f.file_id FROM intake_telegram_file f WHERE EXISTS (
-                SELECT 1 FROM intake_hermes_job j WHERE json_extract(j.wire,'$.event.eventId')=f.event_id
-                AND j.ack IS NOT NULL AND json_extract(j.result,'$.data.outcome')='succeeded')""").fetchall()
+            if operation_id is None and not db.execute('SELECT 1 FROM intake_telegram_file LIMIT 1').fetchone():
+                return
+            # После рестарта сверяем предыдущие квитанции один раз, обычно читаем одно задание по PK.
+            query = """SELECT f.file_id FROM intake_hermes_job j
+                JOIN json_each(j.wire,'$.event.data.attachments') a
+                JOIN intake_telegram_file f ON f.file_id=json_extract(a.value,'$.fileId')
+                    AND f.event_id=json_extract(j.wire,'$.event.eventId')
+                WHERE j.ack IS NOT NULL AND json_extract(j.result,'$.data.outcome')='succeeded'"""
+            files = (db.execute(query) if operation_id is None else
+                     db.execute(query + ' AND j.operation_id=?', (operation_id,))).fetchall()
             if not files:
                 return
             # Сначала удаляем байты: после сбоя оставшаяся запись позволяет завершить уборку.

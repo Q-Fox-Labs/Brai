@@ -77,6 +77,7 @@ class IntakeIngress:
         self.socket_identity = None
         self.route_lock = asyncio.Lock()
         self.pump_lock = asyncio.Lock()
+        self.reconcile_files = True
 
     @property
     def bot_id(self):
@@ -319,12 +320,14 @@ class IntakeIngress:
         else:
             material_id = event_id = f'{conversation}/{message_id}/{digest([user_id, update_ids])}'
             revision = 1
-            text = event.text or ''
-            if len(raw) == 1:
-                if isinstance(primary.get('text'), str):
-                    text = primary['text']
-                elif any(primary.get(kind) for kind in _MEDIA):
-                    text = primary.get('caption')
+            parts = []
+            for item in raw:
+                for key in ('text', 'caption', 'venue', 'location'):
+                    value = item.get(key)
+                    if isinstance(value, str) or (key in ('venue', 'location') and isinstance(value, dict)):
+                        parts.append(value if isinstance(value, str) else canonical({key: value}))
+                        break
+            text = '\n'.join(parts)
         sender = primary['from']
         author_name = ' '.join(sender[key] for key in ('first_name', 'last_name') if isinstance(sender.get(key), str)).strip()
         incoming_author = {'kind': 'human', 'id': actor}
@@ -638,6 +641,9 @@ class IntakeIngress:
         if self.peer is None or self.pump_lock.locked():
             return
         async with self.pump_lock:
+            if self.reconcile_files:
+                self.reconcile_files = False
+                await self._release_files()
             for ident in await asyncio.to_thread(self.store.pending_events):
                 try:
                     await self._publish_saved(ident)
@@ -647,10 +653,13 @@ class IntakeIngress:
             for job, result in await asyncio.to_thread(self.store.pending_jobs):
                 by_owner.setdefault(job['ownerId'], []).append((job, result))
             await asyncio.gather(*(self._pump_worker(items) for items in by_owner.values()))
-            try:
-                await asyncio.to_thread(self.store.release_completed_files, self.root)
-            except OSError:
-                _LOG.warning('INTAKE_STAGED_FILE_CLEANUP_PENDING')
+
+    async def _release_files(self, operation=None):
+        try:
+            await asyncio.to_thread(self.store.release_completed_files, self.root, operation)
+        except OSError:
+            self.reconcile_files = True
+            _LOG.warning('INTAKE_STAGED_FILE_CLEANUP_PENDING')
 
     async def _pump_worker(self, jobs):
         for job, result in jobs:
@@ -666,6 +675,8 @@ class IntakeIngress:
                     await asyncio.to_thread(self.store.save_result, job['operationId'], result)
                 ack = await self.publish(result)
                 await asyncio.to_thread(self.store.finish_job, job['operationId'], ack)
+                if result['data']['outcome'] == 'succeeded' and job['event']['data']['attachments']:
+                    await self._release_files(job['operationId'])
             except Exception:
                 _LOG.warning('INTAKE_HERMES_JOB_PENDING')
 

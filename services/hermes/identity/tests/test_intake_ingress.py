@@ -118,6 +118,15 @@ class IntakeIngressTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event['data']['text'], '  Точная  формулировка\n')
         self.assertEqual(self.intake.store.saved_event(event['eventId'])[1]['fields']['text'], native.text)
 
+    async def test_batch_preserves_each_source_text_including_repeats(self):
+        first, second, third = update(11), update(12), update(13)
+        for row, value in zip((first, second, third), ('Повтор', 'Повтор', 'Готово')):
+            row.to_dict()['message']['text'] = value
+        await self.capture(first, second, third)
+        event = self.native_event(first, second, third)
+        await self.intake.route(event, self.bridge)
+        self.assertEqual(self.published.await_args.args[0]['data']['text'], 'Повтор\nПовтор\nГотово')
+
     async def test_offset_route_stays_bound_across_prepared_active_and_rollback(self):
         old, retained = update(7), update(8)
         self.make_intake('prepared')
