@@ -15,7 +15,7 @@ export type Detail = {
   report: { id: string; observation: Record<string, string | null | string[]> };
   reviews: Page<Review>;
   investigation?: {
-    state: string; applicability: string; case_id?: string;
+    state: string; applicability: string; case_id?: string; id?: string;
     result?: {
       verdict: string; description: string; advice?: { kind: string; text: string };
       evidence: { source: string; observed_at: string; fact: string }[];

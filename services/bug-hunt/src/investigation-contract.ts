@@ -24,7 +24,7 @@ export const investigationSchemas = {
  recover: object({request_id: uuid}),
  dispatch: object({request_id: uuid, investigation_id: uuid}),
  claim: object({request_id: uuid, batch_id: uuid, case_id: uuid, component: {enum:["agent","hermes"]}}, ["request_id"]),
- complete: object({request_id: uuid, investigation_id: uuid, result: resultSchema}),
+ complete: object({request_id: uuid, investigation_id: uuid, result: resultSchema,total_tokens:{type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER}},["request_id","investigation_id","result"]),
  fail: object({request_id: uuid, investigation_id: uuid}),
 };
 
@@ -38,7 +38,7 @@ export type DiagnosticResult = {
  advice?: {kind: "correct_path" | "workaround" | "stop"; text: string};
 };
 export type Claim = {request_id: string; batch_id?:string; case_id?: string; component?: "agent"|"hermes"};
-export type Complete = {request_id: string; investigation_id: string; result: DiagnosticResult};
+export type Complete = {request_id: string; investigation_id: string; result: DiagnosticResult; total_tokens?:number};
 export type Fail = {request_id: string; investigation_id: string};
 
 const ajv = new Ajv.default();

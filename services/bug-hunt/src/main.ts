@@ -9,6 +9,7 @@ import {config as loadConfig,processingConfig,approvedProjection,type Config} fr
 import {Fault,RequestContentConflict,failure,limits,type Operation,type Principal,type ReportInput} from "./contracts.js";
 import {createHandlers} from "./domain.js";
 import {createStore} from "./storage.js";
+import {validateOperator} from "./operator.js";
 import {createGate,type WorkContext} from "./load.js";
 import {codexPrincipal,natsPrincipal,activeIdentity,type Wire} from "./identity.js";
 import {startMcp} from "./mcp.js";
@@ -147,6 +148,20 @@ export async function startRuntime(cfg=loadConfig()){
       }
       if(!input||Array.isArray(input)||Object.keys(input).some(k=>!["context","input"].includes(k))||!("context" in input)||!("input" in input))throw new Fault("INVALID_ARGUMENT");
       const p=await natsPrincipal(wire,input.context);
+      if (Object.hasOwn(input.input??{},"action") && ["get","review","operator-list"].includes(endpoint)) {
+       const store=makeStore(ctx.deadlineAt);
+       const action=input.input;
+       if (endpoint==="review") {
+        validateOperator(action,["prepare","installed"]);
+        return store.remediation(p,action);
+       }
+       if (endpoint==="operator-list") {
+        validateOperator(action,["summary"]);
+        return store.operatorSummary(p);
+       }
+       validateOperator(action,["task-read"]);
+       return {task:await store.readRemediation(p,action.case_id)};
+      }
       if((endpoint==="get"&&(p.source==="web"||p.source==="hermes"))||(endpoint==="report"&&p.source==="hermes"))return executeAgent(endpoint,p,input.input,ctx);
       return execute(endpoint==="operator-list"?"list":endpoint as Operation,p,input.input,ctx,endpoint==="operator-list");
      },mutation).then(value=>msg.respond(Buffer.from(JSON.stringify(value))),error=>{
