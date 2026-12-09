@@ -23,12 +23,12 @@ history_context="$(node services/history/scripts/package-runtime.mjs)"
 
 ## Выпуск и обновление
 
-Команды выполняются из корня репозитория. В защищённом файле Compose заданы пути/env-переменные экземпляра; он не должен содержать пароли, если их уже хранят отдельные защищённые env-файлы:
+Выполняйте команды в той же оболочке из корня репозитория. Для новой сборки задайте её тег в оболочке. В примере используется `brai-history:local-build`. В защищённом файле Compose заданы пути/env-переменные экземпляра; он не должен содержать пароли, если их уже хранят отдельные защищённые env-файлы:
 
 ```sh
-export BRAI_HISTORY_IMAGE="${BRAI_HISTORY_IMAGE:?Укажите тег собираемого образа History}"
+export BRAI_HISTORY_IMAGE=brai-history:local-build
 docker build --tag "$BRAI_HISTORY_IMAGE" "$history_context"
-docker compose --env-file ./instance.compose.env -f deploy/compose.history.yml --profile migration run --rm --no-deps history-migrate
+docker compose --env-file ./instance.compose.env -f deploy/compose.history.yml --profile migration run --rm --no-deps --workdir /app/services/history history-migrate
 docker compose --env-file ./instance.compose.env -f deploy/compose.history.yml up -d --no-deps --no-build --pull never --wait history
 ```
 
