@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Archive, ArrowDown, Check, ChevronRight, Inbox, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { BugHuntRequest } from "./api";
+import { OperatorStatistics } from "./operator";
 import { Repeats } from "./repeats";
 import { searchOperatorPage, type QueueFilters } from "./queue-search";
 import { formatDate, mergePage, sources, states, type Coverage, type Page, type ReviewState, type SearchRow, type Summary } from "./model";
@@ -82,12 +83,14 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
       <nav className="bh-views" aria-label="Разделы наблюдений">
         {views.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-pressed={!showGroups && view === id}
           onClick={() => { if (showGroups) onToggleGroups(); if (view !== id) { setMore(null); setView(id); } }}>{Icon && <Icon aria-hidden="true" />}{admin && id === "new" ? "К разбору" : label}</button>)}
+        {admin && <button type="button" aria-pressed={showGroups} onClick={()=>{if(!showGroups)onToggleGroups();}}>Статистика</button>}
         {!admin && <button type="button" aria-pressed={showGroups} onClick={() => { if (!showGroups) onToggleGroups(); }}>Повторы</button>}
       </nav>
-      <Button variant="ghost" size="icon" title={showGroups ? "Обновить повторы" : "Обновить очередь"}
-        aria-label={showGroups ? "Обновить повторы" : "Обновить очередь"} disabled={loading && !showGroups} onClick={refresh}><RefreshCw /></Button>
+      <Button variant="ghost" size="icon" title={showGroups ? (admin ? "Обновить статистику" : "Обновить повторы") : "Обновить очередь"}
+        aria-label={showGroups ? (admin ? "Обновить статистику" : "Обновить повторы") : "Обновить очередь"} disabled={loading && !showGroups} onClick={refresh}><RefreshCw /></Button>
     </div>
-    {showGroups && <Repeats request={request} refresh={reload} selected={selected} locked={locked} onOpen={onSelect}
+    {showGroups && admin && <OperatorStatistics request={request} refresh={reload+refreshed} />}
+    {showGroups && !admin && <Repeats request={request} refresh={reload} selected={selected} locked={locked} onOpen={onSelect}
       onShowAll={() => { clearFilters(); setView(""); onToggleGroups(); }} />}
     {!showGroups && <>
       <div className="bh-tools">
