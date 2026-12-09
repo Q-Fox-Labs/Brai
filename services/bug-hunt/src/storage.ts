@@ -7,7 +7,7 @@ import {Fault,RequestContentConflict,canonical,type Principal,type Observation,t
 import {enqueueProcessing} from "./processing-store.js";
 import {assertReviewTransition,type Store} from "./domain.js";
 import {exactSignature,prepareExternalProjection} from "./projection.js";
-import {validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
+import {requestWitnessSource,validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
 
 interface Options {targetGeneration?:()=>string;installationId:string;cursorKey:string;maxReports:number;reportsPerMinute:number;deadlineAt?:number;maxDatabaseBytes?:number}
 interface Cursor {at:string;id:string;binding:string}
@@ -216,7 +216,9 @@ export function createStore(pool:Pool,options:Options) {
    const result = "result" in input ? input.result : null;
    if (result && (row.case_revision !== row.revision || row.review_state === "archived")) throw new Fault("REVISION_CONFLICT");
    const state = result ? "completed" : "failed";
-   const signature = result && result.verdict !== "insufficient_evidence" && matchesInvestigatedVersion(row.observation, result)
+   // Свидетельство одной регистрации не устанавливает причину другого запроса с теми же параметрами.
+   const eventBound = result?.evidence.some(fact=>fact.source===requestWitnessSource);
+   const signature = result && !eventBound && result.verdict !== "insufficient_evidence" && matchesInvestigatedVersion(row.observation, result)
     ? exactSignature(installationId,row.owner_id,row.observation) : null;
    await appendDiagnostic(db,{...p,ownerId:row.owner_id},"diagnostic-result",row.id,{state,result,signature_hash:signature?.hash??null,signature_canonical:signature?.canonical??null});
    return {investigation_id:row.id,case_id:row.case_id,state};

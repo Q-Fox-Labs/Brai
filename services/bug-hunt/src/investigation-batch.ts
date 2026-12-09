@@ -2,7 +2,7 @@
 // ABOUTME: Повторы одной сигнатуры разбираются последовательно внутри группы.
 import {randomUUID} from "node:crypto";
 import {limits,type Observation} from "./contracts.js";
-import type {DiagnosticResult} from "./investigation-contract.js";
+import {requestWitnessSource,type DiagnosticResult} from "./investigation-contract.js";
 import {exactSignature,prepareExternalProjection} from "./projection.js";
 
 export type CallTool = (tool:string,args:Record<string,unknown>)=>Promise<Record<string,unknown>>;
@@ -82,7 +82,7 @@ export function expectedReportRejection(input:DiagnosticInput,reference:string,r
  return {verdict:"expected_behavior",scope:{commit_sha:sha},
   description:"Bug Hunt отклонил повторную регистрацию: содержимое запроса с этим ID изменилось.",
   advice:{kind:"correct_path",text:"Для повтора используйте исходный ID и исходное содержимое. Для нового наблюдения создайте новый ID."},
-  evidence:[{source:"ansible:"+unit,observed_at:input.observed_at,
+  evidence:[{source:requestWitnessSource,observed_at:input.observed_at,
    fact:"Журнал владельца подтвердил сравнение содержимого для этой операции и отказ IDEMPOTENCY_CONFLICT в проверенной версии."}]};
 }
 

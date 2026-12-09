@@ -7,6 +7,7 @@ import {Pool} from 'pg';
 import {migrate} from '../../dist/migrate.js';
 import {createStore} from '../../dist/storage.js';
 import {RequestContentConflict} from '../../dist/contracts.js';
+import {requestWitnessSource} from '../../dist/investigation-contract.js';
 
 const fixture = process.env.BUG_HUNT_DIAGNOSTIC_PG_PORT;
 const source = process.env.BUG_HUNT_DIAGNOSTIC_RESTORE !== '1';
@@ -115,6 +116,14 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
    const card=await store.report(p,{request_id:randomUUID(),observation:{...eventObservation,operation:op}},noEvidence);
    const details=await store.readInvestigationCard(service,{case_id:card.case_id});
    assert.equal(details.hints.contract_ref===observedWitness,match);
+   if(match){
+    const job=await store.claimInvestigation(service,{request_id:randomUUID(),case_id:card.case_id});
+    const witness={...result,verdict:"expected_behavior",evidence:[{...result.evidence[0],source:requestWitnessSource}]};
+    await store.finishInvestigation(service,"complete",{request_id:randomUUID(),investigation_id:job.investigation_id,result:witness});
+    const repeated={request_id:randomUUID(),observation:{...eventObservation,run_id:randomUUID()}};
+    const next=await store.report(principal,repeated,noEvidence);
+    assert.notEqual((await store.investigationForReport(principal,next.case_id,repeated)).applicability,"exact");
+   }
   }
 
   for (const [index, change] of [

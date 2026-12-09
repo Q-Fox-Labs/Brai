@@ -244,7 +244,12 @@ class SystemTests(unittest.TestCase):
         apply({**observation,'run_id':'another'},finding)
         apply(observation,{**finding,'verdict':'insufficient_evidence'})
         self.assertEqual(bug_hunt_dispatch(state,tool,args,lambda:'still allowed'),'still allowed')
-        apply(observation,finding)
+        card='61f57621-b25a-4421-bfd6-b28f129cc0fb'
+        reviewed={'case':{'id':card},'report':{'observation':observation},
+                  'investigation':{'applicability':'investigated','result':finding}}
+        bug_hunt_dispatch(state,'mcp__brai__bug_hunt_get',{'case_id':'different'},lambda:reviewed)
+        self.assertEqual(bug_hunt_dispatch(state,tool,args,lambda:'still allowed'),'still allowed')
+        bug_hunt_dispatch(state,'mcp__brai__bug_hunt_get',{'case_id':card},lambda:reviewed)
         self.assertEqual(json.loads(bug_hunt_dispatch(state,tool,args,lambda:self.fail('blocked dispatch')))['code'],
                          'BUG_HUNT_OPERATION_PAUSED')
         for name, payload in [(tool,{**args,'format':'csv'}),(tool,{**args,'request_id':'different'}),('other',args)]:

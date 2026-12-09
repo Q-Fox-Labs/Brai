@@ -337,7 +337,8 @@ def bug_hunt_dispatch(state, name, args, send):
         return send()
     wire_args = args.get('arguments') if name == 'mcp__brai__dialogues_exchange' else args
     request_id = wire_args.get('request_id') if isinstance(wire_args,dict) else None
-    if name != 'mcp__brai__bug_hunt_report' and not isinstance(request_id, str):
+    finding_tool = name in ('mcp__brai__bug_hunt_report','mcp__brai__bug_hunt_get')
+    if not finding_tool and not isinstance(request_id, str):
         return send()
     try:
         key = (name, hashlib.sha256(json.dumps(args, ensure_ascii=True, sort_keys=True,
@@ -351,8 +352,14 @@ def bug_hunt_dispatch(state, name, args, send):
     result = send()
     value = bug_hunt_payload(name, result)
     with state['lock']:
-        if name == 'mcp__brai__bug_hunt_report':
-            obs = args.get('observation')
+        if finding_tool:
+            if name == 'mcp__brai__bug_hunt_get':
+                card, report = value.get('case'), value.get('report')
+                if not isinstance(card,dict) or not args.get('case_id') or card.get('id') != args['case_id'] or not isinstance(report,dict):
+                    return result
+                obs = report.get('observation')
+            else:
+                obs = args.get('observation')
             finding = value.get('investigation')
             if not isinstance(obs,dict) or not isinstance(finding,dict):
                 return result
@@ -376,6 +383,8 @@ def bug_hunt_dispatch(state, name, args, send):
         elif not name.startswith('mcp__brai__bug_hunt_'):
             # ID берём из фактического вызова. При наличии ID в ответе сверяем его.
             code = value.get('code')
+            if name == 'mcp__brai__dialogues_exchange' and args.get('action') == 'finish' and code == 'STEER_PENDING':
+                return result
             if (isinstance(code,str) and (value.get('outcome') == 'not_accepted' or value.get('applied') is False)
                     and isinstance(request_id,str) and request_id == value.get('request_id',request_id)):
                 state['attempts'].setdefault((name,request_id,code),set()).add(key)
