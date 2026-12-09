@@ -69,6 +69,24 @@ channels:
       request:
         payload:
           $ref: "./schemas/control.schema.json#/definitions/ChatControlRequest"
+  adminStorageFiles:
+    address: brai.hermes.identity.v1.admin-storage-files
+    bindings:
+      nats:
+        bindingVersion: "0.1.0"
+    messages:
+      request:
+        payload:
+          $ref: "./schemas/control.schema.json#/definitions/StorageFilesRequest"
+  adminStorageUsage:
+    address: brai.hermes.identity.v1.admin-storage-usage
+    bindings:
+      nats:
+        bindingVersion: "0.1.0"
+    messages:
+      request:
+        payload:
+          $ref: "./schemas/control.schema.json#/definitions/StorageUsageRequest"
   adminArtifactsList:
     address: brai.hermes.identity.v1.admin-artifacts-list
     bindings:
@@ -118,6 +136,12 @@ channels:
       adminChatsResume:
         payload:
           $ref: "./schemas/control.schema.json#/definitions/ChatControlResponse"
+      adminStorageFiles:
+        payload:
+          $ref: "./schemas/control.schema.json#/definitions/StorageFilesResponse"
+      adminStorageUsage:
+        payload:
+          $ref: "./schemas/control.schema.json#/definitions/StorageUsageResponse"
       adminArtifactsList:
         payload:
           $ref: "./schemas/control.schema.json#/definitions/ArtifactsListResponse"
@@ -206,6 +230,32 @@ operations:
         $ref: "#/channels/replies"
       messages:
         - $ref: "#/channels/replies/messages/adminChatsResume"
+  adminStorageFiles:
+    action: receive
+    channel:
+      $ref: "#/channels/adminStorageFiles"
+    messages:
+      - $ref: "#/channels/adminStorageFiles/messages/request"
+    reply:
+      address:
+        location: "$message.header#/replyTo"
+      channel:
+        $ref: "#/channels/replies"
+      messages:
+        - $ref: "#/channels/replies/messages/adminStorageFiles"
+  adminStorageUsage:
+    action: receive
+    channel:
+      $ref: "#/channels/adminStorageUsage"
+    messages:
+      - $ref: "#/channels/adminStorageUsage/messages/request"
+    reply:
+      address:
+        location: "$message.header#/replyTo"
+      channel:
+        $ref: "#/channels/replies"
+      messages:
+        - $ref: "#/channels/replies/messages/adminStorageUsage"
   adminArtifactsList:
     action: receive
     channel:

@@ -29,7 +29,9 @@
     "fetch_file",
     "create_document_file",
     "create_spreadsheet_file",
-    "telegram_rename_current_topic"
+    "telegram_rename_current_topic",
+    "storage_usage",
+    "storage_files"
   ],
   "guestNative": [
     "memos_search",

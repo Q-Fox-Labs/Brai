@@ -247,6 +247,10 @@ class FileStore:
             return self.backend.call(method, args, timeout=1800 if method in {"files.fetch", "files.publish"} else 30)
         except Exception as error:
             reason = str(error)
+            diagnostic = getattr(error, 'diagnostic', None)
+            if method == 'files.publish' and (reason == 'OWNER_QUOTA_EXCEEDED' or
+                    isinstance(diagnostic, dict) and diagnostic.get('reason') == 'OWNER_QUOTA_EXCEEDED'):
+                raise FileError('OWNER_QUOTA_EXCEEDED') from None
             logging.getLogger(__name__).warning('BRAI_FILE_RPC_FAILED method=%s code=%s', method,
                 reason if re.fullmatch(r'[A-Z_]{1,80}', reason) else type(error).__name__)
             raise FileError("ARTIFACTS_UNAVAILABLE") from None
@@ -288,6 +292,16 @@ class FileStore:
                 db.execute("INSERT OR REPLACE INTO aliases VALUES (?,?,?)", (result["localPath"], ref["artifactId"], canonical(ref)))
             return result
 
+    def publish_pending(self, path, publication):
+        """Сохранить повтор только для попыток с неизвестным исходом."""
+        try:
+            return self.call("files.publish", {"path": str(path), "requestId": "hermes-file:" + publication})
+        except FileError as error:
+            if str(error) == 'OWNER_QUOTA_EXCEEDED':
+                with self.db() as db:
+                    db.execute("DELETE FROM publications WHERE identity=? AND confirmed=0", (publication,))
+            raise
+
     def publish(self, path, identity):
         """Опубликовать конкретный файл, а не содержимое каталога; receipt переживает restart."""
         with self.lock("cache"):
@@ -298,7 +312,7 @@ class FileStore:
             publication = key([self.owner, identity])
             with self.db() as db:
                 db.execute("INSERT OR IGNORE INTO publications VALUES (?,?,0)", (publication, str(path)))
-            result = self.call("files.publish", {"path": str(path), "requestId": "hermes-file:" + publication})
+            result = self.publish_pending(path, publication)
             ref = self.checked(result)
             with self.db() as db:
                 db.execute("UPDATE publications SET confirmed=1 WHERE identity=?", (publication,))
@@ -576,7 +590,12 @@ class FileStore:
             with self.db() as db:
                 pending = db.execute("SELECT identity,path FROM publications WHERE confirmed=0").fetchall()
             for row in pending:
-                result = self.call("files.publish", {"path": row["path"], "requestId": "hermes-file:" + row["identity"]})
+                try:
+                    result = self.publish_pending(row['path'], row['identity'])
+                except FileError as error:
+                    if str(error) == 'OWNER_QUOTA_EXCEEDED':
+                        continue
+                    raise
                 ref = self.checked(result)
                 with self.db() as db:
                     db.execute("UPDATE publications SET confirmed=1 WHERE identity=?", (row["identity"],))

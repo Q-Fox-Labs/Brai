@@ -158,7 +158,13 @@ export async function createPublisher(config: PublisherConfig, port: PublisherPo
         }, signal);
         owned(prepared.artifact); const fingerprint = prepared.artifact.details?.agentPublisher;
         if (fingerprint?.sha256 !== snapshot.sha256 || fingerprint?.sizeBytes !== snapshot.sizeBytes) fail('OPERATION_CONFLICT');
-        const localPath = await destination(prepared.artifact); await install(snapshot.path, localPath, snapshot, signal);
+        const saved = snapshot;
+        async function deliver(confirmed: Artifact) {
+          ready(confirmed, saved);
+          const localPath = await destination(confirmed);
+          await install(saved.path, localPath, saved, signal);
+          return result(confirmed, localPath, saved);
+        }
         // AIDEV-NOTE: GET precedes every PUT, including a repeat after a lost acknowledgement.
         let artifact: Artifact = await query(subjects.get, { artifactId: prepared.artifact.artifactId }, signal);
         owned(artifact);
@@ -167,24 +173,26 @@ export async function createPublisher(config: PublisherConfig, port: PublisherPo
           const upload = new URL(prepared.uploadUrl);
           if (!/^\/upload\/[A-Za-z0-9_-]+$/.test(upload.pathname.slice(uploadBase.pathname.replace(/\/$/, '').length))) fail('INVALID_ARTIFACT_URL');
           url(upload.href, upload.pathname.slice(uploadBase.pathname.replace(/\/$/, '').length), uploadBase);
-          const handle = await open(localPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+          const handle = await open(snapshot.path, constants.O_RDONLY | constants.O_NOFOLLOW);
           try {
             const body = handle.createReadStream({ highWaterMark: 65536, autoClose: false, signal });
             try {
               const response = await port.fetch(upload, { method: 'PUT', body: body as unknown as BodyInit, duplex: 'half', redirect: 'error', headers: { 'content-length': String(snapshot.sizeBytes), 'content-type': prepared.artifact.mimeType }, signal } as RequestInit);
               try {
+                if (response.status === 413 && response.headers.get('x-artifact-error') === 'OWNER_QUOTA_EXCEEDED') fail('OWNER_QUOTA_EXCEEDED');
                 if (response.status !== 201 || response.headers.get('x-artifact-id') !== artifact.artifactId || response.headers.get('x-artifact-state') !== 'ready' || response.headers.get('x-artifact-size') !== String(snapshot.sizeBytes) || response.headers.get('x-artifact-sha256') !== snapshot.sha256) fail('UPLOAD_NOT_CONFIRMED');
                 url(response.headers.get('location') ?? undefined, '/files/' + artifact.artifactId);
               } finally { await response.body?.cancel().catch(() => {}); }
             } catch (error) {
               signal.throwIfAborted();
-              artifact = await query(subjects.get, { artifactId: artifact.artifactId }, signal); ready(artifact, snapshot);
-              return result(artifact, localPath, snapshot);
+              if (error instanceof Error && 'code' in error && error.code === 'OWNER_QUOTA_EXCEEDED') throw error;
+              artifact = await query(subjects.get, { artifactId: artifact.artifactId }, signal);
+              return await deliver(artifact);
             } finally { body.destroy(); }
           } finally { await handle.close(); }
           artifact = await query(subjects.get, { artifactId: artifact.artifactId }, signal);
         }
-        return result(artifact, localPath, snapshot);
+        return await deliver(artifact);
       } finally { await source.close(); if (snapshot) await unlink(snapshot.path).catch(() => {}); }
     }, caller);
   }

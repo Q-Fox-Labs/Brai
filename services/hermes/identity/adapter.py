@@ -614,7 +614,10 @@ def make_adapter(config, platform, peer, publish_file):
                 descriptor = await publish_file(local_path(path))
                 if not isinstance(descriptor, dict) or not descriptor.get('artifact_id'):
                     raise ValueError('missing artifact')
-            except Exception:
+            except Exception as error:
+                diagnostic = getattr(error, 'diagnostic', None)
+                if isinstance(diagnostic, dict) and diagnostic.get('reason') == 'OWNER_QUOTA_EXCEEDED':
+                    return SendResult(success=False, error='Личное хранилище заполнено. Освободите место и отправьте файл снова.')
                 return SendResult(success=False, error='File publication failed')
             return await self._action(action, dict(chat_id=chat_id, artifact=descriptor, caption=caption, reply_to=reply_to, metadata=metadata, **kwargs))
 

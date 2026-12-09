@@ -1775,7 +1775,11 @@ async def publish_delivery_file(file_path, *, broker=None):
         if permissions.get('role') not in ('creator', 'admin', 'user', 'guest'):
             raise PermissionError('Access unavailable')
         method = 'files.publish' if permissions['role'] == 'guest' else 'artifacts.publish'
-        descriptor = await asyncio.to_thread(broker, method, {'path': file_path, 'requestId': str(uuid.uuid4())})
+        from .scope import input_delivery, prepared_response
+        from .delivery_journal import delivery_id
+        delivery = prepared_response.get() or input_delivery.get()
+        request_id = ('delivery:' + delivery_id([delivery, file_path]) if delivery else str(uuid.uuid4()))
+        descriptor = await asyncio.to_thread(broker, method, {'path': file_path, 'requestId': request_id})
     if not isinstance(descriptor, dict) or not isinstance(descriptor.get('artifactId'), str) or not descriptor['artifactId']:
         raise RuntimeError('Broker returned no artifact')
     return {'artifact_id': descriptor['artifactId']}

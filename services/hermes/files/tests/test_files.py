@@ -73,6 +73,31 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         self.store = native.configure(self.config, self.backend)
         self.source = {'platform': 'telegram', 'account': 'instance-1', 'chat': '1', 'thread': '', 'sender': '2'}
 
+    async def test_quota_refusal_is_terminal_across_restart_and_preserves_user_file(self):
+        path = self.input / 'report.txt'
+        path.write_bytes(b'report')
+        event = self.event('55')
+        event.media_urls = [str(path)]
+        denied = ConnectionError('quota')
+        denied.diagnostic = {'stage': 'control', 'reason': 'OWNER_QUOTA_EXCEEDED'}
+        with patch.object(self.backend, 'call', side_effect=denied):
+            with self.assertRaisesRegex(FileError, '^OWNER_QUOTA_EXCEEDED$'):
+                await native.accept_event(event)
+        self.assertEqual(event.metadata['fileSetStatus'], 'incomplete')
+        self.assertEqual(path.read_bytes(), b'report')
+        native.configure(self.config, self.backend)
+        with patch.object(self.backend, 'call', side_effect=AssertionError('unexpected upload')):
+            native.store().resume_publications()
+
+    def test_publication_preserves_only_the_confirmed_quota_diagnostic(self):
+        unavailable = ConnectionError('Broker rejected request')
+        unavailable.diagnostic = {'stage': 'control', 'reason': 'OWNER_QUOTA_EXCEEDED'}
+        with patch.object(self.backend, 'call', side_effect=unavailable):
+            with self.assertRaisesRegex(FileError, '^OWNER_QUOTA_EXCEEDED$'):
+                self.store.call('files.publish', {})
+            with self.assertRaisesRegex(FileError, '^ARTIFACTS_UNAVAILABLE$'):
+                self.store.call('files.fetch', {})
+
     def tearDown(self):
         self.temp.cleanup()
 

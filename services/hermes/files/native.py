@@ -359,6 +359,8 @@ async def accept_event(event, admit=True):
             await _notify_observer('observe_files', event, 'failed', refs)
             event.media_urls = []
             event.metadata['fileSetStatus'] = 'incomplete'
+            if any(isinstance(error, FileError) and str(error) == 'OWNER_QUOTA_EXCEEDED' for error in failures):
+                raise FileError('OWNER_QUOTA_EXCEEDED') from None
             raise FileError('INCOMPLETE_FILE_SET') from None
         event.metadata['_brai_artifacts'] = refs
         with files.db() as db:
@@ -2141,7 +2143,9 @@ def install_adapter(adapter):
                     code if re.fullmatch(r'[A-Z_]{1,80}', code) else 'FILE_OPERATION_FAILED')
                 try:
                     with adapter._media_delivery_scope(event.source):
-                        content = adapter.warning_text('Не удалось отправить файл.', 'Не удалось отправить файл.',
+                        warning = ('Личное хранилище заполнено. Освободите место и отправьте файл снова.'
+                                   if code == 'OWNER_QUOTA_EXCEEDED' else 'Не удалось отправить файл.')
+                        content = adapter.warning_text(warning, warning,
                             logical_platform=event.source.platform, chat_id=event.source.chat_id, metadata=metadata)
                     if content is not None:
                         await adapter.send(chat_id=event.source.chat_id, content=content, metadata=metadata)

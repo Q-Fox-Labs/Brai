@@ -36,7 +36,7 @@ test('AsyncAPI parses and declares exact subjects and valid references', () => {
     for (const value of Object.values(node)) visit(value);
   };
   visit(api);
-  assert.equal(Object.keys(api.operations).length, 9);
+  assert.equal(Object.keys(api.operations).length, Object.keys(controlSubjects).length);
 });
 
 test('admin schemas accept actual success and reject wrong fields', async () => {
@@ -76,7 +76,7 @@ test('OpenRPC inventory and references match private methods', async () => {
   assert.deepEqual(rpc.methods.map(item => item.name).sort(), [
     'identity.lifecycle-claim','identity.lifecycle-renew','identity.lifecycle-complete',
     'identity.get','identity.resolve','telegram.accounts','telegram.avatar-photo','telegram.link','telegram.unlink','identity.link-redeem','identity.invite-redeem','identity.profile-ready','authorize','identity.revalidate','login.send','login.send-reply',
-    'permissions.bootstrap','tools.list','tools.call','files.configuration','files.get','files.list','files.prepare','artifacts.publish','artifacts.fetch',
+    'storage.files','storage.usage','permissions.bootstrap','tools.list','tools.call','files.configuration','files.get','files.list','files.prepare','artifacts.publish','artifacts.fetch',
     'dialogues.topic-suggestion'
   ].sort());
   const visit = async (node, base, document) => {
