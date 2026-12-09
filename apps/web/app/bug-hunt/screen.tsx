@@ -10,6 +10,7 @@ import { mergePage, uuid, type Detail, type ReviewState } from "./model";
 import { CardReference, Diagnosis, Observation, ReviewHistory } from "./observation";
 import { Queue } from "./queue";
 import Systematization from "./systematization";
+import {Remediation} from "./operator";
 import Verification from "./verification";
 import "./styles.css";
 
@@ -229,6 +230,10 @@ export default function BugHuntScreen({ userId, onUnauthorized, admin = false }:
         { id: "related", label: "Связи", content: current ? <div className="bh-card" key={current.case.id}>
           <CardReference detail={current} />
           <Systematization userId={userId} reviewer={admin && reviewer} detail={current} onOpen={select} onUnauthorized={onUnauthorized} onPending={setRelatedPending} />
+        </div> : cardFallback },
+        { id: "remediation", label: "Исправление", content: current ? <div className="bh-card">
+          <CardReference detail={current} />
+          <Remediation key={userId+":"+current.case.id} detail={current} reviewer={admin && reviewer} request={request} />
         </div> : cardFallback },
         { id: "history", label: "История", content: current ? <div className="bh-card">
           <CardReference detail={current} />

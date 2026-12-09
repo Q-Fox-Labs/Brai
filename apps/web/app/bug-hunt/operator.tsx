@@ -1,0 +1,114 @@
+// ABOUTME: Показывает поручение по подтверждённому сбою и показатели установленного Bug Hunt.
+import {useEffect,useRef,useState} from "react";
+import {Button} from "@/components/ui/button";
+import {type BugHuntRequest} from "./api";
+import {type Detail} from "./model";
+
+type Proof={source:string;observed_at:string;fact:string};
+type Assignment={
+ task_id:string;case_id:string;investigation_id:string;source_case_id:string;title:string;component_id:string;
+ description:string;operation:string;expected:string;observed:string;scope:Record<string,string>;evidence:Proof[];
+ state:"prepared"|"installed";installation:null|{change_ref:string;installed_version:string;verification:string};
+};
+
+function downloadAssignment(task:Assignment) {
+ const caseLink=new URL("/admin/bug-hunt",window.location.origin);
+ caseLink.searchParams.set("case",task.case_id);
+ const lines=[task.title,"","Поручение "+task.task_id,"Карточка "+caseLink.href,
+  "Расследование "+task.investigation_id,"Источник вывода "+task.source_case_id,"Компонент "+task.component_id,
+  ...Object.entries(task.scope).map(([key,value])=>key+" = "+value),"","Действие",task.operation,
+  "Ожидалось",task.expected,"Наблюдалось",task.observed,"","Подтверждённый вывод",task.description,"","Доказательства",
+  ...task.evidence.flatMap(fact=>[fact.source+" · "+fact.observed_at,fact.fact,""]),
+  "После установки запишите в карточке ссылку на изменение, фактически установленную версию и результат повторной проверки."];
+ const url=URL.createObjectURL(new Blob([lines.join("\n")],{type:"text/plain;charset=utf-8"}));
+ const link=document.createElement("a");
+ link.href=url;link.download="bug-hunt-"+task.task_id+".txt";link.click();
+ setTimeout(()=>URL.revokeObjectURL(url),0);
+}
+
+export function Remediation({detail,reviewer,request}:{detail:Detail;reviewer:boolean;request:BugHuntRequest}) {
+ const [task,setTask]=useState<Assignment|null>(null);
+ const [busy,setBusy]=useState(true);
+ const [error,setError]=useState("");
+ const [change,setChange]=useState("");
+ const [version,setVersion]=useState("");
+ const [proof,setProof]=useState("");
+ const [refresh,setRefresh]=useState(0);
+ const lifetime=useRef<AbortController|null>(null);
+ const submitting=useRef(false);
+ const pending=useRef<{operation:string;input:Record<string,string>}|null>(null);
+ const id=detail.case.id;
+ useEffect(()=>{
+  const controller=new AbortController();
+  lifetime.current=controller;setBusy(true);setError("");
+  void request<{task:Assignment|null}>("task-read",{case_id:id},controller.signal)
+   .then(value=>{if(controller.signal.aborted)return;
+    setTask(value.task);
+    if(value.task && (pending.current?.operation==="task-prepare" || value.task.state==="installed"))pending.current=null;})
+   .catch((failure:Error)=>{if(!controller.signal.aborted)setError(failure.message);})
+   .finally(()=>{if(!controller.signal.aborted)setBusy(false);});
+  return ()=>controller.abort();
+ },[request,id,refresh]);
+ async function save(operation:string,fields:Record<string,string>) {
+  const signal=lifetime.current?.signal;
+  if(!signal||signal.aborted||submitting.current)return;
+  submitting.current=true;setBusy(true);setError("");
+  const write=pending.current??{operation,input:{case_id:id,request_id:crypto.randomUUID(),...fields}};
+  pending.current=write;
+  try {
+   await request(write.operation,write.input,signal);
+   if(signal.aborted)return;
+   pending.current=null;setRefresh(count=>count+1);
+  } catch(failure) {
+   if(signal.aborted)return;
+   if(failure && typeof failure==="object" && "outcome" in failure && failure.outcome==="not_accepted")pending.current=null;
+   setError(failure instanceof Error?failure.message:"Не удалось сохранить результат.");setBusy(false);
+  } finally {submitting.current=false;}
+ }
+ const finding=detail.investigation;
+ const confirmed=finding?.id && finding.result?.verdict==="confirmed" && detail.case.review_state!=="archived";
+ return <section className="bh-card-section" aria-label="Исправление">
+  <h3>Поручение на исправление</h3>
+  {error && <p role="alert" className="bh-error">{error}</p>}
+  {error && <Button variant="outline" onClick={()=>setRefresh(n=>n+1)}>Сверить состояние</Button>}
+  {busy ? <p role="status">Загружаем поручение…</p> : task ? <>
+   <p>{task.state==="installed"?"Исправление проверено оператором на установленной версии.":"Поручение готово. Передайте его исполнителю для отдельного запуска."}</p>
+   <Button variant="outline" onClick={()=>downloadAssignment(task)}>Скачать поручение с доказательствами</Button>
+   {task.installation ? <dl className="bh-facts">
+    <div><dt>Изменение</dt><dd>{task.installation.change_ref}</dd></div>
+    <div><dt>Установленная версия</dt><dd>{task.installation.installed_version}</dd></div>
+    <div><dt>Проверка</dt><dd>{task.installation.verification}</dd></div>
+   </dl> : reviewer && <form className="bh-fix-form" onSubmit={event=>{
+    event.preventDefault();void save("task-installed",{task_id:task.task_id,change_ref:change.trim(),installed_version:version.trim(),verification:proof.trim()});
+   }}>
+    <label>Ссылка или ID изменения<input required disabled={!!pending.current} value={change} onChange={event=>setChange(event.target.value)} /></label>
+    <label>Фактически установленная версия<input required disabled={!!pending.current} value={version} onChange={event=>setVersion(event.target.value)} /></label>
+    <label>Что проверили после установки<textarea required disabled={!!pending.current} value={proof} onChange={event=>setProof(event.target.value)} /></label>
+    <Button type="submit" disabled={!change.trim()||!version.trim()||!proof.trim()}>Сохранить результат проверки</Button>
+   </form>}
+  </> : confirmed && reviewer ? <Button onClick={()=>void save("task-prepare",{investigation_id:finding.id!})}>Подготовить отдельное поручение</Button> :
+   !error && <p className="bh-muted">Поручение может подготовить проверяющий после подтверждения дефекта.</p>}
+ </section>;
+}
+
+type Stats={observations:number;repeats:number;repeat_groups:number;completed_attempts:number;mean_seconds:number|null;
+ classified:number;compared:number;agreed:number;dispatched:number;metered:number;total_tokens:string|null};
+
+export function OperatorStatistics({request,refresh}:{request:BugHuntRequest;refresh:number}) {
+ const [stats,setStats]=useState<Stats|null>(null);const [error,setError]=useState("");
+ useEffect(()=>{
+  const controller=new AbortController();setStats(null);setError("");
+  void request<Stats>("operator-summary",{},controller.signal)
+   .then(value=>{if(!controller.signal.aborted)setStats(value);})
+   .catch((failure:Error)=>{if(!controller.signal.aborted)setError(failure.message);});
+  return ()=>controller.abort();
+ },[request,refresh]);
+ if(error)return <p role="alert" className="bh-error">{error}</p>;
+ if(!stats)return <p role="status">Загружаем показатели…</p>;
+ return <section className="bh-card-section"><h2>Статистика установки</h2><dl className="bh-facts">
+  <div><dt>Повторные наблюдения сверх первого в группе</dt><dd>{stats.repeats} из {stats.observations}, групп с повторами — {stats.repeat_groups}</dd></div>
+  <div><dt>Среднее время завершённого расследования</dt><dd>{stats.mean_seconds===null?"Нет завершённых попыток":Math.round(stats.mean_seconds)+" с · попыток "+stats.completed_attempts}</dd></div>
+  <div><dt>Совпадение типа Jev с ручной оценкой</dt><dd>{stats.compared?stats.agreed+" из "+stats.compared:"Нет сопоставимых оценок"} · классифицировано карточек {stats.classified}</dd></div>
+  <div><dt>Расход модели расследований</dt><dd>{stats.dispatched} зарегистрированных отправок. {stats.total_tokens===null?"Данных о токенах нет":stats.total_tokens+" токенов в "+stats.metered+" попытках"}. Денежная стоимость недоступна.</dd></div>
+ </dl></section>;
+}
