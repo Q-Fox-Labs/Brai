@@ -1,6 +1,7 @@
 // ABOUTME: Строит локальные и модельные текстовые проекции наблюдения.
  // ABOUTME: Не отправляет данные и не считает модельный текст доверенным.
 import { createHash } from "node:crypto";
+import {reportTarget} from "./current-review.js";
 import type { Observation } from "./contracts.js";
 
 export const EMBEDDING_MODEL = { modelId: "embeddinggemma-2-q8", revision: "bfcd298762cc34d0357ece5ebdd31791a3a374d8", profileId: "embeddinggemma2_llama_cpp" } as const;
@@ -45,6 +46,8 @@ export function exactSignature(installationId: string, ownerId: string, observat
   const value = observation[field];
   if (value !== undefined) values[field] = typeof value === "string" ? normalize(value) : value;
  }
+ const target=reportTarget(observation);
+ if(target!=="unspecified")values.target_environment=target;
  values.evidence_artifact_ids = observation.evidence_artifact_ids ?? [];
  const canonical = JSON.stringify({ installationId, ownerId, values });
  return { hash: digest(canonical), canonical };

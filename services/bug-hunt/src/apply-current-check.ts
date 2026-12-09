@@ -36,13 +36,15 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
    !/^[a-f0-9]{64}$/.test(item.binding)||(item.previous_investigation_id!==undefined&&!uuid.test(item.previous_investigation_id)))throw Error("CURRENT_CHECK_INVALID");
   ids.add(item.id);
  }
- const proofHash=createHash("sha256").update(canonical([check.check_id,check.component,check.environment,check.commit_sha,check.result])).digest("hex");
+ const members=[...check.covered].sort((a,b)=>a.id.localeCompare(b.id));
+ const representative=members[0].id;
+ const proofHash=createHash("sha256").update(canonical([check.check_id,check.component,check.environment,check.commit_sha,check.result,members])).digest("hex");
  const result={...check.result,evidence:[...check.result.evidence,{source:currentCheckSource,
   observed_at:check.result.evidence[0].observed_at,fact:JSON.stringify({check_id:check.check_id,environment:check.environment,proof_hash:proofHash})}]};
  validateInvestigation("complete",{request_id:check.check_id,investigation_id:check.check_id,result});
  const actions=[];
  let owner:string|undefined;
- for(const item of check.covered){
+ for(const item of members){
   const row=await call("get",{case_id:item.id,limit:1});
   const details=row.case as {id:string;revision:number;review_state:string;component_id:string};
   const hints=(row.hints as {review?:ReviewHints})?.review;
@@ -59,7 +61,7 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
   if(alreadyRecorded){reused++;continue;}
   const key=[check.check_id,item.id,item.revision];
   const job=await call("investigation_claim",{request_id:operationId([...key,"claim"]),batch_id:check.check_id,
-   case_id:item.id,expected_case_revision:item.revision,...(item.previous_investigation_id?{previous_investigation_id:item.previous_investigation_id}:{})});
+   case_id:item.id,expected_case_revision:item.revision,current_check:{representative,proof_hash:proofHash,commit_sha:check.commit_sha},...(item.previous_investigation_id?{previous_investigation_id:item.previous_investigation_id}:{})});
   if(job.state==="no_work"){unavailable++;continue;}
   if(job.state!=="running"||job.case_id!==item.id||job.case_revision!==item.revision)throw Error("CURRENT_CHECK_CLAIM_CHANGED");
   const done=await call("investigation_complete",{request_id:operationId([...key,"complete"]),investigation_id:job.investigation_id,result});

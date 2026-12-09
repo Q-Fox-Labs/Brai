@@ -4,6 +4,7 @@ import {mkdtemp,rm} from "node:fs/promises";
 import {createHash, randomUUID} from "node:crypto";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {currentAuthority} from "./current-authority.js";
 import {applyCurrentCheck} from "./apply-current-check.js";
 import {readPrivate} from "./config.js";
 import {canonical} from "./contracts.js";
@@ -70,7 +71,10 @@ async function main() {
   const checkProvider=async()=>await investigatorOwnerBlock(native) ?? await (catalogCheck??=probeCatalog(native));
   if (action==="apply-current-check") {
    if(config.installation_queue!==true) throw new Error("INVESTIGATOR_INSTALLATION_QUEUE_REQUIRED");
-   console.log(JSON.stringify(await applyCurrentCheck(call,input.check,input.installation)));
+   const authority=currentAuthority();
+   const approved=authority?.checks.find(check=>check.check_id===input.check_id);
+   if(!authority||!approved)throw Error("CURRENT_CHECK_NOT_APPROVED");
+   console.log(JSON.stringify(await applyCurrentCheck(call,approved,authority.installation)));
    return;
   }
   if (action==="recover") {
@@ -86,11 +90,22 @@ async function main() {
    return;
   }
   if (action==="plan") {
-   const snapshot=await snapshotQueue(call,new Date(),input.case_ids);
+   const snapshot=await snapshotQueue(call,new Date(),input.case_ids,config.installation_queue===true?currentAuthority()?.installation:undefined);
    console.log(JSON.stringify({snapshot,windows:diagnosticWindows(snapshot)}));
    return;
   }
   if (action==="batch") {
+   const authority=config.installation_queue===true?currentAuthority():null;
+   const planned=new Set<string>((input.snapshot.review_sets??[]).flatMap((set:{members:{id:string}[]})=>set.members.map(member=>member.id)));
+   const currentChecks={checked:0,completed:0,reused:0,unavailable:0};
+   for(const check of authority?.checks??[]){
+    if(authority!.installation.components[check.component]!==check.commit_sha||!check.covered.some(item=>planned.has(item.id)))continue;
+    const outcome=await applyCurrentCheck(call,check,authority!.installation);
+    currentChecks.checked++;
+    currentChecks.completed+=outcome.completed;
+    currentChecks.reused+=outcome.reused;
+    currentChecks.unavailable+=outcome.unavailable;
+   }
    const outcome=await runBatch(call,input.snapshot,input.diagnostic_batch,input.parallelism,checkProvider,async(job,facts,onDispatch)=>{
     let isolated:NativeProcessProfile|undefined;
     try {
@@ -105,8 +120,8 @@ async function main() {
     } finally {
      await rm(isolated.stateRoot,{recursive:true,force:true});
     }
-   },config.installation_queue===true?randomUUID():undefined);
-   console.log(JSON.stringify(outcome));
+   },config.installation_queue===true?randomUUID():undefined,authority!==null);
+   console.log(JSON.stringify({...outcome,current_checks:currentChecks}));
    return;
   }
   const job=input.job;

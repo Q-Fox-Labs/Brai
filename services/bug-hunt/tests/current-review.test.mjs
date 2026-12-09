@@ -2,6 +2,7 @@
 // ABOUTME: Проверка плана не создаёт вывод по похожему сообщению.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {exactSignature} from '../dist/projection.js';
 import {currentReviewSets,reportTarget} from '../dist/current-review.js';
 
 const item=(id,extra={})=>({id,revision:1,owner_scope:'one',binding:'binding-'+id,component:'dialogues',target:'DEV',
@@ -66,4 +67,14 @@ test('foreign, moved and stale observations are rejected before writing any memb
  const w=worker();await assert.rejects(applyCurrentCheck(w.call,proof(),{...manifest,components:{}}),/INVALID/);
  const check=proof();check.result.evidence=[];await assert.rejects(applyCurrentCheck(w.call,check,manifest),/INVALID/);
  assert.equal(w.writes.length,0);
+});
+
+test('legacy reports that explicitly name distinct contours cannot share an exact result',()=>{
+ const shape={component_id:'agent',commit_sha:'b'.repeat(40),operation:'save',expected:'saved',observed:'failed'};
+ assert.notEqual(exactSignature('install','owner',{...shape,title:'DEV save'}).hash,exactSignature('install','owner',{...shape,title:'PROD save'}).hash);
+});
+test('version is attached only when the workset and accepted component share an environment',()=>{
+ const result=currentReviewSets([item('a'),item('b',{target:'PROD'})],manifest);
+ assert.equal(result.find(set=>set.target==='DEV').current_commit,version);
+ assert.equal(result.find(set=>set.target==='PROD').current_commit,undefined);
 });

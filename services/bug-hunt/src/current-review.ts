@@ -12,6 +12,8 @@ export function reportTarget(observation:Observation):ReportTarget {
  return [...mentioned][0] as ReportTarget;
 }
 
+export interface InstalledVersions {environment:string;components:Record<string,string>}
+
 export interface ReviewHints {
  owner_scope:string;
  binding:string;
@@ -33,13 +35,14 @@ export interface ReviewCase extends ReviewHints {
 
 export interface ReviewSet {
  representative:string;
+ current_commit?:string;
  target:ReportTarget;
  members:{id:string;revision:number;previous_investigation_id?:string;binding:string;source:string;group_id:string|null;suspected_type:string|null}[];
  component:string;
 }
 
 /** Сохраняет принятые группы и берёт только прямых соседей представителя. */
-export function currentReviewSets(cases:ReviewCase[]):ReviewSet[] {
+export function currentReviewSets(cases:ReviewCase[],installed?:InstalledVersions):ReviewSet[] {
  const clusters=new Map<string,ReviewCase[]>();
  const byCase=new Map<string,ReviewCase[]>();
  for(const card of cases){
@@ -77,7 +80,10 @@ export function currentReviewSets(cases:ReviewCase[]):ReviewSet[] {
    taken.add(other);
    members.push(...other);
   }
-  sets.push({representative:cluster[0].id,target:cluster[0].target,component:cluster[0].component,
+  const first=cluster[0];
+  const version=installed?.environment===first.target?installed.components[first.component]:undefined;
+  sets.push({representative:first.id,target:first.target,component:first.component,
+   ...(version&&/^[0-9a-f]{40}$/.test(version)?{current_commit:version}:{}),
    members:members.sort(rank).map(({id,revision,binding,source,group_id,suspected_type,previous_investigation_id})=>({id,revision,binding,source,group_id,suspected_type,...(previous_investigation_id?{previous_investigation_id}:{})}))});
  }
  return sets;

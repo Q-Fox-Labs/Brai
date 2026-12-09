@@ -5,7 +5,7 @@ import {limits,type Observation} from "./contracts.js";
 import {requestWitnessSource,type DiagnosticResult} from "./investigation-contract.js";
 import {exactSignature,prepareExternalProjection} from "./projection.js";
 
-import {currentReviewSets,type ReviewCase,type ReviewHints,type ReviewSet} from "./current-review.js";
+import {currentReviewSets,type ReviewCase,type InstalledVersions,type ReviewHints,type ReviewSet} from "./current-review.js";
 
 export type CallTool = (tool:string,args:Record<string,unknown>)=>Promise<Record<string,unknown>>;
 type Card = {id:string; owner_id:string; installation_id:string; component_id:string; revision:number; review_state:string; registered_at:string};
@@ -80,7 +80,7 @@ function hasNewEvent(result:DiagnosticResult,input:DiagnosticInput) {
 }
 
 /** Enumerates a fixed registration window through the existing paginated, owner-scoped MCP API. */
-export async function snapshotQueue(call:CallTool, now:Date, selected?:string[]):Promise<Snapshot> {
+export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],installed?:InstalledVersions):Promise<Snapshot> {
  const as_of=now.toISOString();
  const cards:Card[]=[];
  let cursor:string|null=null;
@@ -99,10 +99,22 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[])
   const detail=await get(call,card.id);
   examined++;
   if (detail.investigation.state==="outcome_unknown") unknown++;
-  if (!waiting(detail)) continue;
-  if ("hints" in detail && detail.hints.review) {
-   reviewCases.push({...detail.hints.review,previous_investigation_id:provisionalId(detail),id:card.id,revision:detail.case.revision,component:card.component_id});
+  const previous=detail.investigation.result;
+  const reviewedEnvironment=previous?.evidence?.find(item=>item.source==="bug-hunt:current-functional-check");
+  let priorEnvironment:string|undefined;
+  if(reviewedEnvironment){
+   try {priorEnvironment=JSON.parse(reviewedEnvironment.fact).environment;} catch { /* Legacy evidence. */ }
   }
+  const target="hints" in detail && detail.hints.review?.target;
+  const current=installed?.components[card.component_id];
+  const stale=installed && current && (target===installed.environment || (target==="unspecified"&&priorEnvironment===installed.environment)) &&
+   detail.investigation.state==="processed" && detail.investigation.applicability==="investigated" &&
+   previous?.verdict!=="insufficient_evidence" && previous?.scope.commit_sha!==current;
+  if (!waiting(detail) && !stale) continue;
+  if ("hints" in detail && detail.hints.review) {
+   reviewCases.push({...detail.hints.review,previous_investigation_id:stale?detail.investigation.id:provisionalId(detail),id:card.id,revision:detail.case.revision,component:card.component_id});
+  }
+  if(stale)continue;
   // Без старого ID операции просмотр исторического журнала не даст привязанного свидетельства.
   if (provisionalId(detail) && "hints" in detail && (!detail.hints.correlation_id || !detail.hints.error_code)) continue;
   const observedAt="hints" in detail?detail.hints.client_occurred_at:detail.report.observation.client_occurred_at;
@@ -126,7 +138,7 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[])
    since:second(new Date(historical?occurred:beforeReport?0:registered)),until:second(historical || beforeReport?new Date(registered):now),
    known:detail.investigation.applicability==="exact" && !!detail.investigation.result});
  }
- return {as_of,examined,outcome_unknown:unknown,candidates,...(reviewCases.length?{review_sets:currentReviewSets(reviewCases)}:{})};
+ return {as_of,examined,outcome_unknown:unknown,candidates,review_sets:currentReviewSets(reviewCases,installed)};
 }
 
 /** Подтверждает только конкретный контракт регистрации по факту от установленного владельца. */
@@ -158,7 +170,7 @@ export function diagnosticWindows(snapshot:Snapshot) {
 
 /** Uses the requested concurrency across distinct signatures, claiming work immediately before dispatch. */
 export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticBatch,parallelism:number,
-  checkProvider:()=>Promise<string|null>,resolve:Resolve,batchId?:string) {
+  checkProvider:()=>Promise<string|null>,resolve:Resolve,batchId?:string,requireCurrentProof=false) {
  if (!Number.isSafeInteger(parallelism) || parallelism<1) throw new Error("INVALID_INVESTIGATION_PARALLELISM");
  const groups=new Map<string,Candidate[]>();
  for (const card of snapshot.candidates) {
@@ -192,6 +204,11 @@ export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticB
   if (previous) {
    const sameWindow=component===diagnostics.component && since===diagnostics.since && until===diagnostics.until;
    if (!batchId || !sameWindow || (!expected && (!hasProjection || !hasNewEvent(detail.investigation.result!,diagnostics)))) return "skipped";
+  }
+  if(requireCurrentProof && !known && !expected){
+   // Текст карточки и состояние службы сейчас не доказывают исход указанной операции.
+   // Карточка уже вошла в общий план фактической проверки.
+   if(!("facts" in diagnostics) || !eventCommit(diagnostics) || eventCommit(diagnostics)!==diagnostics.current_scope.commit_sha) return "skipped";
   }
   if (!known && !expected && hasProjection) {
    const check=providerCheck??=checkProvider();

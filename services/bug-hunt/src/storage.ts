@@ -21,7 +21,7 @@ const columns="id,owner_id,installation_id,title,component_id,source,review_stat
 const diagnosticRows=`WITH diagnostics AS (
  SELECT job.request_id::uuid AS id, job.actor_id, job.owner_id,
         (job.result->>'case_id')::uuid AS case_id,
-        (job.result->>'case_revision')::int AS case_revision,
+        (job.result->>'case_revision')::int AS case_revision,job.result->'current_check' AS current_check,job.result->>'batch_id' AS batch_id,
         (job.result->>'at')::timestamptz AS created_at,
         CASE WHEN done.result->>'state'='completed' AND done.result->'result' = jsonb_build_object(
             'verdict','insufficient_evidence','scope','{}'::jsonb,'evidence','[]'::jsonb,
@@ -106,6 +106,19 @@ export function createStore(pool:Pool,options:Options) {
     VALUES($1,$2,$3,$4,$5,$6,$7::jsonb || jsonb_build_object('recorded_at',clock_timestamp()))`,
    [installationId,card.owner_id,p.actorId,operation,card.id,digest(record),JSON.stringify(record)]);
  }
+ async function remediationAnchor(db:PoolClient,card:Record<string,any>):Promise<{id:string;grouped:boolean}> {
+  const existing=await db.query("SELECT 1 FROM verification_mutation WHERE installation_id=$1 AND owner_id=$2 AND operation='remediation-task' AND request_id=$3",
+   [installationId,card.owner_id,card.id]);
+  const group=await db.query(`${diagnosticRows} SELECT i.current_check->>'representative' AS representative FROM diagnostics i
+    JOIN diagnostics a ON a.case_id=(i.current_check->>'representative')::uuid AND a.current_check=i.current_check
+     AND a.state='completed' AND a.result->>'verdict'='confirmed'
+    JOIN bug_case c ON c.id=a.case_id AND c.owner_id=i.owner_id AND c.installation_id=$1 AND c.component_id=$5
+    WHERE i.case_id=$3 AND i.case_revision=$4 AND i.state='completed' AND i.result->>'verdict'='confirmed'
+     AND i.current_check IS NOT NULL ORDER BY i.created_at DESC,i.id DESC LIMIT 1`,[installationId,card.owner_id,card.id,card.revision,card.component_id]);
+  const representative=group.rows[0]?.representative;
+  if(!representative || (existing.rowCount && card.id!==representative))return {id:card.id,grouped:false};
+  return {id:representative,grouped:true};
+ }
  async function remediationState(db:PoolClient,card:Record<string,any>,includePriority=false) {
   const records=await db.query(`SELECT operation,result FROM verification_mutation WHERE installation_id=$1 AND owner_id=$2
    AND request_id=$3 AND operation IN ('remediation-task','remediation-installed','remediation-priority')`,[installationId,card.owner_id,card.id]);
@@ -134,12 +147,16 @@ export function createStore(pool:Pool,options:Options) {
   const provisional=current?.state==="completed" ? {...dates(current),state:"processed",applicability:"investigated",
    result:{verdict:current.result.verdict,description:current.result.description,scope:current.result.scope,evidence:current.result.evidence}} : null;
   if (row.review_state === "archived") return provisional ?? {state:processing, applicability:"none"};
-  const known = signature && await db.query(`${diagnosticRows} SELECT i.id,i.case_id,i.result,i.finished_at
+  const known = signature && await db.query(`${diagnosticRows} SELECT i.id,i.case_id,i.result,i.finished_at,original.observation AS source_observation
     FROM diagnostics i JOIN bug_case c ON c.id=i.case_id AND c.revision=i.case_revision
+    JOIN report original ON (original.case_id,original.owner_id,original.installation_id)=(c.id,c.owner_id,c.installation_id)
     WHERE i.state='completed'
       AND i.signature_hash=$3 AND i.signature_canonical=$4 AND (i.result->'scope') @> $5::jsonb AND c.review_state <> 'archived'
     ORDER BY i.finished_at DESC,i.id DESC LIMIT 1`,[installationId,row.owner_id,signature.hash,signature.canonical,JSON.stringify(reportedVersions(observation))]);
-  if (known?.rowCount) return {state:provisional?"processed":processing,applicability:"exact",...dates(known.rows[0])};
+  if (known?.rowCount){
+   const {source_observation,...finding}=known.rows[0];
+   if(reportTarget(source_observation)===reportTarget(observation))return {state:provisional?"processed":processing,applicability:"exact",...dates(finding)};
+  }
   if(provisional) return provisional;
   const similar = await db.query(`${diagnosticRows} SELECT i.case_id FROM group_membership own
     JOIN group_membership related ON (related.group_id,related.installation_id,related.owner_id)=(own.group_id,own.installation_id,own.owner_id)
@@ -238,6 +255,13 @@ export function createStore(pool:Pool,options:Options) {
    if (row.state !== "running") throw new Fault("REVISION_CONFLICT");
    const result = "result" in input ? input.result : null;
    if (result && (row.case_revision !== row.revision || row.review_state === "archived")) throw new Fault("REVISION_CONFLICT");
+   const seals=result?.evidence.filter(item=>item.source===currentCheckSource)??[];
+   if(result && (row.current_check || seals.length)){
+    if(!p.installationInvestigator || !row.current_check || seals.length!==1 || result.scope.commit_sha!==row.current_check.commit_sha)throw new Fault("INVALID_ARGUMENT");
+    let seal;
+    try {seal=JSON.parse(seals[0].fact);}catch {throw new Fault("INVALID_ARGUMENT");}
+    if(seal?.check_id!==row.batch_id || seal?.proof_hash!==row.current_check.proof_hash)throw new Fault("INVALID_ARGUMENT");
+   }
    const state = result ? "completed" : "failed";
    // Свидетельство одной регистрации не устанавливает причину другого запроса с теми же параметрами.
    const eventBound = result?.evidence.some(fact=>fact.source===requestWitnessSource||fact.source===currentCheckSource);
@@ -289,37 +313,47 @@ export function createStore(pool:Pool,options:Options) {
    return mutation(p,"remediation-"+input.action,input,async db=>{
     const card=await lookup(db,p,input.case_id);
     await db.query("SELECT id FROM bug_case WHERE id=$1 FOR UPDATE",[card.id]);
-    const existing=await remediationState(db,card,true);
+    const anchor=await remediationAnchor(db,card);
+    const destination={...card,id:anchor.id};
+    const existing=await remediationState(db,destination,true);
     if (input.action==="prepare") {
-     if (existing) {
+     if (existing && !anchor.grouped) {
       if (existing.investigation_id!==input.investigation_id || (input.priority && input.priority!==existing.priority)) throw new Fault("REVISION_CONFLICT");
       return {task_id:existing.task_id,case_id:card.id,state:existing.state};
      }
      const report=await db.query("SELECT observation FROM report WHERE installation_id=$1 AND owner_id=$2 AND case_id=$3 ORDER BY registered_at,id LIMIT 1",[installationId,card.owner_id,card.id]);
      const finding:Record<string,any>=await investigation(db,card,report.rows[0].observation);
      if (card.review_state==="archived" || !finding.result || finding.result.verdict!=="confirmed" ||
-       (Object.keys(reportedVersions(report.rows[0].observation)).length>0 && !matchesInvestigatedVersion(report.rows[0].observation,finding.result)) ||
+       (!finding.result.evidence.some((item:{source:string})=>item.source===currentCheckSource) && Object.keys(reportedVersions(report.rows[0].observation)).length>0 && !matchesInvestigatedVersion(report.rows[0].observation,finding.result)) ||
        !finding.result.evidence.length || finding.id!==input.investigation_id) throw new Fault("REVISION_CONFLICT");
+     if(existing){
+      if(input.priority && input.priority!==existing.priority)throw new Fault("REVISION_CONFLICT");
+      return {task_id:existing.task_id,case_id:card.id,state:existing.state};
+     }
      const task_id=randomUUID();
-     await appendRemediation(db,p,card,"remediation-task",{
+     await appendRemediation(db,p,destination,"remediation-task",{
       task_id,case_id:card.id,investigation_id:finding.id,source_case_id:finding.case_id,
       title:card.title,component_id:card.component_id,description:finding.result.description,
       scope:finding.result.scope,evidence:finding.result.evidence,
       operation:report.rows[0].observation.operation,expected:report.rows[0].observation.expected,
       observed:report.rows[0].observation.observed});
      // Старый читатель получает обычное поручение даже после отката сервиса.
-     if (input.priority) await appendRemediation(db,p,card,"remediation-priority",{task_id,priority:input.priority});
+     if (input.priority) await appendRemediation(db,p,destination,"remediation-priority",{task_id,priority:input.priority});
      return {task_id,case_id:card.id,state:"prepared"};
     }
     if (!existing || existing.task_id!==input.task_id || existing.state!=="prepared") throw new Fault("REVISION_CONFLICT");
-    await appendRemediation(db,p,card,"remediation-installed",{
+    await appendRemediation(db,p,destination,"remediation-installed",{
      task_id:existing.task_id,case_id:card.id,change_ref:input.change_ref,
      installed_version:input.installed_version,verification:input.verification});
     return {task_id:existing.task_id,case_id:card.id,state:"installed"};
    });
   },
   readRemediation(p:Principal,caseId:string,includePriority=false) {
-   return transaction(async db=>remediationState(db,await lookup(db,p,caseId),includePriority),true);
+   return transaction(async db=>{
+    const card=await lookup(db,p,caseId);
+    const anchor=await remediationAnchor(db,card);
+    return remediationState(db,{...card,id:anchor.id},includePriority);
+   },true);
   },
   async investigationForReport(p:Principal,caseId:string,input:ReportInput) {
    return transaction(async db=>investigation(db,await lookup(db,p,caseId),input.observation),true);
@@ -356,7 +390,7 @@ export function createStore(pool:Pool,options:Options) {
       (SELECT payload->'labels' FROM classification WHERE installation_id=$1 AND owner_id=$2 AND case_id=$3 ORDER BY registered_at DESC,id DESC LIMIT 1) AS labels,
       ARRAY(SELECT candidate_case_id FROM similarity_proposal
        WHERE installation_id=$1 AND owner_id=$2 AND case_id=$3 AND state='pending'
-       UNION SELECT case_id FROM report WHERE installation_id=$1 AND owner_id=$2 AND id::text=$4
+       UNION SELECT case_id FROM report WHERE installation_id=$1 AND owner_id=$2 AND id=$4::uuid
        ORDER BY 1) AS related`,
      [installationId,row.owner_id,id,observation.supersedes_report_id??null]);
     const group=grouping.rows[0],labels={...group.labels,...group.override};
@@ -424,7 +458,7 @@ export function createStore(pool:Pool,options:Options) {
   async claimInvestigation(p:Principal,request:unknown) {
    validateInvestigation("claim",request);
    const input = request as Claim;
-   if ((input.previous_investigation_id || input.expected_case_revision!==undefined) && (!p.installationInvestigator || !input.case_id || !input.batch_id)) throw new Fault("INVALID_ARGUMENT");
+   if ((input.previous_investigation_id || input.expected_case_revision!==undefined || input.current_check) && (!p.installationInvestigator || !input.case_id || !input.batch_id)) throw new Fault("INVALID_ARGUMENT");
    return mutation(p,"diagnostic-claim",input,async db=>{
     if (input.case_id) {
      const card=await lookup(db,{...p,reviewer:p.installationInvestigator===true},input.case_id);
@@ -438,17 +472,27 @@ export function createStore(pool:Pool,options:Options) {
       WHERE c.installation_id=$1 AND ($2::text IS NULL OR c.owner_id=$2) AND c.review_state <> 'archived'
         AND ($3::uuid IS NULL OR c.id=$3) AND ($4::text IS NULL OR c.component_id=$4) AND ($6::int IS NULL OR c.revision=$6)
         AND COALESCE((SELECT (i.state='failed' AND $5::uuid IS NULL) OR
-          ($5::uuid IS NOT NULL AND i.id=$5 AND i.state='completed' AND i.result->>'verdict'='insufficient_evidence')
+          ($5::uuid IS NOT NULL AND i.id=$5 AND i.state='completed' AND (i.result->>'verdict'='insufficient_evidence' OR ($7::text IS NOT NULL AND (i.result->'scope'->>'commit_sha') IS DISTINCT FROM $7)))
           FROM diagnostics i WHERE i.case_id=c.id AND i.case_revision=c.revision
           ORDER BY i.created_at DESC,i.id DESC LIMIT 1),$5::uuid IS NULL)
       ORDER BY (SELECT max(i.finished_at) FROM diagnostics i WHERE i.case_id=c.id
         AND i.case_revision=c.revision AND i.state='failed') NULLS FIRST,
-        c.registered_at,c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED`,[installationId,p.installationInvestigator?null:p.ownerId,input.case_id??null,input.component??null,input.previous_investigation_id??null,input.expected_case_revision??null]);
+        c.registered_at,c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED`,[installationId,p.installationInvestigator?null:p.ownerId,input.case_id??null,input.component??null,input.previous_investigation_id??null,input.expected_case_revision??null,input.current_check?.commit_sha??null]);
     if (!selected.rowCount) return {state:"no_work"};
     const {id:caseId,owner_id:ownerId,revision,observation,registered_at} = selected.rows[0];
+    if(input.current_check){
+     const claimKey=[installationId,p.ownerId,p.actorId,"current-proof",input.batch_id];
+     const binding=digest([ownerId,input.current_check]);
+     const published=await db.query(`INSERT INTO verification_mutation(installation_id,owner_id,actor_id,operation,request_id,input_hash,result)
+       VALUES($1,$2,$3,$4,$5,$6,'{}'::jsonb) ON CONFLICT DO NOTHING RETURNING request_id`,[...claimKey,binding]);
+     if(!published.rowCount){
+      const prior=await db.query("SELECT input_hash FROM verification_mutation WHERE installation_id=$1 AND owner_id=$2 AND actor_id=$3 AND operation=$4 AND request_id=$5",claimKey);
+      if(prior.rows[0]?.input_hash!==binding)throw new Fault("IDEMPOTENCY_CONFLICT");
+     }
+    }
     const id=randomUUID();
     await appendDiagnostic(db,{...p,ownerId},"diagnostic-job",id,{
-     case_id:caseId,case_revision:revision,...(input.batch_id?{batch_id:input.batch_id}:{}),
+     case_id:caseId,case_revision:revision,...(input.batch_id?{batch_id:input.batch_id}:{}),...(input.current_check?{current_check:input.current_check}:{}),
     });
     const projection = prepareExternalProjection(observation,[ownerId]);
     return {state:"running",investigation_id:id,case_id:caseId,case_revision:revision,component:observation.component_id??null,projection,registered_at};

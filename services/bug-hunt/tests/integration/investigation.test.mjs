@@ -8,6 +8,7 @@ import {migrate} from '../../dist/migrate.js';
 import {createStore} from '../../dist/storage.js';
 import {RequestContentConflict} from '../../dist/contracts.js';
 import {validateOperator} from '../../dist/operator.js';
+import {applyCurrentCheck} from '../../dist/apply-current-check.js';
 import {requestWitnessSource} from '../../dist/investigation-contract.js';
 
 const fixture = process.env.BUG_HUNT_DIAGNOSTIC_PG_PORT;
@@ -191,6 +192,34 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
    const replay=await store.investigationForReport(principal,record.case_id,{observation});
    assert.deepEqual(replay,card.investigation);
   }
+
+  // Один функциональный тест проверяет обе явно выбранные карточки на новом составе.
+  const reviewCovered=[];
+  for(const title of ["DEV shared first","DEV shared second"]){
+   const original=await store.report(principal,{request_id:randomUUID(),observation:{...input.observation,title,operation:"shared-current-contract"}},noEvidence);
+   const old=await store.claimInvestigation(service,{case_id:original.case_id,request_id:randomUUID(),batch_id:randomUUID()});
+   await store.finishInvestigation(service,"complete",{request_id:randomUUID(),investigation_id:old.investigation_id,result});
+   const current=await store.readInvestigationCard(service,{case_id:original.case_id});
+   reviewCovered.push({id:original.case_id,revision:current.case.revision,binding:current.hints.review.binding,previous_investigation_id:old.investigation_id});
+  }
+  const currentCommit="c".repeat(40);
+  const shared={check_id:randomUUID(),environment:"DEV",component:"hermes",commit_sha:currentCommit,covered:reviewCovered,
+   result:{...result,scope:{commit_sha:currentCommit},description:"Verified current shared functional contract"}};
+  const invokeCurrent=(operation,args)=>operation==="get"?store.readInvestigationCard(service,{case_id:args.case_id}):
+   operation==="investigation_claim"?store.claimInvestigation(service,args):store.finishInvestigation(service,"complete",args);
+  const currentInstallation={environment:"DEV",components:{hermes:currentCommit}};
+  assert.equal((await applyCurrentCheck(invokeCurrent,shared,currentInstallation)).completed,2);
+  assert.equal((await applyCurrentCheck(invokeCurrent,shared,currentInstallation)).reused,2);
+  const reviewedTasks=[];
+  for(const member of reviewCovered){
+   const current=await store.readInvestigationCard(service,{case_id:member.id});
+   assert.equal(current.investigation.result.scope.commit_sha,currentCommit);
+   reviewedTasks.push(await store.remediation(reviewer,{action:"prepare",request_id:randomUUID(),case_id:member.id,investigation_id:current.investigation.id}));
+  }
+  assert.equal(reviewedTasks[0].task_id,reviewedTasks[1].task_id);
+  await store.remediation(reviewer,{action:"installed",request_id:randomUUID(),case_id:reviewCovered[1].id,task_id:reviewedTasks[0].task_id,
+   installed_version:currentCommit,change_ref:"fixture commit",verification:"fixture deployed"});
+  assert.equal((await store.readRemediation(reviewer,reviewCovered[0].id)).state,"installed");
 
   // Старый открытый вывод получает доказательство без участия автора обращения.
   const openInput={request_id:randomUUID(),observation:{...input.observation,operation:"open-followup-fixture"}};
