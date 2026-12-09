@@ -29,3 +29,15 @@ test('upload has an independent thirty minute deadline and a hard two GiB ceilin
   assert.throws(()=>loadArtifactsConfig({...env,ARTIFACTS_MAX_UPLOAD_BYTES:'2147483649'}),/ARTIFACTS_MAX_UPLOAD_BYTES/);
   assert.throws(()=>loadArtifactsConfig({...env,ARTIFACTS_UPLOAD_TIMEOUT_MS:'2147483648'}),/ARTIFACTS_UPLOAD_TIMEOUT_MS/);
 });
+
+test('a malformed quota marker cannot silently select legacy storage', async () => {
+ const {mkdtemp,mkdir,rm}=await import('node:fs/promises');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const dir=await mkdtemp(join(tmpdir(),'artifacts-mode-'));
+ try {
+   assert.equal(loadArtifactsConfig({...env,ARTIFACTS_DATA_DIR:dir}).ownerQuotaDirectories,false);
+   await mkdir(join(dir,'.owner-quotas'));
+   assert.throws(()=>loadArtifactsConfig({...env,ARTIFACTS_DATA_DIR:dir}),/quota storage marker/);
+ } finally {await rm(dir,{recursive:true,force:true});}
+});

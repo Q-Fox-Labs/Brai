@@ -6,6 +6,7 @@ import {constants as osConstants} from "node:os";
 import {basename,dirname,join,resolve} from "node:path";
 import {randomUUID,createHash} from "node:crypto";
 import type {ArtifactFiles,Publication,UploadOwner} from "./ports.js";
+import {admitStorageOwner} from "./storage-admission.js";
 import {ArtifactError,PendingOwnerMigration,storageError} from "./errors.js";
 const idPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const tempPattern=/^([0-9a-f-]{36})\.([0-9a-f-]{36})\.part$/;
@@ -23,7 +24,7 @@ function temp(value: string): string {
 }
 const missing=(error:unknown)=>(error as NodeJS.ErrnoException)?.code==="ENOENT";
 /** Создаёт files/ и tmp/; директория принадлежит сервису, Caddy читает только files/. */
-export async function createFileStore(root:string, ownerQuotaDirectories = false):Promise<ArtifactFiles> {
+export async function createFileStore(root:string, ownerQuotaDirectories = false, admissionTimeoutMs?:number):Promise<ArtifactFiles> {
   const directory=resolve(root),published=join(directory,"files"),temporary=join(directory,"tmp");
   await mkdir(published,{recursive:true,mode:0o750});await mkdir(temporary,{recursive:true,mode:0o700});
   const ownerKey = (ownerId:string) => createHash("sha256").update(ownerId, "utf8").digest("hex");
@@ -33,6 +34,22 @@ export async function createFileStore(root:string, ownerQuotaDirectories = false
     if (ownerQuotaDirectories || name.includes("/")) {
       if (!owner.ownerId || dirname(name) !== ownerKey(owner.ownerId)) throw new PendingOwnerMigration();
     }
+  }
+  async function ensureOwnerDirectory(ownerId:string, artifactId:string, signal?:AbortSignal) {
+    const key = ownerKey(ownerId);
+    const path = join(temporary,key);
+    const present = (name:string) => lstat(name).catch(error => {
+      if (missing(error)) return undefined;
+      throw storageError(error);
+    });
+    let info = await present(path);
+    // Служебный ID может позднее появиться в Auth. Для него заново проверяется и начало, и продолжение записи.
+    if (admissionTimeoutMs && (!info || await present(join(directory,".service-owners",key)))) {
+      const deadline = AbortSignal.timeout(admissionTimeoutMs);
+      await admitStorageOwner(root,ownerId,artifactId, signal ? AbortSignal.any([signal,deadline]) : deadline);
+      info = await present(path);
+    }
+    if (!info?.isDirectory()) throw new ArtifactError("STORAGE_UNAVAILABLE");
   }
   async function writeError(error:unknown, parent:string, needed:number) {
     const cause = error as NodeJS.ErrnoException | null;
@@ -61,11 +78,8 @@ export async function createFileStore(root:string, ownerQuotaDirectories = false
       let name = leaf;
       if (ownerQuotaDirectories) {
         if (!ownerId) throw new ArtifactError("STORAGE_UNAVAILABLE");
-        // Оператор создаёт каталог с наследуемой квотой до открытия записи.
-        const key = ownerKey(ownerId);
-        const directory = await lstat(join(temporary, key)).catch(error => { throw storageError(error); });
-        if (!directory.isDirectory()) throw new ArtifactError("STORAGE_UNAVAILABLE");
-        name = key + "/" + leaf;
+        await ensureOwnerDirectory(ownerId,artifactId,signal);
+        name = ownerKey(ownerId) + "/" + leaf;
       }
       const path = join(temporary, name);
       let handle:Awaited<ReturnType<typeof open>>|undefined,iterator:AsyncIterator<Uint8Array>|undefined;
@@ -97,6 +111,7 @@ export async function createFileStore(root:string, ownerQuotaDirectories = false
     /** Fsync части предшествует checkpoint БД; лишний хвост после сбоя удаляется перед следующим append. */
     async append(name,source,offset,length,signal,owner){
       verifyTemp(name,owner);
+      if (ownerQuotaDirectories) await ensureOwnerDirectory(owner.ownerId,owner.artifactId,signal);
       const path = join(temporary,temp(name));
       const handle=await open(path,constants.O_RDWR|constants.O_NOFOLLOW);
       let received=0,validPrefix=false;const hash=createHash("sha256"),iterator=source[Symbol.asyncIterator]();

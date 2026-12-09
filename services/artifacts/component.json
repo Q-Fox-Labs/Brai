@@ -27,6 +27,7 @@
       "services/artifacts/src/core.ts",
       "services/artifacts/src/errors.ts",
       "services/artifacts/src/files.ts",
+      "services/artifacts/src/storage-admission.ts",
       "services/artifacts/src/health.ts",
       "services/artifacts/src/http.ts",
       "services/artifacts/src/main.ts",

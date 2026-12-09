@@ -96,3 +96,36 @@ test("XFS metadata reservation failures identify only a nearly exhausted persona
     syncBuiltinESMExports();
   }
 }));
+
+test("unmapped service owners request admission on every upload with the persisted owner and artifact", () => fixture(async (_,root) => {
+  const {createServer} = await import("node:net");
+  const records = [];
+  const server = createServer({allowHalfOpen:true}, socket => {
+    let request = "";
+    socket.on("data", chunk => {request += chunk;});
+    socket.on("end", async () => {
+      const body = JSON.parse(request);
+      records.push(body);
+      if (body.ownerId !== "test-scoped-service") {socket.end("UNAVAILABLE\n"); return;}
+      const key=createHash("sha256").update(body.ownerId).digest("hex");
+      await mkdir(join(root,"tmp",key),{recursive:true});
+      await mkdir(join(root,".service-owners"),{recursive:true});
+      await writeFile(join(root,".service-owners",key),"");
+      socket.end("OK\n");
+    });
+  });
+  await new Promise((resolve,reject) => server.once("error",reject).listen(join(root,".owner-admission"),resolve));
+  try {
+    const files = await createFileStore(root,true,3000);
+    const owner = "test-scoped-service", first = randomUUID(), bad = randomUUID();
+    async function* data(){yield Buffer.from("a");}
+    const second=randomUUID();
+    for (const id of [first,second]) {
+      const entry=await files.write(id,data(),100,undefined,owner);
+      assert.equal(entry.sizeBytes,1);
+      await files.removeTemp(entry.tempName);
+    }
+    await assert.rejects(files.write(bad,data(),100,undefined,"unprepared-user"),{code:"STORAGE_UNAVAILABLE"});
+    assert.deepEqual(records,[{ownerId:owner,artifactId:first},{ownerId:owner,artifactId:second},{ownerId:"unprepared-user",artifactId:bad}]);
+  } finally {await new Promise(resolve => server.close(resolve));}
+}));
