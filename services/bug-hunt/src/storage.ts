@@ -108,7 +108,7 @@ export function createStore(pool:Pool,options:Options) {
     WHERE i.state='completed'
       AND i.signature_hash=$3 AND i.signature_canonical=$4 AND c.review_state <> 'archived'
     ORDER BY i.finished_at DESC,i.id DESC LIMIT 1`,[installationId,row.owner_id,signature.hash,signature.canonical]);
-  if (known?.rowCount) return {state:processing,applicability:"exact",...dates(known.rows[0])};
+  if (known?.rowCount && matchesInvestigatedVersion(observation, known.rows[0].result)) return {state:processing,applicability:"exact",...dates(known.rows[0])};
   const similar = await db.query(`${diagnosticRows} SELECT i.case_id FROM group_membership own
     JOIN group_membership related ON (related.group_id,related.installation_id,related.owner_id)=(own.group_id,own.installation_id,own.owner_id)
     JOIN bug_case c ON c.id=related.case_id AND c.review_state <> 'archived'

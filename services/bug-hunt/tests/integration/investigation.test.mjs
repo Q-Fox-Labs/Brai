@@ -115,7 +115,19 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
    const card=await store.getWithInvestigation(principal,{case_id:record.case_id});
    assert.equal(card.investigation.result.advice,undefined);
    assert.deepEqual(card.investigation.result.evidence,scoped.evidence);
+   const replay=await store.investigationForReport(principal,record.case_id,{observation});
+   assert.deepEqual(replay,card.investigation);
   }
+
+  const versioned={...input.observation,component_version:'a\r\nb'};
+  const original=await store.report(principal,{request_id:randomUUID(),observation:versioned},noEvidence);
+  const attempt=await store.claimInvestigation(principal,{request_id:randomUUID(),case_id:original.case_id});
+  await store.finishInvestigation(principal,'complete',{request_id:randomUUID(),investigation_id:attempt.investigation_id,
+   result:{...result,scope:{...result.scope,component_version:versioned.component_version}}});
+  const normalizedInput={request_id:randomUUID(),observation:{...versioned,component_version:'a\nb'}};
+  const normalized=await store.report(principal,normalizedInput,noEvidence);
+  assert.notEqual((await store.investigationForReport(principal,normalized.case_id,normalizedInput)).applicability,'exact');
+  await store.review({...principal,reviewer:true},{request_id:randomUUID(),case_id:normalized.case_id,expected_revision:1,review_state:'archived',explanation:'Fixture finished'});
 
   const competing = await store.claimInvestigation(principal,{request_id:randomUUID(),case_id:changed.case_id});
   await store.review({...other,reviewer:true},{request_id:randomUUID(),case_id:changed.case_id,expected_revision:1,review_state:'archived',explanation:'Manual decision'});
