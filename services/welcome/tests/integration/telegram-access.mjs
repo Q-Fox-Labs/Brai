@@ -52,9 +52,15 @@ try{
  }
  const forms=await run({action:'applications'});assert.equal(forms.applications.length,2);assert.equal(forms.applications[0].purpose,'редактура');
  const unknown=await run({action:'grant',profile:'@missing',role:'guest'});assert.equal(unknown.code,'PROFILE_NOT_FOUND');
- const userGrant=await run({action:'grant',profile:'https://t.me/userdemo',role:'user'});assert.equal(userGrant.status,'provisioning');assert.equal(userGrant.role,'user');
+ const userGrant=await run({action:'grant',profile:'UsErDeMo',role:'user'});assert.equal(userGrant.status,'provisioning');assert.equal(userGrant.role,'user');
  const guestGrant=await run({action:'grant',profile:'@GuestDemo',role:'guest'});assert.equal(guestGrant.role,'guest');assert.equal(guestGrant.preparation,'pending');
- const repeated=await run({action:'grant',profile:'@GuestDemo',role:'guest'});assert.equal(repeated.preparation,'pending');
+ for (const alias of ['guestDEMO', 'https://t.me/GuestDemo/']) {
+  const repeated=await run({action:'grant',profile:alias,role:'guest'});
+  assert.deepEqual(repeated,guestGrant);
+ }
+ for (const invalid of ['@@GuestDemo', 'GuestDemo/', 'First Last', 'https://other.example/GuestDemo']) {
+  assert.equal((await run({action:'grant',profile:invalid,role:'guest'})).code,'PROFILE_REQUIRED');
+ }
  assert.equal((await identity.query('SELECT count(*)::int AS n FROM brai_user_operation')).rows[0].n,2);
  const conflicting=await run({action:'grant',profile:'@GuestDemo',role:'user'});assert.equal(conflicting.code,'DECISION_CONFLICT');
  for(let i=0;i<2;i++){
