@@ -28,6 +28,9 @@ test('the reporter does not determine the reported deployment',()=>{
  assert.equal(reportTarget({title:'Ошибка',operation:'Проверка текущего RELEASE'}),'RELEASE');
  assert.equal(reportTarget({title:'DEV после RELEASE',operation:'Сравнение'}),'mixed');
  assert.equal(reportTarget({title:'Ошибка',operation:'sqlite'}),'unspecified');
+ assert.equal(reportTarget({deployment_revision:'PROD@build.12',title:'Сравнение DEV и RELEASE',operation:'smoke'}),'PROD');
+ assert.equal(reportTarget({deployment_revision:'DEV@',operation:'sqlite'}),'unspecified');
+ assert.equal(reportTarget({deployment_revision:'legacy-release-42',operation:'sqlite'}),'unspecified');
 });
 
 import {applyCurrentCheck,currentCheckSource} from '../dist/apply-current-check.js';

@@ -7,7 +7,8 @@ export type ReportTarget="DEV"|"RELEASE"|"PROD"|"unspecified"|"mixed";
 
 /** Старые обращения могут называть несколько контуров. Такое указание требует проверки. */
 export function reportTarget(observation:Observation):ReportTarget {
- if(observation.target_environment)return observation.target_environment;
+ const revision = /^(DEV|RELEASE|PROD)@[a-zA-Z0-9][a-zA-Z0-9._-]*$/.exec(observation.deployment_revision ?? "");
+ if (revision) return revision[1] as ReportTarget;
  const text=[observation.title,observation.operation].join(" ");
  const mentioned=new Set(text.match(/\b(?:DEV|RELEASE|PROD)\b/g)??[]);
  if(mentioned.size!==1)return mentioned.size?"mixed":"unspecified";
@@ -22,7 +23,7 @@ export const EXTERNAL_PROJECTION_POLICY = "technical-fields-v1";
 const digest = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const normalize = (text: string) => text.replace(/\r\n/g, "\n");
 const searchFields = ["title", "operation", "expected", "observed", "steps", "diagnostic_text", "component_id", "component_version", "commit_sha", "deployment_revision", "error_code"] as const;
-const exactFields = ["target_environment", "component_id", "component_version", "commit_sha", "deployment_revision", "operation", "error_code", "expected", "observed", "steps", "diagnostic_text"] as const;
+const exactFields = ["component_id", "component_version", "commit_sha", "deployment_revision", "operation", "error_code", "expected", "observed", "steps", "diagnostic_text"] as const;
 const modelFields = ["title", "component_id", "operation", "component_version", "commit_sha", "deployment_revision", "expected", "observed", "error_code"] as const;
 
 // AIDEV-NOTE: Общий guard известных форм применяется и к ручному state, и к автоматическим полям.
