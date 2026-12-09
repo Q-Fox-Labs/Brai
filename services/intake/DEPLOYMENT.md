@@ -40,6 +40,10 @@ consumer, запросы разрешённых соседей, dispatch publish
 
 ## Проверки
 
+[Стенд основного Telegram-маршрута](tests/primary/README.md) поднимает собственные
+PostgreSQL, JetStream и Temporal и проверяет синтетический вход в штатный шлюз.
+Квитанция указывает, какие части пути прошёл конкретный прогон.
+
 Сборка и автономные проверки используют `node deploy/components/cli.mjs`
 с командами `build` и `check` для `channels`, `contacts` и `intake`.
 Интеграционные сценарии используют только отдельные loopback PostgreSQL и NATS,
