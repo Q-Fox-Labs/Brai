@@ -42,7 +42,14 @@
         "get": {
           "name": "get_response",
           "payload": {
-            "$ref": "schemas/messages.schema.json#/definitions/get_response"
+            "oneOf": [
+              {
+                "$ref": "schemas/messages.schema.json#/definitions/get_response"
+              },
+              {
+                "$ref": "schemas/operator.schema.json#/definitions/task-response"
+              }
+            ]
           }
         },
         "list": {
@@ -54,13 +61,27 @@
         "operator_list": {
           "name": "operator_list_response",
           "payload": {
-            "$ref": "schemas/messages.schema.json#/definitions/list_response"
+            "oneOf": [
+              {
+                "$ref": "schemas/messages.schema.json#/definitions/list_response"
+              },
+              {
+                "$ref": "schemas/operator.schema.json#/definitions/summary-response"
+              }
+            ]
           }
         },
         "review": {
           "name": "review_response",
           "payload": {
-            "$ref": "schemas/messages.schema.json#/definitions/review_response"
+            "oneOf": [
+              {
+                "$ref": "schemas/messages.schema.json#/definitions/review_response"
+              },
+              {
+                "$ref": "schemas/operator.schema.json#/definitions/mutation-response"
+              }
+            ]
           }
         },
         "status": {
@@ -100,7 +121,31 @@
         "request": {
           "name": "get_request",
           "payload": {
-            "$ref": "schemas/messages.schema.json#/definitions/ingress_get"
+            "oneOf": [
+              {
+                "$ref": "schemas/messages.schema.json#/definitions/ingress_get"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "context": {
+                    "$ref": "schemas/messages.schema.json#/definitions/context"
+                  },
+                  "input": {
+                    "oneOf": [
+                      {
+                        "$ref": "schemas/operator.schema.json#/definitions/task-read"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "context",
+                  "input"
+                ],
+                "additionalProperties": false
+              }
+            ]
           }
         }
       }
@@ -134,7 +179,31 @@
         "request": {
           "name": "operator_list_request",
           "payload": {
-            "$ref": "schemas/messages.schema.json#/definitions/ingress_list"
+            "oneOf": [
+              {
+                "$ref": "schemas/messages.schema.json#/definitions/ingress_list"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "context": {
+                    "$ref": "schemas/messages.schema.json#/definitions/context"
+                  },
+                  "input": {
+                    "oneOf": [
+                      {
+                        "$ref": "schemas/operator.schema.json#/definitions/summary"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "context",
+                  "input"
+                ],
+                "additionalProperties": false
+              }
+            ]
           }
         }
       }
@@ -151,7 +220,34 @@
         "request": {
           "name": "review_request",
           "payload": {
-            "$ref": "schemas/messages.schema.json#/definitions/ingress_review"
+            "oneOf": [
+              {
+                "$ref": "schemas/messages.schema.json#/definitions/ingress_review"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "context": {
+                    "$ref": "schemas/messages.schema.json#/definitions/context"
+                  },
+                  "input": {
+                    "oneOf": [
+                      {
+                        "$ref": "schemas/operator.schema.json#/definitions/prepare"
+                      },
+                      {
+                        "$ref": "schemas/operator.schema.json#/definitions/installed"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "context",
+                  "input"
+                ],
+                "additionalProperties": false
+              }
+            ]
           }
         }
       }

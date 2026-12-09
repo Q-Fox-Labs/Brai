@@ -117,7 +117,8 @@ async function resolve(job:{investigation_id:string;component:string|null;projec
  invoke:(operation:string,args:Record<string,unknown>)=>Promise<Record<string,unknown>>,
  onDispatch?:()=>void,recordDispatch=false) {
  const request_id=randomUUID();
- const finish = (operation:string,result?:unknown) => invoke(operation,{request_id,investigation_id:job.investigation_id,...(result===undefined?{}:{result})});
+ let totalTokens:number|undefined;
+ const finish = (operation:string,result?:unknown) => invoke(operation,{request_id,investigation_id:job.investigation_id,...(result===undefined?{}:{result,...(totalTokens===undefined?{}:{total_tokens:totalTokens})})});
  if (diagnostics?.component!==(job.component??"unknown")) return await finish("fail");
  const available="facts" in diagnostics;
  if (available && !Array.isArray(diagnostics.facts)) return await finish("fail");
@@ -151,6 +152,9 @@ async function resolve(job:{investigation_id:string;component:string|null;projec
     onDispatch?.();
    }
   });
+  const usage=response.usage;
+  const measured=usage?.totalTokens ?? (typeof usage?.inputTokens==="number" && typeof usage?.outputTokens==="number" ? usage.inputTokens+usage.outputTokens : undefined);
+  if (typeof measured==="number" && Number.isSafeInteger(measured) && measured>=0) totalTokens=measured;
   if (response.state!=="completed") {
    if (!dispatching) return await finish("fail");
    if (response.state==="unknown") throw new Error("INVESTIGATION_OUTCOME_UNKNOWN");
