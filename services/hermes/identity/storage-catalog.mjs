@@ -59,14 +59,24 @@ export function openCatalogStore({db, wire, projectFiles, snapshotIdleMs}) {
     const missing = new Set();
     function store(row) {insert.run(owner,scan,row.area,row.id,row.name,row.category,row.purpose,row.project,row.sizeBytes,row.modified,JSON.stringify(row));}
     try {
-      let offset=0;
+      let offset = 0, legacy = false;
       while (true) {
-        const page=await wire('brai.artifacts.v1.list',{filter:{ownerId:profile.userId},sort:'createdAt',order:'asc',limit:50,offset,includeStorage:true});
-        if (!Array.isArray(page?.items) || !Number.isSafeInteger(page.total) || !page.items.length && offset<page.total ||
-            page.items.some(i=>i.ownerId!==profile.userId || !i.storage)) throw new Error('SOURCE_UNAVAILABLE');
-        for (const i of page.items) if (i.status!=='deleted') store(artifactRow(i));
-        offset+=page.items.length;
-        if(offset>=page.total)break;
+        const request = {filter:{ownerId:profile.userId}, sort:'createdAt', order:'asc', limit:50, offset};
+        let page;
+        try {
+          page = await wire('brai.artifacts.v1.list', legacy ? request : {...request, includeStorage:true});
+        } catch (error) {
+          if (offset !== 0 || legacy || error.message !== 'STORAGE_VIEW_UNSUPPORTED') throw error;
+          legacy = true;
+          missing.add('artifact');
+          continue;
+        }
+        if (!Array.isArray(page?.items) || !Number.isSafeInteger(page.total) || page.total < 0 ||
+            !page.items.length && offset < page.total ||
+            page.items.some(i => i.ownerId !== profile.userId || !legacy && !i.storage)) throw new Error('SOURCE_UNAVAILABLE');
+        for (const item of page.items) if (item.status !== 'deleted') store(artifactRow(item));
+        offset += page.items.length;
+        if (offset >= page.total) break;
       }
     } catch {missing.add('artifact');}
     if (profile.role!=='guest') {

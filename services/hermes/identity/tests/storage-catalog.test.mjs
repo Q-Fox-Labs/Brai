@@ -45,3 +45,20 @@ test('a second reader and a new filter preserve the first reader’s snapshot',a
  assert.equal(next.items[0].id,project.id);
  assert.equal(reads,2);
 });
+test('previous Artifacts serves a partial inventory with unknown upload sizes', async t => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const calls = [];
+  const wire = async (_, request) => {
+    calls.push(request);
+    if (request.includeStorage) throw new Error('STORAGE_VIEW_UNSUPPORTED');
+    return {total:2, items:[
+      {...artifact, storage:undefined, sizeBytes:4200},
+      {...artifact, artifactId:'upload', storage:undefined, sizeBytes:null, status:'pending'},
+    ]};
+  };
+  const read = openCatalogStore({db, wire, projectFiles:async function*(){}});
+  const {page} = await build(read, {limit:10});
+  assert.deepEqual(calls.map(r => [r.filter.ownerId, r.includeStorage]), [['alice', true], ['alice', undefined]]);
+  assert.deepEqual(page.missing, ['artifact']);
+  assert.deepEqual(page.items.map(i => [i.sizeBytes, i.version]), [[4200, null], [null, null]]);
+});

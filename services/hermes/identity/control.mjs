@@ -724,7 +724,7 @@ export function telegramMessagePayload({ telegramId, message, threadId, entities
 }
 
 export async function startControl(config, adapters = {}) {
-  const { connect, credsAuthenticator } = await import('nats');
+  const { connect, credsAuthenticator, ServiceError } = await import('nats');
   const n = config.nats;
   if (!object(n) || !Array.isArray(n.servers) || !n.servers.length || !text(config.telegramToken) || !text(config.registryPath) || !text(config.memorySocket)) throw new Error('Invalid control configuration');
   const nc = await connect({ servers: n.servers, user: n.user, pass: n.password,
@@ -733,6 +733,10 @@ export async function startControl(config, adapters = {}) {
     name: 'brai_hermes_identity', timeout: 5000, maxReconnectAttempts: -1 });
   const wire = async (subject, body) => {
     const msg = await nc.request(subject, Buffer.from(JSON.stringify(body)), { timeout: 10000 });
+    if (subject === 'brai.artifacts.v1.list' && body.includeStorage === true) {
+      const error = ServiceError.toServiceError(msg);
+      if (error?.code === 400 && error.message === 'INVALID_ARGUMENT') throw new Error('STORAGE_VIEW_UNSUPPORTED');
+    }
     if (msg.data.length > 1048576) throw new Error('SOURCE_UNAVAILABLE');
     return JSON.parse(new TextDecoder().decode(msg.data));
   };
