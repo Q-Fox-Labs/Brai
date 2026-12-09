@@ -17,6 +17,8 @@ import stat
 import threading
 import uuid
 
+from .identity import delivery_name, matches_reference, result_reference, retire_cache_file, worker_cache_directory
+
 
 class FileError(Exception):
     """Безопасный код ошибки файловой операции без содержимого и адресов."""
@@ -100,6 +102,7 @@ class FileStore:
                 CREATE TABLE IF NOT EXISTS deliveries (identity TEXT PRIMARY KEY, payload TEXT NOT NULL, state TEXT NOT NULL, receipts TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS delivery_latest (fingerprint TEXT PRIMARY KEY, identity TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS leases (operation TEXT NOT NULL, artifact TEXT NOT NULL, pid INTEGER NOT NULL, started TEXT NOT NULL, PRIMARY KEY(operation, artifact));
+                CREATE TABLE IF NOT EXISTS retired_artifacts (artifact TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS aliases (path TEXT PRIMARY KEY, artifact TEXT NOT NULL, ref TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS publications (identity TEXT PRIMARY KEY, path TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS routes (group_key TEXT PRIMARY KEY, route TEXT NOT NULL);
@@ -280,11 +283,67 @@ class FileStore:
         except (KeyError, TypeError, OSError):
             raise FileError("INVALID_FILE_RESULT") from None
 
+    def confirm_retired(self, aid):
+        """Only an owner-checked final Artifacts tombstone can be admitted by the coordinator."""
+        aid = artifact_id(aid)
+        metadata = self.call("files.get", {"artifactId": aid})
+        if not isinstance(metadata, dict) or metadata.get("artifactId") != aid or metadata.get("status") != "deleted":
+            return False
+        with self.db() as db:
+            db.execute("INSERT OR IGNORE INTO retired_artifacts VALUES (?)", (aid,))
+        return metadata
+
+    def retire_delivery_copies(self, aid):
+        """Inspect reserved delivery slots as the worker after all writers have drained."""
+        aid = artifact_id(aid)
+        artifact = self.confirm_retired(aid)
+        if not artifact:
+            raise FileError("ARTIFACT_DELETE_NOT_CONFIRMED")
+        results = {}
+        delivery = self.cache / '.delivery'
+        try:
+            with worker_cache_directory(self.cache, '.delivery') as root:
+                groups = os.listdir(root)
+        except FileNotFoundError:
+            return results
+        for group in groups:
+            if not re.fullmatch(r'[0-9a-f]{64}', group):
+                continue
+            try:
+                with worker_cache_directory(self.cache, '.delivery', group) as directory:
+                    for name in os.listdir(directory):
+                        index = name.partition('-')[0]
+                        if (re.fullmatch(r'0|[1-9][0-9]*', index) and artifact.get('filename')
+                                and name == delivery_name(index, artifact)):
+                            results[str(delivery / group / name)] = retire_cache_file(
+                                directory, name, os.getuid(), artifact)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+        return results
+
+    def retired(self, aids):
+        with self.db() as db:
+            return any(db.execute("SELECT 1 FROM retired_artifacts WHERE artifact=?", (aid,)).fetchone()
+                       for aid in aids)
+
     def fetch(self, aid):
         """Каждый доступ подтверждает ready/owner у publisher; локальный кэш не authority."""
         with self.lock("cache"):
             aid = artifact_id(aid)
-            result = self.call("files.fetch", {"artifactId": aid})
+            if self.retired((aid,)):
+                raise FileError("ARTIFACT_DELETED")
+            try:
+                result = self.call("files.fetch", {"artifactId": aid})
+            except FileError as unavailable:
+                # The broker's metadata port verifies the owner and strips its internal ID.
+                # Only a confirmed final tombstone is terminal for recovery.
+                try:
+                    deleted = self.confirm_retired(aid)
+                except FileError:
+                    raise unavailable
+                if deleted:
+                    raise FileError("ARTIFACT_DELETED") from None
+                raise unavailable
             if result.get("artifactId") != aid:
                 raise FileError("INVALID_FILE_RESULT")
             ref = self.checked(result)
@@ -295,9 +354,12 @@ class FileStore:
     def publish_pending(self, path, publication):
         """Сохранить повтор только для попыток с неизвестным исходом."""
         try:
+            managed = self.managed_reference(path)
+            if managed is not None:
+                return self.fetch_path(managed)
             return self.call("files.publish", {"path": str(path), "requestId": "hermes-file:" + publication})
         except FileError as error:
-            if str(error) == 'OWNER_QUOTA_EXCEEDED':
+            if str(error) in {'OWNER_QUOTA_EXCEEDED', 'ARTIFACT_DELETED'}:
                 with self.db() as db:
                     db.execute("DELETE FROM publications WHERE identity=? AND confirmed=0", (publication,))
             raise
@@ -306,6 +368,9 @@ class FileStore:
         """Опубликовать конкретный файл, а не содержимое каталога; receipt переживает restart."""
         with self.lock("cache"):
             path = Path(path)
+            managed = self.managed_reference(path)
+            if managed is not None:
+                return self.fetch_path(managed)
             resolved = path.resolve(strict=True)
             if not any(resolved.is_relative_to(root) for root in self.read_roots):
                 raise FileError("READ_ROOT_DENIED")
@@ -460,9 +525,25 @@ class FileStore:
             return identity
 
 
+    def managed_reference(self, path):
+        try:
+            direct = result_reference(self.cache, path)
+            return direct if direct is not None else result_reference(self.cache, Path(path).resolve())
+        except (ValueError, OSError, RuntimeError) as error:
+            raise FileError("INVALID_FILE_REFERENCE") from error
+
+    def fetch_path(self, managed):
+        result = self.fetch(managed[0])
+        if not matches_reference(managed, result):
+            raise FileError("FILE_REFERENCE_MISMATCH")
+        return result
+
     def resolve(self, path, identity):
         """Восстановить старую ссылку или сохранить явно выбранный результат обработки."""
         path = str(Path(path).absolute())
+        managed = self.managed_reference(path)
+        if managed is not None:
+            return self.fetch_path(managed)
         with self.db() as db:
             row = db.execute("SELECT artifact FROM aliases WHERE path=?", (path,)).fetchone()
         if row:
@@ -554,48 +635,71 @@ class FileStore:
                     if process_start(row["pid"]) != row["started"]:
                         db.execute("DELETE FROM leases WHERE operation=?", (row["operation"],))
                 leased = {row[0] for row in db.execute("SELECT artifact FROM leases")}
-                cached = list(db.execute("SELECT artifact FROM aliases UNION SELECT artifact FROM items WHERE artifact IS NOT NULL"))
+                retired = {row[0] for row in db.execute("SELECT artifact FROM retired_artifacts")}
+                retired_paths = {row[0] for row in db.execute("SELECT path FROM aliases JOIN retired_artifacts USING(artifact)")}
+                cached = db.execute("SELECT artifact, ref FROM aliases UNION SELECT artifact, ref FROM items "
+                                    "WHERE artifact IS NOT NULL AND ref IS NOT NULL").fetchall()
             work = self.work / key([self.owner, operation])
             if workspace_in_use(work):
                 return
             if not any(Path(path).is_relative_to(work) for path in pending):
                 shutil.rmtree(work, ignore_errors=False) if work.exists() else None
             with self.db() as db:
-                originals = [row[0] for row in db.execute("SELECT path FROM items WHERE artifact IS NOT NULL UNION SELECT path FROM publications WHERE confirmed=1")]
+                originals = db.execute("SELECT path, ref FROM items WHERE artifact IS NOT NULL AND ref IS NOT NULL "
+                                       "UNION SELECT p.path, a.ref FROM publications p JOIN aliases a ON a.path=p.path "
+                                       "WHERE p.confirmed=1").fetchall()
                 retained = [self.work / row[0] for row in db.execute("SELECT workspace FROM conversation_workspaces")]
             # AIDEV-NOTE: allowedReadRoots не даёт права удаления. Только специально
             # объявленные временные каталоги; старые пользовательские пути миграции сохраняются.
-            for original in originals:
+            for row in originals:
+                original = row['path']
                 path = Path(original)
-                if (original not in pending and path.is_absolute() and path.exists() and not path.is_symlink()
+                if (original not in retired_paths and original not in pending and path.is_absolute() and path.exists() and not path.is_symlink()
                         and path.is_file() and not path.is_relative_to(self.cache)
                         and not any(path.resolve().is_relative_to(root) for root in retained)
                         and any(path.resolve().is_relative_to(root) for root in self.temporary_roots)
                         and not any(path.resolve().is_relative_to(root) for root in self.service_roots)):
-                    path.unlink()
+                    # Only a regular file below a configured temporary root may be consumed.
+                    # Pin every path component and verify that this name still holds the published bytes.
+                    root = next((base for base in self.temporary_roots if path.is_relative_to(base)), None)
+                    if root is not None and path.resolve() == path:
+                        try:
+                            with worker_cache_directory(root, *path.parent.relative_to(root).parts) as directory:
+                                retire_cache_file(directory, path.name, os.getuid(), json.loads(row['ref']))
+                        except FileNotFoundError:
+                            continue
             for row in cached:
-                aid = artifact_id(row[0])
-                directory = self.cache / aid
-                if aid not in leased and directory.is_dir() and directory.resolve() == directory:
-                    for path in directory.iterdir():
-                        if path.is_file() and not path.is_symlink() and str(path) not in pending:
-                            path.unlink()
-                    if not any(directory.iterdir()):
-                        directory.rmdir()
-
+                aid = artifact_id(row['artifact'])
+                if aid in retired or aid in leased:
+                    continue
+                ref = json.loads(row['ref'])
+                name = ref.get('filename')
+                if (ref.get('artifactId') != aid or not name or Path(name).name != name
+                        or name in ('.', '..') or str(self.cache / aid / name) in pending):
+                    continue
+                path = self.cache / aid
+                try:
+                    with worker_cache_directory(self.cache, aid) as directory:
+                        retire_cache_file(directory, name, os.getuid(), ref)
+                        if not os.listdir(directory):
+                            path.rmdir()
+                except FileNotFoundError:
+                    continue
 
     def resume_publications(self):
         """Восстановить неизвестные публикации только с прежним ключом и сохранёнными байтами."""
         with self.lock("cache"):
             with self.db() as db:
                 pending = db.execute("SELECT identity,path FROM publications WHERE confirmed=0").fetchall()
+            incomplete = None
             for row in pending:
                 try:
                     result = self.publish_pending(row['path'], row['identity'])
                 except FileError as error:
-                    if str(error) == 'OWNER_QUOTA_EXCEEDED':
+                    if str(error) in {'OWNER_QUOTA_EXCEEDED', 'ARTIFACT_DELETED'}:
                         continue
-                    raise
+                    incomplete = error
+                    continue
                 ref = self.checked(result)
                 with self.db() as db:
                     db.execute("UPDATE publications SET confirmed=1 WHERE identity=?", (row["identity"],))
@@ -603,6 +707,9 @@ class FileStore:
                     db.execute("INSERT OR REPLACE INTO aliases VALUES (?,?,?)", (result["localPath"], ref["artifactId"], canonical(ref)))
                     db.execute("UPDATE items SET artifact=?,ref=? WHERE path=? AND artifact IS NULL",
                                (ref["artifactId"], canonical(ref), row["path"]))
+
+            if incomplete is not None:
+                raise incomplete
 
     def pin_operation(self, ref, operation):
         """Удержать файл операции также в worker, где нет ContextVar родителя."""

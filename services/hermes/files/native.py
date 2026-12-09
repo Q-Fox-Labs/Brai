@@ -1705,8 +1705,9 @@ def _stage_final_text(text, operation, *, limit_speech=False, fallback=()):
     # но не должны перезаписывать правила доставки друг друга.
     identity = key([operation, items, 'explicit', mode]) if explicit else key([operation, items])
     scope = ['egress', identity]
-    workspace = files.cache / '.delivery' / identity
-    workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
+    delivery_root = files.cache / '.delivery'
+    delivery_root.mkdir(mode=0o700, exist_ok=True)
+    workspace = delivery_root / identity
     if workspace.resolve() != workspace:
         raise FileError('UNSAFE_DELIVERY_WORKSPACE')
     paths = []
@@ -1727,12 +1728,19 @@ def _stage_final_text(text, operation, *, limit_speech=False, fallback=()):
                     raise FileError('REPLY_AUDIO_INVALID') from error
                 if seconds is None or seconds > _VOICE_REPLY_SECONDS:
                     raise FileError('REPLY_AUDIO_LIMIT')
-            suffix = Path(value['filename']).suffix
-            suffix = suffix if re.fullmatch(r'\.[A-Za-z0-9]{1,16}', suffix) else '.bin'
-            target = workspace / (str(index) + '-' + value['artifactId'] + suffix)
-            if not target.exists():
-                shutil.copyfile(value['localPath'], target)
-                target.chmod(0o400)
+            from .identity import copy_to_profile, delivery_name, open_file
+            target = workspace / delivery_name(index, value)
+            try:
+                source = open_file(files.cache, value['localPath'], os.getuid(),
+                                   maximum=value['sizeBytes'], private_cache=True)
+                try:
+                    copy_to_profile(source, files.cache, '.delivery', identity, target.name,
+                                    os.getuid(), value, maximum=value['sizeBytes'],
+                                    preserve_existing=True, copy_mode=0o400, private_cache=True)
+                finally:
+                    os.close(source)
+            except OSError as error:
+                raise FileError('DELIVERY_COPY_UNAVAILABLE') from error
             paths.append(str(target))
             with files.db() as db:
                 db.execute('INSERT OR REPLACE INTO aliases VALUES (?,?,?)',
@@ -1789,15 +1797,25 @@ def explicit_output_set(paths):
 
 def release_set(identity):
     """Освободить только копии данного ответа после потребителя или доставки."""
-    with store().db() as db:
+    from .identity import delivery_name, retire_cache_file, worker_cache_directory
+    files = store()
+    if not re.fullmatch(r'[0-9a-f]{64}', identity):
+        raise FileError('UNSAFE_DELIVERY_WORKSPACE')
+    with files.lock('cache'), files.db() as db:
         row = db.execute('SELECT payload FROM output_sets WHERE identity=?', (identity,)).fetchone()
-    if row:
-        path = store().cache / '.delivery' / identity
-        if path.exists():
-            if path.resolve() != path:
-                raise FileError('UNSAFE_DELIVERY_WORKSPACE')
-            shutil.rmtree(path)
-        store().cleanup(json.loads(row[0])['scope'])
+        if row is None:
+            return
+        payload = json.loads(row[0])
+        refs = [item['file'] for item in payload['items']]
+        try:
+            with worker_cache_directory(files.cache, '.delivery', identity) as directory:
+                for index, ref in enumerate(refs):
+                    retire_cache_file(directory, delivery_name(index, ref), os.getuid(), ref)
+                if not os.listdir(directory):
+                    (files.cache / '.delivery' / identity).rmdir()
+        except FileNotFoundError:
+            pass
+    files.cleanup(payload['scope'])
 
 
 def telegram_format(adapter, text):
@@ -2256,7 +2274,10 @@ async def recover(adapter):
     await asyncio.sleep(0)
     files = store()
     try:
-        await asyncio.to_thread(files.resume_publications)
+        try:
+            await asyncio.to_thread(files.resume_publications)
+        except FileError:
+            logging.getLogger(__name__).warning('BRAI_FILES_PUBLICATION_RECOVERY_INCOMPLETE')
         with files.db() as db:
             groups = db.execute('SELECT g.identity,g.admitted,r.route FROM groups g LEFT JOIN routes r ON r.group_key=g.identity').fetchall()
         for group in groups:
@@ -2279,10 +2300,15 @@ async def recover(adapter):
                                    thread_id=origin['thread'] or None, user_id=origin['sender'] or None,
                                    chat_type=route.get('chat_type', 'dm'), profile=route.get('profile'))
             refs = []
-            for row in rows:
-                value = await asyncio.to_thread(files.fetch, row['artifact'])
-                refs.append({'groupId': group['identity'], 'itemId': row['identity'],
-                             'file': json.loads(row['ref']), 'localPath': value['localPath']})
+            try:
+                for row in rows:
+                    value = await asyncio.to_thread(files.fetch, row['artifact'])
+                    refs.append({'groupId': group['identity'], 'itemId': row['identity'],
+                                 'file': json.loads(row['ref']), 'localPath': value['localPath']})
+            except FileError as error:
+                if str(error) == 'ARTIFACT_DELETED':
+                    continue
+                raise
             event = MessageEvent(text=pending[0]['caption'], message_type=MessageType.DOCUMENT, source=source,
                                  message_id=origin['itemId'].rsplit(':', 1)[0],
                                  media_urls=[item['localPath'] for item in refs],

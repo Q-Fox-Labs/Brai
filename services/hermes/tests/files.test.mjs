@@ -66,14 +66,19 @@ test('file sets preserve order, duplicates, captions and an explicit delivery mo
   }
 });
 
-test('universal file lifecycle, albums, failures and migration pass without live services', async t => {
-  const script = fileURLToPath(new URL('../files/tests/test_files.py', import.meta.url));
-  const { result: pending } = startProcess('python3', ['-B', script], { signal: t.signal });
-  const result = await pending;
-  assert.ifError(result.error);
-  assert.equal(result.signal, null, result.stderr);
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-});
+for (const [name, filename] of [
+  ['universal file lifecycle, albums, failures and migration', 'test_files.py'],
+  ['artifact references and cache cleanup', 'test_revoked.py'],
+]) {
+  test(name, async t => {
+    const script = fileURLToPath(new URL('../files/tests/' + filename, import.meta.url));
+    const { result: pending } = startProcess('python3', ['-B', script], { signal: t.signal });
+    const result = await pending;
+    assert.ifError(result.error);
+    assert.equal(result.signal, null, result.stderr);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  });
+}
 
 test('delegation results are persisted, scoped and consumed once', async t => {
   const script = fileURLToPath(new URL('../files/tests/test_delegation.py', import.meta.url));

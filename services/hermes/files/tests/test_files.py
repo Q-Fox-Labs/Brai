@@ -600,6 +600,33 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(FileError, 'TEMPORARY_OUTPUT_REQUIRED'):
                     native.before_tool('write_file', {'path': str(private)})
 
+    def test_cleanup_preserves_modified_result_and_unrelated_sibling(self):
+        path = self.file()
+        result = self.store.publish(path, ['cleanup'])
+        cached = Path(result['localPath'])
+        sibling = cached.with_name('independent')
+        sibling.write_bytes(cached.read_bytes())
+        cached.write_bytes(b'edited')
+        self.store.cleanup('one')
+        self.assertEqual(cached.read_bytes(), b'edited')
+        self.assertTrue(sibling.exists())
+        cached.write_bytes(sibling.read_bytes())
+        self.store.cleanup('two')
+        self.assertFalse(cached.exists())
+        self.assertTrue(sibling.exists())
+
+    def test_temporary_input_replaced_after_publication_survives_cleanup(self):
+        temporary = self.root / 'temporary-input'
+        temporary.mkdir(mode=0o700)
+        self.store.temporary_roots += (temporary,)
+        self.store.read_roots += (temporary,)
+        original = temporary / 'capture.mov'
+        original.write_bytes(b'original bytes')
+        self.store.publish(original, 'publish')
+        original.write_bytes(b'edited by the owner')
+        self.store.cleanup('other')
+        self.assertEqual(original.read_bytes(), b'edited by the owner')
+
     def test_published_file_stays_in_conversation_workspace_after_cleanup(self):
         source = SimpleNamespace(platform='telegram', chat_id='chat', thread_id='topic', user_id='alice', profile='dev')
         agent = SimpleNamespace(session_id='session')
@@ -1293,6 +1320,28 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
                 self.assertRegex(log.output[-1], r'reference=[a-f0-9]{16}')
                 result = native.result_envelope({'final_response': answer}, SimpleNamespace(platform='telegram'))
                 self.assertTrue(result['brai_attachment_preparation_failed'])
+
+    def test_delivery_accepts_legacy_owned_cache_directories_only_below_a_private_root(self):
+        from files.identity import open_file
+        source = self.input / 'old.txt'
+        source.write_bytes(b'old output')
+        ready = self.store.publish(source, 'old')
+        cached = Path(ready['localPath'])
+        folder = self.cache / '.delivery'
+        folder.mkdir(mode=0o700)
+        for old in (folder, cached.parent):
+            old.chmod(0o775)
+        self.cache.chmod(0o700)
+        with self.assertRaises(PermissionError):
+            open_file(self.cache, cached, os.getuid())
+        text = native.final_text('MEDIA:artifact:' + ready['artifactId'], 'legacy-send')
+        destination = Path(json.loads(text.removeprefix('MEDIA:')))
+        self.assertEqual(destination.read_bytes(), source.read_bytes())
+        self.assertEqual(folder.stat().st_mode & 0o777, 0o775)
+        self.assertEqual(cached.parent.stat().st_mode & 0o777, 0o775)
+        self.cache.chmod(0o755)
+        with self.assertRaises(PermissionError):
+            open_file(self.cache, cached, os.getuid(), private_cache=True)
 
     async def test_delivery_history_reuses_artifact_after_temporary_copy_is_removed(self):
         with native.conversation(SimpleNamespace(session_id='test'), 'test', 'history'):
