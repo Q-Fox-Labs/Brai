@@ -107,6 +107,17 @@ class IntakeIngressTests(unittest.IsolatedAsyncioTestCase):
                 'provenance': {'packetId': packet, 'materialId': event['data']['materialId'],
                                'revision': event['data']['revision'], 'inputHash': digest(event)}}
 
+    async def test_inbox_uses_original_telegram_text_and_worker_keeps_adapter_context(self):
+        value = update(7)
+        value.to_dict()['message']['text'] = '  Точная  формулировка\n'
+        await self.capture(value)
+        native = self.native_event(value)
+        native.text = 'Текст с дополнительными сведениями для агента'
+        await self.intake.route(native, self.bridge)
+        event = self.published.await_args.args[0]
+        self.assertEqual(event['data']['text'], '  Точная  формулировка\n')
+        self.assertEqual(self.intake.store.saved_event(event['eventId'])[1]['fields']['text'], native.text)
+
     async def test_offset_route_stays_bound_across_prepared_active_and_rollback(self):
         old, retained = update(7), update(8)
         self.make_intake('prepared')
@@ -251,8 +262,23 @@ class IntakeIngressTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await recovered.submit(**late_job), late)
         await recovered.pump()
         self.assertEqual(dispatched, [expected_first])
+        first_ids = [item['fileId'] for item in first_event['data']['attachments']]
+        late_id = late_event['data']['attachments'][0]['fileId']
         states[first['receiptRef'].removeprefix('telegram-ingress/')] = 'completed'
+        self.published.side_effect = [ConnectionError('lost result ack'), self.published.return_value]
         await recovered.pump()
+        self.assertTrue(all((recovered.root / ident).is_file() for ident in first_ids))
+        self.published.side_effect = None
+        # A failed unlink is retried on the next pump even after the job itself was acknowledged.
+        with patch('identity.intake_ingress_store.os.unlink', side_effect=OSError('synthetic busy file')):
+            await recovered.pump()
+        self.assertTrue(all(recovered.store.file(ident) for ident in first_ids))
+        recovered = self.make_intake('prepared')
+        recovered.call, recovered.peer, recovered._dispatch = self.call, self.peer, dispatch
+        await recovered.pump()
+        self.assertTrue(all(not (recovered.root / ident).exists() and not recovered.store.file(ident)
+                            for ident in first_ids))
+        self.assertTrue((recovered.root / late_id).is_file())
         self.assertEqual(dispatched, [expected_first, ['110:0']])
         states[late['receiptRef'].removeprefix('telegram-ingress/')] = 'completed'
         await recovered.pump()

@@ -1,6 +1,7 @@
 # ABOUTME: Проверяет MemOS owner API, точный read-back и восстановление неизвестной записи.
 # ABOUTME: Не читает пользовательские профили и не вызывает работающий MemOS.
 import copy
+import hashlib
 from pathlib import Path
 import sys
 import tempfile
@@ -10,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from services.hermes.identity.broker import Broker, rpc_request
-from services.hermes.identity.intake_memory import Journal
+from services.hermes.identity.intake_memory import Journal, digest
 from services.hermes.identity.memory_gateway import Boundary, Denied, UnconfirmedWrite
 
 OWNER = 'owner'
@@ -128,11 +129,37 @@ class IntakeMemoryTest(unittest.TestCase):
         self.assertEqual(self.memos.read_count, 3)
         request, = self.memos.writes
         self.assertEqual(request['writable_cube_ids'], [PROFILE_ID + '__main'])
-        self.assertEqual(request['info']['hermes_intake_understanding'], UNDERSTANDING)
+        expected_origin = {key: UNDERSTANDING[key] for key in ('resultRef', 'version', 'source', 'provenance')}
+        self.assertEqual(request['info']['hermes_intake_understanding'], expected_origin)
+        self.assertEqual(request['info']['hermes_kind'], 'intake_material')
+        self.assertNotIn('hermes_fact_text', request['info'])
+        self.assertEqual(request['info']['hermes_intake_sha256'], digest(UNDERSTANDING))
+        self.assertEqual(request['messages'], [{'role': 'user', 'content': 'Краткий текст'}])
+        self.assertNotIn('Исходный текст', str(request))
         self.assertEqual(request['info']['hermes_intake_generation'], 3)
         self.assertEqual(self.memos.last_filter['info.hermes_profile_id'], PROFILE_ID)
         self.assertEqual(self.memos.last_filter['info.hermes_memory_epoch'], 'epoch')
         self.assertNotIn(b'understanding:unique', b''.join(p.read_bytes() for p in Path(self.directory).glob('*.json')))
+
+    def test_legacy_fact_readback_after_lost_response_stays_idempotent(self):
+        expected = self.commit()
+        row, = self.memos.rows
+        info = row['metadata']['info']
+        value = UNDERSTANDING['summary']['detailed']
+        info.update(hermes_kind='fact', hermes_intake_understanding=copy.deepcopy(UNDERSTANDING),
+                    hermes_fact_text=value, hermes_fact_sha256=hashlib.sha256(value.encode()).hexdigest())
+        row['memory'] = 'user: [time]: ' + value
+        key = digest([OWNER, UNDERSTANDING['provenance'], UNDERSTANDING['resultRef']])
+        journal = self.gateway.intake_journal
+        with journal.transaction(key) as path:
+            journal.save(path, {'binding': digest(info)})
+        self.gateway = self.new_gateway()
+        self.assertEqual(self.commit(), expected)
+        self.assertEqual(len(self.memos.writes), 1)
+        self.memos.rows.clear()
+        with self.assertRaises(UnconfirmedWrite):
+            self.commit()
+        self.assertEqual(len(self.memos.writes), 1)
 
     def test_lost_response_is_reconciled_after_gateway_restart_without_add(self):
         self.memos.loss = True
@@ -187,8 +214,10 @@ class IntakeMemoryTest(unittest.TestCase):
     def test_represented_material_without_summary_and_outgoing_role(self):
         self.request['understanding']['source']['direction'] = 'outgoing'
         self.request['understanding']['summary'] = None
+        self.request['understanding']['representations'] += [
+            {'kind': 'caption', 'text': 'Исходный текст'}, {'kind': 'ocr', 'text': 'Другая страница'}]
         self.assertEqual(self.commit()['resultRef'], 'memos:mem-1')
-        self.assertEqual(self.memos.writes[0]['messages'], [{'role': 'assistant', 'content': 'Исходный текст'}])
+        self.assertEqual(self.memos.writes[0]['messages'], [{'role': 'assistant', 'content': 'Исходный текст\n\nДругая страница'}])
 
 
 class IntakeMemoryAuthorizationTest(unittest.IsolatedAsyncioTestCase):

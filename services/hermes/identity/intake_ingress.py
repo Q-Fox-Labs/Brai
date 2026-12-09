@@ -320,6 +320,11 @@ class IntakeIngress:
             material_id = event_id = f'{conversation}/{message_id}/{digest([user_id, update_ids])}'
             revision = 1
             text = event.text or ''
+            if len(raw) == 1:
+                if isinstance(primary.get('text'), str):
+                    text = primary['text']
+                elif any(primary.get(kind) for kind in _MEDIA):
+                    text = primary.get('caption')
         sender = primary['from']
         author_name = ' '.join(sender[key] for key in ('first_name', 'last_name') if isinstance(sender.get(key), str)).strip()
         incoming_author = {'kind': 'human', 'id': actor}
@@ -340,7 +345,7 @@ class IntakeIngress:
             if value is not None:
                 fields[key] = value
         fields['message_id'] = message_id
-        fields['text'] = text
+        fields['text'] = text if 'mediaGroupId' in ref else event.text or ''
         if 'mediaGroupId' in ref:
             for key in ('reply_to_message_id', 'reply_to_text', 'media_text_inlined'):
                 fields.pop(key, None)
@@ -642,6 +647,10 @@ class IntakeIngress:
             for job, result in await asyncio.to_thread(self.store.pending_jobs):
                 by_owner.setdefault(job['ownerId'], []).append((job, result))
             await asyncio.gather(*(self._pump_worker(items) for items in by_owner.values()))
+            try:
+                await asyncio.to_thread(self.store.release_completed_files, self.root)
+            except OSError:
+                _LOG.warning('INTAKE_STAGED_FILE_CLEANUP_PENDING')
 
     async def _pump_worker(self, jobs):
         for job, result in jobs:

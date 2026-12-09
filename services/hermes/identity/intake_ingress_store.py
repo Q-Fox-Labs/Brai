@@ -2,6 +2,8 @@
 # ABOUTME: Использует действующий durable transport SQLite без смены старой таблицы.
 from contextlib import contextmanager
 import json
+import os
+import re
 
 from .update_inbox import canonical
 
@@ -29,6 +31,9 @@ class IntakeIngressStore:
             db.execute('''CREATE TABLE IF NOT EXISTS intake_hermes_job (
                 operation_id TEXT PRIMARY KEY, delivery_id TEXT NOT NULL UNIQUE, wire TEXT NOT NULL,
                 result TEXT, ack TEXT)''')
+            db.execute("""CREATE INDEX IF NOT EXISTS intake_hermes_completed_event
+                ON intake_hermes_job(json_extract(wire,'$.event.eventId'))
+                WHERE ack IS NOT NULL AND json_extract(result,'$.data.outcome')='succeeded'""")
         self.transport._sync()
 
     @contextmanager
@@ -137,6 +142,29 @@ class IntakeIngressStore:
         with self.open() as db:
             row = db.execute('SELECT event_id,size FROM intake_telegram_file WHERE file_id=?', (file_id,)).fetchone()
             return tuple(row) if row else None
+
+    def release_completed_files(self, directory):
+        """Убрать копии загрузки после подтверждённой успешной обработки их Артефактов."""
+        with self.open() as db:
+            files = db.execute("""SELECT f.file_id FROM intake_telegram_file f WHERE EXISTS (
+                SELECT 1 FROM intake_hermes_job j WHERE json_extract(j.wire,'$.event.eventId')=f.event_id
+                AND j.ack IS NOT NULL AND json_extract(j.result,'$.data.outcome')='succeeded')""").fetchall()
+            if not files:
+                return
+            # Сначала удаляем байты: после сбоя оставшаяся запись позволяет завершить уборку.
+            folder = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                for (file_id,) in files:
+                    if not re.fullmatch(r'[0-9a-f]{64}', file_id):
+                        raise ValueError('Invalid staged file identity')
+                    try:
+                        os.unlink(file_id, dir_fd=folder)
+                    except FileNotFoundError:
+                        pass
+                os.fsync(folder)
+            finally:
+                os.close(folder)
+            db.executemany('DELETE FROM intake_telegram_file WHERE file_id=?', files)
 
     def register_job(self, delivery_id, job):
         wire = canonical(job)

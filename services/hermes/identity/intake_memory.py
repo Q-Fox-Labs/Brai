@@ -38,15 +38,16 @@ class MemoryInputError(ValueError):
     """Подтверждённый отказ формы, владельца или целостности."""
 
 
-def material_text(understood):
+def material_text(understood, *, legacy=False):
     summary = understood.get('summary')
     if isinstance(summary, dict):
-        for name in ('detailed', 'short'):
+        for name in (('detailed', 'short') if legacy else ('short', 'detailed')):
             if text(summary.get(name)):
                 return summary[name].strip()
-    for row in understood.get('representations') or []:
-        if isinstance(row, dict) and text(row.get('text')):
-            return row['text'].strip()
+    parts = dict.fromkeys(row['text'].strip() for row in understood.get('representations') or []
+                          if isinstance(row, dict) and text(row.get('text')))
+    if parts:
+        return next(iter(parts)) if legacy else '\n\n'.join(parts)
     raise MemoryInputError('INTAKE_MEMORY_INVALID')
 
 
@@ -73,7 +74,7 @@ def validate(body):
             or not text(provenance['materialId']) or len(provenance['materialId']) > 255
             or type(provenance['revision']) is not int or not 1 <= provenance['revision'] <= 2147483647
             or not isinstance(provenance['inputHash'], str) or not re.fullmatch(r'[0-9a-f]{64}', provenance['inputHash'])
-            or not isinstance(source, dict) or source.get('direction') not in ('incoming', 'outgoing')
+            or not isinstance(source, dict) or not text(source.get('inboxRef')) or source.get('direction') not in ('incoming', 'outgoing')
             or not isinstance(understood.get('representations'), list)
             or not isinstance(understood.get('coverage'), list)):
         raise MemoryInputError('INTAKE_MEMORY_INVALID')
@@ -224,22 +225,33 @@ def memory_record(boundary, request):
         principal, profile = current_profile(boundary, scope, cube)
         physical = physical_cube(profile, cube)
         info = {
-            'hermes_event_id': event, 'hermes_kind': 'fact',
+            'hermes_event_id': event, 'hermes_kind': 'intake_material',
             'hermes_home_scope': profile['homeScope'], 'hermes_memory_epoch': profile['memoryEpoch'],
             'hermes_author_id': profile['authorId'], 'hermes_owner_id': scope['userId'],
             'hermes_profile_id': scope['profileId'], 'hermes_cube': physical,
             'hermes_memberships': [physical], 'hermes_primary_cube': physical,
-            'hermes_fact_text': value, 'hermes_fact_sha256': hashlib.sha256(value.encode()).hexdigest(),
             'hermes_intake_generation': scope['generation'], 'hermes_intake_scope': scope,
-            'hermes_intake_understanding': understood, 'hermes_intake_sha256': understanding_hash,
+            'hermes_intake_understanding': {name: understood[name] for name in ('resultRef', 'version', 'source', 'provenance')},
+            'hermes_intake_sha256': understanding_hash,
         }
-        expected = digest(info)
         state = boundary.intake_journal.load(path)
-        if state is not None and (not isinstance(state, dict) or state.get('binding') != expected):
-            raise MemoryInputError('INTAKE_MEMORY_BINDING_CONFLICT')
         filters = {'info.hermes_event_id': event, 'info.hermes_owner_id': scope['userId'],
                    'info.hermes_profile_id': scope['profileId']}
-        rows = boundary.rows(profile, cube, filters)
+        rows = boundary.rows(profile, cube, filters) if state is None else None
+        expected = digest(info)
+        # Existing intents keep their original read-back contract, including after a lost add response.
+        if ((isinstance(state, dict) and state.get('binding') != expected)
+                or (state is None and rows and
+                    ((rows[0].get('metadata') or {}).get('info') or {}).get('hermes_kind') == 'fact')):
+            value = material_text(understood, legacy=True)
+            info.update(hermes_kind='fact', hermes_fact_text=value,
+                        hermes_fact_sha256=hashlib.sha256(value.encode()).hexdigest(),
+                        hermes_intake_understanding=understood)
+            expected = digest(info)
+        if state is not None and (not isinstance(state, dict) or state.get('binding') != expected):
+            raise MemoryInputError('INTAKE_MEMORY_BINDING_CONFLICT')
+        if rows is None:
+            rows = boundary.rows(profile, cube, filters)
         if not rows and state is None:
             # AIDEV-NOTE: После fsync новый add запрещён до проверки результата того же события.
             role = 'user' if understood['source']['direction'] == 'incoming' else 'assistant'
