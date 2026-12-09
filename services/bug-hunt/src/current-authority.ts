@@ -7,7 +7,7 @@ import type {InstalledVersions} from "./current-review.js";
 export function currentAuthority():{installation:InstalledVersions;checks:CurrentCheck[]}|null {
  let file:number;
  try {
-  file=openSync("/etc/brai-dev/bug-hunt/investigator/current-review.json",constants.O_RDONLY|constants.O_NOFOLLOW);
+  file=openSync("/var/lib/brai-dev/bug-hunt-investigator/current-review/authority.json",constants.O_RDONLY|constants.O_NOFOLLOW);
  } catch(error) {
   if((error as NodeJS.ErrnoException).code==="ENOENT")return null;
   throw error;
