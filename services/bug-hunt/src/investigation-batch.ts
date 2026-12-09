@@ -2,7 +2,7 @@
 // ABOUTME: Повторы одной сигнатуры разбираются последовательно внутри группы.
 import {randomUUID} from "node:crypto";
 import {limits,type Observation} from "./contracts.js";
-import type {DiagnosticResult} from "./investigation-contract.js";
+import {requestWitnessSource,type DiagnosticResult} from "./investigation-contract.js";
 import {exactSignature,prepareExternalProjection} from "./projection.js";
 
 export type CallTool = (tool:string,args:Record<string,unknown>)=>Promise<Record<string,unknown>>;
@@ -10,10 +10,10 @@ type Card = {id:string; owner_id:string; installation_id:string; component_id:st
 type Investigation = {state:string; applicability:string; result?:DiagnosticResult};
 type CardDetail = {case:Card; investigation:Investigation} & (
  {report:{observation:Observation}} |
- {hints:{has_projection:boolean;signature:string|null;client_occurred_at:string|null;error_code?:string;correlation_id?:string}}
+ {hints:{has_projection:boolean;signature:string|null;client_occurred_at:string|null;error_code?:string;correlation_id?:string;contract_ref?:string;reported_commit?:string}}
 );
 type Job = {state:string; replayed:boolean; investigation_id:string; case_id:string; case_revision:number; component:string|null; projection:unknown};
-type Window = {component:string; since:string; until:string; error_code?:string; correlation_id?:string};
+type Window = {component:string; since:string; until:string; error_code?:string; correlation_id?:string;contract_ref?:string;reported_commit?:string};
 type Facts = Window & {current_scope:DiagnosticResult["scope"]; observed_at:string; facts:unknown[]};
 export type DiagnosticInput = Facts | (Window & {unavailable:"no_reader"|"read_failed"|"not_collected"});
 type DiagnosticBatch = {diagnostics:Record<string,Facts>; failed_components:string[]; components_without_reader:string[]};
@@ -60,17 +60,37 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[])
    signature,
    ...(code && /^[A-Z][A-Z0-9_:.\-]{2,95}$/.test(code)?{error_code:code}:{}),
    ...(correlation && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(correlation)?{correlation_id:correlation}:{}),
+   ...("hints" in detail && detail.hints.contract_ref?{contract_ref:detail.hints.contract_ref}:{}),
    since:second(new Date(historical?occurred:registered)),until:second(historical?new Date(registered):now),
    known:detail.investigation.applicability==="exact" && !!detail.investigation.result});
  }
  return {as_of,examined,outcome_unknown:unknown,candidates};
 }
 
+/** Подтверждает только конкретный контракт регистрации по факту от установленного владельца. */
+export function expectedReportRejection(input:DiagnosticInput,reference:string,reportedCommit?:string):DiagnosticResult|null {
+ if (!/^[0-9a-f]{64}$/.test(reference) || input.component!=="bug-hunt" || !("facts" in input) || !Array.isArray(input.facts)) return null;
+ const sha=input.current_scope?.commit_sha;
+ if (!sha || (reportedCommit && reportedCommit.trim().toLowerCase()!=="unknown" && reportedCommit!==sha) || !/^[0-9a-f]{40}$/.test(sha) || !Number.isFinite(Date.parse(input.observed_at))) return null;
+ const unit="brai-dev-bug-hunt";
+ const verified=input.facts.some(raw=>{
+  const fact=raw as {unit?:string;event_matches?:Record<string,{count?:number;commit_sha?:string;contract_ref?:string}>}|null;
+  const signal=fact?.event_matches?.report_changed_payload_rejected;
+  return fact?.unit===unit && signal?.commit_sha===sha && signal.contract_ref===reference && typeof signal.count==="number" && Number.isSafeInteger(signal.count) && signal.count>0;
+ });
+ if (!verified) return null;
+ return {verdict:"expected_behavior",scope:{commit_sha:sha},
+  description:"Bug Hunt отклонил повторную регистрацию: содержимое запроса с этим ID изменилось.",
+  advice:{kind:"correct_path",text:"Для повтора используйте исходный ID и исходное содержимое. Для нового наблюдения создайте новый ID."},
+  evidence:[{source:requestWitnessSource,observed_at:input.observed_at,
+   fact:"Журнал владельца подтвердил сравнение содержимого для этой операции и отказ IDEMPOTENCY_CONFLICT в проверенной версии."}]};
+}
+
 /** Returns windows for pending cards that have no exact prior result. Ansible owns reader selection. */
 export function diagnosticWindows(snapshot:Snapshot) {
  return snapshot.candidates.filter(card=>!card.known)
-  .map(({id,component,since,until,error_code,correlation_id})=>({id,component,since,until,
-   ...(error_code?{error_code}:{}),...(correlation_id?{correlation_id}:{}),
+  .map(({id,component,since,until,error_code,correlation_id,contract_ref})=>({id,component,since,until,
+   ...(error_code?{error_code}:{}),...(correlation_id?{correlation_id}:{}),...(contract_ref?{contract_ref}:{}),
   }));
 }
 
@@ -98,7 +118,14 @@ export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticB
   const known=detail.investigation.applicability==="exact" && detail.investigation.result;
   const hasProjection="hints" in detail?detail.hints.has_projection:
    !!prepareExternalProjection(detail.report.observation,[detail.case.owner_id]);
-  if (!known && hasProjection) {
+  const {component,since,until}=card;
+  const diagnostics:DiagnosticInput=batch.diagnostics[card.id]??{component,since,until,
+   unavailable:withoutReader.has(component)?"no_reader":failedReaders.has(component)?"read_failed":"not_collected"};
+  const currentRef="hints" in detail ? detail.hints.contract_ref : undefined;
+  const reportedCommit="hints" in detail ? detail.hints.reported_commit : undefined;
+  const expected=currentRef && currentRef===card.contract_ref && component===diagnostics.component && since===diagnostics.since && until===diagnostics.until && card.error_code==="IDEMPOTENCY_CONFLICT" && card.correlation_id
+   ? expectedReportRejection(diagnostics,currentRef,reportedCommit) : null;
+  if (!known && !expected && hasProjection) {
    const check=providerCheck??=checkProvider();
    const block=await check;
    if (block) {
@@ -118,9 +145,10 @@ export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticB
    await call("investigation_complete",{request_id:randomUUID(),investigation_id:job.investigation_id,result:known});
    return "reused";
   }
-  const {component,since,until}=card;
-  const diagnostics:DiagnosticInput=batch.diagnostics[card.id]??{component,since,until,
-   unavailable:withoutReader.has(component)?"no_reader":failedReaders.has(component)?"read_failed":"not_collected"};
+  if (expected) {
+   await call("investigation_complete",{request_id:randomUUID(),investigation_id:job.investigation_id,result:expected});
+   return "completed";
+  }
   const missingDiagnostics="unavailable" in diagnostics;
   if (!job.projection) {
    await call("investigation_complete",{request_id:randomUUID(),investigation_id:job.investigation_id,result:{

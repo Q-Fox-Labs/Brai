@@ -576,6 +576,8 @@ class Worker:
                                      route=route, public_facts=public_facts, completed=False, result=None)
         assignment_token = operator_assignment.set(assignment)
         scope_token = delivery_scope.set('operator-assignment:' + ident)
+        from .native_policy import bug_hunt_turn, new_bug_hunt_turn
+        stop_token = bug_hunt_turn.set(new_bug_hunt_turn())
         source_token = input_delivery.set(None)
         try:
             adapter.bind_source(source)
@@ -590,6 +592,7 @@ class Worker:
             return {'state': 'ready', 'result': assignment.result}
         finally:
             input_delivery.reset(source_token)
+            bug_hunt_turn.reset(stop_token)
             delivery_scope.reset(scope_token)
             operator_assignment.reset(assignment_token)
 
@@ -713,6 +716,8 @@ class Worker:
                         event._brai_skip_stream_media = value == 'yes'
                     else:
                         setattr(event, name, value)
+            from .native_policy import bug_hunt_turn, new_bug_hunt_turn
+            stop_token = bug_hunt_turn.set(new_bug_hunt_turn())
             source_token = input_delivery.set(binding['input_id'])
             scope_token = delivery_scope.set(None)
             continuation_token = continuation_turn.set(True)
@@ -731,6 +736,7 @@ class Worker:
                 continuation_turn.reset(continuation_token)
                 delivery_scope.reset(scope_token)
                 input_delivery.reset(source_token)
+                bug_hunt_turn.reset(stop_token)
         runner._run_startup_resume_event = resume_bound
 
     def _retry_prepared_responses(self, runner, adapter):
@@ -821,6 +827,8 @@ class Worker:
     async def _resume_failed_turn(self, runner, adapter, event, session_key, input_id):
         """Сохранить input для outbox и доверенный маршрут в дочерней native task."""
         from .scope import input_delivery, delivery_scope, continuation_turn
+        from .native_policy import bug_hunt_turn, new_bug_hunt_turn
+        stop_token = bug_hunt_turn.set(new_bug_hunt_turn())
         source_token = input_delivery.set(input_id)
         scope_token = delivery_scope.set(None)
         continuation_token = continuation_turn.set(True)
@@ -835,6 +843,7 @@ class Worker:
             continuation_turn.reset(continuation_token)
             delivery_scope.reset(scope_token)
             input_delivery.reset(source_token)
+            bug_hunt_turn.reset(stop_token)
 
     def _install_telegram_profile(self):
         """Установить несекретный профиль до любого native plugin discovery."""

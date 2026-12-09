@@ -6,6 +6,8 @@ import {randomUUID} from 'node:crypto';
 import {Pool} from 'pg';
 import {migrate} from '../../dist/migrate.js';
 import {createStore} from '../../dist/storage.js';
+import {RequestContentConflict} from '../../dist/contracts.js';
+import {requestWitnessSource} from '../../dist/investigation-contract.js';
 
 const fixture = process.env.BUG_HUNT_DIAGNOSTIC_PG_PORT;
 const source = process.env.BUG_HUNT_DIAGNOSTIC_RESTORE !== '1';
@@ -43,6 +45,7 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   const empty=await store.operatorSummary({...other,source:'web',reviewer:true});
   assert.equal(empty.observations,0);assert.equal(empty.mean_seconds,null);assert.equal(empty.metered,0);
   const receipt = await store.report(principal,input,noEvidence);
+  await assert.rejects(store.report(principal,{...input,observation:{...input.observation,title:'Changed fixture'}},noEvidence),RequestContentConflict);
   const claim = {request_id:randomUUID(), case_id:receipt.case_id};
   await assert.rejects(store.claimInvestigation(other,claim),{code:'NOT_FOUND'});
   const [job,replay] = await Promise.all([store.claimInvestigation(principal,claim),store.claimInvestigation(principal,claim)]);
@@ -136,6 +139,26 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.notEqual(reattempt.investigation_id,interrupted.investigation_id);
   assert.equal((await store.getWithInvestigation(other,{case_id:foreign.case_id})).investigation.state,'processed');
 
+
+  const correlation=input.request_id;
+  const eventObservation={...input.observation,component_id:"bug-hunt",operation:"report",run_id:correlation,error_code:"IDEMPOTENCY_CONFLICT"};
+  let observedWitness;
+  await assert.rejects(store.report(principal,{...input,observation:{...input.observation,title:"Changed again"}},noEvidence),
+   error=>{observedWitness=error.reference;return error instanceof RequestContentConflict;});
+  for(const [p,op,match] of [[principal,"report",true],[other,"report",false],[principal,"review",false],
+   [{...principal,actorId:"codex:second"},"report",false]]){
+   const card=await store.report(p,{request_id:randomUUID(),observation:{...eventObservation,operation:op}},noEvidence);
+   const details=await store.readInvestigationCard(service,{case_id:card.case_id});
+   assert.equal(details.hints.contract_ref===observedWitness,match);
+   if(match){
+    const job=await store.claimInvestigation(service,{request_id:randomUUID(),case_id:card.case_id});
+    const witness={...result,verdict:"expected_behavior",evidence:[{...result.evidence[0],source:requestWitnessSource}]};
+    await store.finishInvestigation(service,"complete",{request_id:randomUUID(),investigation_id:job.investigation_id,result:witness});
+    const repeated={request_id:randomUUID(),observation:{...eventObservation,run_id:randomUUID()}};
+    const next=await store.report(principal,repeated,noEvidence);
+    assert.notEqual((await store.investigationForReport(principal,next.case_id,repeated)).applicability,"exact");
+   }
+  }
 
   for (const [index, change] of [
    {scope:{commit_sha:'f'.repeat(40)}},

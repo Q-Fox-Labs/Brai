@@ -4,6 +4,8 @@
 from copy import deepcopy
 from contextvars import ContextVar
 import json
+import hashlib
+from threading import Lock
 import os
 from pathlib import Path
 import stat
@@ -17,6 +19,7 @@ _role = None
 _suspended = False
 _startup_state = None
 _execution_state = ContextVar('brai_native_invocation', default=None)
+bug_hunt_turn = ContextVar('brai_bug_hunt_turn', default=None)
 _tool_invocation = ContextVar('brai_native_tool', default=None)
 
 
@@ -280,6 +283,114 @@ def install_dialogues_result_budget(tool_executor):
     tool_executor.maybe_persist_tool_result = preserve_context
 
 
+def bug_hunt_payload(name, result):
+    """Прочитать только машинный ответ фактически вызванного инструмента."""
+    if isinstance(result, str):
+        prefix = f'<untrusted_tool_result source="{name}">\n'
+        suffix = '\n</untrusted_tool_result>'
+        if result.startswith(prefix) and result.endswith(suffix):
+            result = result[len(prefix):-len(suffix)]
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return {}
+    if not isinstance(result, dict):
+        return {}
+    wrapped = result.get('structuredContent', result.get('result', result))
+    if isinstance(wrapped, str):
+        try:
+            wrapped = json.loads(wrapped)
+        except ValueError:
+            return {}
+    if isinstance(wrapped, dict) and isinstance(wrapped.get('content'), list):
+        parts = wrapped['content']
+        if len(parts) == 1 and isinstance(parts[0], dict) and parts[0].get('type') == 'text':
+            try:
+                wrapped = json.loads(parts[0]['text'])
+            except (KeyError, TypeError, ValueError):
+                return {}
+    if isinstance(wrapped,dict) and isinstance(wrapped.get('error'),str):
+        try:
+            nested=json.loads(wrapped['error'])
+            if isinstance(nested,dict):
+                return nested
+        except ValueError:
+            pass
+    return wrapped if isinstance(wrapped, dict) else {}
+
+
+def new_bug_hunt_turn():
+    """Один набор адресных остановок для всех вызовов текущего входящего поручения."""
+    return {'attempts': {}, 'stopped': set(), 'lock': Lock()}
+
+
+def bug_hunt_dispatch(state, name, args, send):
+    """Остановить повтор конкретной операции по проверенному ответу Bug Hunt в том же ходе."""
+    if state is None or not isinstance(name,str) or not name.startswith('mcp__brai__'):
+        return send()
+    if isinstance(args,str):
+        try:
+            args=json.loads(args)
+        except ValueError:
+            return send()
+    if not isinstance(args,dict):
+        return send()
+    wire_args = args.get('arguments') if name == 'mcp__brai__dialogues_exchange' else args
+    request_id = wire_args.get('request_id') if isinstance(wire_args,dict) else None
+    finding_tool = name in ('mcp__brai__bug_hunt_report','mcp__brai__bug_hunt_get')
+    if not finding_tool and not isinstance(request_id, str):
+        return send()
+    try:
+        key = (name, hashlib.sha256(json.dumps(args, ensure_ascii=True, sort_keys=True,
+                                              separators=(',', ':')).encode()).hexdigest())
+    except (TypeError, ValueError):
+        return send()
+    with state['lock']:
+        if key in state['stopped']:
+            return json.dumps({'code':'BUG_HUNT_OPERATION_PAUSED','applied':False,'outcome':'not_accepted',
+                               'error':'Bug Hunt приостановил повтор этой операции с теми же параметрами до конца текущего поручения.'},ensure_ascii=False)
+    result = send()
+    value = bug_hunt_payload(name, result)
+    with state['lock']:
+        if finding_tool:
+            if name == 'mcp__brai__bug_hunt_get':
+                card, report = value.get('case'), value.get('report')
+                if not isinstance(card,dict) or not args.get('case_id') or card.get('id') != args['case_id'] or not isinstance(report,dict):
+                    return result
+                obs = report.get('observation')
+            else:
+                obs = args.get('observation')
+            finding = value.get('investigation')
+            if not isinstance(obs,dict) or not isinstance(finding,dict):
+                return result
+            diagnosis = finding.get('result')
+            if not isinstance(diagnosis,dict) or finding.get('applicability') not in ('investigated','exact'):
+                return result
+            advice, scope = diagnosis.get('advice'), diagnosis.get('scope')
+            if (diagnosis.get('verdict') != 'confirmed' or not diagnosis.get('evidence')
+                    or not isinstance(advice,dict) or advice.get('kind') != 'stop' or not isinstance(scope,dict)):
+                return result
+            versions = {k:obs[k] for k in ('component_version','commit_sha','deployment_revision')
+                        if isinstance(obs.get(k),str) and obs[k].strip().lower() not in ('','unknown')}
+            if not versions or any(scope.get(k) != v for k,v in versions.items()):
+                return result
+            signature = (obs.get('operation'),obs.get('run_id'),obs.get('error_code'))
+            if not all(isinstance(v,str) for v in signature):
+                return result
+            matches = state['attempts'].get(signature,set())
+            if len(matches) == 1:
+                state['stopped'].update(matches)
+        elif not name.startswith('mcp__brai__bug_hunt_'):
+            # ID берём из фактического вызова. При наличии ID в ответе сверяем его.
+            code = value.get('code')
+            if name == 'mcp__brai__dialogues_exchange' and args.get('action') == 'finish' and code == 'STEER_PENDING':
+                return result
+            if (isinstance(code,str) and (value.get('outcome') == 'not_accepted' or value.get('applied') is False)
+                    and isinstance(request_id,str) and request_id == value.get('request_id',request_id)):
+                state['attempts'].setdefault((name,request_id,code),set()).add(key)
+    return result
+
+
 def install_executor_guard():
     """Закрыть общий executor и direct API, включая inline/delegation до Registry."""
     from agent import tool_executor, agent_runtime_helpers, inline_tool_executors
@@ -295,13 +406,15 @@ def install_executor_guard():
     denied = json.dumps({'error': 'Это действие недоступно для вашей роли.'}, ensure_ascii=False)
     changed = json.dumps({'error': 'Права доступа изменились. Результат не выдан.'}, ensure_ascii=False)
     def dispatch(agent, name, args, send):
-        if name == 'mcp__brai__dialogues_exchange' and isinstance(args, dict) and args.get('action') == 'finish':
-            from files.native import dialogues_finish
-            def can_retry(result):
-                receipt = dialogues_result(result)
-                return receipt.get('applied') is False or receipt.get('status') == 'rejected'
-            return dialogues_finish(agent, send, can_retry)
-        return send()
+        def perform():
+            if name == 'mcp__brai__dialogues_exchange' and isinstance(args, dict) and args.get('action') == 'finish':
+                from files.native import dialogues_finish
+                def can_retry(result):
+                    receipt = dialogues_result(result)
+                    return receipt.get('applied') is False or receipt.get('status') == 'rejected'
+                return dialogues_finish(agent, send, can_retry)
+            return send()
+        return bug_hunt_dispatch(bug_hunt_turn.get(),name,args,perform)
     def guarded_common(agent, state, ref, *, execute, scope_block, display_index,
                        begin_execution, authorization_gate):
         before = execution_grant(ref.name)

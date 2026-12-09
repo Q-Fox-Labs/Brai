@@ -28,6 +28,8 @@ export const investigationSchemas = {
  fail: object({request_id: uuid, investigation_id: uuid}),
 };
 
+export const requestWitnessSource="ansible:brai-dev-bug-hunt:report_changed_payload_rejected";
+
 export type DiagnosticResult = {
  verdict: "confirmed" | "expected_behavior" | "fixed" | "insufficient_evidence";
  description: string;

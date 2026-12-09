@@ -225,6 +225,54 @@ class SystemTests(unittest.TestCase):
             self.assertIn('Current policies/DIALOGUES.md', instructions.read_context(root))
         self.assertEqual(instructions.without_legacy_dialogues(previous), previous)
 
+    def test_bug_hunt_stops_only_the_observed_invocation_in_its_own_turn(self):
+        from identity.native_policy import bug_hunt_dispatch, new_bug_hunt_turn
+        state = new_bug_hunt_turn()
+        tool = 'mcp__brai__synthetic_export'
+        report = 'mcp__brai__bug_hunt_report'
+        uid = '61605585-35ce-4c1e-bb9a-093ed22431e3'
+        args = {'request_id':uid, 'format':'plain'}
+        error = {'code':'EXPORT_FAILED','outcome':'not_accepted','request_id':uid}
+        observation = {'operation':tool, 'run_id':uid, 'error_code':'EXPORT_FAILED', 'component_version':'2'}
+        finding = {'verdict':'confirmed','advice':{'kind':'stop','text':'stop'},'evidence':[{'fact':'one row'}],
+                   'scope':{'component_version':'2'}}
+        def apply(obs, result):
+            return bug_hunt_dispatch(state,report,{'observation':obs},lambda:{'investigation':{
+                'applicability':'exact','result':result}})
+        bug_hunt_dispatch(state,tool,args,lambda:error)
+        apply({**observation,'component_version':'1'},finding)
+        apply({**observation,'run_id':'another'},finding)
+        apply(observation,{**finding,'verdict':'insufficient_evidence'})
+        self.assertEqual(bug_hunt_dispatch(state,tool,args,lambda:'still allowed'),'still allowed')
+        card='61f57621-b25a-4421-bfd6-b28f129cc0fb'
+        reviewed={'case':{'id':card},'report':{'observation':observation},
+                  'investigation':{'applicability':'investigated','result':finding}}
+        bug_hunt_dispatch(state,'mcp__brai__bug_hunt_get',{'case_id':'different'},lambda:reviewed)
+        self.assertEqual(bug_hunt_dispatch(state,tool,args,lambda:'still allowed'),'still allowed')
+        bug_hunt_dispatch(state,'mcp__brai__bug_hunt_get',{'case_id':card},lambda:reviewed)
+        self.assertEqual(json.loads(bug_hunt_dispatch(state,tool,args,lambda:self.fail('blocked dispatch')))['code'],
+                         'BUG_HUNT_OPERATION_PAUSED')
+        for name, payload in [(tool,{**args,'format':'csv'}),(tool,{**args,'request_id':'different'}),('other',args)]:
+            self.assertEqual(bug_hunt_dispatch(state,name,payload,lambda:'sent'),'sent')
+        self.assertEqual(bug_hunt_dispatch(new_bug_hunt_turn(),tool,args,lambda:'sent'),'sent')
+
+    def test_bug_hunt_matches_dialogues_wire_envelope_without_echoed_request_id(self):
+        from identity.native_policy import bug_hunt_dispatch, new_bug_hunt_turn
+        state = new_bug_hunt_turn()
+        tool = 'mcp__brai__dialogues_exchange'
+        uid = '327681a3-9f8b-4ac0-bd04-a68c5524778b'
+        args = {'action':'finish','arguments':{'request_id':uid,'final':{'text':'Synthetic'}}}
+        denial = json.dumps({'error':json.dumps({'code':'INVALID_ARGUMENT','applied':False})})
+        bug_hunt_dispatch(state,tool,json.dumps(args),lambda:denial)
+        obs = {'operation':tool,'run_id':uid,'error_code':'INVALID_ARGUMENT','component_version':'fixture'}
+        receipt = {'investigation':{'applicability':'exact','result':{'verdict':'confirmed',
+                   'scope':{'component_version':'fixture'},'evidence':[{'fact':'checked'}],'advice':{'kind':'stop'}}}}
+        bug_hunt_dispatch(state,'mcp__brai__bug_hunt_report',{'observation':obs},lambda:json.dumps(receipt))
+        blocked=json.loads(bug_hunt_dispatch(state,tool,args,lambda:self.fail('sent paused finish')))
+        self.assertEqual(blocked['code'],'BUG_HUNT_OPERATION_PAUSED')
+        self.assertIs(blocked['applied'],False)
+        self.assertEqual(bug_hunt_dispatch(state,tool,{**args,'action':'read'},lambda:'read'),'read')
+
     def test_dialogues_native_error_distinguishes_rejection_from_unknown_outcome(self):
         rejection = {'code': 'INVALID_ARGUMENT', 'applied': False}
         timeout = {'code': 'DEADLINE_EXCEEDED'}

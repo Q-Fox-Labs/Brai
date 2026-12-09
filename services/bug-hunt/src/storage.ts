@@ -4,11 +4,11 @@ import {createHash,createHmac,randomUUID,timingSafeEqual} from "node:crypto";
 import type {Pool,PoolClient} from "pg";
 import {createTransaction} from "./transaction.js";
 import type {RemediationInput} from "./operator.js";
-import {Fault,canonical,type Principal,type Observation,type ReportInput,type GetInput,type ListInput} from "./contracts.js";
+import {Fault,RequestContentConflict,canonical,type Principal,type Observation,type ReportInput,type GetInput,type ListInput} from "./contracts.js";
 import {enqueueProcessing} from "./processing-store.js";
 import {assertReviewTransition,type Store} from "./domain.js";
 import {exactSignature,prepareExternalProjection} from "./projection.js";
-import {validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
+import {requestWitnessSource,validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
 
 interface Options {targetGeneration?:()=>string;installationId:string;cursorKey:string;maxReports:number;reportsPerMinute:number;deadlineAt?:number;maxDatabaseBytes?:number}
 interface Cursor {at:string;id:string;binding:string}
@@ -61,6 +61,8 @@ function cursorCodec(key:string) {
 export function createStore(pool:Pool,options:Options) {
  const {installationId,cursorKey}=options;
  const cursors=cursorCodec(cursorKey);
+ const reportWitness=(owner:string,actor:string,request:string)=>createHmac("sha256",cursorKey)
+  .update(canonical(["report-replay",installationId,owner,actor,request])).digest("hex");
  const transaction=createTransaction(pool,options,Fault);
  async function mutation<T extends Record<string,unknown>>(p:Principal,operation:string,input:{request_id:string},work:(db:PoolClient)=>Promise<T>) {
   const hash=digest(input);
@@ -70,7 +72,10 @@ export function createStore(pool:Pool,options:Options) {
    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[JSON.stringify(key)]);
    const previous=await db.query("SELECT input_hash,result FROM mutation WHERE installation_id=$1 AND owner_id=$2 AND actor_id=$3 AND operation=$4 AND request_id=$5",key);
    if(previous.rowCount){
-    if(previous.rows[0].input_hash!==hash)throw new Fault("IDEMPOTENCY_CONFLICT");
+    if(previous.rows[0].input_hash!==hash){
+     if(operation==="report")throw new RequestContentConflict(reportWitness(p.ownerId,p.actorId,input.request_id));
+     throw new Fault("IDEMPOTENCY_CONFLICT");
+    }
     return {...previous.rows[0].result as T,replayed:true};
    }
    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["bug-hunt-capacity:"+installationId]);
@@ -225,7 +230,9 @@ export function createStore(pool:Pool,options:Options) {
    const result = "result" in input ? input.result : null;
    if (result && (row.case_revision !== row.revision || row.review_state === "archived")) throw new Fault("REVISION_CONFLICT");
    const state = result ? "completed" : "failed";
-   const signature = result && result.verdict !== "insufficient_evidence" && matchesInvestigatedVersion(row.observation, result)
+   // Свидетельство одной регистрации не устанавливает причину другого запроса с теми же параметрами.
+   const eventBound = result?.evidence.some(fact=>fact.source===requestWitnessSource);
+   const signature = result && !eventBound && result.verdict !== "insufficient_evidence" && matchesInvestigatedVersion(row.observation, result)
     ? exactSignature(installationId,row.owner_id,row.observation) : null;
    await appendDiagnostic(db,{...p,ownerId:row.owner_id},"diagnostic-result",row.id,{state,result,...("total_tokens" in input ? {total_tokens:input.total_tokens} : {}),signature_hash:signature?.hash??null,signature_canonical:signature?.canonical??null});
    return {investigation_id:row.id,case_id:row.case_id,state};
@@ -323,12 +330,16 @@ export function createStore(pool:Pool,options:Options) {
    const {case_id}=request as Pick<GetInput,"case_id">;
    return transaction(async db=>{
     const row=await lookup(db,{...p,reviewer:true},case_id);
-    const reports=await db.query("SELECT observation FROM report WHERE case_id=$1 AND owner_id=$2 AND installation_id=$3 ORDER BY registered_at,id LIMIT 1",
+    const reports=await db.query("SELECT observation,actor_id FROM report WHERE case_id=$1 AND owner_id=$2 AND installation_id=$3 ORDER BY registered_at,id LIMIT 1",
       [row.id,row.owner_id,installationId]);
     if(!reports.rowCount)throw new Fault("NOT_FOUND");
     const observation:Observation=reports.rows[0].observation;
     const {id,component_id,review_state,revision}=row;
+    const reportCommand=["report","bug_hunt_report","mcp__brai__bug_hunt_report"].includes(observation.operation);
+    const reference=component_id==="bug-hunt" && reportCommand && observation.error_code==="IDEMPOTENCY_CONFLICT"
+      && observation.run_id ? reportWitness(row.owner_id,reports.rows[0].actor_id,observation.run_id) : null;
     return {case:{id,component_id,review_state,revision},hints:{
+     ...(reference?{contract_ref:reference,...(observation.commit_sha?{reported_commit:observation.commit_sha}:{})}:{}),
      has_projection:!!prepareExternalProjection(observation,[row.owner_id]),
      signature:exactSignature(installationId,row.owner_id,observation)?.hash??null,
      client_occurred_at:observation.client_occurred_at??null,
