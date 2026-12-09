@@ -66,6 +66,25 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[])
  return {as_of,examined,outcome_unknown:unknown,candidates};
 }
 
+/** Подтверждает только конкретный контракт регистрации по факту от установленного владельца. */
+export function expectedReportRejection(input:DiagnosticInput):DiagnosticResult|null {
+ if (input.component!=="bug-hunt" || !("facts" in input) || !Array.isArray(input.facts)) return null;
+ const sha=input.current_scope?.commit_sha;
+ if (!sha || !/^[0-9a-f]{40}$/.test(sha) || !Number.isFinite(Date.parse(input.observed_at))) return null;
+ const unit="brai-dev-bug-hunt";
+ const verified=input.facts.some(raw=>{
+  const fact=raw as {unit?:string;event_matches?:Record<string,{count?:number;commit_sha?:string}>}|null;
+  const signal=fact?.event_matches?.report_changed_payload_rejected;
+  return fact?.unit===unit && signal?.commit_sha===sha && typeof signal.count==="number" && Number.isSafeInteger(signal.count) && signal.count>0;
+ });
+ if (!verified) return null;
+ return {verdict:"expected_behavior",scope:{commit_sha:sha},
+  description:"Bug Hunt отклонил повторную регистрацию: содержимое запроса с этим ID изменилось.",
+  advice:{kind:"correct_path",text:"Для повтора используйте исходный ID и исходное содержимое. Для нового наблюдения создайте новый ID."},
+  evidence:[{source:"ansible:"+unit,observed_at:input.observed_at,
+   fact:"Журнал владельца подтвердил сравнение содержимого для этой операции и отказ IDEMPOTENCY_CONFLICT в проверенной версии."}]};
+}
+
 /** Returns windows for pending cards that have no exact prior result. Ansible owns reader selection. */
 export function diagnosticWindows(snapshot:Snapshot) {
  return snapshot.candidates.filter(card=>!card.known)
@@ -98,7 +117,12 @@ export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticB
   const known=detail.investigation.applicability==="exact" && detail.investigation.result;
   const hasProjection="hints" in detail?detail.hints.has_projection:
    !!prepareExternalProjection(detail.report.observation,[detail.case.owner_id]);
-  if (!known && hasProjection) {
+  const {component,since,until}=card;
+  const diagnostics:DiagnosticInput=batch.diagnostics[card.id]??{component,since,until,
+   unavailable:withoutReader.has(component)?"no_reader":failedReaders.has(component)?"read_failed":"not_collected"};
+  const expected=component===diagnostics.component && since===diagnostics.since && until===diagnostics.until && card.error_code==="IDEMPOTENCY_CONFLICT" && card.correlation_id
+   ? expectedReportRejection(diagnostics) : null;
+  if (!known && !expected && hasProjection) {
    const check=providerCheck??=checkProvider();
    const block=await check;
    if (block) {
@@ -118,9 +142,10 @@ export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticB
    await call("investigation_complete",{request_id:randomUUID(),investigation_id:job.investigation_id,result:known});
    return "reused";
   }
-  const {component,since,until}=card;
-  const diagnostics:DiagnosticInput=batch.diagnostics[card.id]??{component,since,until,
-   unavailable:withoutReader.has(component)?"no_reader":failedReaders.has(component)?"read_failed":"not_collected"};
+  if (expected) {
+   await call("investigation_complete",{request_id:randomUUID(),investigation_id:job.investigation_id,result:expected});
+   return "completed";
+  }
   const missingDiagnostics="unavailable" in diagnostics;
   if (!job.projection) {
    await call("investigation_complete",{request_id:randomUUID(),investigation_id:job.investigation_id,result:{

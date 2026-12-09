@@ -27,6 +27,10 @@ export type FaultCode = typeof codes[number];
 export class Fault extends Error {
  constructor(public code:FaultCode, public outcome:"not_accepted"|"unknown" = "not_accepted") { super(code); }
 }
+/** Свидетельство возникает только после сравнения сохранённого и поступившего содержимого. */
+export class RequestContentConflict extends Fault {
+ constructor() { super("IDEMPOTENCY_CONFLICT"); }
+}
 const ajv = new Ajv.default({allErrors:false,strict:true});
 addFormats.default(ajv);
 ajv.addSchema(schemaDocument);

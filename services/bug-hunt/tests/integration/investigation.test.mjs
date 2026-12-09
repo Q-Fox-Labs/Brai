@@ -6,6 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {Pool} from 'pg';
 import {migrate} from '../../dist/migrate.js';
 import {createStore} from '../../dist/storage.js';
+import {RequestContentConflict} from '../../dist/contracts.js';
 
 const fixture = process.env.BUG_HUNT_DIAGNOSTIC_PG_PORT;
 const source = process.env.BUG_HUNT_DIAGNOSTIC_RESTORE !== '1';
@@ -37,6 +38,7 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   await migrate(owner,'bug_hunt_owner','bug_hunt_app');
   await migrate(owner,'bug_hunt_owner','bug_hunt_app');
   const receipt = await store.report(principal,input,noEvidence);
+  await assert.rejects(store.report(principal,{...input,observation:{...input.observation,title:'Changed fixture'}},noEvidence),RequestContentConflict);
   const claim = {request_id:randomUUID(), case_id:receipt.case_id};
   await assert.rejects(store.claimInvestigation(other,claim),{code:'NOT_FOUND'});
   const [job,replay] = await Promise.all([store.claimInvestigation(principal,claim),store.claimInvestigation(principal,claim)]);

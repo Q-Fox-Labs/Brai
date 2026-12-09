@@ -6,7 +6,7 @@ import {pathToFileURL} from "node:url";
 import {Pool} from "pg";
 import {connect,credsAuthenticator,type NatsConnection} from "nats";
 import {config as loadConfig,processingConfig,approvedProjection,type Config} from "./config.js";
-import {Fault,failure,limits,type Operation,type Principal,type ReportInput} from "./contracts.js";
+import {Fault,RequestContentConflict,failure,limits,type Operation,type Principal,type ReportInput} from "./contracts.js";
 import {createHandlers} from "./domain.js";
 import {createStore} from "./storage.js";
 import {createGate,type WorkContext} from "./load.js";
@@ -69,7 +69,7 @@ export async function startRuntime(cfg=loadConfig()){
   };
   const makeStore=(deadlineAt?:number)=>createStore(pool,{installationId:cfg.installationId,cursorKey:cfg.cursorKey,maxReports:cfg.maxReports,reportsPerMinute:cfg.reportsPerMinute,maxDatabaseBytes:cfg.maxDatabaseBytes,deadlineAt,targetGeneration:()=>readProcessing().targetGeneration});
   const execute=async(op:Operation,p:Principal,input:unknown,ctx:WorkContext,operator=false)=>{
-   const start=Date.now();let outcome="accepted";
+   const start=Date.now();let outcome="accepted";let contractWitness:string|undefined;
    try{
     if(ctx.signal.aborted||Date.now()>=ctx.deadlineAt)throw new Fault("DEADLINE_EXCEEDED");
     const core=createHandlers({store:makeStore(ctx.deadlineAt),evidence:(owner,ids)=>evidence(owner,ids,ctx)});
@@ -78,9 +78,10 @@ export async function startRuntime(cfg=loadConfig()){
     if(op==="report")counters[(value as any).replayed?"replayed":"accepted"]++;
     return value;
    }catch(error){
+    if(op==="report" && error instanceof RequestContentConflict)contractWitness="request_payload_changed";
     const dto=failure(error,op==="report"||op==="review");outcome=dto.code;counters[dto.code]=(counters[dto.code]??0)+1;throw error;
    }finally{
-    console.log(JSON.stringify({service:"bug-hunt",operation:op,outcome,duration_ms:Date.now()-start,request_id_sha256:typeof (input as any)?.request_id==="string"?createHash("sha256").update((input as any).request_id).digest("hex"):undefined}));
+    console.log(JSON.stringify({service:"bug-hunt",operation:op,outcome,contract_witness:contractWitness,duration_ms:Date.now()-start,request_id_sha256:typeof (input as any)?.request_id==="string"?createHash("sha256").update((input as any).request_id).digest("hex"):undefined}));
    }
   };
   const executeAgent=async(op:Operation,p:Principal,input:unknown,ctx:WorkContext)=>{
