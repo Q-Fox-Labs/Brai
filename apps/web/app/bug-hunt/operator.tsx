@@ -12,7 +12,7 @@ type Assignment={
 };
 
 function downloadAssignment(task:Assignment) {
- const caseLink=new URL("/admin/bug-hunt",window.location.origin);
+ const caseLink=new URL(window.location.pathname,window.location.origin);
  caseLink.searchParams.set("case",task.case_id);
  const lines=[task.title,"","Поручение "+task.task_id,"Карточка "+caseLink.href,
   "Расследование "+task.investigation_id,"Источник вывода "+task.source_case_id,"Компонент "+task.component_id,
@@ -26,7 +26,7 @@ function downloadAssignment(task:Assignment) {
  setTimeout(()=>URL.revokeObjectURL(url),0);
 }
 
-export function Remediation({detail,reviewer,request}:{detail:Detail;reviewer:boolean;request:BugHuntRequest}) {
+export function Remediation({detail,userId,reviewer,request}:{detail:Detail;userId:string;reviewer:boolean;request:BugHuntRequest}) {
  const [task,setTask]=useState<Assignment|null>(null);
  const [busy,setBusy]=useState(true);
  const [error,setError]=useState("");
@@ -38,35 +38,53 @@ export function Remediation({detail,reviewer,request}:{detail:Detail;reviewer:bo
  const submitting=useRef(false);
  const pending=useRef<{operation:string;input:Record<string,string>}|null>(null);
  const id=detail.case.id;
+ const pendingKey="bug-hunt-remediation:"+userId+":"+id;
+ function clearPending() {
+  sessionStorage.removeItem(pendingKey);
+  pending.current=null;
+ }
  useEffect(()=>{
   const controller=new AbortController();
+  const cached=sessionStorage.getItem(pendingKey);
+  if(cached) {
+   try {
+    const saved=JSON.parse(cached);
+    if(saved?.input?.case_id===id && ["task-prepare","task-installed"].includes(saved.operation)) {
+     pending.current=saved;
+     setChange(saved.input.change_ref??"");setVersion(saved.input.installed_version??"");setProof(saved.input.verification??"");
+    }
+   } catch {sessionStorage.removeItem(pendingKey);}
+  }
   lifetime.current=controller;setBusy(true);setError("");
   void request<{task:Assignment|null}>("task-read",{case_id:id},controller.signal)
    .then(value=>{if(controller.signal.aborted)return;
     setTask(value.task);
-    if(value.task && (pending.current?.operation==="task-prepare" || value.task.state==="installed"))pending.current=null;})
+    if(value.task && (pending.current?.operation==="task-prepare" || value.task.state==="installed"))clearPending();})
    .catch((failure:Error)=>{if(!controller.signal.aborted)setError(failure.message);})
    .finally(()=>{if(!controller.signal.aborted)setBusy(false);});
   return ()=>controller.abort();
- },[request,id,refresh]);
+ },[request,id,pendingKey,refresh]);
  async function save(operation:string,fields:Record<string,string>) {
   const signal=lifetime.current?.signal;
   if(!signal||signal.aborted||submitting.current)return;
   submitting.current=true;setBusy(true);setError("");
   const write=pending.current??{operation,input:{case_id:id,request_id:crypto.randomUUID(),...fields}};
-  pending.current=write;
   try {
+   sessionStorage.setItem(pendingKey,JSON.stringify(write));pending.current=write;
    await request(write.operation,write.input,signal);
    if(signal.aborted)return;
-   pending.current=null;setRefresh(count=>count+1);
+   clearPending();setRefresh(count=>count+1);
   } catch(failure) {
    if(signal.aborted)return;
-   if(failure && typeof failure==="object" && "outcome" in failure && failure.outcome==="not_accepted")pending.current=null;
+   if(failure && typeof failure==="object" && "outcome" in failure && failure.outcome==="not_accepted")clearPending();
    setError(failure instanceof Error?failure.message:"Не удалось сохранить результат.");setBusy(false);
   } finally {submitting.current=false;}
  }
  const finding=detail.investigation;
- const confirmed=finding?.id && finding.result?.verdict==="confirmed" && detail.case.review_state!=="archived";
+ const versions=Object.entries(detail.report.observation).filter(([key,value])=>
+  ["commit_sha","component_version","deployment_revision"].includes(key) && typeof value==="string" && value.trim() && value.trim().toLowerCase()!=="unknown");
+ const versionMatches=versions.every(([key,value])=>finding?.result?.scope[key]===value);
+ const confirmed=versionMatches && finding?.id && finding.result?.verdict==="confirmed" && detail.case.review_state!=="archived";
  return <section className="bh-card-section" aria-label="Исправление">
   <h3>Поручение на исправление</h3>
   {error && <p role="alert" className="bh-error">{error}</p>}

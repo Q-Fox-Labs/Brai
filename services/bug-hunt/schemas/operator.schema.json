@@ -54,6 +54,7 @@
         },
         "installed_version": {
           "type": "string",
+          "not": {"pattern": "^\\s*[Uu][Nn][Kk][Nn][Oo][Ww][Nn]\\s*$"},
           "pattern": "\\S",
           "minLength": 1
         },

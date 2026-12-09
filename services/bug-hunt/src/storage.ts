@@ -246,6 +246,11 @@ export function createStore(pool:Pool,options:Options) {
       SELECT labels FROM classification_override WHERE installation_id=$1 AND owner_id=models.owner_id AND case_id=models.case_id
       AND registered_at>=models.registered_at AND labels ? 'suspected_type' ORDER BY revision DESC LIMIT 1
      ) manual ON true
+    ), dispatches AS (
+     SELECT done.result->>'total_tokens' AS tokens FROM verification_mutation sent
+     LEFT JOIN verification_mutation done ON (done.installation_id,done.owner_id,done.actor_id,done.request_id) =
+      (sent.installation_id,sent.owner_id,sent.actor_id,sent.request_id) AND done.operation='diagnostic-result'
+     WHERE sent.installation_id=$1 AND sent.operation='diagnostic-dispatch'
     ) SELECT
      (SELECT count(*)::int FROM bug_case WHERE installation_id=$1) AS observations,
      (SELECT coalesce(sum(members-1),0)::int FROM groups) AS repeats,
@@ -255,9 +260,9 @@ export function createStore(pool:Pool,options:Options) {
      (SELECT count(*)::int FROM compared WHERE label IS NOT NULL) AS classified,
      (SELECT count(*)::int FROM compared WHERE human IS NOT NULL AND label IS NOT NULL) AS compared,
      (SELECT count(*)::int FROM compared WHERE label=human) AS agreed,
-     (SELECT count(*)::int FROM verification_mutation WHERE installation_id=$1 AND operation='diagnostic-dispatch') AS dispatched,
-     (SELECT count(*)::int FROM verification_mutation WHERE installation_id=$1 AND operation='diagnostic-result' AND result ? 'total_tokens') AS metered,
-     (SELECT sum((result->>'total_tokens')::bigint)::text FROM verification_mutation WHERE installation_id=$1 AND operation='diagnostic-result') AS total_tokens
+     (SELECT count(*)::int FROM dispatches) AS dispatched,
+     (SELECT count(tokens)::int FROM dispatches) AS metered,
+     (SELECT sum(tokens::bigint)::text FROM dispatches) AS total_tokens
      FROM diagnostics`,[installationId,null]);
     return query.rows[0];
    },true);
@@ -270,10 +275,14 @@ export function createStore(pool:Pool,options:Options) {
     await db.query("SELECT id FROM bug_case WHERE id=$1 FOR UPDATE",[card.id]);
     const existing=await remediationState(db,card);
     if (input.action==="prepare") {
-     if (existing) return {task_id:existing.task_id,case_id:card.id,state:existing.state};
+     if (existing) {
+      if (existing.investigation_id!==input.investigation_id) throw new Fault("REVISION_CONFLICT");
+      return {task_id:existing.task_id,case_id:card.id,state:existing.state};
+     }
      const report=await db.query("SELECT observation FROM report WHERE installation_id=$1 AND owner_id=$2 AND case_id=$3 ORDER BY registered_at,id LIMIT 1",[installationId,card.owner_id,card.id]);
      const finding:Record<string,any>=await investigation(db,card,report.rows[0].observation);
      if (card.review_state==="archived" || !finding.result || finding.result.verdict!=="confirmed" ||
+       (Object.keys(reportedVersions(report.rows[0].observation)).length>0 && !matchesInvestigatedVersion(report.rows[0].observation,finding.result)) ||
        !finding.result.evidence.length || finding.id!==input.investigation_id) throw new Fault("REVISION_CONFLICT");
      const task_id=randomUUID();
      await appendRemediation(db,p,card,"remediation-task",{

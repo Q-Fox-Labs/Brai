@@ -40,6 +40,8 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   }
   await migrate(owner,'bug_hunt_owner','bug_hunt_app');
   await migrate(owner,'bug_hunt_owner','bug_hunt_app');
+  const empty=await store.operatorSummary({...other,source:'web',reviewer:true});
+  assert.equal(empty.observations,0);assert.equal(empty.mean_seconds,null);assert.equal(empty.metered,0);
   const receipt = await store.report(principal,input,noEvidence);
   const claim = {request_id:randomUUID(), case_id:receipt.case_id};
   await assert.rejects(store.claimInvestigation(other,claim),{code:'NOT_FOUND'});
@@ -49,7 +51,7 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal((await store.claimInvestigation(principal,{...claim,request_id:randomUUID()})).state,'no_work');
   const result = {verdict:'confirmed',description:'The worker was in failed state.',scope:{commit_sha:input.observation.commit_sha},
    evidence:[{source:'ansible:systemd',observed_at:'2026-11-18T00:00:00Z',fact:'ActiveState=failed'}],advice:{kind:'stop',text:'Wait for service recovery.'}};
-  const finish = {request_id:randomUUID(), investigation_id:job.investigation_id, result};
+  const finish = {request_id:randomUUID(), investigation_id:job.investigation_id,total_tokens:500, result};
   await assert.rejects(store.finishInvestigation(other,'complete',finish),{code:'NOT_FOUND'});
   await assert.rejects(store.finishInvestigation(principal,'fail',finish),{code:'INVALID_ARGUMENT'});
   assert.equal((await store.finishInvestigation(principal,'complete',finish)).state,'completed');
@@ -69,6 +71,7 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
     store.remediation(reviewer,{...prepare,request_id:randomUUID()})]);
   assert.equal(firstTask.task_id,secondTask.task_id);
   assert.equal((await store.remediation(reviewer,prepare)).replayed,true);
+  await assert.rejects(store.remediation(reviewer,{...prepare,request_id:randomUUID(),investigation_id:randomUUID()}),{code:"REVISION_CONFLICT"});
   const task=await store.readRemediation(principal,receipt.case_id);
   assert.deepEqual(task.evidence,result.evidence);
   assert.equal(task.investigation_id,job.investigation_id);
@@ -105,7 +108,10 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal(sharedJob.state,'running');
   const sharedFinish={...finish,request_id:randomUUID(),investigation_id:sharedJob.investigation_id};
   await assert.rejects(store.finishInvestigation(other,'complete',sharedFinish),{code:'NOT_FOUND'});
+  await store.markInvestigationDispatch(service,{request_id:randomUUID(),investigation_id:sharedJob.investigation_id});
   assert.equal((await store.finishInvestigation(service,'complete',sharedFinish)).state,'completed');
+  const metered=await store.operatorSummary(reviewer);
+  assert.equal(metered.dispatched,1);assert.equal(metered.metered,1);assert.equal(metered.total_tokens,'500');
   assert.equal((await store.getWithInvestigation(other,{case_id:foreign.case_id})).investigation.state,'processed');
   await assert.rejects(store.getWithInvestigation(principal,{case_id:foreign.case_id}),{code:'NOT_FOUND'});
   const orphan=await store.report(other,{...input,request_id:randomUUID()},noEvidence);
@@ -143,6 +149,7 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
    const card=await store.getWithInvestigation(principal,{case_id:record.case_id});
    assert.equal(card.investigation.result.advice,undefined);
    assert.deepEqual(card.investigation.result.evidence,scoped.evidence);
+   await assert.rejects(store.remediation(reviewer,{...prepare,request_id:randomUUID(),case_id:record.case_id,investigation_id:attempt.investigation_id}),{code:'REVISION_CONFLICT'});
    const replay=await store.investigationForReport(principal,record.case_id,{observation});
    assert.deepEqual(replay,card.investigation);
   }

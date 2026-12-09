@@ -233,7 +233,7 @@ export default function BugHuntScreen({ userId, onUnauthorized, admin = false }:
         </div> : cardFallback },
         { id: "remediation", label: "Исправление", content: current ? <div className="bh-card">
           <CardReference detail={current} />
-          <Remediation key={userId+":"+current.case.id} detail={current} reviewer={admin && reviewer} request={request} />
+          <Remediation key={userId+":"+current.case.id} detail={current} userId={userId} reviewer={admin && reviewer} request={request} />
         </div> : cardFallback },
         { id: "history", label: "История", content: current ? <div className="bh-card">
           <CardReference detail={current} />
