@@ -63,19 +63,13 @@ class CacheRevocation(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(FileNotFoundError,'ARTIFACT_DELETED'):
             await self.port.fetch(self.uid,self.profile,{'artifactId':self.aid},ingress=True)
 
-    async def test_legacy_and_replacements_are_preserved_and_never_republished(self):
+    async def test_reserved_slot_uses_artifact_id_and_bytes_without_creation_history(self):
         self.path.parent.mkdir()
         self.path.write_bytes(b'movie')
         await self.port.fetch(self.uid,self.profile,{'artifactId':self.aid})
-        self.assertFalse(self.port.receipt_path(self.uid,self.profile,'home',self.aid).exists())
         with self.assertRaises(FileNotFoundError):
             self.port.retire_profile_copy(self.uid,self.profile,'home',self.deleted)
-        self.path.unlink()
-        await self.port.fetch(self.uid,self.profile,{'artifactId':self.aid})
-        same=self.base/'same'
-        same.write_bytes(b'movie')
-        os.replace(same,self.path)
-        self.assertNotEqual(self.path.stat().st_ino,json.loads(self.port.receipt_path(self.uid,self.profile,'home',self.aid).read_text())['identity'][3])
+        # The owner installed different bytes at the reserved path.
         self.path.write_bytes(b'other')
         with self.assertRaisesRegex(PermissionError,'CACHE_DESTINATION_CHANGED'):
             await self.port.fetch(self.uid,self.profile,{'artifactId':self.aid})
@@ -90,6 +84,19 @@ class CacheRevocation(unittest.IsolatedAsyncioTestCase):
                 await self.port.publish(self.uid,self.profile,dict(path=str(p),requestId='task'))
         self.assertEqual({a.args[0] for a in self.control.call.await_args_list},{'artifacts.fetch'})
         self.assertEqual(self.path.read_bytes(),b'other')
+
+    async def test_preexisting_result_clears_only_exact_reserved_copy(self):
+        self.path.parent.mkdir()
+        self.path.write_bytes(b'movie')
+        other = self.path.with_name('another.mov')
+        other.write_bytes(b'movie')
+        project = self.home/'workspace'/'film.mov'
+        project.write_bytes(b'movie')
+        self.purge()
+        for expected in ('cleared', 'absent'):
+            self.assertEqual(self.port.retire_profile_copy(self.uid,self.profile,'home',self.deleted), expected)
+        self.assertEqual(other.read_bytes(), b'movie')
+        self.assertEqual(project.read_bytes(), b'movie')
 
     async def test_preserve_uncertain_privileged_copy_and_deny_reads_after_restart(self):
         self.source.write_bytes(b'other')
@@ -107,7 +114,7 @@ class CacheRevocation(unittest.IsolatedAsyncioTestCase):
             deleted = False
             def call(inner, method, params, **kwargs):
                 if method == 'files.get':
-                    return {'artifactId':self.aid, 'status':'deleted' if inner.deleted else 'ready'}
+                    return {**self.item, 'status':'deleted' if inner.deleted else 'ready'}
                 if method == 'files.fetch' and not inner.deleted:
                     return {**self.item,'localPath':str(self.path)}
                 raise RuntimeError('NOT_READY')
@@ -126,19 +133,32 @@ class CacheRevocation(unittest.IsolatedAsyncioTestCase):
             third.chmod(0o600)
             third.write_bytes(b'altered')
             self.assertNotIn('MEDIA:',native.final_text('MEDIA:artifact:'+self.aid,'three'))
+            extra=self.results/'.delivery'/('e'*64)/('7-'+self.aid+'.mov')
+            extra.parent.mkdir()
+            extra.write_bytes(b'movie')
+            with files.db() as db:
+                db.execute('DELETE FROM aliases')
+            sibling=first.with_suffix('.txt')
+            sibling.write_bytes(b'movie')
+            with self.assertRaisesRegex(FileError, 'FILE_REFERENCE_MISMATCH'):
+                files.resolve(sibling, 'different-extension')
+            with self.assertRaisesRegex(PermissionError, 'Artifact mismatch'):
+                await self.port.publish(self.uid,self.profile,{'path':str(sibling),'requestId':'sibling'})
             backend.deleted=True
             reports=files.retire_delivery_copies(self.aid)
             self.assertEqual(reports[str(first)],'cleared')
-            self.assertEqual(reports[str(second)],'preserved')
+            self.assertEqual(reports[str(second)],'cleared')
+            self.assertEqual(reports[str(extra)],'cleared')
             self.assertEqual(reports[str(third)],'preserved')
-            self.assertEqual(files.retire_delivery_copies(self.aid)[str(first)],'absent')
+            self.assertNotIn(str(first),files.retire_delivery_copies(self.aid))
             items,mode=native.output_items([str(third)])
             sender=AsyncMock()
             with self.assertRaisesRegex(FileMaterializationError,'ARTIFACT_DELETED'):
                 await deliver(files,'old-delivery',items,sender,mode)
             sender.assert_not_called()
             native.release_set(items[0]['_setId'])
-            self.assertEqual(second.read_bytes(),b'movie')
+            self.assertEqual(sibling.read_bytes(), b'movie')
+            self.assertFalse(second.exists())
             self.assertEqual(third.read_bytes(),b'altered')
 
     async def test_worker_fails_closed_without_aliases_for_delivery_and_recovery(self):
@@ -191,3 +211,7 @@ class CacheRevocation(unittest.IsolatedAsyncioTestCase):
             db.execute('INSERT OR REPLACE INTO aliases VALUES (?,?,?)',(str(self.path),self.aid,'{}'))
         files.cleanup('unrelated')
         self.assertEqual(self.path.read_bytes(),b'legacy')
+
+
+if __name__ == '__main__':
+    unittest.main()

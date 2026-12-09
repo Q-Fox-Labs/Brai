@@ -600,6 +600,33 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(FileError, 'TEMPORARY_OUTPUT_REQUIRED'):
                     native.before_tool('write_file', {'path': str(private)})
 
+    def test_cleanup_preserves_modified_result_and_unrelated_sibling(self):
+        path = self.file()
+        result = self.store.publish(path, ['cleanup'])
+        cached = Path(result['localPath'])
+        sibling = cached.with_name('independent')
+        sibling.write_bytes(cached.read_bytes())
+        cached.write_bytes(b'edited')
+        self.store.cleanup('one')
+        self.assertEqual(cached.read_bytes(), b'edited')
+        self.assertTrue(sibling.exists())
+        cached.write_bytes(sibling.read_bytes())
+        self.store.cleanup('two')
+        self.assertFalse(cached.exists())
+        self.assertTrue(sibling.exists())
+
+    def test_temporary_input_replaced_after_publication_survives_cleanup(self):
+        temporary = self.root / 'temporary-input'
+        temporary.mkdir(mode=0o700)
+        self.store.temporary_roots += (temporary,)
+        self.store.read_roots += (temporary,)
+        original = temporary / 'capture.mov'
+        original.write_bytes(b'original bytes')
+        self.store.publish(original, 'publish')
+        original.write_bytes(b'edited by the owner')
+        self.store.cleanup('other')
+        self.assertEqual(original.read_bytes(), b'edited by the owner')
+
     def test_published_file_stays_in_conversation_workspace_after_cleanup(self):
         source = SimpleNamespace(platform='telegram', chat_id='chat', thread_id='topic', user_id='alice', profile='dev')
         agent = SimpleNamespace(session_id='session')

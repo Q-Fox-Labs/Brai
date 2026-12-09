@@ -1,5 +1,6 @@
 # ABOUTME: Переносит проверенные inode между профилем и привилегированным Artifacts.
 # ABOUTME: Владелец поступает из SO_PEERCRED; root cache недоступен worker.
+from contextlib import contextmanager
 import asyncio
 import hashlib
 import io
@@ -26,8 +27,14 @@ MEDIA_SUFFIXES = frozenset({
 })
 
 
+def delivery_name(index, artifact):
+    suffix = Path(artifact['filename']).suffix
+    suffix = suffix if re.fullmatch(r'\.[a-zA-Z0-9]{1,16}', suffix) else '.bin'
+    return f"{index}-{artifact['artifactId']}{suffix}"
+
+
 def result_reference(root, path):
-    """Resolve the two published path formats, including copies predating this module."""
+    """Extract the artifact ID from a reserved result or delivery path."""
     path = Path(path)
     if not path.is_relative_to(root):
         return None
@@ -37,10 +44,10 @@ def result_reference(root, path):
     if parts and parts[0] == '.delivery':
         if len(parts) != 3 or not re.fullmatch(r'[0-9a-f]{64}', parts[1]):
             raise ValueError('INVALID_DELIVERY_PATH')
-        item = re.fullmatch(r'[0-9]+-([0-9a-f-]{36})\.[a-zA-Z0-9]{1,16}', parts[2])
+        item = re.fullmatch(r'(?:0|[1-9][0-9]*)-([0-9a-f-]{36})\.[a-zA-Z0-9]{1,16}', parts[2])
         if not item or str(uuid.UUID(item[1])) != item[1]:
             raise ValueError('INVALID_DELIVERY_PATH')
-        return item[1], None
+        return item[1], parts[2], parts[2].partition('-')[0]
     if not parts:
         return None
     try:
@@ -49,11 +56,14 @@ def result_reference(root, path):
         return None
     if len(parts) != 2 or aid != parts[0]:
         raise ValueError('INVALID_RESULT_PATH')
-    return aid, parts[1]
+    return aid, parts[1], None
 
 
-def cache_identity(parent, file):
-    return [parent.st_dev, parent.st_ino, file.st_dev, file.st_ino, file.st_ctime_ns, file.st_size]
+def matches_reference(reference, artifact):
+    aid, name, index = reference
+    return aid == artifact.get('artifactId') and name == (
+        artifact['filename'] if index is None else delivery_name(index, artifact))
+
 
 def verify_copy(directory, name, uid, expected):
     """Check a previously installed name without writing, following links or opening devices for IO."""
@@ -78,6 +88,31 @@ def verify_copy(directory, name, uid, expected):
             raise PermissionError('CACHE_DESTINATION_CHANGED')
     finally:
         os.close(fd)
+
+
+def retire_cache_file(directory, name, uid, artifact):
+    """Remove one exact cache entry under the caller's writer barrier."""
+    if not name or Path(name).name != name or name in ('.', '..'):
+        raise ValueError('Invalid cache filename')
+    try:
+        entry = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        if (not stat.S_ISREG(entry.st_mode) or entry.st_uid != uid or entry.st_nlink != 1
+                or entry.st_size != artifact.get('sizeBytes') or not artifact.get('sha256')):
+            return 'preserved'
+        try:
+            verify_copy(directory, name, uid, artifact)
+        except PermissionError as error:
+            if error.args != ('CACHE_DESTINATION_CHANGED',):
+                raise
+            return 'preserved'
+        current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        if not os.path.samestat(entry, current) or entry.st_ctime_ns != current.st_ctime_ns:
+            return 'preserved'
+        os.unlink(name, dir_fd=directory)
+    except FileNotFoundError:
+        return 'absent'
+    os.fsync(directory)
+    return 'cleared'
 
 
 def generated_filename(title, extension, fallback):
@@ -145,6 +180,21 @@ def child_directory(parent, name, uid, *, private_cache=False):
     except BaseException:
         os.close(child)
         raise
+
+
+@contextmanager
+def worker_cache_directory(root, *parts):
+    """Pin cache directories below this worker's own private root."""
+    uid = os.getuid()
+    fd = open_directory(root, uid)
+    try:
+        for part in parts:
+            child = child_directory(fd, part, uid, private_cache=True)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
 
 
 def open_file(root, path, uid, *, maximum=MAX_FILE, private_cache=False):
@@ -257,8 +307,6 @@ def copy_to_profile(source, home, area, folder, name, uid, expected=None, receip
                     published = os.stat(name, dir_fd=directory, follow_symlinks=False)
                     if not os.path.samestat(saved, published) or saved.st_nlink != 1:
                         raise PermissionError('CACHE_DESTINATION_CHANGED')
-                    if receipt is not None:
-                        receipt['identity'] = cache_identity(info, saved)
             else:
                 os.rename(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
                 temporary = None
@@ -361,10 +409,8 @@ class OwnerFiles:
         try:
             if opaque_media and not opaque_audio_header(result['filename'], source):
                 raise PermissionError('Unsupported large audio format')
-            receipt = {}
             path = copy_to_profile(source, profile['home'], 'results', result['artifactId'],
-                                   result['filename'], uid, result, receipt, maximum=maximum, preserve_existing=True)
-            self.remember_copy(uid, profile, 'home', result, receipt)
+                                   result['filename'], uid, result, maximum=maximum, preserve_existing=True)
         finally:
             os.close(source)
         self.require_live_cache(uid, profile, result['artifactId'])
@@ -372,30 +418,6 @@ class OwnerFiles:
         marker = '!' if result.get('markdown', '').startswith('![') else ''
         value = {**result, 'localPath': path, 'markdown': marker + '[' + name + '](<' + path + '>)'}
         return {key: value[key] for key in ('artifactId', 'filename', 'mimeType', 'sizeBytes', 'sha256', 'localPath', 'markdown')}
-
-    def receipt_path(self, uid, profile, area, aid):
-        return Path(self.runtime(uid, profile)['cacheRoot']) / ('.copy-' + area + '-' + self.marker_name(profile, aid).removeprefix('.deleted-'))
-
-    def remember_copy(self, uid, profile, area, result, receipt):
-        if 'identity' not in receipt:
-            return
-        target = self.receipt_path(uid, profile, area, result['artifactId'])
-        value = {key: result[key] for key in ('artifactId', 'filename', 'sha256', 'sizeBytes')}
-        value.update(identity=receipt['identity'], userId=profile['userId'], profileId=profile.get('profileId'))
-        fd, temporary = tempfile.mkstemp(prefix='.receipt-', dir=target.parent)
-        try:
-            with os.fdopen(fd, 'w') as stream:
-                json.dump(value, stream)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, target)
-            folder = os.open(target.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
-            try:
-                os.fsync(folder)
-            finally:
-                os.close(folder)
-        finally:
-            Path(temporary).unlink(missing_ok=True)
 
     def retire_profile_copy(self, uid, profile, area, deleted):
         """Caller holds an exclusive lifecycle barrier against the owner and legacy ingress writers."""
@@ -413,28 +435,12 @@ class OwnerFiles:
             base, component, reader = Path(self.config['ingressDeliveryRoot']), str(uid) + '-' + aid, self.config['ingressUid']
         else:
             raise ValueError('Unknown cache')
-        target = self.receipt_path(uid, profile, area, aid)
-        try:
-            saved = json.loads(target.read_bytes())
-        except FileNotFoundError:
-            saved = None
         try:
             directory = open_directory(base / component, reader)
         except FileNotFoundError:
             return 'absent'
         try:
-            try:
-                info = os.stat(name, dir_fd=directory, follow_symlinks=False)
-            except FileNotFoundError:
-                return 'absent'
-            if (not saved or saved.get('profileId') != profile.get('profileId') or saved.get('userId') != profile['userId']
-                    or any(saved.get(k) != deleted.get(k) for k in ('artifactId', 'filename', 'sizeBytes', 'sha256'))
-                    or saved['identity'] != cache_identity(os.fstat(directory), info)):
-                return 'preserved'
-            verify_copy(directory, name, reader, deleted)
-            os.unlink(name, dir_fd=directory)
-            os.fsync(directory)
-            return 'cleared'
+            return retire_cache_file(directory, name, reader, deleted)
         finally:
             os.close(directory)
 
@@ -467,15 +473,8 @@ class OwnerFiles:
                 info = os.fstat(directory)
                 if info.st_uid != PUBLISHER_UID or info.st_mode & 0o022:
                     raise PermissionError('Unprotected cache directory')
-                try:
-                    verify_copy(directory, name, PUBLISHER_UID, deleted)
-                except FileNotFoundError:
-                    pass
-                except (PermissionError, OSError):
+                if retire_cache_file(directory, name, PUBLISHER_UID, deleted) == 'preserved':
                     return 'preserved'
-                else:
-                    os.unlink(name, dir_fd=directory)
-                os.fsync(directory)
                 if os.listdir(directory):
                     return 'preserved'
             finally:
@@ -523,8 +522,7 @@ class OwnerFiles:
         expected = self.input_admission(uid, profile, path) if admitted else None
         managed = result_reference(home / 'results', path)
         if managed is not None:
-            aid, name = managed
-            return await self.fetch(uid, profile, {'artifactId': aid}, expected_name=name)
+            return await self.fetch(uid, profile, {'artifactId': managed[0]}, reference=managed)
         maximum = media_file_limit(path)
         source = open_file(home / relative.parts[0], path, uid, maximum=maximum)
         folder = None
@@ -690,22 +688,20 @@ class OwnerFiles:
         finally:
             os.close(fd)
 
-    async def fetch(self, uid, profile, params, *, ingress=False, expected_name=None):
+    async def fetch(self, uid, profile, params, *, ingress=False, reference=None):
         """Подтвердить owner у Artifacts; ingress получает свою проверенную копию."""
         if set(params) != {'artifactId'}:
             raise ValueError('Invalid fetch')
         aid = str(uuid.UUID(params['artifactId']))
         result = await self.control.call('artifacts.fetch', {'uid': uid, 'artifactId': aid}, timeout=1800)
-        if result.get('artifactId') != aid or expected_name is not None and result.get('filename') != expected_name:
+        if result.get('artifactId') != aid or reference is not None and not matches_reference(reference, result):
             raise PermissionError('Artifact mismatch')
         if ingress:
             delivery = Path(self.config['ingressDeliveryRoot'])
             fd = self.open_cache(uid, result, profile)
             try:
-                receipt = {}
                 path = copy_to_profile(fd, delivery.parent, delivery.name, str(uid) + '-' + aid,
-                    result['filename'], self.config['ingressUid'], result, receipt, preserve_existing=True)
-                self.remember_copy(uid, profile, 'ingress', result, receipt)
+                    result['filename'], self.config['ingressUid'], result, preserve_existing=True)
             finally:
                 os.close(fd)
             self.require_live_cache(uid, profile, aid)

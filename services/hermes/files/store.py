@@ -17,7 +17,7 @@ import stat
 import threading
 import uuid
 
-from .identity import cache_identity, open_directory, result_reference, verify_copy
+from .identity import delivery_name, matches_reference, result_reference, retire_cache_file, worker_cache_directory
 
 
 class FileError(Exception):
@@ -102,8 +102,6 @@ class FileStore:
                 CREATE TABLE IF NOT EXISTS deliveries (identity TEXT PRIMARY KEY, payload TEXT NOT NULL, state TEXT NOT NULL, receipts TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS delivery_latest (fingerprint TEXT PRIMARY KEY, identity TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS leases (operation TEXT NOT NULL, artifact TEXT NOT NULL, pid INTEGER NOT NULL, started TEXT NOT NULL, PRIMARY KEY(operation, artifact));
-                CREATE TABLE IF NOT EXISTS delivery_cache_files (
-                  path TEXT PRIMARY KEY, artifact TEXT NOT NULL, fingerprint TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS retired_artifacts (artifact TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS aliases (path TEXT PRIMARY KEY, artifact TEXT NOT NULL, ref TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS publications (identity TEXT PRIMARY KEY, path TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0);
@@ -293,39 +291,34 @@ class FileStore:
             return False
         with self.db() as db:
             db.execute("INSERT OR IGNORE INTO retired_artifacts VALUES (?)", (aid,))
-        return True
+        return metadata
 
     def retire_delivery_copies(self, aid):
-        """Run as the worker UID after the exclusive release barrier drains sends and filesystem writers."""
+        """Inspect reserved delivery slots as the worker after all writers have drained."""
         aid = artifact_id(aid)
-        if not self.confirm_retired(aid):
+        artifact = self.confirm_retired(aid)
+        if not artifact:
             raise FileError("ARTIFACT_DELETE_NOT_CONFIRMED")
-        with self.db() as db:
-            rows = db.execute("SELECT a.path, a.ref, d.fingerprint FROM aliases a LEFT JOIN delivery_cache_files d "
-                              "ON a.path=d.path AND a.artifact=d.artifact WHERE a.artifact=?", (aid,)).fetchall()
         results = {}
         delivery = self.cache / '.delivery'
-        for row in rows:
-            path = Path(row['path'])
-            if not path.is_relative_to(delivery) or self.managed_reference(path) != (aid, None):
+        try:
+            with worker_cache_directory(self.cache, '.delivery') as root:
+                groups = os.listdir(root)
+        except FileNotFoundError:
+            return results
+        for group in groups:
+            if not re.fullmatch(r'[0-9a-f]{64}', group):
                 continue
-            ref = json.loads(row['ref'])
             try:
-                directory = open_directory(path.parent, os.getuid())
-                try:
-                    info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
-                    stamp = cache_identity(os.fstat(directory), info)
-                    if row['fingerprint'] is None or json.loads(row['fingerprint']) != stamp:
-                        results[str(path)] = 'preserved'
-                        continue
-                    verify_copy(directory, path.name, os.getuid(), ref)
-                    os.unlink(path.name, dir_fd=directory)
-                    os.fsync(directory)
-                    results[str(path)] = 'cleared'
-                finally:
-                    os.close(directory)
-            except FileNotFoundError:
-                results[str(path)] = 'absent'
+                with worker_cache_directory(self.cache, '.delivery', group) as directory:
+                    for name in os.listdir(directory):
+                        index = name.partition('-')[0]
+                        if (re.fullmatch(r'0|[1-9][0-9]*', index) and artifact.get('filename')
+                                and name == delivery_name(index, artifact)):
+                            results[str(delivery / group / name)] = retire_cache_file(
+                                directory, name, os.getuid(), artifact)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
         return results
 
     def retired(self, aids):
@@ -540,9 +533,8 @@ class FileStore:
             raise FileError("INVALID_FILE_REFERENCE") from error
 
     def fetch_path(self, managed):
-        aid, name = managed
-        result = self.fetch(aid)
-        if name is not None and name != result["filename"]:
+        result = self.fetch(managed[0])
+        if not matches_reference(managed, result):
             raise FileError("FILE_REFERENCE_MISMATCH")
         return result
 
@@ -645,35 +637,54 @@ class FileStore:
                 leased = {row[0] for row in db.execute("SELECT artifact FROM leases")}
                 retired = {row[0] for row in db.execute("SELECT artifact FROM retired_artifacts")}
                 retired_paths = {row[0] for row in db.execute("SELECT path FROM aliases JOIN retired_artifacts USING(artifact)")}
-                cached = list(db.execute("SELECT artifact FROM aliases UNION SELECT artifact FROM items WHERE artifact IS NOT NULL"))
+                cached = db.execute("SELECT artifact, ref FROM aliases UNION SELECT artifact, ref FROM items "
+                                    "WHERE artifact IS NOT NULL AND ref IS NOT NULL").fetchall()
             work = self.work / key([self.owner, operation])
             if workspace_in_use(work):
                 return
             if not any(Path(path).is_relative_to(work) for path in pending):
                 shutil.rmtree(work, ignore_errors=False) if work.exists() else None
             with self.db() as db:
-                originals = [row[0] for row in db.execute("SELECT path FROM items WHERE artifact IS NOT NULL UNION SELECT path FROM publications WHERE confirmed=1")]
+                originals = db.execute("SELECT path, ref FROM items WHERE artifact IS NOT NULL AND ref IS NOT NULL "
+                                       "UNION SELECT p.path, a.ref FROM publications p JOIN aliases a ON a.path=p.path "
+                                       "WHERE p.confirmed=1").fetchall()
                 retained = [self.work / row[0] for row in db.execute("SELECT workspace FROM conversation_workspaces")]
             # AIDEV-NOTE: allowedReadRoots не даёт права удаления. Только специально
             # объявленные временные каталоги; старые пользовательские пути миграции сохраняются.
-            for original in originals:
+            for row in originals:
+                original = row['path']
                 path = Path(original)
                 if (original not in retired_paths and original not in pending and path.is_absolute() and path.exists() and not path.is_symlink()
                         and path.is_file() and not path.is_relative_to(self.cache)
                         and not any(path.resolve().is_relative_to(root) for root in retained)
                         and any(path.resolve().is_relative_to(root) for root in self.temporary_roots)
                         and not any(path.resolve().is_relative_to(root) for root in self.service_roots)):
-                    path.unlink()
+                    # Only a regular file below a configured temporary root may be consumed.
+                    # Pin every path component and verify that this name still holds the published bytes.
+                    root = next((base for base in self.temporary_roots if path.is_relative_to(base)), None)
+                    if root is not None and path.resolve() == path:
+                        try:
+                            with worker_cache_directory(root, *path.parent.relative_to(root).parts) as directory:
+                                retire_cache_file(directory, path.name, os.getuid(), json.loads(row['ref']))
+                        except FileNotFoundError:
+                            continue
             for row in cached:
-                aid = artifact_id(row[0])
-                directory = self.cache / aid
-                if aid not in retired and aid not in leased and directory.is_dir() and directory.resolve() == directory:
-                    for path in directory.iterdir():
-                        if path.is_file() and not path.is_symlink() and str(path) not in pending:
-                            path.unlink()
-                    if not any(directory.iterdir()):
-                        directory.rmdir()
-
+                aid = artifact_id(row['artifact'])
+                if aid in retired or aid in leased:
+                    continue
+                ref = json.loads(row['ref'])
+                name = ref.get('filename')
+                if (ref.get('artifactId') != aid or not name or Path(name).name != name
+                        or name in ('.', '..') or str(self.cache / aid / name) in pending):
+                    continue
+                path = self.cache / aid
+                try:
+                    with worker_cache_directory(self.cache, aid) as directory:
+                        retire_cache_file(directory, name, os.getuid(), ref)
+                        if not os.listdir(directory):
+                            path.rmdir()
+                except FileNotFoundError:
+                    continue
 
     def resume_publications(self):
         """Восстановить неизвестные публикации только с прежним ключом и сохранёнными байтами."""
