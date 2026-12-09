@@ -42,10 +42,12 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
     if not stat.S_ISREG(info.st_mode) or not info.st_size:
         raise ValueError('INVALID_AUDIO')
     started = time.monotonic()
-    deadline = (datetime.now(timezone.utc) + timedelta(seconds=timeout)).isoformat()
+    started_at = datetime.now(timezone.utc)
+    deadline = (started_at + timedelta(seconds=timeout)).isoformat()
     request_key = None
     request_id = None
     saved = None
+    reconcile_once = False
     if progress is not None:
         progress.execute('INSERT OR IGNORE INTO parts (part,key,deadline) VALUES(?,?,?)',
                          (index, str(uuid.uuid4()), deadline))
@@ -54,6 +56,9 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
         if saved['text'] is not None:
             return saved['text']
         request_key, deadline, request_id = saved['key'], saved['deadline'], saved['request']
+        timeout = min(timeout, (datetime.fromisoformat(deadline) - started_at).total_seconds())
+        # После срока можно сверить уже поданный запрос, даже если потерян ответ submit.
+        reconcile_once = timeout <= 0 and saved['artifact'] is not None
 
     def log_failure(reason, stage, method, error_type):
         logger.warning('identity_stt_failed %s', json.dumps({
@@ -69,8 +74,10 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
         return remaining
 
     def invoke(method, params):
-        remaining = seconds_left()
+        remaining = None if reconcile_once else seconds_left()
         try:
+            if remaining is None:
+                return call(method, params)
             return call(method, params, timeout=remaining)
         except Exception as error:
             data = getattr(error, 'diagnostic', None)
@@ -126,6 +133,8 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
             raise ValueError('TRANSCRIPTION_REQUEST_NOT_COMPLETED')
         if record.get('actualModel') is not None and record['actualModel'] != model:
             raise ValueError('TRANSCRIPTION_MODEL_MISMATCH')
+        if reconcile_once:
+            raise TimeoutError('DEADLINE_EXCEEDED')
         time.sleep(min(1, seconds_left()))
         status = transcription('request_get', {'requestId': request_id})
     delivery = transcription('result_get', {'requestId': request_id})
@@ -139,7 +148,7 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
     text = result['text']
     if (not allow_silence and not text.strip()) or len(text.encode('utf-8')) > MAX_TRANSCRIPT_BYTES:
         raise ValueError('INVALID_TRANSCRIPT')
-    if time.monotonic() - started >= timeout:
+    if not reconcile_once and time.monotonic() - started >= timeout:
         raise TimeoutError('DEADLINE_EXCEEDED')
     if progress is not None:
         progress.execute('UPDATE parts SET text=? WHERE part=?', (text, index))

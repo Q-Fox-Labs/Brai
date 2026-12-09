@@ -1,10 +1,11 @@
 # ABOUTME: Проверяет личный STT через broker без настоящей модели и Telegram.
 # ABOUTME: Проверяет контракт Transcription, связь квитанции с файлом и отсутствие output при отказе.
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import shlex
+import sqlite3
 import sys
 import subprocess
 import tempfile
@@ -255,8 +256,11 @@ class AudioPartTests(unittest.TestCase):
         elapsed = 0
         submissions = []
 
-        def call(method, params, **kwargs):
+        def advance(seconds):
             nonlocal elapsed
+            elapsed += seconds
+
+        def call(method, params, **kwargs):
             if method == 'files.publish':
                 self.assertEqual(params['path'], str(source))
                 return {'artifactId': AID, 'mimeType': 'audio/wav'}
@@ -264,16 +268,60 @@ class AudioPartTests(unittest.TestCase):
                 submissions.append(params['args'])
                 deadline = datetime.fromisoformat(params['args']['deadlineAt'])
                 self.assertGreater((deadline - datetime.now(timezone.utc)).total_seconds(), 386)
-                elapsed += 386
-                return submitted(params['args'])
+                return submitted(params['args'], state='accepted')
+            if params['name'] == 'transcription_request_get':
+                self.assertEqual(params['args'], {'requestId': RID})
+                return submitted(params['args'], state='running' if elapsed < 386 else 'succeeded')
             self.assertEqual(params, {'name': 'transcription_result_get', 'args': {'requestId': RID}})
             return recognized('Запись дневника')
 
-        with patch.dict(os.environ, {'HERMES_HOME': str(self.home)}), \
-                patch('identity.transcribe.time.monotonic', side_effect=lambda: elapsed):
+        with patch.dict(os.environ, {'HERMES_HOME': str(self.home)}), patch('identity.transcribe.time') as clock:
+            clock.monotonic.side_effect = lambda: elapsed
+            clock.sleep.side_effect = advance
             transcribe_audio(source, self.output, MODEL, call=call, operation_id='a' * 64)
         self.assertEqual(len(submissions), 1)
+        self.assertEqual(elapsed, 386)
         self.assertEqual(self.output.read_text(), 'Запись дневника')
+
+    def test_resumed_telegram_receipt_keeps_its_original_deadline(self):
+        source = self.make_audio('old.wav', 1)
+        operation = 'b' * 64
+        def interrupted(method, params, **kwargs):
+            if method == 'files.publish':
+                return {'artifactId': AID, 'mimeType': 'audio/wav'}
+            if params['name'] == 'transcription_request_submit':
+                return submitted(params['args'], state='running')
+            raise ConnectionError('interrupted poll')
+
+        with patch.dict(os.environ, {'HERMES_HOME': str(self.home)}), patch('identity.transcribe.time.sleep'):
+            with self.assertRaises(ConnectionError):
+                transcribe_audio(source, self.output, MODEL, call=interrupted, operation_id=operation)
+            checkpoint, = (self.home / 'workspace' / '.stt-progress').glob('*.sqlite3')
+            for seconds in (90, -1):
+                deadline = datetime.now(timezone.utc) + timedelta(seconds=seconds)
+                with sqlite3.connect(checkpoint) as db:
+                    db.execute('UPDATE parts SET deadline=?', (deadline.isoformat(),))
+                reads = []
+                def running(method, params, **kwargs):
+                    self.assertEqual(params, {'name': 'transcription_request_get', 'args': {'requestId': RID}})
+                    self.assertFalse(reads, 'polling continued past the saved deadline')
+                    reads.append(kwargs)
+                    if seconds > 0:
+                        self.assertLessEqual(kwargs['timeout'], seconds)
+                        raise TimeoutError()
+                    return submitted(params['args'], state='running')
+                with self.assertRaises(TimeoutError):
+                    transcribe_audio(source, self.output, MODEL, call=running, operation_id=operation)
+                self.assertEqual(len(reads), 1)
+                self.assertFalse(self.output.exists())
+            def completed(method, params, **kwargs):
+                self.assertEqual(params['args'], {'requestId': RID})
+                if params['name'] == 'transcription_request_get':
+                    return submitted(params['args'])
+                self.assertEqual(params['name'], 'transcription_result_get')
+                return recognized('Готово')
+            transcribe_audio(source, self.output, MODEL, call=completed, operation_id=operation)
+            self.assertEqual(self.output.read_text(), 'Готово')
 
     def test_long_audio_combines_results_and_stops_on_failed_part(self):
         source = self.make_audio('long.ogg', 181)
