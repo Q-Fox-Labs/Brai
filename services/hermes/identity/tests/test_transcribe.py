@@ -1,7 +1,7 @@
 # ABOUTME: Проверяет личный STT через broker без настоящей модели и Telegram.
 # ABOUTME: Проверяет контракт Transcription, связь квитанции с файлом и отсутствие output при отказе.
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import shlex
@@ -244,6 +244,36 @@ class AudioPartTests(unittest.TestCase):
         self.assertEqual(len(lengths), 4)
         self.assertTrue(all(length <= 170 * RATE for length in lengths))
         self.assertEqual(source.read_bytes(), original)
+
+    def test_telegram_single_part_waits_for_slow_recognition(self):
+        source = self.home / 'diary.wav'
+        with wave.open(str(source), 'wb') as wav:
+            wav.setparams((2, 2, 48000, 0, 'NONE', 'not compressed'))
+            for _ in range(120):
+                wav.writeframesraw(bytes(48000 * 2 * 2))
+        self.assertGreater(source.stat().st_size, 20 * 1024 ** 2)
+        elapsed = 0
+        submissions = []
+
+        def call(method, params, **kwargs):
+            nonlocal elapsed
+            if method == 'files.publish':
+                self.assertEqual(params['path'], str(source))
+                return {'artifactId': AID, 'mimeType': 'audio/wav'}
+            if params['name'] == 'transcription_request_submit':
+                submissions.append(params['args'])
+                deadline = datetime.fromisoformat(params['args']['deadlineAt'])
+                self.assertGreater((deadline - datetime.now(timezone.utc)).total_seconds(), 386)
+                elapsed += 386
+                return submitted(params['args'])
+            self.assertEqual(params, {'name': 'transcription_result_get', 'args': {'requestId': RID}})
+            return recognized('Запись дневника')
+
+        with patch.dict(os.environ, {'HERMES_HOME': str(self.home)}), \
+                patch('identity.transcribe.time.monotonic', side_effect=lambda: elapsed):
+            transcribe_audio(source, self.output, MODEL, call=call, operation_id='a' * 64)
+        self.assertEqual(len(submissions), 1)
+        self.assertEqual(self.output.read_text(), 'Запись дневника')
 
     def test_long_audio_combines_results_and_stops_on_failed_part(self):
         source = self.make_audio('long.ogg', 181)

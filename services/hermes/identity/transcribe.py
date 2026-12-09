@@ -299,7 +299,8 @@ def transcribe_audio(input_path, output_path, model, *, call=broker_call, operat
             if short:
                 if original != _source_stamp(source.lstat()):
                     raise ValueError('TRANSCRIPTION_SOURCE_CHANGED')
-                text = _transcribe_part(source, model, call, SINGLE_TIMEOUT, progress=progress, index=1)
+                timeout = PART_TIMEOUT if operation_id is not None else SINGLE_TIMEOUT
+                text = _transcribe_part(source, model, call, timeout, progress=progress, index=1)
             else:
                 text = _transcribe_segments(home, source, duration, original, model, call, progress)
             progress.execute('BEGIN')
