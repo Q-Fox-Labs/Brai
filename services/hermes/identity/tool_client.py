@@ -19,6 +19,11 @@ SYNTHESIS_TOOL = 'local_ai_invoke_synthesize'
 # AIDEV-NOTE: Local AI уже даёт синтезу 180 секунд; штатный command provider ждёт 200.
 SYNTHESIS_BROKER_TIMEOUT = 200
 DIALOGUES_RECEIPTS = {}
+TIMELINE_INSTANCE = str(uuid.uuid4())
+TIMELINE_RECEIPTS = {}
+TIMELINE_PENDING = {}
+TIMELINE_NAMES = {'timeline_turn','timeline_record','timeline_get','timeline_search','timeline_search_time',
+                  'diary_get','diary_create_text','diary_list'}
 
 
 def project_tools(catalog, role):
@@ -291,6 +296,38 @@ def handle(method, params):
         name, arguments = params.get('name'), params.get('arguments', {})
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise ValueError('Invalid tool call')
+        if name in TIMELINE_NAMES:
+            scope = broker_call('timeline.scope', {})
+            session = arguments.pop('_timelineSession', None)
+            instance = str(uuid.uuid5(uuid.UUID(TIMELINE_INSTANCE),session)) if isinstance(session,str) and session else TIMELINE_INSTANCE
+            key = (scope['thread'],instance)
+            if name == 'timeline_turn':
+                # Зафиксировать базу при первом запросе данного хода, включая все страницы и повторы.
+                previous = TIMELINE_PENDING.get(key)
+                if not previous or previous[0] != scope['turn']:
+                    TIMELINE_PENDING[key] = (scope['turn'], TIMELINE_RECEIPTS.get(key))
+                receipt = TIMELINE_PENDING[key][1]
+                arguments = {**arguments, 'request_id': scope['turn']}
+                if receipt:
+                    arguments['receipt'] = receipt[1]
+                else:
+                    arguments.pop('receipt', None)
+            result = broker_call('timeline.call', {'name':name, 'turnId':scope['turn'], 'instance':instance, 'args':arguments})
+            content = result.get('structuredContent', {})
+            if name == 'timeline_turn' and not result.get('isError'):
+                version = int(content['version'])
+                current = TIMELINE_RECEIPTS.get(key)
+                pending = TIMELINE_PENDING.get(key)
+                duplicate = current == (version,content['delivery_id'])
+                replaced = content.get('mode') == 'snapshot' and current and version > current[0]
+                if not duplicate and (pending != (scope['turn'],receipt) or (current != receipt and not replaced)):
+                    raise ValueError('TIMELINE_STALE_DELIVERY')
+                if content.get('mode') != 'snapshot' and not duplicate:
+                    if not current or content.get('base_id') != current[1] or int(content.get('base_version') or 0) != current[0]:
+                        raise ValueError('TIMELINE_STALE_DELIVERY')
+                if not content.get('next_cursor'):
+                    TIMELINE_RECEIPTS[key] = (version,content['delivery_id'])
+            return result
         if name in TOOL_POLICY.get('projectTools', {}):
             result = broker_call(TOOL_POLICY['projectTools'][name]['rpc'], arguments, timeout=None)
             return {'content':[{'type':'text', 'text':json.dumps(result, ensure_ascii=False)}],

@@ -13,6 +13,23 @@ export async function retryTranscription(c,ports,{entryId,previousRequestId,retr
   const e=(await c.query('SELECT document FROM diary.entries WHERE id=$1 FOR UPDATE',[entryId])).rows[0]?.document;
   if(!e||(ownerId&&(e.ownerId!==ownerId||e.profileId!==profileId)))throw new DiaryFault('NOT_FOUND',404);
   await ports.active(e.ownerId,e.profileId);
+  if(e.editor && ownerId){
+   const job=e.editor;
+   if(job.retryIds?.includes(retryId)){await c.query('COMMIT');return {state:'already_scheduled',entryId};}
+   if(job.state!=='attention')throw new DiaryFault('RETRY_NOT_ALLOWED',409);
+   if(mode==='apply'){
+    const pendingDelivery=job.failedState==='delivery';
+    job.state=pendingDelivery?'delivery':'queued';
+    job.retryIds=[...(job.retryIds??[]),retryId];
+    delete job.failedState;
+    e.errorCode=null;
+    if(e.state==='needs_attention')e.state='correcting';
+    e.timelineStatus={...e.timelineStatus,state:pendingDelivery?'pending':'analyzing'};
+    delete e.timelineStatus.errorCode;
+    await c.query('UPDATE diary.entries SET document=$2,state=$3,available_at=now(),updated_at=now() WHERE id=$1',[entryId,e,e.state]);
+   }
+   await c.query('COMMIT');return {state:mode==='apply'?'scheduled':'eligible',entryId};
+  }
   let result={state:'already_scheduled',entryId};
   const {history=[],...previous}=e.transcriptionRetry??{};
   const replay=previous.key===retryId||history.some(attempt=>attempt.key===retryId);

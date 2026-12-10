@@ -271,6 +271,17 @@ export function createStore(pool:DB,key:string) {
     const eventId='exchange:'+sha(JSON.stringify([request,action]));
     await ownerTransaction(pool,owner,async db=>{await db.query('INSERT INTO dialogues_live.exchange_events(owner_id,event_id,event_type,dialogue_id,turn_id,result_ids) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING',[owner,eventId,action,dialogue,turn,JSON.stringify(resultIds)]);});
   }
+  /** Проверяет адрес беседы для Timeline без чтения сообщений. */
+  async function hasTimelineRef(owner:string,ref:string){
+    const db=await pool.connect();
+    try{return (await db.query('SELECT 1 FROM dialogues_live.dialogues WHERE owner_id=$1 AND short_id=$2',[owner,ref.slice(1)])).rowCount===1;}
+    finally{db.release();}
+  }
+  async function timelineRef(owner:string,dialogue:string){
+    const db=await pool.connect();
+    try{return (await db.query("SELECT 'D'||short_id AS ref FROM dialogues_live.dialogues WHERE owner_id=$1 AND id=$2",[owner,dialogue])).rows[0]?.ref;}
+    finally{db.release();}
+  }
   const contextApi=createContext(pool,key);
-  return {append,summary,context,message,history,inThread,dialogueGet:archive.history,readMany:archive.readMany,logExchange,topics:createTopics(pool),...contextApi,...createTurns(pool,key,mutation,contextApi)};
+  return {timelineRef,hasTimelineRef,append,summary,context,message,history,inThread,dialogueGet:archive.history,readMany:archive.readMany,logExchange,topics:createTopics(pool),...contextApi,...createTurns(pool,key,mutation,contextApi)};
 }

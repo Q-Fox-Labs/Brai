@@ -1,0 +1,392 @@
+[
+  {
+    "name": "timeline_turn",
+    "description": "Обязательный первый вызов в каждом личном ходе. Новый контекст получает четыре слоя. Продолжение и квитанцию ведёт клиент.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "request_id": {
+          "type": "string"
+        },
+        "receipt": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "cursor": {
+          "type": "string"
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "timeline_record",
+    "description": "Запиши факт о прошлом, будущем или явную метку сейчас. Для create укажи when, title, description, source_id, ref, mention_id (ID сообщения и фрагмент). Повторы сохраняют ключ. Для update и withdraw нужны event_id и expected_revision.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "enum": [
+            "create",
+            "update",
+            "withdraw"
+          ]
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "when": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "now"
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "at"
+                },
+                "at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "at"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "date"
+                },
+                "date": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "date"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "interval"
+                },
+                "start": {
+                  "type": "string"
+                },
+                "end": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "start",
+                "end"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "dates"
+                },
+                "start": {
+                  "type": "string"
+                },
+                "end": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "start",
+                "end"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "partial"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ]
+            }
+          ]
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "source_id": {
+          "type": "integer",
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "ref": {
+          "type": "string"
+        },
+        "mention_id": {
+          "type": "string"
+        },
+        "importance": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "event_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "op",
+        "request_id"
+      ]
+    }
+  },
+  {
+    "name": "timeline_get",
+    "description": "Полная карточка события и его ревизия.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "event_id"
+      ]
+    }
+  },
+  {
+    "name": "timeline_search",
+    "description": "Найди события по словам, значимости или ссылке за всю историю.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "source_id": {
+          "type": "integer",
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "ref": {
+          "type": "string"
+        },
+        "min_importance": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "max_importance": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "order": {
+          "enum": [
+            "asc",
+            "desc"
+          ]
+        },
+        "cursor": {
+          "type": "string"
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "timeline_search_time",
+    "description": "Поиск за день, в точный момент либо за открытый или закрытый период. Граница until исключается. Календарные даты включаются.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "source_id": {
+          "type": "integer",
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "ref": {
+          "type": "string"
+        },
+        "min_importance": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "max_importance": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "order": {
+          "enum": [
+            "asc",
+            "desc"
+          ]
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "time": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "date"
+                },
+                "date": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "date"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "at"
+                },
+                "at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "at"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "range"
+                },
+                "from": {
+                  "type": "string"
+                },
+                "until": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "anyOf": [
+                {
+                  "required": [
+                    "from"
+                  ]
+                },
+                {
+                  "required": [
+                    "until"
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "dates"
+                },
+                "first": {
+                  "type": "string"
+                },
+                "last": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "anyOf": [
+                {
+                  "required": [
+                    "first"
+                  ]
+                },
+                {
+                  "required": [
+                    "last"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "required": [
+        "time"
+      ]
+    }
+  }
+]

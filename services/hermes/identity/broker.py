@@ -22,6 +22,7 @@ import uuid
 from . import storage_cleanup
 from . import project_file_delivery
 from . import project_ports
+from . import timeline
 from .development import (DevelopmentGrants, bind_request, parse_request, prepared_request, runner_installed,
                           runner_interaction, runner_request)
 from .development_decisions import DECISION_METHODS, DevelopmentDecisions, validate_decision_params
@@ -892,6 +893,12 @@ class Broker:
             result = await self.control.call(method, {'uid': peer_uid})
             if not isinstance(result, dict):
                 raise ValueError('Tool catalog unavailable')
+            if self.config.get('timelineConfigPath') and (not request_turn or request_turn.get('privateChat')) and result.get('role') in ('user','admin','creator') and (self.profiles().get(peer_uid) or {}).get('status')=='active':
+                profile = await self.authorize(peer_uid)
+                b = timeline.binding(self.config, protected_json, profile)
+                if b:
+                    extras = [t for t in b['tools'] if t['name'] in timeline.PERSONAL]
+                    result = {**result, 'tools': [t for t in result['tools'] if t['name'] not in timeline.PERSONAL] + extras}
             if self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json':
                 result = {**result, 'storageUsage': True,'storageManaged':True}
                 if result.get('role') in project_file_delivery.ALLOWED_ROLES and project_file_read_enabled(self.config):
@@ -919,6 +926,8 @@ class Broker:
                     'create_text_file','create_document_file','create_spreadsheet_file','read_text_file','fetch_file','publish_file','brai_login','brai_telegram_accounts','brai_telegram_link_account','brai_telegram_unlink_account','telegram_rename_current_topic'))
             if name.startswith('mcp__brai__') and name.removeprefix('mcp__brai__') in project_ports.PORTS:
                 allowed = project_ports.allowed(self.config, state['role'], name.removeprefix('mcp__brai__'))
+            if name.removeprefix('mcp__brai__') in timeline.PERSONAL and self.config.get('timelineConfigPath'):
+                allowed = (not request_turn or request_turn.get('privateChat') is True) and (self.profiles().get(peer_uid) or {}).get('status')=='active' and bool(timeline.binding(self.config, protected_json, await self.authorize(peer_uid)))
             if name == 'mcp__brai__brai_telegram_access':
                 allowed = state['role'] in ('creator', 'admin')
             if name in ('mcp__brai__storage_usage','mcp__brai__storage_files','mcp__brai__storage_delete'):
@@ -940,6 +949,22 @@ class Broker:
                         and params.get('action') in project_ports.APP_CHANGES):
                     self.project_wake.set()
         profile = await self.authorize(peer_uid)
+        if method in ('timeline.scope', 'timeline.call'):
+            b = timeline.binding(self.config, protected_json, profile)
+            if not b or not request_turn or not request_turn.get('privateChat'):
+                raise PermissionError('Personal timeline context required')
+            thread = json.dumps([request_turn['chatId'],request_turn.get('threadId')], separators=(',', ':'))
+            turn = request_turn['turnId']
+            if method == 'timeline.scope':
+                return {'thread': thread, 'turn': turn}
+            if params['turnId'] != turn or params['name'] not in timeline.PERSONAL:
+                raise PermissionError('Timeline context changed')
+            context = {'thread':thread, 'turn':turn, 'instance':str(uuid.UUID(params['instance'])), 'private':True}
+            result = await asyncio.to_thread(timeline.call, b, params['name'], params['args'], context, MAX_FRAME)
+            current = await self.authorize(peer_uid)
+            if self.turns.get(peer_uid) is not request_turn or any(current[k] != profile[k] for k in ('userId','profileId','role','generation')):
+                raise PermissionError('Timeline context changed')
+            return result
         if method == 'dev.development-start':
             if (params or self.config.get('registryPath') != '/etc/brai-dev/identity/registry.json'
                     or request_turn is not self.turns.get(peer_uid)):
@@ -998,6 +1023,8 @@ class Broker:
                     'create_text_file','create_document_file','create_spreadsheet_file','read_text_file','fetch_file','publish_file','brai_login','brai_telegram_accounts','brai_telegram_link_account','brai_telegram_unlink_account','telegram_rename_current_topic'))
             if name.startswith('mcp__brai__') and name.removeprefix('mcp__brai__') in project_ports.PORTS:
                 allowed = project_ports.allowed(self.config, profile['role'], name.removeprefix('mcp__brai__'))
+            if name.removeprefix('mcp__brai__') in timeline.PERSONAL and self.config.get('timelineConfigPath'):
+                allowed = (not request_turn or request_turn.get('privateChat') is True) and (self.profiles().get(peer_uid) or {}).get('status')=='active' and bool(timeline.binding(self.config, protected_json, await self.authorize(peer_uid)))
             if name == 'mcp__brai__brai_telegram_access':
                 allowed = profile['role'] in ('creator', 'admin')
             if name in ('mcp__brai__storage_usage','mcp__brai__storage_files','mcp__brai__storage_delete'):
@@ -1316,6 +1343,8 @@ PARAMETERS = {
     'files.read-text': ({'artifactId'}, set()),
     'files.create-document': ({'filename','document','requestId'}, set()),
     'files.create-spreadsheet': ({'filename','workbook','requestId'}, set()),
+    'timeline.scope': (set(), set()),
+    'timeline.call': ({'name','args','turnId','instance'}, set()),
     'tools.list': (set(), set()),
     'tools.call': ({'name', 'args'}, set()),
     'ingress.input-ready': (set(), set()),

@@ -479,6 +479,35 @@
               "null"
             ],
             "format": "date"
+          },
+          "timelineLinks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "event_id",
+                "evidence"
+              ],
+              "properties": {
+                "event_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "evidence": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "fact": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
           }
         },
         "required": [
@@ -635,7 +664,10 @@
                 "format": "date-time"
               },
               "strategy": {
-                "const": "parts-v1"
+                "enum": [
+                  "parts-v1",
+                  "parts-v3"
+                ]
               },
               "parts": {
                 "type": "array",
@@ -654,12 +686,16 @@
             ],
             "properties": {
               "model": {
-                "const": "gpt-6-luna"
+                "enum": [
+                  "gpt-6-luna",
+                  "gpt-6.1-terra"
+                ]
               },
               "promptVersion": {
                 "enum": [
                   "diary-v1",
-                  "diary-parts-v1"
+                  "diary-parts-v1",
+                  "timeline-editor-v1"
                 ]
               },
               "rawResponse": {
@@ -668,6 +704,15 @@
               "completedAt": {
                 "type": "string",
                 "format": "date-time"
+              },
+              "effort": {
+                "const": "xhigh"
+              },
+              "mode": {
+                "enum": [
+                  "edit",
+                  "extract"
+                ]
               }
             }
           },
@@ -787,6 +832,10 @@
                 "maximum": 128
               }
             }
+          },
+          "timelineStatus": {
+            "type": "object",
+            "description": "Обработка редактором и доставка событий, включая число принятых квитанций."
           }
         }
       },
@@ -828,6 +877,10 @@
           },
           "audioProgress": {
             "$ref": "#/components/schemas/Entry/properties/audioProgress"
+          },
+          "timelineStatus": {
+            "type": "object",
+            "description": "Обработка редактором и доставка событий, включая число принятых квитанций."
           }
         }
       },

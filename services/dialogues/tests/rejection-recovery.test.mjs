@@ -11,6 +11,7 @@ import {inputExample,finishExample,toolDefinitions,agentInstructions} from '../d
 test('MCP: агент исправляет поля из отказа, повтор сохраняется один раз, примеры исполнимы',async()=>{
  let contextDown=false;
  const logs=[],saved=[],store={
+  async timelineRef(){return "D1";},
   async turnInput(owner,args){saved.push(args);return {dialogue_id:args.dialogue.id,turn_id:'test-turn',version:'1',messages:[{id:args.messages[0].id}]};},
   async turnFinish(owner,args){if(args.expected_version==='2')throw new DialoguesFault('VERSION_CONFLICT');
    if(args.expected_version==='3')throw Error('PRIVATE_DATABASE_ERROR');
@@ -96,6 +97,7 @@ test('MCP: агент исправляет поля из отказа, повт�
 test('прежний обмен сохраняет экземпляр контекста между запросами',async()=>{
  const pulls=[];
  const store={
+  async timelineRef(){return "D1";},
   async turnInput(owner,args){return {dialogue_id:args.dialogue.id};},
   async pull(owner,args){pulls.push(args);return {context_instance_id:args.context_instance_id};}
  };
@@ -113,6 +115,7 @@ test('прежний обмен сохраняет экземпляр конте
 test('контекст без указанного формата использует компактный режим своего треда',async()=>{
  const calls=[];
  const store={
+  async timelineRef(){return "D1";},
   async turnInput(owner,args){return {dialogue_id:args.dialogue.id};},
   async inThread(owner,dialogue,operation){return operation();},
   async pullThread(owner,dialogue,request,inputs,afterResponse,reset){

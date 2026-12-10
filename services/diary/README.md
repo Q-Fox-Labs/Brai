@@ -1,34 +1,28 @@
 # Diary
 
+## Новые записи с Timeline
+
+Аудио проходит распознавание по частям. Редактор получает весь оригинал, включая стыки фрагментов. Проверенный редактор — `gpt-6.1-terra`, режим `xhigh`. Для текстовой записи сохраняется точный авторский текст. Terra вызывает инструмент записи для каждого подтверждённого события. Дата загрузки сама по себе не служит основанием. У одной записи может быть несколько событий с одним адресом источника.
+
+Версия 3 сохраняет редакцию и все команды одной транзакцией. `timelineStatus` показывает обработку и доставку отдельно от готовности текста. После сбоя повторяются только неподтверждённые команды с прежними ключами. Правила Luna и редактура отдельных частей, описанные ниже, относятся к заданиям версий 1–2. Готовые записи сохраняют прежний вид.
+
 Сервис владеет записями дневника и устойчивыми заданиями их обработки.
 [Карточка](../../docs/components/diary.md), [контракт](CONTRACT.md),
 [HTTP](contracts/http.openapi.json), [MCP](contracts/mcp.json).
 
 ## Поток данных
 
-Web → Diary → Artifacts original → Transcription → rawText в Diary →
-отдельная Luna → correctedText + eventDate в Diary → Web/MCP.
+Дневник сохраняет загруженное аудио в Artifacts, отправляет части в Transcription и собирает полную расшифровку. Для задания версии 3 Terra читает оригинал, редактирует текст и записывает подтверждённые даты через инструмент подготовки событий. После сохранения редакции Дневник доставляет команды в Timeline. Через Web и MCP можно получить оригинал, редакцию и состояние доставки.
 
-`src/domain.mjs` задаёт переходы и проверяет результат редактора.
-`store.mjs` владеет PostgreSQL и очередью; `adapters.mjs` подключает Auth,
-Artifacts, Transcription и Luna. `main.mjs` собирает сервис и один worker.
-Задание в БД необходимо, чтобы обработка переживала закрытие браузера и рестарт.
+`src/domain.mjs` задаёт переходы обработки, `store.mjs` владеет очередью PostgreSQL, `adapters.mjs` подключает внешние сервисы. `main.mjs` запускает сервис и обработчик. Сохранённые задания переживают закрытие браузера и перезапуск процесса.
 
 ## Запуск
 
-Требуются Node.js 24.22.1, PostgreSQL, NATS, настроенные Auth, Artifacts,
-Transcription и существующий Codex app-server с доступной gpt-6-luna.
-Отдельный runtime модели не устанавливается. Ключи и настройки экземпляра
-не входят в Git.
+Требуются Node.js 24.22.1, PostgreSQL, NATS, Auth, Artifacts, Transcription и Codex app-server. Для новых заданий версии 3 нужны Timeline и доступ к `gpt-6.1-terra` с уровнем `xhigh`. Для прежних незавершённых заданий нужен доступ к Luna.
 
-`DIARY_CONFIG` указывает на закрытый JSON-файл. Runtime использует:
-`host`, `port`, `origin`, `allowedHosts`, `maxAudioBytes`,
-`appDatabaseUrl`, `workerDatabaseUrl`, `nats` (options клиента),
-`artifactsUploadOrigin`, `artifactsInternalOrigin`,
-`transcriptionOrigin`, `transcriptionToken`,
-`mcpBindings` (token/userId/profileId), `luna` (socketUrl/cwd).
-Адреса, токены и параметры доступа задаёт оператор.
-Runtime не получает ownerDatabaseUrl.
+`DIARY_CONFIG` указывает на закрытый JSON-файл. Базовые параметры — `host`, `port`, `origin`, `allowedHosts`, `maxAudioBytes`, `appDatabaseUrl`, `workerDatabaseUrl`, `nats`, `artifactsUploadOrigin`, `artifactsInternalOrigin`, `transcriptionOrigin`, `transcriptionToken`, `mcpBindings` и `luna` с полями `socketUrl` и `cwd`.
+
+Для включения версии 3 оператор добавляет `terra` с её рабочим каталогом и адресом сокета, а также секцию `timeline`. В ней хранятся адрес MCP, привязки и два отдельных ключа для проверки ссылок источника и записи событий. Эта конфигурация действует при создании новых записей. Порядок проверки и первого допуска описан в [операторской инструкции Admin](https://github.com/Q-Fox-Labs/Q-Server/blob/main/ansible/client/roles/brai_timeline/README.md).
 
 До запуска оператор создаёт отдельную БД и три разные роли: owner, app и worker.
 App и worker не имеют SUPERUSER, BYPASSRLS, CREATEDB, CREATEROLE, REPLICATION

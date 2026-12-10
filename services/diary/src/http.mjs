@@ -11,9 +11,21 @@ const schema=(properties,required)=>({type:'object',additionalProperties:false,p
 const uuid={type:'string',format:'uuid'};
 const toolList=[
  {name:'diary_list',description:'Читает собственные записи дневника, 50 на страницу.',inputSchema:schema({offset:{type:'integer',minimum:0}},[])},
- {name:'diary_get',description:'Читает собственную запись, raw, исправленный текст и происхождение даты.',inputSchema:schema({id:uuid},['id'])},
- {name:'diary_create_text',description:'Сохраняет точный текст в собственный дневник. Неизвестная дата остаётся null; requestId повторяется точно.',inputSchema:schema({requestId:uuid,title:{type:'string'},text:{type:'string'},eventDate:{type:['string','null']}},['requestId','text'])}
+ {name:'diary_get',description:'Читает собственную запись, raw, исправленный текст и происхождение даты.',inputSchema:schema({id:uuid,cursor:{type:'string'}},['id'])},
+ {name:'diary_create_text',description:'Сохраняет точный текст в собственный дневник. Неизвестная дата остаётся null; requestId повторяется точно.',inputSchema:schema({requestId:uuid,title:{type:'string'},text:{type:'string'},eventDate:{type:['string','null']},timelineLinks:{"type":"array","items":{"type":"object","additionalProperties":false,"required":["event_id","evidence"],"properties":{"event_id":{"type":"string","format":"uuid"},"evidence":{"type":"string","minLength":1},"offset":{"type":"integer","minimum":0},"fact":{"type":"integer","minimum":0}}}}},['requestId','text'])}
 ];
+// Оба MCP-представления должны вместе уместиться в существующий двухмегабайтный канал Hermes.
+function entryPage(entry,cursor){
+ const value=JSON.stringify(entry),bytes=Buffer.byteLength(value);
+ if(!cursor&&bytes<256*1024)return {entry};
+ const stamp=createHash('sha256').update(value).digest('hex');
+ let offset=0;
+ if(cursor!==undefined){const match=/^([a-f0-9]{64}):(\d+)$/.exec(cursor);if(!match||match[1]!==stamp)throw new DiaryFault('RESTART_DIARY_READ',409);offset=Number(match[2]);}
+ if(!Number.isSafeInteger(offset)||offset<0||offset>=value.length)throw new DiaryFault('INVALID_ARGUMENT');
+ let end=Math.min(value.length,offset+32768);
+ if(end<value.length&&/[\uD800-\uDBFF]/.test(value[end-1]))end--;
+ return {id:entry.id,encoding:'json-text',part:value.slice(offset,end),next_cursor:end<value.length?stamp+':'+end:null,usage:'Собери части JSON по порядку. Для продолжения вызови diary_get с тем же id и cursor=next_cursor.'};
+}
 async function body(req,max=2*1024*1024){const parts=[];let size=0;for await(const part of req){size+=part.length;if(size>max)throw new DiaryFault('TOO_LARGE',413);parts.push(part);}try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts,size)));}catch{throw new DiaryFault('INVALID_ARGUMENT');}}
 function send(res,status,value){if(res.destroyed||res.writableEnded)return;const bytes=Buffer.from(JSON.stringify(value));if(bytes.length>4*1024*1024)throw new DiaryFault('TOO_LARGE',413);res.writeHead(status,{'content-type':'application/json','cache-control':'private, no-store','x-content-type-options':'nosniff'});res.end(bytes);}
 /** Создаёт listener; транспорт не решает owner из тела запроса. */
@@ -27,6 +39,12 @@ export function createDiaryServer(cfg,store,ports){
    const url=new URL(req.url,'http://diary');
    if(req.method==='GET'&&url.pathname==='/health'){send(res,200,{status:'ready'});return;}
    const user=await ports.authenticate(req);
+   const timelineRef=req.method==='HEAD'&&/^\/internal\/timeline-ref\/([a-f0-9-]{36})$/i.exec(url.pathname);
+   if(timelineRef){
+    if(!req.headers.authorization||req.headers['x-brai-user-id']!==user.id||req.headers['x-brai-profile-id']!==user.profileId)throw new DiaryFault('FORBIDDEN',403);
+    const entry=await store.get(user.id,id(timelineRef[1]),user.profileId);
+    res.writeHead(entry.profileId===user.profileId?204:404,{'cache-control':'no-store'});res.end();return;
+   }
    const mutation=req.method!=='GET'&&req.method!=='HEAD';
    if(req.headers.origin&&req.headers.origin!==cfg.origin)throw new DiaryFault('ORIGIN',403);
    if(mutation&&!req.headers.authorization&&req.headers.origin!==cfg.origin)throw new DiaryFault('ORIGIN',403);
@@ -39,9 +57,9 @@ export function createDiaryServer(cfg,store,ports){
      try{
       const name=request.params.name,args=request.params.arguments??{};
       let value;
-      if(name==='diary_get'){if(Object.keys(args).some(k=>k!=='id'))throw new DiaryFault('INVALID_ARGUMENT');value={entry:await store.get(user.id,id(args.id))};}
-      else if(name==='diary_list'){if(Object.keys(args).some(k=>k!=='offset'))throw new DiaryFault('INVALID_ARGUMENT');const offset=args.offset??0;if(!Number.isSafeInteger(offset)||offset<0)throw new DiaryFault('INVALID_ARGUMENT');value=await store.list(user.id,offset);}
-      else if(name==='diary_create_text')value={entry:await store.create(user.id,user.profileId,args)};
+      if(name==='diary_get'){if(Object.keys(args).some(k=>!['id','cursor'].includes(k)))throw new DiaryFault('INVALID_ARGUMENT');value=entryPage(await store.get(user.id,id(args.id),user.profileId),args.cursor);}
+      else if(name==='diary_list'){if(Object.keys(args).some(k=>k!=='offset'))throw new DiaryFault('INVALID_ARGUMENT');const offset=args.offset??0;if(!Number.isSafeInteger(offset)||offset<0)throw new DiaryFault('INVALID_ARGUMENT');value=await store.list(user.id,offset,user.profileId);}
+      else if(name==='diary_create_text')value=entryPage(await store.create(user.id,user.profileId,args));
       else throw new DiaryFault('UNKNOWN_TOOL');
       return {structuredContent:value,content:[{type:'text',text:JSON.stringify(value)}]};
      }catch(e){return {isError:true,content:[{type:'text',text:JSON.stringify({code:e instanceof DiaryFault?e.code:'UNAVAILABLE'})}]};}
@@ -53,7 +71,7 @@ export function createDiaryServer(cfg,store,ports){
    if(url.pathname==='/v1/entries'&&req.method==='GET'){
     const offset=Number(url.searchParams.get('offset')??0);
     if(!Number.isSafeInteger(offset)||offset<0)throw new DiaryFault('INVALID_ARGUMENT');
-    send(res,200,await store.list(user.id,offset));return;
+    send(res,200,await store.list(user.id,offset,user.profileId));return;
    }
    if(url.pathname==='/v1/entries'&&req.method==='POST'){send(res,201,{entry:await store.create(user.id,user.profileId,await body(req))});return;}
    if(url.pathname==='/v1/audio'&&req.method==='POST'){
@@ -63,7 +81,7 @@ export function createDiaryServer(cfg,store,ports){
    }
    const match=/^\/v1\/(entry|upload|file|retry)\/([a-f0-9-]+)$/.exec(url.pathname);
    if(!match)throw new DiaryFault('NOT_FOUND',404);
-   const entry=await store.get(user.id,id(match[2]));
+   const entry=await store.get(user.id,id(match[2]),user.profileId);
    if(match[1]==='file'&&['GET','HEAD'].includes(req.method)){
     const {artifact,url}=await ports.file(entry);const headers={};if(req.headers.range)headers.range=req.headers.range;
     const upstream=await fetch(url,{method:req.method,headers,redirect:'error',signal:AbortSignal.timeout(30000)});

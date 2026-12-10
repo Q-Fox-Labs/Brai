@@ -102,7 +102,8 @@ export async function startMcp(store:ReturnType<typeof createStore>,cfg:McpConfi
     try {
       if(req.url==="/health"&&req.method==="GET"){res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({ready:true,tools:toolDefinitions.map(tool=>tool.name)}));return;}
       const suggest=req.url==="/telegram-topic-suggestion"&&req.method==="POST"?cfg.personal?.suggestTopic:undefined;
-      if(req.url!=="/mcp"&&!suggest){res.writeHead(404).end();return;}
+      const timelineRef=cfg.personal && req.method==='HEAD' && /^\/internal\/timeline-ref\/(D[1-9]\d{0,17})$/.exec(req.url??'');
+      if(req.url!=="/mcp"&&!suggest&&!timelineRef){res.writeHead(404).end();return;}
       const supplied=Buffer.from(req.headers.authorization??"");
       const matches=(token:string)=>{const expected=Buffer.from("Bearer "+token);return supplied.length===expected.length&&timingSafeEqual(supplied,expected);};
       const operator=!suggest&&cfg.personal?.operatorToken!==undefined&&matches(cfg.personal.operatorToken);
@@ -119,6 +120,10 @@ export async function startMcp(store:ReturnType<typeof createStore>,cfg:McpConfi
       if(cfg.personal){
         if(!operator&&(req.headers['x-brai-user-id']!==cfg.personal.userId||req.headers['x-brai-profile-id']!==cfg.personal.profileId)){res.writeHead(403).end();return;}
         try{await cfg.personal.authorize();}catch(error){res.writeHead(error instanceof Error&&error.message==='PERSONAL_AUTH_UNAVAILABLE'?503:403).end();return;}
+      }
+      if(timelineRef){
+        if(operator||!cfg.hosts.includes(req.headers.host??'')){res.writeHead(403).end();return;}
+        res.writeHead(await store.hasTimelineRef(cfg.owner,timelineRef[1])?204:404,{'cache-control':'no-store'}).end();return;
       }
       let body:unknown;
       if(req.method==="POST") {

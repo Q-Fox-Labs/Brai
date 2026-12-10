@@ -1,5 +1,6 @@
 // ABOUTME: Проверяет записи Дневника и структурированный ответ Luna.
 // ABOUTME: Дата загрузки никогда не становится датой события без свидетельства.
+import {advanceEditor} from './timeline.mjs';
 import {createHash} from 'node:crypto';
 export class DiaryFault extends Error { constructor(code,status=400){super(code);this.code=code;this.status=status;} }
 /** Проверяет закрытый объект без исполнения пользовательских ключей. */
@@ -10,9 +11,17 @@ export function date(value){if(value===null)return null;if(typeof value!=='strin
 export function digest(value){return createHash('sha256').update(JSON.stringify(value)).digest('hex');}
 /** Проверяет пользовательский ввод; owner и model недопустимы. */
 export function parseCreate(value,audio=false){
- const p=exact(value,audio?['requestId','filename','mimeType','recordedAt','timezone']:['requestId','text','eventDate','title']);
+ const p=exact(value,audio?['requestId','filename','mimeType','recordedAt','timezone']:['requestId','text','eventDate','title','timelineLinks']);
  const requestId=id(p.requestId);
- if(!audio)return {requestId,text:text(p.text),eventDate:date(p.eventDate??null),title:text(p.title??'Запись дневника',512)};
+ if(!audio){
+  const raw=text(p.text);
+  if(p.timelineLinks!==undefined&&!Array.isArray(p.timelineLinks))throw new DiaryFault('INVALID_ARGUMENT');
+  const links=p.timelineLinks?.map(l=>{exact(l,['event_id','evidence','offset','fact']);const evidence=text(l.evidence);
+   const offset=l.offset??raw.indexOf(evidence),fact=l.fact??0;
+   if(!Number.isSafeInteger(offset)||offset<0||!raw.startsWith(evidence,offset)||!Number.isSafeInteger(fact)||fact<0||l.offset===undefined&&raw.indexOf(evidence,offset+1)!==-1)throw new DiaryFault('INVALID_ARGUMENT');
+   return {event_id:id(l.event_id),evidence,offset,fact};});
+  return {requestId,text:raw,eventDate:date(p.eventDate??null),title:text(p.title??'Запись дневника',512),...(links?.length?{timelineLinks:links}:{})};
+ }
  const filename=text(p.filename,1024),mimeType=text(p.mimeType,255),recordedAt=p.recordedAt??null,timezone=p.timezone??'UTC';
  if(/[\\/\r\n]/.test(filename)||!/^audio\/[a-zA-Z0-9!#$&^_.+-]+$/.test(mimeType))throw new DiaryFault('INVALID_ARGUMENT');
  if(recordedAt!==null&&(typeof recordedAt!=='string'||!/^\d{4}-\d{2}-\d{2}T/.test(recordedAt)||!Number.isFinite(Date.parse(recordedAt))))throw new DiaryFault('INVALID_ARGUMENT');
@@ -33,6 +42,7 @@ export function parseCorrection(raw){
 export async function advance(entry,ports,save){
  let e=structuredClone(entry);
  const update=async patch=>{e={...e,...patch};await save(e);};
+ if(e.editor)return advanceEditor(e,ports,save);
  if(e.state==='awaiting_upload'){
   const a=await ports.artifact(e);
   if(['deleted','deleting','failed'].includes(a.status))throw new DiaryFault(a.status==='failed'?'UPLOAD_INTERRUPTED':'AUDIO_UNAVAILABLE',409);
@@ -40,7 +50,7 @@ export async function advance(entry,ports,save){
   if(a.ownerId!==e.ownerId||a.source!=='diary'||a.kind!=='original')throw new DiaryFault('ARTIFACT_OWNER_MISMATCH',403);
   await update({audioArtifactId:a.artifactId,audioSha256:a.sha256,audioSizeBytes:a.sizeBytes,state:'transcribing'});
  }
- if(e.state==='transcribing'&&(e.processingVersion===2||e.transcriptionRetry))return advanceParts(e,ports,save);
+ if(e.state==='transcribing'&&(e.processingVersion===2||e.processingVersion===3||e.transcriptionRetry))return advanceParts(e,ports,save);
  if(e.state==='transcribing'){
   const result=await ports.transcribe(e);
   if(!result)return e;
@@ -84,7 +94,8 @@ export async function advanceParts(entry,ports,save){
  }
  const plan=validateAudioPlan(e.audioProcessing);
  const persist=async()=>update({audioProcessing:plan,audioProgress:audioProgress(plan)});
- const part=plan.parts.find(p=>!p.correction&&p.rawText!=='');
+ const whole=e.processingVersion===3;
+ const part=plan.parts.find(p=>whole?typeof p.rawText!=='string':!p.correction&&p.rawText!=='');
  if(part){
   if(typeof part.rawText!=='string'){
    const result=await ports.transcribePart(e,part);
@@ -106,6 +117,12 @@ export async function advanceParts(entry,ports,save){
   await persist();return e;
  }
  const rawText=text(plan.parts.map(p=>p.rawText).join('\n\n'));
+ if(whole){
+  const parts=plan.parts.map(({rawText,...p})=>({...p,rawTextSha256:digest(rawText)}));
+  const first=parts[0].transcription;
+  await update({rawText,transcription:{requestId:first.requestId,actualModel:first.actualModel,strategy:'parts-v3',parts,receivedAt:new Date().toISOString()},audioProcessing:{...plan,parts},editor:{version:1,state:'queued'},timelineStatus:{state:'analyzing'},state:'correcting',errorCode:null});
+  return e;
+ }
  const correctedText=text(plan.parts.map(p=>p.correction?.correctedText??'').filter(Boolean).join('\n\n'));
  const dated=plan.parts.map(p=>p.correction).filter(p=>p?.eventDate),dates=[...new Set(dated.map(p=>p.eventDate))];
  const ambiguous=plan.parts.some(p=>p.correction?.eventDate===null&&p.correction.dateEvidence.trim());
