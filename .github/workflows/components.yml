@@ -46,7 +46,9 @@ jobs:
       - name: Verify component tooling
         run: node --test --test-isolation=none deploy/components/*.test.mjs
       - name: Validate component graph and documentation
-        run: node deploy/components/cli.mjs plan
+        env:
+          COMPONENT_BASE: ${{ github.event.pull_request.base.sha || 'refs/remotes/origin/dev' }}
+        run: node deploy/components/cli.mjs plan --base "$COMPONENT_BASE"
       - name: Prepare dependencies
         if: ${{ github.event_name == 'workflow_dispatch' }}
         run: npm ci --no-audit --no-fund

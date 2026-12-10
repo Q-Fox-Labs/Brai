@@ -2993,6 +2993,10 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
                 kwargs["limits"] = _pool_limits
             return kwargs
 
+        if os.environ.get("BRAI_TELEGRAM_LOCAL_SOCKET"):
+            from identity.telegram_local_audio import unix_requests
+            return unix_requests(self, request_kwargs, _pool_limits, _updates_limits, HTTPXRequest)
+
         disable_fallback = os.getenv("HERMES_TELEGRAM_DISABLE_FALLBACK_IPS", "").strip().lower() in {"1", "true", "yes", "on"}
         fallback_ips = [] if disable_fallback else self._fallback_ips()
         if not fallback_ips and not disable_fallback:

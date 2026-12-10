@@ -10,6 +10,7 @@ import sys
 import subprocess
 import tempfile
 import unittest
+import uuid
 import wave
 from unittest.mock import patch
 
@@ -529,6 +530,39 @@ class ManagedVoiceSettingsTests(unittest.TestCase):
                 native_policy, 'protected_config', return_value={'stt': {'enabled': False}}):
             self.assertFalse(native_policy.install_managed_stt(Path('/operator/profile-config.json')))
 
+
+
+
+class DiaryTranscriptReceiptTests(unittest.TestCase):
+    def test_exact_completed_transcript_and_repeat_request(self):
+        import hashlib
+        import sqlite3
+        from identity.tool_client import diary_transcript_args
+        from unittest.mock import patch
+        operation = 'a' * 64
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'HERMES_HOME': folder}):
+            progress = Path(folder) / 'workspace' / '.stt-progress'
+            progress.mkdir(parents=True, mode=0o700)
+            name = hashlib.sha256(json.dumps(['ingress', operation]).encode()).hexdigest() + '.sqlite3'
+            path = progress / name
+            original = 'Начало.\n' + ('Полный текст. ' * 12000) + '\nКонец.'
+            with sqlite3.connect(path) as db:
+                db.execute('CREATE TABLE job(result TEXT)')
+                db.execute('INSERT INTO job VALUES(?)', (original,))
+            path.chmod(0o600)
+            args = diary_transcript_args({'operationId': operation, 'title': 'День'})
+            self.assertEqual(args['text'], original)
+            self.assertEqual(args, diary_transcript_args({'operationId': operation, 'title': 'День'}))
+            self.assertEqual(str(uuid.UUID(args['requestId'])), args['requestId'])
+            with self.assertRaises(ValueError):
+                diary_transcript_args({'operationId': operation, 'ownerId':'other'})
+            with self.assertRaises(FileNotFoundError):
+                diary_transcript_args({'operationId':'b' * 64})
+            target = path.with_suffix('.private')
+            path.rename(target)
+            path.symlink_to(target)
+            with self.assertRaises(OSError):
+                diary_transcript_args({'operationId': operation})
 
 
 if __name__ == '__main__':

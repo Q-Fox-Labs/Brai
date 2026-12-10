@@ -12,7 +12,7 @@ RUN CC=clang CXX=clang++ cmake -S . -B /build -G Ninja -DCMAKE_BUILD_TYPE=Releas
     && cmake --build /build --target telegram-bot-api --parallel 2 && strip /build/telegram-bot-api
 
 FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
-RUN apk add --no-cache ca-certificates libstdc++ libssl3 zlib
+RUN apk add --no-cache ca-certificates libstdc++ libssl3 socat zlib
 COPY --from=build /build/telegram-bot-api /usr/local/bin/telegram-bot-api
 USER nobody:nogroup
 ENTRYPOINT ["/usr/local/bin/telegram-bot-api"]

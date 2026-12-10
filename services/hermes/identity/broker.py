@@ -790,6 +790,14 @@ class Broker:
                 raise ValueError('Invalid tool call')
             if params['name'] in ('publish_file', 'fetch_file'):
                 raise PermissionError('Use bounded artifact port')
+            if params['name'] in ('diary_list', 'diary_get', 'diary_create_text'):
+                if (not request_turn or not request_turn.get('privateChat')
+                        or self.turns.get(peer_uid) is not request_turn):
+                    raise PermissionError('Private diary turn required')
+                result = await self.control.call(method, {'uid': peer_uid, **params}, timeout=1800)
+                if self.turns.get(peer_uid) is not request_turn:
+                    raise PermissionError('Private diary turn changed')
+                return result
             return await self.control.call(method, {'uid': peer_uid, **params}, timeout=1800)
         if method == 'files.configuration' and not params:
             return await self.files.configuration(peer_uid, profile)

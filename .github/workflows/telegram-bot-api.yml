@@ -19,6 +19,8 @@ jobs:
       - name: Check CLI in an offline read-only container
         run: |
           docker run --rm --network none --read-only --cap-drop ALL brai/telegram-bot-api:10.5 --version 2>&1 | grep -F '10.5'
+          docker run --rm --network none --read-only --cap-drop ALL --entrypoint /usr/bin/socat brai/telegram-bot-api:10.5 -V | grep -F 'UNIX'
+          docker image inspect --format '{{.Id}}' brai/telegram-bot-api:10.5 > telegram-bot-api.image-id
           docker save brai/telegram-bot-api:10.5 | gzip > telegram-bot-api.tar.gz
           sha256sum telegram-bot-api.tar.gz > telegram-bot-api.sha256
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -27,5 +29,6 @@ jobs:
           path: |
             telegram-bot-api.tar.gz
             telegram-bot-api.sha256
+            telegram-bot-api.image-id
           if-no-files-found: error
           compression-level: 0
