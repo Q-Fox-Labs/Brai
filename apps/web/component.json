@@ -364,6 +364,7 @@
       "apps/web/tests/timer-http.test.ts",
       "apps/web/tests/workspace-link.test.ts",
       "apps/web/tests/bug-hunt-groups.test.ts",
+      "apps/web/tests/bug-hunt-handoff.test.ts",
       "apps/web/tests/bug-hunt-queue-search.test.ts",
       "apps/web/tests/telegram-display.test.ts",
       "apps/web/tests/telegram-observer.test.ts",

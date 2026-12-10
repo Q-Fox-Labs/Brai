@@ -2,7 +2,7 @@
 import {useEffect,useRef,useState} from "react";
 import {Button} from "@/components/ui/button";
 import {BugHuntError,type BugHuntRequest} from "./api";
-import {type Detail} from "./model";
+import {canPrepareRemediation,type Detail} from "./model";
 
 type Proof={source:string;observed_at:string;fact:string};
 const priorities={low:"Низкий",normal:"Обычный",high:"Высокий",urgent:"Срочный"} as const;
@@ -94,11 +94,8 @@ export function Remediation({detail,userId,reviewer,request}:{detail:Detail;user
   } finally {submitting.current=false;}
  }
  const finding=detail.investigation;
- const versions=Object.entries(detail.report.observation).filter(([key,value])=>
-  ["commit_sha","component_version","deployment_revision"].includes(key) && typeof value==="string" && value.trim() && value.trim().toLowerCase()!=="unknown");
- const versionMatches=versions.every(([key,value])=>finding?.result?.scope[key]===value);
  const priorityText=task?.priority ? priorities[task.priority] : prioritySupported ? "не задан" : "недоступен в этой версии";
- const confirmed=versionMatches && finding?.id && finding.result?.verdict==="confirmed" && detail.case.review_state!=="archived";
+ const confirmed=finding?.id && canPrepareRemediation(detail);
  return <section className="bh-card-section" aria-label="Исправление">
   <h3>Поручение на исправление</h3>
   {error && <p role="alert" className="bh-error">{error}</p>}
