@@ -1,5 +1,6 @@
 // ABOUTME: Получает счётчик XFS у локального оператора по подтверждённому профилю DEV.
 // ABOUTME: Права на выбор владельца проверяет вызывающий административный или персональный вход.
+import {fileURLToPath} from 'node:url';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { spawn, execFile } from 'node:child_process';
@@ -23,11 +24,21 @@ export function storageUsage(profile) {
   });
 }
 
-export async function* projectFiles(profile) {
-  const proc = spawn('/usr/bin/python3', ['-I','-B',operator,'projects'], {stdio:['pipe','pipe','ignore']});
+export async function* projectFiles(profile, admin=false) {
+  yield* operatorRows(['-I','-B',operator,admin && profile.role === 'guest' ? 'archived-projects' : 'projects'], profile);
+}
+
+export async function* managedFiles(profile, admin=false) {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  yield* operatorRows(['-I','-B','-c',
+    "import sys,runpy; sys.path.insert(0,sys.argv[1]); runpy.run_module('identity.storage_managed',run_name='__main__')",root], profile, admin);
+}
+
+async function* operatorRows(argv,profile,admin=false) {
+  const proc = spawn('/usr/bin/python3', argv, {stdio:['pipe','pipe','ignore']});
   const completion = once(proc,'close').catch(() => [-1]);
   proc.stdin.on('error', () => {});
-  proc.stdin.end(JSON.stringify({userId:profile.userId,role:profile.role}));
+  proc.stdin.end(JSON.stringify({userId:profile.userId,role:profile.role,...(admin ? {admin:true} : {})}));
   try {
     for await (const line of createInterface({input:proc.stdout,crlfDelay:Infinity})) yield JSON.parse(line);
     if ((await completion)[0] !== 0) throw new Error('SOURCE_UNAVAILABLE');

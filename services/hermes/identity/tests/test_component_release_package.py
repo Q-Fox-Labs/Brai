@@ -15,6 +15,17 @@ COMPONENT = ROOT/'services/hermes/component.json'
 PREFIX = 'services/hermes/identity/'
 REQUIRED = {PREFIX + name for name in ('ordinary_admission.py','profile_release.py',
             'transport_inbox.py','update_inbox.py','release-contract.json')}
+PROJECT_ENTRYPOINTS = {PREFIX + name for name in (
+    'development_claim.py', 'development_runner.py', 'project_execution_command.py',
+    'project_compose_engine.py', 'project_publication_edge.py', 'storage_managed.py', 'storage_project_file.py',
+)}
+PROJECT_MODULES = {PREFIX + name for name in (
+    'development.py', 'development_decisions.py', 'development_interactions.py', 'development_telegram.py',
+    'project_ports.py', 'project_execution.py', 'project_execution_product.py', 'project_file_delivery.py',
+    'project_compose.py', 'project_compose_runtime.py',
+    'project_compose_spec.py', 'project_publication.py', 'storage_cleanup.py', 'storage_selection.py',
+    'storage-delete.mjs',
+)}
 CHECKS = {PREFIX + 'tests/' + name for name in ('test_ordinary_admission.py','test_ordinary_batches.py',
           'test_ordinary_boundaries.py','test_ordinary_uds_root.py','test_profile_release.py',
           'test_release_contract.py','test_transport_inbox.py','test_update_inbox.py',
@@ -110,8 +121,11 @@ process.stdout.write(JSON.stringify({path:result.path,files:result.files}));'''
 
     def test_real_packager_delivers_importable_factory_closure_and_contract(self):
         component=json.loads(COMPONENT.read_text())
-        self.assertTrue(REQUIRED <= set(component['inputs']['runtime']))
-        self.assertTrue(REQUIRED <= set(component['delivery']['files']))
+        required = REQUIRED | PROJECT_ENTRYPOINTS | PROJECT_MODULES
+        self.assertTrue(required <= set(component['inputs']['runtime']))
+        self.assertTrue(required <= set(component['delivery']['files']))
+        self.assertTrue(PROJECT_ENTRYPOINTS <= set(component['executableSources']))
+        self.assertTrue(PROJECT_ENTRYPOINTS <= set(component['delivery']['entrypoints']))
         self.assertTrue((CHECKS | FIXTURES) <= set(component['inputs']['checks']))
         identity=[path for path in component['delivery']['files'] if path.startswith(PREFIX)]
         with tempfile.TemporaryDirectory() as directory:
@@ -132,6 +146,9 @@ process.stdout.write(result.path);'''
             env={**os.environ,'PYTHONPATH':str(artifact/'services/hermes'),'PYTHONDONTWRITEBYTECODE':'1'}
             subprocess.run([sys.executable,'-B','-c',
                 'from identity import native_ingress,ordinary_admission,profile_release,transport_inbox,update_inbox; '
+                'from identity import development_claim,development_runner,project_ports,project_execution_command; '
+                'from identity import project_compose_engine,project_publication_edge,storage_cleanup,storage_managed; '
+                'from identity import project_execution_product,project_file_delivery,storage_project_file; '
                 'native_ingress._verify_release_contract()'],cwd=root,env=env,check=True,capture_output=True,text=True)
             for path in REQUIRED:
                 self.assertTrue((artifact/path).is_file(),path)

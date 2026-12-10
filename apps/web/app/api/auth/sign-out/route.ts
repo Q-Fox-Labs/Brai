@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 /** Отзывает сессию, закрывает SSE и удаляет cookie только при подтверждённом выходе. */
 export async function POST(request: Request) {
  try {
-  checkOrigin(request); const session = await requireSession(request);
+  checkOrigin(request); const session = await requireSession(request, "admin-storage");
   const reply = await authRequest(request, "sign-out");
   if (reply.status >= 200 && reply.status < 300) {
    webRuntime().hub.invalidate(session.session.id);

@@ -38,11 +38,12 @@ async def terminate(child):
 class LifecycleRunner:
     """Получать только доверенные Auth-задания, не параметры личного worker."""
 
-    def __init__(self, control, command, *, interval=2, renew_interval=10):
+    def __init__(self, control, command, *, interval=2, renew_interval=10, project_wake=None):
         if (not isinstance(command, list) or not command
                 or not all(isinstance(value, str) and value for value in command)
                 or not Path(command[0]).is_absolute()):
             raise ValueError('Invalid lifecycle command')
+        self.project_wake = project_wake
         self.control, self.command = control, command
         self.interval, self.renew_interval = interval, renew_interval
         self.worker_id = 'broker-' + uuid.uuid4().hex
@@ -108,6 +109,8 @@ class LifecycleRunner:
         operation = response.get('operation')
         if operation is None:
             return False
+        if self.project_wake is not None:
+            self.project_wake.set()
         try:
             success = await self.execute(operation)
             error_code = None if success else 'PROFILE_FAILED'
@@ -137,6 +140,8 @@ class LifecycleRunner:
         await self.control.call('identity.lifecycle-complete', {
             'operationId': operation['id'], 'leaseToken': operation['leaseToken'],
             'success': success, **({'errorCode': error_code} if error_code else {})}, timeout=12)
+        if self.project_wake is not None:
+            self.project_wake.set()
         return True
 
     async def reconcile_storage(self, pending_dir, command):
@@ -168,5 +173,7 @@ class LifecycleRunner:
             except asyncio.CancelledError:
                 raise
             except Exception:
+                if self.project_wake is not None:
+                    self.project_wake.set()
                 processed = False
             await asyncio.sleep(0 if processed else self.interval)

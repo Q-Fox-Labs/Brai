@@ -339,8 +339,8 @@ class Bridge:
 _authorized_telegram = ContextVar('brai_identity_authorized_telegram', default=None)
 
 
-async def serve_chat_control(path, handler, release=None, operator_assignment=None):
-    """Открыть private UDS существующего ingress только для root Control."""
+async def serve_chat_control(path, handler, release=None, operator_assignment=None, project_file=None):
+    """Открыть private UDS ingress для процессов с root UID."""
     target = Path(path)
     if not target.is_absolute() or not target.parent.is_dir():
         raise PermissionError('Invalid ingress control path')
@@ -391,6 +391,9 @@ async def serve_chat_control(path, handler, release=None, operator_assignment=No
             methods = {'chats.control': handler}
             if operator_assignment is not None:
                 methods['operator.assignment'] = operator_assignment
+            if project_file is not None:
+                from .project_file_delivery import PORT
+                methods[PORT] = project_file
             if release is not None:
                 methods.update({'release.begin': release.begin, 'release.status': release.status,
                                 'release.resume': release.resume, 'release.commit': release.commit,

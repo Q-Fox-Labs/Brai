@@ -7,6 +7,176 @@
   },
   "methods": [
     {
+      "name": "storage.delete",
+      "description": "Сверяет команду владельца и удаляет только выбранные версии через штатный сервис.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "uid",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        {
+          "name": "op",
+          "required": true,
+          "schema": {
+            "enum": [
+              "select",
+              "notice",
+              "apply"
+            ]
+          }
+        },
+        {
+          "name": "items",
+          "required": false,
+          "schema": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "area",
+                "id",
+                "version"
+              ],
+              "properties": {
+                "area": {
+                  "enum": [
+                    "artifact",
+                    "project",
+                    "docker",
+                    "publication"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                },
+                "version": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "item",
+          "required": false,
+          "schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "area",
+              "id",
+              "version"
+            ],
+            "properties": {
+              "area": {
+                "enum": [
+                  "artifact",
+                  "project",
+                  "docker",
+                  "publication"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "version": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            }
+          }
+        },
+        {
+          "name": "text",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "commandId",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "ownerId",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "profileId",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "role",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "telegramId",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "message",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "replyToMessageId",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "generation",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "threadId",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "result": {
+        "name": "outcome",
+        "schema": {
+          "type": "object"
+        }
+      }
+    },
+    {
       "name": "storage.files",
       "description": "List metadata for the authenticated owner. Filters apply across both sources before paging; cursors bind the owner and original query.",
       "paramStructure": "by-name",
@@ -62,7 +232,9 @@
           "schema": {
             "enum": [
               "project",
-              "artifact"
+              "artifact",
+              "docker",
+              "publication"
             ]
           }
         },
@@ -103,6 +275,13 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        {
+          "name": "includeManaged",
+          "required": false,
+          "schema": {
+            "const": true
+          }
         }
       ],
       "result": {
@@ -112,11 +291,29 @@
           "required": [
             "items",
             "total",
-            "nextCursor", "status", "missing"
+            "nextCursor",
+            "status",
+            "missing"
           ],
           "properties": {
-            "status": {"enum": ["building", "ready"]},
-            "missing": {"type": "array", "uniqueItems": true, "items": {"enum": ["project", "artifact"]}},
+            "status": {
+              "enum": [
+                "building",
+                "ready"
+              ]
+            },
+            "missing": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "project",
+                  "artifact",
+                  "docker",
+                  "publication"
+                ]
+              }
+            },
             "items": {
               "type": "array",
               "items": {
@@ -162,7 +359,9 @@
                   "area": {
                     "enum": [
                       "project",
-                      "artifact"
+                      "artifact",
+                      "docker",
+                      "publication"
                     ]
                   },
                   "purpose": {
@@ -196,7 +395,10 @@
                     "type": "string"
                   },
                   "modified": {
-                    "type": "string"
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 }
               }

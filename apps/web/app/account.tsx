@@ -12,7 +12,7 @@ import Timer from "./timer";
 import ExistingAgentScreen from "./agent/screen";
 import TelegramAgentEntry from "./agent/telegram-entry";
 import AdminChats from "./agent/admin-chats";
-import AdminScreen from "./admin/screen";
+import AdminScreen, { AdminStorageOverview } from "./admin/screen";
 import DoScreen from "./do/screen";
 import Navigation from "./navigation";
 import WorkspaceFrame from "./shell/workspace-frame";
@@ -42,7 +42,7 @@ function AccountSession({ telegramIdentity, ssoPreview, authContinuation, initia
  const [busy, setBusy] = useState(false), [message, setMessage] = useState("");
  const locked = useRef(false);
  const verificationPending = useRef<{ email: string; accepted: boolean } | null>(null);
- useEffect(() => { if (pathname === "/auth" && user) window.location.replace(authContinuation ?? "/"); else if (pathname === "/auth" && ssoPreview && ready && !user) window.location.replace("/api/auth/sso/start"); else if (pathname !== "/auth" && ready && !user && !exiting) window.location.replace("/auth"); }, [pathname, user, ready, exiting, authContinuation, ssoPreview]);
+ useEffect(() => { if (pathname === "/auth" && user) window.location.replace(user.role === "admin" ? "/admin" : authContinuation ?? "/"); else if (pathname === "/auth" && ssoPreview && ready && !user) window.location.replace("/api/auth/sso/start"); else if (pathname !== "/auth" && ready && !user && !exiting) window.location.replace("/auth"); }, [pathname, user, ready, exiting, authContinuation, ssoPreview]);
  const generation = useRef(0);
  const refreshRequest = useRef<AbortController | null>(null);
  const refresh = useCallback(async (expectedEmail?: string) => {
@@ -51,14 +51,15 @@ function AccountSession({ telegramIdentity, ssoPreview, authContinuation, initia
   const current = generation.current;
   const request = new AbortController(); refreshRequest.current = request;
   try {
-   const response = await fetch("/api/auth/session", { cache: "no-store", signal: request.signal });
+   const sessionUrl = pathname === "/auth" || pathname === "/admin" ? "/api/auth/session?scope=admin-storage" : "/api/auth/session";
+   const response = await fetch(sessionUrl, { cache: "no-store", signal: request.signal });
    if (current !== generation.current) return false;
    if (response.ok) { const data = await response.json() as { user: User }; if (current !== generation.current) return false; if (expectedEmail && data.user.email?.trim().toLowerCase() !== expectedEmail.trim().toLowerCase()) return false; setUser(data.user); setReady(true); return true; }
    else if (response.status === 401) { setUser(null); setReady(true); }
   } catch { /* Потеря связи не превращает подтверждённый вход в успешный выход. */ }
   finally { if (refreshRequest.current === request) refreshRequest.current = null; }
   return false;
- }, []);
+ }, [pathname]);
  useEffect(() => {
   const revalidate = () => { if (!locked.current && document.visibilityState === "visible") void refresh(); };
   if (initialSession.status === "unavailable") revalidate();
@@ -116,6 +117,11 @@ function AccountSession({ telegramIdentity, ssoPreview, authContinuation, initia
  };
  if (!ready) return <div className="workspace-shell brai-workspace-shell"><main className="p-8"><p role="status">Сервис входа временно недоступен. Повторим подключение автоматически.</p><Button className="mt-4" onClick={() => { void refresh(); }}>Повторить подключение</Button></main></div>;
  if (user && pathname === "/auth") return <main role="status" className="p-8">Открываем Brai…</main>;
+ if (user?.role === "admin" && pathname === "/admin" && !exiting) return <div className="workspace-shell brai-workspace-shell">
+  <header className="admin-section-heading px-6 py-2"><span>{user.name}</span><Button variant="outline" onClick={() => { void logout(); }}>Выйти</Button></header>
+  {message && <p role="alert">{message}</p>}
+  <div className="workspace-content"><AdminStorageOverview key={user.id} userId={user.id} /></div>
+ </div>;
  if (user && !exiting) return <AlertsProvider key={user.id} userId={user.id} onUnauthorized={unauthorized}><div className="workspace-shell brai-workspace-shell">
   <Navigation key={user.id} timerElapsed={timerElapsed} email={user.name || user.email || "Пользователь"} admin={(user.role === "creator" || user.role === "admin") && user.status === "active"} showAgent={agentMode === "hermes_telegram" || canUseGlobalAgent(user)} onLogout={() => { void logout(); }} />
   <div className="workspace-content"><AccountScreens key={user.id} view={view} user={user} agentMode={agentMode} telegramBotUsername={telegramBotUsername} telegramObserverEnabled={telegramObserverEnabled} onLogout={() => { void logout(); }} onUnauthorized={unauthorized} accountMessage={message} onTimerElapsed={onTimerElapsed} /></div>

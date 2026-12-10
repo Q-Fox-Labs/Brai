@@ -78,7 +78,7 @@ test('OpenRPC inventory and references match private methods', async () => {
   assert.deepEqual(rpc.methods.map(item => item.name).sort(), [
     'identity.lifecycle-claim','identity.lifecycle-renew','identity.lifecycle-complete',
     'identity.get','identity.resolve','telegram.access','telegram.access-commit','telegram.accounts','telegram.avatar-photo','telegram.link','telegram.unlink','identity.link-redeem','identity.invite-redeem','identity.profile-ready','authorize','identity.revalidate','login.send','login.send-reply',
-    'storage.files','storage.usage','permissions.bootstrap','tools.list','tools.call','files.configuration','files.get','files.list','files.prepare','artifacts.publish','artifacts.fetch',
+    'storage.delete','storage.files','storage.usage','permissions.bootstrap','tools.list','tools.call','files.configuration','files.get','files.list','files.prepare','artifacts.publish','artifacts.fetch',
     'dialogues.topic-suggestion'
   ].sort());
   const visit = async (node, base, document) => {

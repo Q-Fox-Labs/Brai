@@ -31,6 +31,8 @@ class RouteLedger:
         self.db.execute('CREATE TABLE IF NOT EXISTS messages (owner TEXT, chat TEXT, thread TEXT, message TEXT, outgoing INTEGER NOT NULL, PRIMARY KEY(owner,chat,thread,message,outgoing))')
         self.db.execute('CREATE TABLE IF NOT EXISTS topic_names (bot TEXT, chat TEXT, thread TEXT, owner TEXT, state TEXT NOT NULL, PRIMARY KEY(bot,chat,thread))')
         self.db.execute('CREATE TABLE IF NOT EXISTS avatar_welcome (owner TEXT, chat TEXT, PRIMARY KEY(owner,chat))')
+        self.db.execute('CREATE TABLE IF NOT EXISTS project_file_delivery '
+                        '(operation TEXT PRIMARY KEY, state TEXT NOT NULL, message TEXT)')
 
     @staticmethod
     def owner(profile):
@@ -74,6 +76,22 @@ class RouteLedger:
         """Однократно зарезервировать отправку перед сетью, включая неизвестный исход."""
         return self.db.execute('INSERT OR IGNORE INTO avatar_welcome VALUES (?,?)',
                                (self.owner(profile), chat)).rowcount == 1
+
+    def project_file_receipt(self, operation):
+        row = self.db.execute('SELECT state,message FROM project_file_delivery WHERE operation=?',
+                              (operation,)).fetchone()
+        if row is None:
+            return None
+        state, message = row
+        return {'status': state, **({'messageId': message} if message is not None else {})}
+
+    def claim_project_file_delivery(self, operation):
+        return self.db.execute("INSERT OR IGNORE INTO project_file_delivery VALUES (?,'outcome_unknown',NULL)",
+                               (operation,)).rowcount == 1
+
+    def finish_project_file_delivery(self, operation, state, message=None):
+        self.db.execute("UPDATE project_file_delivery SET state=?,message=? WHERE operation=? AND state='outcome_unknown'",
+                        (state, message, operation))
 
     def stage_topic_name(self, route, owner):
         """Учитывать подтверждённое Telegram создание только один раз."""

@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { Pool } from "pg";
 import type { Config } from "./config.js";
 import { telegramAccess } from "./telegram-access.js";
-import { adminAction } from "./admin.js";
+import { adminAction, storageAdminOperation } from "./admin.js";
 import { lifecycleReadiness, lifecycleWorker } from "./lifecycle.js";
 import { issueCode } from "./login-code.js";
 import { getIdentity, issueTelegramLink, profileReady, provision, redeemInvite, redeemTelegramLink, registerWelcome, resolveTelegram, unlinkTelegram } from "./identity.js";
@@ -45,18 +45,18 @@ const admin={
  "role-set":z.strictObject({userId:id,role,requestId:id.optional()}),"status-set":z.strictObject({userId:id,status,requestId:id.optional()}),
  "sessions-revoke":z.strictObject({userId:id}),"invite-create":z.strictObject({role:inviteRole.optional()}),
  "invite-list":z.strictObject({}),"invite-revoke":z.strictObject({inviteId:id}),
- "admin-audit":z.strictObject({userId:id,action:z.enum(["memory.list","memory.read","chats.list","chats.read","chats.pause","chats.resume","artifacts.list","artifacts.read","personal.read"])})
+ "admin-audit":z.strictObject({userId:id,action:z.enum(["memory.list","memory.read","chats.list","chats.read","chats.pause","chats.resume","artifacts.list","artifacts.read","personal.read","storage.read"])})
 };
 export const v2Subjects=Object.fromEntries([...Object.keys(trusted),...Object.keys(admin),"login-code-redeem"].map(name=>[name,"brai.auth.v2."+name]));
 type Handler=(request:Request)=>Promise<Response>;
 function parse<T>(schema:z.ZodType<T>,value:unknown):T {const parsed=schema.safeParse(value);if(!parsed.success)throw new Error("Invalid request");return parsed.data;}
 /** Возвращает действующий идентификатор сессии после проверки Better Auth и БД. */
-export async function sessionIdentity(pool:Pool,cfg:Config,handler:Handler,headers:Headers) {
+export async function sessionIdentity(pool:Pool,cfg:Config,handler:Handler,headers:Headers,storageAdmin=false) {
  const response=await handler(new Request(cfg.origin+"/api/auth/get-session",{method:"GET",headers}));
  if(!response.ok)return null;
  const session=await response.json() as {user?:{id?:unknown},session?:{id?:unknown}}|null;
  if(typeof session?.user?.id!=="string"||typeof session.session?.id!=="string")return null;
- const result=await pool.query('SELECT u.id,u.name,i.role,i.status,i.telegram_id AS "telegramId",i.profile_id AS "profileId" FROM brai_identity i JOIN "user" u ON u.id=i.user_id JOIN "session" s ON s."userId"=i.user_id WHERE i.user_id=$1 AND i.status=\'active\' AND i.role=\'creator\' AND s.id=$2 AND s.brai_generation=i.lifecycle_generation AND s."expiresAt">now()',[session.user.id,session.session.id]);
+ const result=await pool.query('SELECT u.id,u.name,i.role,i.status,i.telegram_id AS "telegramId",i.profile_id AS "profileId" FROM brai_identity i JOIN "user" u ON u.id=i.user_id JOIN "session" s ON s."userId"=i.user_id WHERE i.user_id=$1 AND i.status=\'active\' AND (i.role=\'creator\' OR ($3 AND i.role=\'admin\')) AND s.id=$2 AND s.brai_generation=i.lifecycle_generation AND s."expiresAt">now()',[session.user.id,session.session.id,storageAdmin]);
  return result.rows[0]?{...result.rows[0],sessionId:session.session.id}:null;
 }
 /** Исполняет валидированный запрос; секреты не попадают в ошибки транспорта. */
@@ -90,8 +90,9 @@ export async function v2(operation:string,input:unknown,cfg:Config,pool:Pool,han
   const response=await handler(new Request(cfg.origin+"/api/auth/brai/telegram-redeem",{method:"POST",headers,body:JSON.stringify(request.body)}));
   const text=await response.text();return {status:response.status,body:text?JSON.parse(text):null,setCookies:response.headers.getSetCookie()};
  }
- const user=await sessionIdentity(pool,cfg,handler,headers);
+ const body=request.body as Record<string,string>;
+ const user=await sessionIdentity(pool,cfg,handler,headers,storageAdminOperation(operation,body));
  if(!user)return {status:401,body:{code:"UNAUTHORIZED"},setCookies:[]};
- const result=await adminAction(pool,cfg.secret,user.id,operation as keyof typeof admin,request.body as Record<string,string>,user.sessionId);
+ const result=await adminAction(pool,cfg.secret,user.id,operation as keyof typeof admin,body,user.sessionId);
  return {...result,setCookies:[]};
 }

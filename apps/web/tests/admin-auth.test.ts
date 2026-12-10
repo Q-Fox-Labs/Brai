@@ -22,12 +22,36 @@ new Function("require", "module", "exports", output)((name: string) => imports[n
 test("admin operations reject users and bad origin before publishing", async () => {
  sent = 0; role = "user";
  assert.equal((await mod.exports.GET(new Request("https://brai.test/api/admin?operation=users-list"))).status, 403);
- role = "admin";
+ role = "creator";
  assert.equal((await mod.exports.POST(new Request("https://brai.test/api/admin", { method: "POST", body: JSON.stringify({ operation: "invite-create" }) }))).status, 403);
  assert.equal(sent, 0);
 });
+test("scoped admin can only list users and read storage across owners", async () => {
+ role = "admin"; sent = 0; responseBody = { usedBytes: 17, limitBytes: null };
+ const get = (operation: string, input = "") => new Request(`https://brai.test/api/admin?operation=${operation}${input}`, {
+  headers: { cookie: "session=storage-admin" },
+ });
+ assert.equal((await mod.exports.GET(get("users-list"))).status, 200);
+ assert.equal(subject, "brai.auth.v2.users-list");
+ for (const op of ["admin-storage-usage", "admin-storage-files"]) {
+  assert.equal((await mod.exports.GET(get(op, "&userId=other-owner"))).status, 200);
+  assert.equal(subject, `brai.hermes.identity.v1.${op}`);
+  assert.deepEqual(payload, { userId: "other-owner", headers: { cookie: "session=storage-admin", origin: "https://brai.test" } });
+ }
+ for (const op of ["users-get", "invite-list", "user-telegram-profiles", "admin-memory-list", "admin-chats-list", "admin-personal-get", "admin-artifacts-download"]) {
+  assert.equal((await mod.exports.GET(get(op, "&userId=other-owner"))).status, 403);
+ }
+ const change = new Request("https://brai.test/api/admin", {method: "POST", headers: {origin: "https://brai.test"},
+  body: JSON.stringify({operation: "role-set", userId: "other-owner", role: "admin"})});
+ assert.equal((await mod.exports.POST(change)).status, 403);
+ for (const denied of ["guest", "user"]) {
+  role = denied;
+  assert.equal((await mod.exports.GET(get("admin-storage-files", "&userId=other-owner"))).status, 403);
+ }
+ assert.equal(sent, 3);
+});
 test("access operations preserve request IDs and require an active administrator and origin", async () => {
- role = "admin"; sent = 0;
+ role = "creator"; sent = 0;
  for (const [operation, input] of [["users-add", { telegramId: "123" }], ["users-revoke", { userId: "target" }]] as const) {
   const body = { operation, requestId: "request-id", ...input };
   const response = await mod.exports.POST(new Request("https://brai.test/api/admin", { method: "POST", headers: { origin: "https://brai.test", "content-type": "application/json" }, body: JSON.stringify(body) }));
@@ -40,7 +64,7 @@ test("access operations preserve request IDs and require an active administrator
  assert.equal(sent, 3);
 });
 test("chat pause and resume use POST once and preserve actor and target", async () => {
- role="admin";serviceStatus="";sent=0;
+ role="creator";serviceStatus="";sent=0;
  const post=(body:object,origin="https://brai.test")=>new Request("https://brai.test/api/admin",{method:"POST",headers:{origin,cookie:"session=actor","content-type":"application/json"},body:JSON.stringify(body)});
  for(const operation of ["admin-chats-pause","admin-chats-resume"]){
   const body={operation,userId:"target",chatId:"chat",source:"telegram"};
@@ -48,7 +72,7 @@ test("chat pause and resume use POST once and preserve actor and target", async 
   assert.equal((await mod.exports.POST(post({...body,userId:""}))).status,400);
   assert.equal((await mod.exports.POST(post({...body,userId:"__quarantine__"}))).status,400);
   assert.equal((await mod.exports.POST(post(body,"https://evil.test"))).status,403);
-  role="user";assert.equal((await mod.exports.POST(post(body))).status,403);role="admin";
+  role="user";assert.equal((await mod.exports.POST(post(body))).status,403);role="creator";
   const before=sent;
   assert.equal((await mod.exports.POST(post(body))).status,200);
   assert.equal(sent,before+1);
@@ -61,14 +85,14 @@ test("chat pause and resume use POST once and preserve actor and target", async 
  }
 });
 test("admin data reads require an explicit target and keep the actor cookie", async () => {
- role = "admin"; sent = 0;
+ role = "creator"; sent = 0;
  assert.equal((await mod.exports.GET(new Request("https://brai.test/api/admin?operation=admin-memory-list"))).status, 400);
  const response = await mod.exports.GET(new Request("https://brai.test/api/admin?operation=admin-memory-list&userId=target", { headers: { cookie: "session=actor" } }));
  assert.equal(response.status, 200); assert.equal(sent, 1);
  assert.deepEqual(payload, { userId: "target", headers: { cookie: "session=actor", origin: "https://brai.test" } });
 });
 test("download forwards the authorized descriptor and target to the stream adapter", async () => {
- role = "admin";
+ role = "creator";
  const request = () => new Request("https://brai.test/api/admin?operation=admin-artifacts-download&userId=target&artifactId=file", { headers: { cookie: "session=actor" } });
  responseBody = { artifactId: "file", filename: "тест.txt", sizeBytes: 7, sha256: "a".repeat(64), mimeType: "text/plain" };
  const response = await mod.exports.GET(request());
@@ -80,7 +104,7 @@ test("RELEASE streams ready files only after the standard owner-checked metadata
  const environment = process.env.BRAI_ENVIRONMENT;
  try {
   process.env.BRAI_ENVIRONMENT = "release";
-  role = "admin"; serviceStatus = "";
+  role = "creator"; serviceStatus = "";
   const descriptor = { ownerId: "target", status: "ready", artifactId: "file", filename: "source.ogg", sizeBytes: 8, sha256: "b".repeat(64), mimeType: "audio/ogg" };
   responseBody = descriptor;
   const request = () => new Request("https://brai.test/api/admin?operation=admin-artifacts-download&userId=target&artifactId=file", { headers: { cookie: "session=actor" } });
@@ -99,7 +123,7 @@ test("RELEASE streams ready files only after the standard owner-checked metadata
  }
 });
 test("NATS service errors preserve safe status before parsing non-JSON bodies", async () => {
- role = "admin";
+ role = "creator";
  try {
   for (const [status, code] of [["400", "INVALID_ARGUMENT"], ["403", "FORBIDDEN"], ["404", "NOT_FOUND"], ["413", "PAYLOAD_TOO_LARGE"], ["503", "SOURCE_UNAVAILABLE"]]) {
    serviceStatus = status;
@@ -109,7 +133,7 @@ test("NATS service errors preserve safe status before parsing non-JSON bodies", 
  } finally { serviceStatus = ""; }
 });
 test("archive permits admin reads but rejects user-management writes", async () => {
- role = "admin"; serviceStatus = ""; responseBody = { items: [] }; sent = 0;
+ role = "creator"; serviceStatus = ""; responseBody = { items: [] }; sent = 0;
  const read = await mod.exports.GET(new Request("https://brai.test/api/admin?operation=admin-memory-list&userId=__quarantine__"));
  assert.equal(read.status, 200); assert.equal(sent, 1);
  for (const operation of ["role-set", "status-set", "sessions-revoke"]) {
@@ -120,7 +144,7 @@ test("archive permits admin reads but rejects user-management writes", async () 
 });
 
 test("chat tail parameters reach the existing owner API and numeric limits stay numeric", async () => {
- role = "admin"; serviceStatus = ""; responseBody = { messages: [], nextCursor: null };
+ role = "creator"; serviceStatus = ""; responseBody = { messages: [], nextCursor: null };
  const response = await mod.exports.GET(new Request("https://brai.test/api/admin?operation=admin-chats-get&userId=target&chatId=chat&order=desc&limit=50"));
  assert.equal(response.status, 200);
  assert.deepEqual(payload, {userId:"target",chatId:"chat",order:"desc",limit:50,headers:{origin:"https://brai.test"}});
@@ -135,7 +159,7 @@ test("preview keeps the actor session and uses the DEV origin only for the share
  try {
   process.env.BRAI_ENVIRONMENT="dev";process.env.WEB_ORIGIN="https://preview.example.test";
   process.env.WEB_SSO_HUB_ORIGIN="https://dev.example.test";process.env.WEB_SSO_PREVIEW_ORIGINS="https://preview.example.test";
-  role="admin";sent=0;serviceStatus="";responseBody={items:[],nextCursor:null};
+  role="creator";sent=0;serviceStatus="";responseBody={items:[],nextCursor:null};
   for (const operation of ["admin-chats-list","admin-chats-get","admin-artifacts-download"]) {
    const extra=operation==="admin-chats-get"?"&chatId=chat":operation==="admin-artifacts-download"?"&artifactId=file":"";
    const response=await mod.exports.GET(new Request("https://preview.example.test/api/admin?operation="+operation+"&userId=target"+extra,{headers:{cookie:"session=preview-admin"}}));
@@ -151,7 +175,7 @@ test("preview keeps the actor session and uses the DEV origin only for the share
   role="user";
   assert.equal((await mod.exports.GET(new Request("https://preview.example.test/api/admin?operation=admin-chats-list&userId=target"))).status,403);
   assert.equal(sent,before);
- } finally {names.forEach((name,i)=>{if(saved[i]===undefined)delete process.env[name];else process.env[name]=saved[i];});role="admin";}
+ } finally {names.forEach((name,i)=>{if(saved[i]===undefined)delete process.env[name];else process.env[name]=saved[i];});role="creator";}
 });
 
 test("real Control reproduces the preview refusal and accepts the same admin cookie through Web", async () => {
@@ -166,7 +190,7 @@ test("real Control reproduces the preview refusal and accepts the same admin coo
    registry:async()=>({version:1,profiles:{1001:{userId:"target",profileId:"p",status:"active"}}}),
    authCall:async(operation:string,input:{headers:{cookie:string;origin:string}})=>{
     assert.equal(input.headers.cookie,cookie);assert.equal(input.headers.origin,hub);
-    if(operation==="session")return {status:200,body:{session:{},user:{id:"actor",role:"admin",status:"active"}}};
+    if(operation==="session")return {status:200,body:{session:{},user:{id:"actor",role:"creator",status:"active"}}};
     assert.equal(operation,"admin-audit");audits++;return {status:200};
    },
    chatRead:async()=>{reads++;return {items:[{id:"chat",title:"Проверочный диалог",updatedAt:"2026-11-09T00:00:00Z"}],nextCursor:null};},
@@ -175,20 +199,20 @@ test("real Control reproduces the preview refusal and accepts the same admin coo
   // Прежний payload воспроизводит 403 до чтения и аудита даже при правильной cookie.
   const rejected=await ownerControl.invoke("admin-chats-list",{headers:{cookie,origin:preview},userId:"target"});
   assert.equal(rejected.status,403);assert.equal(reads,0);assert.equal(audits,0);
-  role="admin";serviceStatus="";
+  role="creator";serviceStatus="";
   const response=await mod.exports.GET(new Request(preview+"/api/admin?operation=admin-chats-list&userId=target",{headers:{cookie}}));
   assert.equal(response.status,200);assert.equal((await response.json()).items[0].title,"Проверочный диалог");
   assert.equal(reads,1);assert.equal(audits,1);
   role="user";
   assert.equal((await mod.exports.GET(new Request(preview+"/api/admin?operation=admin-chats-list&userId=target",{headers:{cookie}}))).status,403);
   assert.equal(reads,1);assert.equal(audits,1);
-  role="admin";
+  role="creator";
   for (const [environment,allowedPreview] of [["prod",preview],["dev","https://other-preview.example.test"]]) {
    process.env.BRAI_ENVIRONMENT=environment;process.env.WEB_SSO_PREVIEW_ORIGINS=allowedPreview;
    const denied=await mod.exports.GET(new Request(preview+"/api/admin?operation=admin-chats-list&userId=target",{headers:{cookie}}));
    assert.equal(denied.status,403);assert.equal(reads,1);assert.equal(audits,1);
   }
- } finally {ownerControl=null;role="admin";names.forEach((name,i)=>{if(saved[i]===undefined)delete process.env[name];else process.env[name]=saved[i];});}
+ } finally {ownerControl=null;role="creator";names.forEach((name,i)=>{if(saved[i]===undefined)delete process.env[name];else process.env[name]=saved[i];});}
 });
 
 test("directory reads only Telegram profile metadata through the existing audited summary", async () => {
@@ -198,7 +222,7 @@ test("directory reads only Telegram profile metadata through the existing audite
  );
  role = "user"; sent = 0;
  assert.equal((await mod.exports.GET(request())).status, 403);
- role = "admin";
+ role = "creator";
  assert.equal((await mod.exports.GET(request("&userId=__quarantine__"))).status, 400);
  assert.equal((await mod.exports.GET(request("&userId=target&limit=50"))).status, 400);
  assert.equal(sent, 0);

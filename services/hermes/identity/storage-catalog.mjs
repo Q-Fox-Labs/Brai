@@ -20,7 +20,7 @@ export function fileType(name, mime = '') {
 export function catalogQuery(input = {}) {
   const {sort = 'size', order = 'desc', category, purpose, area, project} = input;
   if (!sorts.has(sort) || !['asc','desc'].includes(order) || category !== undefined && !types.has(category) ||
-      purpose !== undefined && !purposes.has(purpose) || area !== undefined && !['artifact','project'].includes(area) ||
+      purpose !== undefined && !purposes.has(purpose) || area !== undefined && !['artifact','project','docker','publication'].includes(area) ||
       project !== undefined && (typeof project !== 'string' || !project)) throw new Error('INVALID_ARGUMENT');
   return {sort, order, category, purpose, area, project};
 }
@@ -41,7 +41,7 @@ function artifactRow(item) {
     version:item.storage?.version ?? null};
 }
 // A single private SQLite snapshot is shared by the owner's filtered views. Never retain file contents.
-export function openCatalogStore({db, wire, projectFiles, snapshotIdleMs}) {
+export function openCatalogStore({db, wire, projectFiles, managedFiles, snapshotIdleMs}) {
   db.exec("PRAGMA temp_store=FILE; CREATE TABLE IF NOT EXISTS catalog(owner TEXT, scan TEXT, area TEXT, id TEXT, name TEXT, category TEXT, purpose TEXT, project TEXT, bytes INTEGER, modified TEXT, row TEXT, PRIMARY KEY(owner,scan,area,id))");
   const pending = new Map(), complete = new Map(), latest = new Map();
   const insert = db.prepare("INSERT OR REPLACE INTO catalog VALUES(?,?,?,?,?,?,?,?,?,?,?)");
@@ -55,9 +55,15 @@ export function openCatalogStore({db, wire, projectFiles, snapshotIdleMs}) {
       discard.run(snapshot.owner, snapshot.scan);
     }, snapshotIdleMs).unref();
   }
-  async function fill(owner, profile, scan) {
+  async function fill(owner, profile, scan, includeManaged, admin) {
     const missing = new Set();
-    function store(row) {insert.run(owner,scan,row.area,row.id,row.name,row.category,row.purpose,row.project,row.sizeBytes,row.modified,JSON.stringify(row));}
+    function store(row) {
+      if (includeManaged && !row.description) {
+        row.description = row.area === 'project' && row.purpose === 'dependency' ? 'Файл в каталоге зависимостей проекта.' :
+          row.area === 'project' && row.purpose === 'temporary' ? 'Файл во временном каталоге проекта.' : 'Описание не задано';
+      }
+      insert.run(owner,scan,row.area,row.id,row.name,row.category,row.purpose,row.project,row.sizeBytes,row.modified,JSON.stringify(row));
+    }
     try {
       let offset = 0, legacy = false;
       while (true) {
@@ -79,27 +85,37 @@ export function openCatalogStore({db, wire, projectFiles, snapshotIdleMs}) {
         if (offset >= page.total) break;
       }
     } catch {missing.add('artifact');}
-    if (profile.role!=='guest') {
+    if (profile.role!=='guest' || admin && includeManaged) {
       try {
-        for await (const row of projectFiles(profile)) {
+        for await (const row of projectFiles(profile, admin && includeManaged)) {
           if(row.incomplete) missing.add('project');
           else store({...row,area:'project',category:fileType(row.name)});
         }
       } catch {missing.add('project');}
+    }
+    if (includeManaged && managedFiles) {
+      try {
+        for await (const row of managedFiles(profile, admin)) {
+          if (row.incomplete) missing.add(row.incomplete);
+          else store(row);
+        }
+      } catch { missing.add('docker'); missing.add('publication'); }
     }
     const snapshot = {owner, scan, missing:[...missing]};
     complete.set(scan, snapshot);
     latest.set(owner, scan);
     retain(snapshot);
   }
-  async function read({profile,fileQuery,cursor,limit,reuse=false}) {
-    const owner=JSON.stringify([profile.userId,profile.role,profile.profileId,profile.generation]);
+  async function read({profile,fileQuery,cursor,limit,reuse=false,includeManaged=false,operation}) {
+    const admin = operation === 'admin-storage-files';
+    if (!includeManaged && ['docker','publication'].includes(fileQuery.area)) throw new Error('INVALID_ARGUMENT');
+    const owner=JSON.stringify([profile.userId,profile.role,profile.profileId,profile.generation,admin,includeManaged]);
     const token=cursor?JSON.parse(cursor):null;
     let active=pending.get(owner);
     const shared = reuse && latest.get(owner);
     if (!token && !active && !shared) {
       const scan=randomUUID();
-      const task=fill(owner,profile,scan).finally(()=>pending.delete(owner));
+      const task=fill(owner,profile,scan,includeManaged,admin).finally(()=>pending.delete(owner));
       // A caller polling this token receives an unavailable result if the build failed.
       task.catch(()=>{discard.run(owner,scan);});
       active={scan,task};pending.set(owner,active);
@@ -117,11 +133,38 @@ export function openCatalogStore({db, wire, projectFiles, snapshotIdleMs}) {
     const where=filters.join(' AND ');
     const column={size:'bytes',modified:'modified',name:'name',category:'category'}[fileQuery.sort];
     const order=fileQuery.order==='asc'?'ASC':'DESC';
-    const items=db.prepare(`SELECT row FROM catalog WHERE ${where} ORDER BY ${column} ${order},area,id LIMIT ? OFFSET ?`).all(...values,limit+1,offset);
+    const nullOrder=includeManaged ? `(${column} IS NULL),` : '';
+    const items=db.prepare(`SELECT row FROM catalog WHERE ${where} ORDER BY ${nullOrder}${column} ${order},area,id LIMIT ? OFFSET ?`).all(...values,limit+1,offset);
     const {count}=db.prepare('SELECT COUNT(*) AS count FROM catalog WHERE '+where).get(...values);
     return {items:items.slice(0,limit).map(entry=>JSON.parse(entry.row)),total:count,status:'ready',missing:snapshot.missing,
       nextCursor:items.length>limit?JSON.stringify({scan,offset:offset+limit}):null};
   }
+  read.select = (profile, items, command) => {
+    const owner = JSON.stringify([profile.userId,profile.role,profile.profileId,profile.generation,false,true]);
+    const scan = latest.get(owner), snapshot = complete.get(scan);
+    if (!snapshot) throw new Error('SNAPSHOT_EXPIRED');
+    const fetch = db.prepare('SELECT row FROM catalog WHERE owner=? AND scan=? AND area=? AND id=?');
+    const aliases = row => ({area:row.area, id:row.id, name:row.name, version:row.version, size:row.sizeBytes});
+    const eligible = r => ['ready','pending','failed'].includes(r.status) ||
+      r.status === 'managed' && (r.area === 'publication' && profile.role !== 'guest' ||
+        r.area === 'docker' && ['creator','admin'].includes(profile.role)) && /^[a-f0-9]{64}$/.test(r.version);
+    const sized = row => Number.isSafeInteger(row.sizeBytes) && row.sizeBytes >= 0 || row.area === 'docker' && row.sizeBytes === null;
+    const entries = items.map(item => {
+      const found = fetch.get(owner,scan,item.area,item.id);
+      const row = found && JSON.parse(found.row);
+      if (!row || !eligible(row) || row.version !== item.version ||
+          !sized(row)) throw new Error('STALE_SELECTION');
+      return aliases(row);
+    });
+    const candidates = db.prepare("SELECT row FROM catalog WHERE owner=? AND scan=? AND (instr(?,name)>0 OR instr(?,id)>0) LIMIT 101").all(owner,scan,command,command);
+    // A bare filename must name exactly one visible entry, including non-deletable names.
+    const matches = candidates.map(c => JSON.parse(c.row));
+    const selectableSources = profile.role === 'guest' ? ['artifact'] : profile.role === 'user' ? ['artifact','project','publication'] :
+      ['artifact','project','publication','docker'];
+    const trustworthy = !snapshot.missing.some(s => selectableSources.includes(s)) && matches.length <= 100 &&
+      matches.every(r => eligible(r) && /^[a-f0-9]{64}$/.test(r.version) && sized(r));
+    return {entries,matches:trustworthy ? matches.map(aliases) : entries,qualifiedOnly:!trustworthy};
+  };
   read.close = async () => {
     await Promise.allSettled([...pending.values()].map(entry => entry.task));
     for (const snapshot of complete.values()) clearTimeout(snapshot.timer);

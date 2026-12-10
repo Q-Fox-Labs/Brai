@@ -34,6 +34,17 @@ class Control:
 class LifecycleTests(unittest.IsolatedAsyncioTestCase):
     """Проверить исполняемый lifecycle и отсутствие привилегированного Unix API."""
 
+    async def test_auth_outage_wakes_project_route_reconciliation(self):
+        wake = asyncio.Event()
+        runner = LifecycleRunner(Control(), [sys.executable], project_wake=wake)
+        with patch.object(runner, 'once', AsyncMock(side_effect=ConnectionError())):
+            task = asyncio.create_task(runner.run())
+            try:
+                await asyncio.wait_for(wake.wait(), 2)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
     async def test_success_completes_only_after_renewal(self):
         control = Control()
         script = "import sys,json; user=json.load(sys.stdin)['user']; assert user['id']=='user'; print(json.dumps({'rolePolicyVersion':1,'role':user['role']}))"

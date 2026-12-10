@@ -7,6 +7,7 @@ import { GatewayError, natsConnection } from "./gateway";
 export type Role = "creator" | "admin" | "user" | "guest";
 export type Session = { session: { id: string; userId: string; expiresAt: string }; user: { id: string; email: string; emailVerified?: boolean; name?: string; role?: Role; status?: "provisioning" | "active" | "blocked"; telegramId?: string | null; profileId?: string | null } };
 type AuthReply = { status: number; body: unknown; setCookies: string[] };
+export type SessionScope = "admin-storage";
 /** Проверяет Origin до мутации; TLS-прокси передаёт явный WEB_ORIGIN. */
 export function checkOrigin(request: Request): void {
  const expected = process.env.WEB_ORIGIN ? new URL(process.env.WEB_ORIGIN).origin : new URL(request.url).origin;
@@ -32,6 +33,10 @@ export async function authRequest(request: Request, operation: "send-code" | "ve
  try {
   const nc = await natsConnection();
   const reply = await nc.request(`brai.auth.${operation === "login-code-redeem" ? "v2" : "v1"}.${operation}`, Buffer.from(JSON.stringify(payload)), { timeout: 10000 });
+  if (operation === "session" && "scope" in body && body.scope === "admin-storage" &&
+      reply.headers?.get("Nats-Service-Error-Code") === "400" && reply.headers?.get("Nats-Service-Error") === "INVALID_ARGUMENT") {
+   return { status: 200, body: null, setCookies: [] };
+  }
   if (reply.headers?.has("Nats-Service-Error") || reply.headers?.has("Nats-Service-Error-Code")) throw new GatewayError(503, "AUTH_UNAVAILABLE", "not-published");
   const result: unknown = JSON.parse(Buffer.from(reply.data).toString());
   if (!valid("auth-messages.schema.json#/definitions/Response", result)) throw new Error("BAD_REPLY");
@@ -45,8 +50,11 @@ export async function authRequest(request: Request, operation: "send-code" | "ve
  }
 }
 /** Возвращает проверенную текущую сессию; отсутствие или сбой запрещают доступ. */
-export async function requireSession(request: Request): Promise<Session> {
- const reply = await authRequest(request, "session");
+export async function requireSession(request: Request, scope?: SessionScope): Promise<Session> {
+ let reply = await authRequest(request, "session");
+ if (scope === "admin-storage" && telegramIdentity() && reply.status === 200 && reply.body === null && request.headers.has("cookie")) {
+  reply = await authRequest(request, "session", { scope });
+ }
  if (reply.status !== 200) {
   if (reply.status === 401 || reply.status === 403) throw new GatewayError(401, "UNAUTHORIZED", "not-published");
   throw new GatewayError(503, "AUTH_UNAVAILABLE", "not-published");
@@ -54,6 +62,7 @@ export async function requireSession(request: Request): Promise<Session> {
  const value = reply.body as Session | null;
  if (!value?.user?.id || !value.session?.id || value.session.userId !== value.user.id || !(Date.parse(value.session.expiresAt) > Date.now())) throw new GatewayError(401, "UNAUTHORIZED", "not-published");
  if ((telegramIdentity() || value.user.role !== undefined) && !["creator", "admin", "user"].includes(value.user.role ?? "")) throw new GatewayError(401, "UNAUTHORIZED", "not-published");
+ if (telegramIdentity() && value.user.role === "admin" && (scope !== "admin-storage" || value.user.status !== "active")) throw new GatewayError(401, "UNAUTHORIZED", "not-published");
  if (telegramIdentity() && !["active", "provisioning"].includes(value.user.status ?? "")) throw new GatewayError(401, "UNAUTHORIZED", "not-published");
  return value;
 }

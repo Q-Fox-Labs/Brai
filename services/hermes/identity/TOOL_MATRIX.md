@@ -84,7 +84,7 @@
 | Имя | creator | admin | user | guest |
 | --- | --- | --- | --- | --- |
 | `brai_development_start` | DEV, личное поручение | Нет | Нет | Нет |
-| `brai_login` | Код | Отказ по роли | Отказ по роли | Нет |
+| `brai_login` | Код | Код для веб-раздела хранилища | Отказ по роли | Нет |
 | `brai_telegram_link_account` | Да | Да | Да | Нет |
 | `brai_telegram_unlink_account` | Да | Да | Да | Нет |
 | `publish_file` | Да | Да | Да | Нет |
@@ -93,6 +93,19 @@
 | `create_spreadsheet_file` | Да | Да | Да | Да, ограниченный XLSX |
 | `create_text_file` | Да | Да | Да | Да |
 | `read_text_file` | Да | Да | Да | Да |
+
+## Инструменты личных проектов в DEV
+
+| Имя | creator | admin | user | guest |
+| --- | --- | --- | --- | --- |
+| `personal_project` — список, создание, запуск команд и навыков | Свои | Свои | Свои | Нет |
+| `project_application` — app.* | Свои | Свои | Свои | Нет |
+| `project_application` — compose.* | Свои | Свои | Нет | Нет |
+| `project_publication` — публикация, откат и снятие | Свои | Свои | Свои | Нет |
+| `storage_usage`, `storage_files`, `storage_delete` | Свои | Свои | Свои | Свои артефакты |
+| `storage_send_project_file` | Свои проекты в личном чате | Свои проекты в личном чате | Свои проекты в личном чате | — |
+
+`personal_project(action="create", project="video")` подготавливает постоянный каталог. Для исполняемого навыка в этом проекте передают `action="run"`, `project="video"`, `argv=["/usr/bin/python3","skills/render.py"]` и новый UUID `requestId`. Один и тот же UUID с теми же аргументами возвращает состояние прежней операции. При ответе `outcome_unknown` агент проверяет результаты в проекте до решения о новом запуске. Порт определяет владельца по UID worker и действующему Auth. Проект хранится отдельно от личной конфигурации Hermes.
 
 ## Native Hermes
 
@@ -121,10 +134,10 @@
 | `browser_vault_unlock` | Да | Да | Да | Нет |
 | `browser_vision` | Да | Да | Да | Да, ограниченные аргументы |
 | `clarify` | Да | Да | Да | Нет |
-| `computer_use` | Да | Да | Да | Нет |
+| `computer_use` | Вне DEV | Вне DEV | Вне DEV | Нет |
 | `cronjob_manage` | Да | Да | Да | Нет |
 | `delegate_task` | Да | Да | Да | Нет |
-| `execute_code` | Да | Да | Да | Нет |
+| `execute_code` | Вне DEV | Вне DEV | Вне DEV | Нет |
 | `image_generate` | Да | Да | Да | Да, ограниченные аргументы |
 | `kanban_attach` | Да | Да | Да | Нет |
 | `kanban_attach_url` | Да | Да | Да | Нет |
@@ -140,7 +153,7 @@
 | `kanban_request_review` | Да | Да | Да | Нет |
 | `kanban_show` | Да | Да | Да | Нет |
 | `kanban_unblock` | Да | Да | Да | Нет |
-| `manage_connections` | Да | Да | Да | Нет |
+| `manage_connections` | Вне DEV | Вне DEV | Вне DEV | Нет |
 | `memory` | Да | Да | Да | Нет |
 | `memos_forget` | Да | Да | Да | Да |
 | `memos_read` | Да | Да | Да | Да |
@@ -149,20 +162,22 @@
 | `memos_search` | Да | Да | Да | Да |
 | `memos_status` | Да | Да | Да | Да |
 | `patch` | Да | Да | Да | Нет |
-| `process_manage` | Да | Да | Да | Нет |
+| `process_manage` | Процессы навыка | Процессы навыка | Процессы навыка | Нет |
 | `read_file` | Да | Да | Да | Нет |
 | `search_files` | Да | Да | Да | Нет |
 | `session_search` | Да | Да | Да | Нет |
 | `skill_manage` | Да | Да | Да | Нет |
 | `skill_view` | Да | Да | Да | Нет |
 | `skills_list` | Да | Да | Да | Нет |
-| `terminal` | Да | Да | Да | Нет |
+| `terminal` | Программы поставки в DEV | Программы поставки в DEV | Программы поставки в DEV | Нет |
 | `text_to_speech` | Да | Да | Да | Да, ограниченные аргументы |
 | `todo_list` | Да | Да | Да | Нет |
 | `vision_analyze` | Да | Да | Да | Нет |
 | `web_extract` | Да | Да | Да | Нет |
 | `web_search` | Да | Да | Да | Да, ограниченные аргументы |
 | `write_file` | Да | Да | Да | Нет |
+
+В DEV `terminal` принимает установленный Python helper для таблиц, видео, транскрипции и MemOS. Он получает аргументы программы напрямую. Произвольную команду передают через `personal_project`. `cronjob_manage` поддерживает поручение агента с вызовом этого инструмента. Скрипт и мониторный скрипт старого задания возвращают сообщение о переносе в проект. Загрузка текста навыка также оставляет inline shell буквальным текстом.
 
 ## Служебные границы
 

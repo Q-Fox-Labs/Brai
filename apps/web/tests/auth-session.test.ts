@@ -18,8 +18,10 @@ const natsConnection = {
   isDraining: () => false,
   async *status() {},
   async request(subject: string, payload: Uint8Array, options: { timeout: number }) {
-    calls.push({ subject, timeout: options.timeout, payload: JSON.parse(Buffer.from(payload).toString("utf8")) });
-    return { data: Buffer.from(JSON.stringify(ownerReply)), headers: { has: () => false } };
+    const request = JSON.parse(Buffer.from(payload).toString("utf8"));
+    calls.push({ subject, timeout: options.timeout, payload: request });
+    const value = typeof ownerReply === "function" ? ownerReply(request) : ownerReply;
+    return { data: Buffer.from(JSON.stringify(value)), headers: { has: () => false, get: () => undefined } };
   },
 };
 
@@ -168,8 +170,14 @@ test("Telegram identity rejects blocked users and redeems a code once through v2
     assert.deepEqual(await requireSession(request), identity);
     const load = accountSession.loadAccountSession as (headers: Headers) => Promise<{ status: string; user: { agentOwnerId: string | null } }>;
     assert.equal((await load(new Headers({ cookie: "session=fake" }))).user.agentOwnerId, null);
-    ownerReply = reply(200, { ...identity, user: { ...identity.user, role: "admin" } });
-    assert.equal((await load(new Headers({ cookie: "session=fake" }))).user.agentOwnerId, "user-1");
+    ownerReply = ({ body }: { body: { scope?: string } }) => reply(200, body.scope === "admin-storage"
+      ? { ...identity, user: { ...identity.user, role: "admin" } } : null);
+    assert.equal((await load(new Headers({ cookie: "session=fake" }))).status, "anonymous");
+    const loadStorage = accountSession.loadAccountSession as (headers: Headers, scope: "admin-storage") => Promise<unknown>;
+    assert.deepEqual(await loadStorage(new Headers({ cookie: "session=fake" }), "admin-storage"), {
+      status: "authenticated", user: { id: "user-1", name: "Имя", role: "admin", status: "active" },
+    });
+    assert.deepEqual(calls.slice(-2).map(item => (item.payload as { body: unknown }).body), [{}, {scope:"admin-storage"}]);
     ownerReply = reply(200, { ...identity, user: { ...identity.user, status: "blocked" } });
     await assert.rejects(requireSession(request), error => error instanceof GatewayError && error.status === 401);
     ownerReply = reply(200, { success: true });

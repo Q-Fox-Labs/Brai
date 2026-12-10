@@ -34,7 +34,7 @@ export async function runNats(nc:NatsConnection,cfg:Config,handler:(request:Requ
    try{let response;
     if(Object.hasOwn(v2Subjects,name))response=await v2(name,request,cfg,pool,handler);
     else {
-     const data=request as {headers:HeadersInit;body?:{email?:unknown;otp?:unknown}};
+     const data=request as {headers:HeadersInit;body?:{email?:unknown;otp?:unknown;scope?:unknown}};
      const emailGrant=cfg.identityMode!=="telegram"&&["send-code","verify-code"].includes(name)?await captureEmailGrant(pool,data.body?.email):null;
      if(emailGrant&&!emailGrant.allowed){msg.respond(Buffer.from(JSON.stringify({status:403,body:{error:"FORBIDDEN"},setCookies:[]})));return;}
      if(name==="sso-issue"&&!await permitsWebSession(pool,cfg,handler,new Headers(data.headers))){msg.respond(Buffer.from(JSON.stringify({status:403,body:{error:"INVALID_SSO"},setCookies:[]})));return;}
@@ -50,7 +50,7 @@ export async function runNats(nc:NatsConnection,cfg:Config,handler:(request:Requ
      if(emailGrant&&name==="verify-code"&&response.status===200&&!await confirmEmailSession(pool,cfg,handler,responseCookies(response.setCookies),emailGrant))response={status:401,body:{error:"UNAUTHORIZED"},setCookies:[]};
      if(cfg.identityMode!=="telegram"&&name==="session"&&response.body&&!await permitsWebSession(pool,cfg,handler,new Headers(data.headers)))response.body=null;
      if(cfg.identityMode==="telegram"&&name==="session"&&response.body){
-      const user=await sessionIdentity(pool,cfg,handler,new Headers((request as {headers:HeadersInit}).headers));
+      const user=await sessionIdentity(pool,cfg,handler,new Headers(data.headers),data.body?.scope==='admin-storage');
       if(user){const {sessionId,...publicUser}=user;response.body={user:publicUser,session:{id:sessionId,userId:user.id,expiresAt:response.body.session.expiresAt}};}
       else response.body=null;
      }

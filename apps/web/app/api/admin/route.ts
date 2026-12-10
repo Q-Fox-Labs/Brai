@@ -10,17 +10,19 @@ import { ssoConfig } from "@/server/sso";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 const reads = new Set(["users-list", "admin-storage-usage", "admin-storage-files", "users-get", "user-telegram-profiles", "users-operation-get", "invite-list", "admin-memory-list", "admin-memory-get", "admin-chats-list", "admin-chats-get", "admin-artifacts-list", "admin-artifacts-get", "admin-artifacts-download", "admin-personal-get"]);
+const storageReads = new Set(["users-list", "admin-storage-usage", "admin-storage-files"]);
 const writes = new Set(["users-add", "users-revoke", "role-set", "status-set", "sessions-revoke", "invite-create", "invite-revoke", "admin-chats-pause", "admin-chats-resume"]);
 /** Выполняет операцию активного администратора без автоматического повтора. */
 async function handle(request: Request) {
  try {
-  const session = await requireSession(request);
+  const session = await requireSession(request, "admin-storage");
   if ((session.user.role !== "creator" && session.user.role !== "admin") || session.user.status !== "active") throw new GatewayError(403, "FORBIDDEN");
   if (request.method !== "GET") checkOrigin(request);
   const value = request.method === "GET" ? Object.fromEntries(new URL(request.url).searchParams) : await readBoundedJson(request, 4096, 5000);
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new GatewayError(400, "INVALID_ARGUMENT");
   const { operation, preview, ...input } = value as Record<string, unknown>;
   if (typeof operation !== "string" || !(request.method === "GET" ? reads : writes).has(operation)) throw new GatewayError(404, "NOT_FOUND");
+  if (session.user.role === "admin" && (request.method !== "GET" || !storageReads.has(operation))) throw new GatewayError(403, "FORBIDDEN");
   if (request.method !== "GET" && input.userId === "__quarantine__") throw new GatewayError(400, "INVALID_ARGUMENT");
   const headers = Object.fromEntries(["cookie", "origin"].flatMap(name => { const item = request.headers.get(name); return item ? [[name, item]] : []; }));
   if (!headers.origin && request.method === "GET") headers.origin = new URL(process.env.WEB_ORIGIN ?? request.url).origin;
@@ -42,6 +44,7 @@ async function handle(request: Request) {
     if (!/^(?:[1-9][0-9]?|100)$/.test(input.limit)) throw new GatewayError(400, "INVALID_ARGUMENT");
     input.limit = Number(input.limit);
   }
+  if (operation === "admin-storage-files" && input.includeManaged === "1") input.includeManaged = true;
   if (operation === "admin-storage-files" && input.reuse === "1") input.reuse = true;
   const nc = await natsConnection();
   if (operation === "admin-personal-get") return Response.json(await readAdminPersonal(nc, headers, input));
@@ -52,7 +55,12 @@ async function handle(request: Request) {
   // AIDEV-NOTE: Используем существующую сводку Telegram с минимальной страницей. Браузер получает только профили.
   const payload = profileList ? { userId: input.userId, source: "telegram", limit: 1, headers }
     : bridge ? { ...input, headers } : { headers, body: input };
-  const reply = await nc.request(`${bridge ? "brai.hermes.identity.v1" : "brai.auth.v2"}.${subjectOperation}`, Buffer.from(JSON.stringify(payload)), { timeout: 10000 });
+  let reply = await nc.request(`${bridge ? "brai.hermes.identity.v1" : "brai.auth.v2"}.${subjectOperation}`, Buffer.from(JSON.stringify(payload)), { timeout: 10000 });
+  if (operation === "admin-storage-files" && input.includeManaged === true && !["docker","publication"].includes(String(input.area)) &&
+      reply.headers?.get("Nats-Service-Error-Code") === "400" && reply.headers?.get("Nats-Service-Error") === "INVALID_ARGUMENT") {
+    const {includeManaged: _managed, ...legacy} = input;
+    reply = await nc.request("brai.hermes.identity.v1.admin-storage-files", Buffer.from(JSON.stringify({...legacy,headers})), {timeout:10000});
+  }
   const serviceError = reply.headers?.get("Nats-Service-Error"), serviceStatus = reply.headers?.get("Nats-Service-Error-Code");
   if (reply.headers?.has("Nats-Service-Error") || reply.headers?.has("Nats-Service-Error-Code")) {
    const codes: Record<string, string> = { "400": "INVALID_ARGUMENT", "401": "UNAUTHORIZED", "403": "FORBIDDEN", "404": "NOT_FOUND", "413": "PAYLOAD_TOO_LARGE", "503": "SOURCE_UNAVAILABLE" };

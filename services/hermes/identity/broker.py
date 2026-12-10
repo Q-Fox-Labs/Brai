@@ -19,10 +19,14 @@ import sys
 import time
 import uuid
 
+from . import storage_cleanup
+from . import project_file_delivery
+from . import project_ports
 from .development import (DevelopmentGrants, bind_request, parse_request, prepared_request, runner_installed,
                           runner_interaction, runner_request)
 from .development_decisions import DECISION_METHODS, DevelopmentDecisions, validate_decision_params
 from .memory_registry import load_registry
+from .storage_project_file import enabled as project_file_read_enabled
 from .lifecycle import LifecycleRunner
 from .ipc import AUTHORIZATION_TIMEOUT, safe_failure
 try:
@@ -281,11 +285,14 @@ class ControlPort:
 class Broker:
     """Применить права ядра и актуальную идентичность до любого владельческого порта."""
     def __init__(self, config, control):
+        self.project_wake = asyncio.Event() if config.get('registryPath') == '/etc/brai-dev/identity/registry.json' else None
         self.config, self.control = config, control
         self.turns, self.locks = {}, {}
         self.summary_lock = asyncio.Lock()
         self.link_offers = {}
         self.unlink_offers = {}
+        self.storage_offers = {}
+        self.storage_locks = {}
         self.login_locks, self.login_state = {}, None
         self.files = OwnerFiles(config, control, protected_json)
         self.generated = GeneratedFiles(self.files,self.authorize)
@@ -801,6 +808,11 @@ class Broker:
                         and offer['chatId'] == str(params.get('chatId')) and offer.get('threadId') == thread_id
                         and offer['inputId'] != input_id and params.get('messageId') and offer.get('messageId')
                         and int(params['messageId']) > int(offer['messageId']))
+                storage_offer = self.storage_offers.get(profile['uid'])
+                if private and storage_offer and input_id != storage_offer['inputId'] and (
+                        params.get('storageReply') != storage_offer['messageId'] or
+                        not storage_cleanup.approval(params.get('storageText',''))):
+                    self.storage_offers.pop(profile['uid'],None)
                 link_offer = self.link_offers.pop(profile['uid'], None)
                 unlink_offer = self.unlink_offers.pop(profile['uid'], None)
                 link_answer, unlink_answer = eligible(link_offer), eligible(unlink_offer)
@@ -810,6 +822,9 @@ class Broker:
                     'requestId': receipt['requestId'], 'loginRecord': receipt,
                     'suppressFinal': receipt['outcome'] == 'sent', 'accountRefused': refused,
                     'accountAction': ('link' if link_answer else 'unlink') if candidate else None,
+                    'storageText': params.get('storageText') if private else None,
+                    'storageReply': params.get('storageReply') if private else None,
+                    'storageBinding': tuple(profile.get(k) for k in ('userId','profileId','role','generation')),
                     'accountAnswer': answer if candidate else None,
                     'accountExpires': candidate['expires'] if candidate else 0,
                     'unlinkTarget': candidate['targetTelegramId'] if candidate and unlink_answer else None,
@@ -866,37 +881,64 @@ class Broker:
                 # AIDEV-NOTE: Startup проверяется до активации. Здесь доступна лишь несекретная
                 # конфигурация своего профиля; данные и инструменты требуют active Auth.
                 return await self.files.configuration(peer_uid, bootstrap)
-        if method == 'permissions.bootstrap' and not params:
-            return await self.control.call(method, {'uid': peer_uid})
+        if method == 'permissions.bootstrap':
+            if params and (set(params) != {'capabilities'} or params['capabilities'] is not True):
+                raise ValueError('Invalid params')
+            state = await self.control.call(method, {'uid': peer_uid})
+            if params and self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json':
+                return {**state, 'isolatedProjectExecution': True}
+            return state
         if method == 'tools.list' and not params:
             result = await self.control.call(method, {'uid': peer_uid})
             if not isinstance(result, dict):
                 raise ValueError('Tool catalog unavailable')
             if self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json':
-                result = {**result, 'storageUsage': True}
+                result = {**result, 'storageUsage': True,'storageManaged':True}
+                if result.get('role') in project_file_delivery.ALLOWED_ROLES and project_file_read_enabled(self.config):
+                    result['storageProjectFile'] = True
+                projects = [tool for tool in project_ports.PORTS if project_ports.allowed(self.config, result.get('role'), tool)]
+                if projects:
+                    result['personalProjectTools'] = projects
             if self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json' and result.get('role') in ('creator', 'admin'):
                 return {**result, 'devRelease': True, 'developmentStart': result['role'] == 'creator' and runner_installed()}
             return result
-        if method == 'native.catalog' and set(params) == {'name'} and isinstance(params['name'], str):
+        if method == 'native.catalog' and isinstance(params.get('name'), str):
+            if 'productSkillOnly' in params and (params['name'] not in ('terminal', 'process_manage') or params['productSkillOnly'] is not True):
+                raise ValueError('Invalid params')
             state = await self.control.call('permissions.bootstrap', {'uid': peer_uid})
             name = params['name']
             allowed = state['role'] != 'guest' or name in TOOL_POLICY['guestNative']
+            if (self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
+                    and (name in TOOL_POLICY['projectWorkerDenied'] or name in ('terminal', 'process_manage') and not params.get('productSkillOnly'))):
+                allowed = False
             if name.startswith('mcp__brai__'):
                 short = name.removeprefix('mcp__brai__')
                 catalog = await self.control.call('tools.list', {'uid': peer_uid})
                 allowed = any(tool.get('name') == short for tool in catalog['tools']) or (
                     short in TOOL_POLICY['guestClient'] if state['role'] == 'guest' else short in (
                     'create_text_file','create_document_file','create_spreadsheet_file','read_text_file','fetch_file','publish_file','brai_login','brai_telegram_accounts','brai_telegram_link_account','brai_telegram_unlink_account','telegram_rename_current_topic'))
+            if name.startswith('mcp__brai__') and name.removeprefix('mcp__brai__') in project_ports.PORTS:
+                allowed = project_ports.allowed(self.config, state['role'], name.removeprefix('mcp__brai__'))
             if name == 'mcp__brai__brai_telegram_access':
                 allowed = state['role'] in ('creator', 'admin')
-            if name in ('mcp__brai__storage_usage','mcp__brai__storage_files'):
+            if name in ('mcp__brai__storage_usage','mcp__brai__storage_files','mcp__brai__storage_delete'):
                 allowed = self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
+            if name == 'mcp__brai__storage_send_project_file':
+                allowed = state['role'] in project_file_delivery.ALLOWED_ROLES and project_file_read_enabled(self.config)
             if name == 'mcp__brai__brai_development_start':
                 allowed = self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json' and state['role'] == 'creator' and runner_installed()
             if name == 'mcp__brai__brai_dev_release':
                 allowed = state['role'] in ('creator', 'admin') and self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
             current = await self.control.call('permissions.bootstrap', {'uid': peer_uid})
             return {'allowed': allowed and current == state, 'role': state['role'], 'generation': state['generation']}
+        if method in project_ports.PORTS.values():
+            profile = await self.authorize(peer_uid, require_generation=True)
+            try:
+                return await project_ports.dispatch(self, peer_uid, profile, method, params)
+            finally:
+                if (self.project_wake is not None and method == 'projects.application'
+                        and params.get('action') in project_ports.APP_CHANGES):
+                    self.project_wake.set()
         profile = await self.authorize(peer_uid)
         if method == 'dev.development-start':
             if (params or self.config.get('registryPath') != '/etc/brai-dev/identity/registry.json'
@@ -940,19 +982,28 @@ class Broker:
             return result
         if method == 'permissions.get' and not params:
             return {key: profile[key] for key in ('role', 'generation')}
-        if method == 'native.authorize' and set(params) == {'name'} and isinstance(params['name'], str):
+        if method == 'native.authorize' and isinstance(params.get('name'), str):
+            if 'productSkillOnly' in params and (params['name'] not in ('terminal', 'process_manage') or params['productSkillOnly'] is not True):
+                raise ValueError('Invalid params')
             name = params['name']
             allowed = profile['role'] != 'guest' or name in TOOL_POLICY['guestNative']
+            if (self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
+                    and (name in TOOL_POLICY['projectWorkerDenied'] or name in ('terminal', 'process_manage') and not params.get('productSkillOnly'))):
+                allowed = False
             if name.startswith('mcp__brai__'):
                 short = name.removeprefix('mcp__brai__')
                 catalog = await self.control.call('tools.list', {'uid': peer_uid})
                 allowed = any(tool.get('name') == short for tool in catalog['tools']) or (
                     short in TOOL_POLICY['guestClient'] if profile['role'] == 'guest' else short in (
                     'create_text_file','create_document_file','create_spreadsheet_file','read_text_file','fetch_file','publish_file','brai_login','brai_telegram_accounts','brai_telegram_link_account','brai_telegram_unlink_account','telegram_rename_current_topic'))
+            if name.startswith('mcp__brai__') and name.removeprefix('mcp__brai__') in project_ports.PORTS:
+                allowed = project_ports.allowed(self.config, profile['role'], name.removeprefix('mcp__brai__'))
             if name == 'mcp__brai__brai_telegram_access':
                 allowed = profile['role'] in ('creator', 'admin')
-            if name in ('mcp__brai__storage_usage','mcp__brai__storage_files'):
+            if name in ('mcp__brai__storage_usage','mcp__brai__storage_files','mcp__brai__storage_delete'):
                 allowed = self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
+            if name == 'mcp__brai__storage_send_project_file':
+                allowed = profile['role'] in project_file_delivery.ALLOWED_ROLES and project_file_read_enabled(self.config)
             if name == 'mcp__brai__brai_development_start':
                 allowed = self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json' and profile['role'] == 'creator' and runner_installed()
             if name == 'mcp__brai__brai_dev_release':
@@ -968,8 +1019,20 @@ class Broker:
                 raise PermissionError('Generation port unavailable')
             action = getattr(self.generated, method.split('.')[1].removesuffix('-named'))
             return await action(peer_uid,profile,params)
+        if method == 'storage.delete' and self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json':
+            return await storage_cleanup.request(self, peer_uid, profile, params)
+        if method == project_file_delivery.DELIVERY_METHOD and project_file_read_enabled(self.config):
+            return await project_file_delivery.request(self, peer_uid, profile, request_turn, params, protected_json)
         if method == 'storage.files':
-            return await self.control.call(method, {'uid': peer_uid, **params})
+            query = {'uid':peer_uid, **params}
+            try:
+                return await self.control.call(method,query)
+            except ConnectionError as error:
+                if (query.get('includeManaged') is not True or query.get('area') in ('docker','publication')
+                        or getattr(error,'diagnostic',{}).get('reason') != 'INVALID_ARGUMENT'):
+                    raise
+                del query['includeManaged']
+                return await self.control.call(method,query)
         if method == 'storage.usage' and not params:
             return await self.control.call(method, {'uid': peer_uid})
         if method == 'files.create-text':
@@ -1050,13 +1113,16 @@ class Broker:
             turn = self.turns.get(peer_uid)
             if not turn or not turn['privateChat']:
                 raise PermissionError('Private Telegram turn required')
-            if profile['role'] != 'creator':
+            if profile['role'] not in ('creator', 'admin'):
                 return {'status': 'failed', 'reason': 'web-role-unavailable', 'suppressFinal': False}
             receipt = turn['loginRecord']
             lock = self.login_locks.setdefault(peer_uid, asyncio.Lock())
             async with lock:
                 if receipt['outcome'] is None:
-                    await self.authorize(peer_uid)
+                    current = await self.authorize(peer_uid)
+                    if (current['role'] not in ('creator', 'admin') or any(
+                            current.get(key) != profile.get(key) for key in ('userId', 'profileId', 'generation', 'role'))):
+                        return {'status': 'failed', 'reason': 'web-role-unavailable', 'suppressFinal': False}
                     # AIDEV-NOTE: Unknown фиксируется до записи в control. Обрыв/отмена
                     # не дают автоматического разрешения отправить тот же код ещё раз.
                     binding = (login_delivery_binding(peer_uid, {**profile, 'telegramId': turn['telegramId']}, turn['chatId'], turn['deliveryId'])
@@ -1216,7 +1282,7 @@ PARAMETERS = {
     'ingress.topic-suggestion': ({'telegramId', 'profileId', 'input'}, set()),
     'identity.link-redeem': ({'telegramId', 'code'}, set()),
     'identity.invite-redeem': ({'telegramId', 'code'}, {'name'}),
-    'ingress.admit': ({'telegramId', 'turnId', 'chatId', 'privateChat'}, {'inputId', 'threadId', 'messageId', 'accountAnswer', 'expectedUid', 'accountRefused'}),
+    'ingress.admit': ({'telegramId', 'turnId', 'chatId', 'privateChat'}, {'inputId', 'threadId', 'messageId', 'accountAnswer', 'expectedUid', 'accountRefused', 'storageText', 'storageReply'}),
     'ingress.development-bind': ({'uid', 'turnId', 'inputId', 'text'}, set()),
     'ingress.status': ({'uid', 'turnId'}, {'inputId'}),
     'ingress.login-receipt': ({'uid', 'telegramId', 'chatId', 'deliveryId'}, {'inputId'}),
@@ -1226,16 +1292,22 @@ PARAMETERS = {
     'ingress.prepare-named': ({'uid', 'turnId', 'paths', 'filenames'}, set()),
     'ingress.artifact': ({'uid', 'turnId', 'artifactId'}, set()),
     'ingress.open-artifact': ({'uid', 'artifactId'}, {'turnId', 'inputId'}),
-    'storage.files': (set(), {'sort','order','category','purpose','area','project','cursor','limit'}),
+    project_file_delivery.OPEN_METHOD: ({'uid', 'ticket', 'turnId', 'inputId'}, set()),
+    project_file_delivery.DELIVERY_METHOD: ({'id', 'version'}, set()),
+    'storage.delete': ({'items'}, set()),
+    'storage.files': (set(), {'includeManaged','sort','order','category','purpose','area','project','cursor','limit'}),
     'storage.usage': (set(), set()),
+    'projects.execute': ({'action'}, {'project','requestId','argv'}),
+    'projects.application': ({'action','project'}, {'requestId','command','manifest','webService','cursor','deleteVolumes','archive','image'}),
+    'projects.publication': ({'action','project'}, {'source','revision'}),
     'dev.development-start': (set(), set()),
     'dev.development-claim': ({'claimToken', 'threadId'}, set()),
     'dev.development-delivered': ({'claimToken', 'threadId'}, set()),
     'dev.release': ({'action'}, {'requestId','sourceSha','expectedBase','operationId'}),
-    'permissions.bootstrap': (set(), set()),
+    'permissions.bootstrap': (set(), {'capabilities'}),
     'permissions.get': (set(), set()),
-    'native.authorize': ({'name'}, set()),
-    'native.catalog': ({'name'}, set()),
+    'native.authorize': ({'name'}, {'productSkillOnly'}),
+    'native.catalog': ({'name'}, {'productSkillOnly'}),
     'generated.begin': ({'kind'}, set()),
     'generated.begin-named': ({'kind', 'title'}, set()),
     'generated.finish': ({'ticket','sizeBytes','sha256'}, set()),
@@ -1284,6 +1356,10 @@ def validate_params(method, params):
         raise ValueError('Invalid development input')
     if method == 'ingress.open-artifact' and 'inputId' in params and 'turnId' not in params:
         raise ValueError('Input requires turn')
+    if method == project_file_delivery.OPEN_METHOD and not project_file_delivery.ticket_valid(params['ticket']):
+        raise ValueError('Invalid project file grant')
+    if method == project_file_delivery.DELIVERY_METHOD:
+        project_file_delivery.selection(params)
     for key in ('turnId', 'requestId', 'path', 'name', 'code', 'telegramId'):
         if key in params and (not isinstance(params[key], str) or not params[key]):
             raise ValueError('Invalid string')
@@ -1293,6 +1369,14 @@ def validate_params(method, params):
     if 'messageId' in params and (not isinstance(params['messageId'], str) or not params['messageId'].isascii()
             or not params['messageId'].isdigit() or not 1 <= len(params['messageId']) <= 20 or int(params['messageId']) <= 0):
         raise ValueError('Invalid message identity')
+    if 'storageReply' in params and (not isinstance(params['storageReply'],str) or not re.fullmatch(r'[1-9][0-9]{0,19}',params['storageReply'])):
+        raise ValueError('Invalid storage reply')
+    if 'storageText' in params and (not isinstance(params['storageText'],str) or not 0 < len(params['storageText']) <= 4096):
+        raise ValueError('Invalid storage command')
+    if 'includeManaged' in params and params['includeManaged'] is not True:
+        raise ValueError('Invalid storage view')
+    if method == 'storage.delete':
+        storage_cleanup.validated(params['items'])
     for key in ('accountAnswer', 'confirmation'):
         if key in params and (not isinstance(params[key], str) or len(params[key]) > 8192
                 or key == 'confirmation' and not params[key]):
@@ -1351,7 +1435,7 @@ def validate_params(method, params):
             uuid.UUID(item['artifactId'])
 
 
-async def rpc_request(broker, uid, request, *, pid=None):
+async def rpc_request(broker, uid, request, *, pid=None, single_request=True):
     """Обслужить один JSON-RPC вызов или notification с неизменным peer UID."""
     valid_id = isinstance(request, dict) and ('id' not in request or request['id'] is None or type(request['id']) in (str, int, float))
     if (not isinstance(request, dict) or request.get('jsonrpc') != '2.0'
@@ -1360,6 +1444,11 @@ async def rpc_request(broker, uid, request, *, pid=None):
         return rpc_error(None, -32600, 'Invalid Request')
     notification = 'id' not in request
     identifier, method, params = request.get('id'), request['method'], request.get('params', {})
+    if method == project_file_delivery.DELIVERY_METHOD:
+        if notification:
+            return None
+        if not single_request:
+            return rpc_error(identifier, -32600, 'Project file delivery requires one request')
     if method not in PARAMETERS:
         response = rpc_error(identifier, -32601, 'Method not found')
     else:
@@ -1385,7 +1474,8 @@ async def rpc_request(broker, uid, request, *, pid=None):
                 response = rpc_error(identifier, -32001, 'Request unavailable')
                 response['error']['data'] = (safe_failure(**{k: data.get(k) for k in ('reason', 'stage')})
                     if isinstance(data, dict) else safe_failure(
-                        reason='FORBIDDEN' if isinstance(error, PermissionError) else
+                        reason=project_ports.failure_reason(error) if method in project_ports.PORTS.values() else
+                        'FORBIDDEN' if isinstance(error, PermissionError) else
                         'DEADLINE_EXCEEDED' if isinstance(error, TimeoutError) else 'INTERNAL'))
     return None if notification else response
 
@@ -1406,7 +1496,7 @@ async def rpc_frame(broker, uid, raw, *, pid=None):
         return rpc_error(None, -32600, 'Invalid Request')
     responses = []
     for item in request:
-        response = await rpc_request(broker, uid, item, pid=pid)
+        response = await rpc_request(broker, uid, item, pid=pid, single_request=False)
         if response is not None:
             responses.append(response)
     return responses or None
@@ -1417,6 +1507,7 @@ async def artifact_response(broker, uid, request, writer):
     from .artifact_read import send_response
     fd = None
     identifier = request.get('id')
+    method = request['method']
     if (request.get('jsonrpc') != '2.0' or set(request) - {'jsonrpc', 'id', 'method', 'params'}
             or 'id' in request and identifier is not None and type(identifier) not in (str, int, float)):
         await send_response(writer, rpc_error(None, -32600, 'Invalid Request'))
@@ -1425,17 +1516,20 @@ async def artifact_response(broker, uid, request, writer):
         return
     try:
         try:
-            validate_params('ingress.open-artifact', request.get('params', {}))
+            validate_params(method, request.get('params', {}))
         except (ValueError, TypeError, AttributeError):
             response = rpc_error(identifier, -32602, 'Invalid params')
         else:
             try:
                 async with asyncio.timeout(120):
-                    metadata, fd = await broker.open_artifact(uid, request['params'])
+                    if method == project_file_delivery.OPEN_METHOD:
+                        metadata, fd = await project_file_delivery.open_granted(broker, uid, request['params'])
+                    else:
+                        metadata, fd = await broker.open_artifact(uid, request['params'])
                 response = {'jsonrpc': '2.0', 'id': identifier, 'result': metadata}
             except Exception as error:
                 cause = error.__cause__ or error
-                sys.stderr.write(json.dumps({'event': 'identity_request_failed', 'method': 'ingress.open-artifact',
+                sys.stderr.write(json.dumps({'event': 'identity_request_failed', 'method': method,
                     'error': type(error).__name__, 'cause': type(cause).__name__,
                     'errno': getattr(cause, 'errno', None)}) + '\n')
                 response = rpc_error(identifier, -32001, 'Request unavailable')
@@ -1450,7 +1544,10 @@ async def serve(config):
     control = ControlPort(config['controlCommand'], config['controlConfigPath'])
     await control.start()
     broker = Broker(config, control)
-    lifecycle_runner = LifecycleRunner(control, config['accessCommand']) if config.get('accessCommand') else None
+    project_wake = broker.project_wake
+    lifecycle_runner = LifecycleRunner(control, config['accessCommand'], project_wake=project_wake) if config.get('accessCommand') else None
+    project_reconciliation = (asyncio.create_task(project_ports.maintain(broker, project_wake, lifecycle_runner.interval))
+                              if lifecycle_runner and project_wake is not None else None)
     lifecycle = asyncio.create_task(lifecycle_runner.run()) if lifecycle_runner else None
     storage_settings = config.get('storageReconciliation')
     storage_reconciliation = (asyncio.create_task(lifecycle_runner.reconcile_storage(
@@ -1463,6 +1560,7 @@ async def serve(config):
     generation_reaper = asyncio.create_task(reap_generated())
     slots = asyncio.Semaphore(REQUEST_SLOTS)
     topic_slots = asyncio.Semaphore(REQUEST_SLOTS)
+    project_file_slots = asyncio.Semaphore(REQUEST_SLOTS)
     # AIDEV-NOTE: tools.call может ждать обратной авторизации обработчика; общий бюджет дал бы взаимную блокировку.
     personal_slots = asyncio.Semaphore(64)
     async def accept(reader, writer, personal_only=False):
@@ -1486,7 +1584,7 @@ async def serve(config):
                 if isinstance(header, dict) and header.get('method') == 'dialogues.summarize-stream':
                     await broker.stream_dialogues_summary(uid, header, reader, writer)
                     return
-                if isinstance(header, dict) and header.get('method') == 'ingress.open-artifact':
+                if isinstance(header, dict) and header.get('method') in ('ingress.open-artifact', project_file_delivery.OPEN_METHOD):
                     await artifact_response(broker, uid, header, writer)
                     return
                 if (not personal_only and isinstance(header, dict) and header.get('method') == 'ingress.topic-suggestion'
@@ -1496,6 +1594,11 @@ async def serve(config):
                     if topic_slots.locked():
                         raise ConnectionError('Topic suggestions busy')
                     await capacity.enter_async_context(topic_slots)
+                if isinstance(header, dict) and header.get('method') == project_file_delivery.DELIVERY_METHOD:
+                    await capacity.aclose()
+                    if project_file_slots.locked():
+                        raise ConnectionError('Project file delivery busy')
+                    await capacity.enter_async_context(project_file_slots)
                 response = await rpc_frame(broker, uid, raw, pid=pid)
                 if response is None:
                     return
@@ -1552,7 +1655,7 @@ async def serve(config):
             personal_server.close()
             await personal_server.wait_closed()
             personal_path.unlink(missing_ok=True)
-        for task in (storage_reconciliation, lifecycle):
+        for task in (project_reconciliation, storage_reconciliation, lifecycle):
             if task is not None:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)

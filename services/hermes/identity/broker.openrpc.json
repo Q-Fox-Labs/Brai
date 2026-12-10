@@ -7,6 +7,349 @@
   },
   "methods": [
     {
+      "name": "projects.execute",
+      "description": "Создать личный проект, перечислить проекты или запустить программу внутри выбранного проекта. Для run передайте argv и requestId. При неизвестном результате сохраните этот requestId. Доступ только у активного владельца через его профиль DEV.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "action",
+          "required": true,
+          "schema": {
+            "enum": [
+              "list",
+              "create",
+              "run"
+            ]
+          }
+        },
+        {
+          "name": "project",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "description": "Имя личного проекта."
+          }
+        },
+        {
+          "name": "argv",
+          "required": false,
+          "schema": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "name": "requestId",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Новый UUID для новой операции. При проверке той же операции сохраните этот UUID."
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/InvalidParams"
+        },
+        {
+          "$ref": "#/components/errors/Unavailable"
+        }
+      ]
+    },
+    {
+      "name": "projects.application",
+      "description": "Запустить, остановить или проверить личное приложение. Для app.start передайте command и requestId. Для compose.start передайте manifest и requestId. Журналы можно продолжить с возвращённого курсора. Доступ только у активного владельца через его профиль DEV.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "action",
+          "required": true,
+          "schema": {
+            "enum": [
+              "app.start",
+              "app.status",
+              "app.logs",
+              "app.stop",
+              "app.remove",
+              "compose.images",
+              "compose.remove_image",
+              "compose.load_image",
+              "compose.start",
+              "compose.status",
+              "compose.logs",
+              "compose.stop",
+              "compose.remove"
+            ]
+          }
+        },
+        {
+          "name": "project",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "description": "Имя личного проекта."
+          }
+        },
+        {
+          "name": "command",
+          "required": false,
+          "schema": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "name": "requestId",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Новый UUID для новой операции. При проверке той же операции сохраните этот UUID."
+          }
+        },
+        {
+          "name": "archive",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "description": "Путь к архиву образа внутри личного проекта."
+          }
+        },
+        {
+          "name": "manifest",
+          "required": false,
+          "schema": {
+            "type": "object"
+          }
+        },
+        {
+          "name": "webService",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cursor",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "deleteVolumes",
+          "required": false,
+          "schema": {
+            "type": "boolean",
+            "description": "Удалить также тома с данными. Только при явной команде владельца для compose.remove."
+          }
+        },
+        {
+          "name": "image",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "description": "Полный ID образа из compose.images или storage_files."
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/InvalidParams"
+        },
+        {
+          "$ref": "#/components/errors/Unavailable"
+        }
+      ]
+    },
+    {
+      "name": "projects.publication",
+      "description": "Опубликовать сайт или приложение своего проекта на адресе, назначенном оператором. Для статического сайта укажите относительный каталог сборки, для отката выберите ранее опубликованную версию. Доступ только у активного владельца через его профиль DEV.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "action",
+          "required": true,
+          "schema": {
+            "enum": [
+              "publish_static",
+              "publish_app",
+              "status",
+              "rollback",
+              "unpublish",
+              "purge"
+            ]
+          }
+        },
+        {
+          "name": "project",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "description": "Имя личного проекта."
+          }
+        },
+        {
+          "name": "source",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "revision",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/InvalidParams"
+        },
+        {
+          "$ref": "#/components/errors/Unavailable"
+        }
+      ]
+    },
+    {
+      "name": "storage.send-project-file",
+      "description": "Проверенный worker передаёт только ID и версию файла из storage.files. Broker выбирает исходное личное сообщение по активному ходу. Байты и назначения недоступны вызывающему. Однообъектный запрос с id.",
+      "paramStructure": "by-name",
+      "params": [
+        {"name": "id", "required": true, "schema": {"type": "string", "minLength": 1, "maxLength": 4096}},
+        {"name": "version", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+      ],
+      "result": {
+        "name": "delivery",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status"],
+          "properties": {
+            "status": {"enum": ["sent", "too_large", "refresh_catalog", "busy", "unavailable", "rejected", "outcome_unknown"]},
+            "filename": {"type": "string", "minLength": 1},
+            "version": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "mimeType": {"const": "application/octet-stream"},
+            "sizeBytes": {"type": "integer", "minimum": 0},
+            "limitBytes": {"type": "integer", "minimum": 1},
+            "messageId": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+            "reason": {"const": "CHANNEL_FILE_TOO_LARGE"}
+          }
+        }
+      },
+      "errors": [
+        {"$ref": "#/components/errors/InvalidParams"},
+        {"$ref": "#/components/errors/Unavailable"}
+      ]
+    },
+    {
+      "name": "ingress.open-project-file",
+      "description": "Ingress забирает одноразовый FD только по открытому допуску текущего личного хода. Снимок версии анонимный и освобождается после закрытия FD.",
+      "paramStructure": "by-name",
+      "x-transport": {"ancillary": "SCM_RIGHTS", "descriptorCount": 1, "access": "O_RDONLY", "singleRequestOnly": true},
+      "params": [
+        {"name": "uid", "required": true, "schema": {"type": "integer", "minimum": 1}},
+        {"name": "ticket", "required": true, "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-]{43}$"}},
+        {"name": "turnId", "required": true, "schema": {"type": "string", "minLength": 1, "maxLength": 128}},
+        {"name": "inputId", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+      ],
+      "result": {
+        "name": "metadata",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["filename", "mimeType", "version", "sizeBytes"],
+          "properties": {
+            "filename": {"type": "string", "minLength": 1},
+            "version": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "mimeType": {"const": "application/octet-stream"},
+            "sizeBytes": {"type": "integer", "minimum": 0}
+          }
+        }
+      },
+      "errors": [
+        {"$ref": "#/components/errors/InvalidParams"},
+        {"$ref": "#/components/errors/Unavailable"}
+      ]
+    },
+    {
+      "name": "storage.delete",
+      "description": "Сверяет команду владельца и удаляет только выбранные версии через штатный сервис.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "items",
+          "required": true,
+          "schema": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "area",
+                "id",
+                "version"
+              ],
+              "properties": {
+                "area": {
+                  "enum": [
+                    "artifact",
+                    "project",
+                    "docker",
+                    "publication"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                },
+                "version": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "result": {
+        "name": "outcome",
+        "schema": {
+          "type": "object"
+        }
+      }
+    },
+    {
       "name": "storage.files",
       "description": "List metadata for the authenticated owner. Filters apply across both sources before paging; cursors bind the owner and original query.",
       "paramStructure": "by-name",
@@ -54,7 +397,9 @@
           "schema": {
             "enum": [
               "project",
-              "artifact"
+              "artifact",
+              "docker",
+              "publication"
             ]
           }
         },
@@ -95,6 +440,13 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        {
+          "name": "includeManaged",
+          "required": false,
+          "schema": {
+            "const": true
+          }
         }
       ],
       "result": {
@@ -104,11 +456,29 @@
           "required": [
             "items",
             "total",
-            "nextCursor", "status", "missing"
+            "nextCursor",
+            "status",
+            "missing"
           ],
           "properties": {
-            "status": {"enum": ["building", "ready"]},
-            "missing": {"type": "array", "uniqueItems": true, "items": {"enum": ["project", "artifact"]}},
+            "status": {
+              "enum": [
+                "building",
+                "ready"
+              ]
+            },
+            "missing": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "project",
+                  "artifact",
+                  "docker",
+                  "publication"
+                ]
+              }
+            },
             "items": {
               "type": "array",
               "items": {
@@ -154,7 +524,9 @@
                   "area": {
                     "enum": [
                       "project",
-                      "artifact"
+                      "artifact",
+                      "docker",
+                      "publication"
                     ]
                   },
                   "purpose": {
@@ -188,7 +560,10 @@
                     "type": "string"
                   },
                   "modified": {
-                    "type": "string"
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 }
               }
@@ -723,6 +1098,23 @@
             "type": "string",
             "maxLength": 8192
           }
+        },
+        {
+          "name": "storageText",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        {
+          "name": "storageReply",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,19}$"
+          }
         }
       ],
       "result": {
@@ -1057,7 +1449,16 @@
     {
       "name": "permissions.bootstrap",
       "paramStructure": "by-name",
-      "params": [],
+      "params": [
+        {
+          "name": "capabilities",
+          "required": false,
+          "schema": {
+            "type": "boolean",
+            "const": true
+          }
+        }
+      ],
       "result": {
         "name": "result",
         "schema": {
@@ -1078,6 +1479,9 @@
             },
             "backgroundsSuspended": {
               "type": "boolean"
+            },
+            "isolatedProjectExecution": {
+              "const": true
             },
             "staged": {
               "type": "boolean"
@@ -1156,6 +1560,14 @@
           "schema": {
             "type": "string"
           }
+        },
+        {
+          "name": "productSkillOnly",
+          "required": false,
+          "schema": {
+            "type": "boolean",
+            "const": true
+          }
         }
       ],
       "result": {
@@ -1222,6 +1634,9 @@
             },
             "role": {
               "$ref": "../../auth/schemas/messages.schema.json#/definitions/IdentityUser/properties/role"
+            },
+            "storageManaged": {
+              "type": "boolean"
             }
           }
         }
@@ -2475,6 +2890,14 @@
           "required": true,
           "schema": {
             "type": "string"
+          }
+        },
+        {
+          "name": "productSkillOnly",
+          "required": false,
+          "schema": {
+            "type": "boolean",
+            "const": true
           }
         }
       ],

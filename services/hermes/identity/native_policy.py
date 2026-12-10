@@ -60,10 +60,25 @@ def principal():
     return value
 
 
+def bootstrap_state():
+    try:
+        return broker_call('permissions.bootstrap', {'capabilities': True})
+    except ConnectionError as error:
+        if getattr(error, 'rpc_code', None) != -32602:
+            raise
+        return broker_call('permissions.bootstrap', {})
+
+
+def native_params(name):
+    if name in ('terminal','process_manage') and project_isolation():
+        return {'name': name, 'productSkillOnly': True}
+    return {'name': name}
+
+
 def permitted(name):
     """Проверить точное native/MCP имя до вызова обработчика."""
     try:
-        return broker_call('native.authorize', {'name': name}).get('allowed') is True
+        return broker_call('native.authorize', native_params(name)).get('allowed') is True
     except Exception:
         return False
 
@@ -135,6 +150,14 @@ def install_telegram_audio_input(runner, telegram_platform):
     runner._pending_event_audio_paths = pending_media
 
 
+def project_isolation():
+    return (_startup_state or {}).get('isolatedProjectExecution') is True
+
+
+def personal_code_enabled():
+    return not project_isolation() and active_configuration()
+
+
 def protect_config_readers(config, accepted):
     """Закрепить обычные и raw readers SDK за одним доверенным guest/staged config."""
     for name in ('load_config', 'load_config_readonly', 'read_raw_config',
@@ -142,7 +165,7 @@ def protect_config_readers(config, accepted):
         original = getattr(config, name, None)
         if original is not None:
             def reader(*args, original=original, **kwargs):
-                return original(*args, **kwargs) if active_configuration() else deepcopy(accepted)
+                return original(*args, **kwargs) if personal_code_enabled() else deepcopy(accepted)
             setattr(config, name, reader)
 
 
@@ -152,19 +175,19 @@ def restrict_exclusive_plugins(product):
     from plugins import plugin_loader
     import providers
     original_user = plugin_loader.user_plugins_dir
-    plugin_loader.user_plugins_dir = lambda: original_user() if active_configuration() else None
+    plugin_loader.user_plugins_dir = lambda: original_user() if personal_code_enabled() else None
     for name in ('_user_plugins_dir', '_installed_plugins_dir'):
         original = getattr(providers, name)
-        setattr(providers, name, lambda original=original: original() if active_configuration() else None)
+        setattr(providers, name, lambda original=original: original() if personal_code_enabled() else None)
     original_entrypoints = providers._discover_entry_point_providers
-    providers._discover_entry_point_providers = lambda: original_entrypoints() if active_configuration() else None
+    providers._discover_entry_point_providers = lambda: original_entrypoints() if personal_code_enabled() else None
     for group, iterator_name in (('memory', '_iter_provider_dirs'), ('context_engine', '_iter_engine_dirs'),
                                  ('cron_providers', '_iter_provider_dirs'), ('computer_use', '_iter_provider_dirs')):
         module = importlib.import_module('plugins.' + group)
         bundled = Path(module.__file__).resolve().parent
         original = getattr(module, iterator_name)
         def directories(original=original, bundled=bundled, group=group):
-            if active_configuration():
+            if personal_code_enabled():
                 return original()
             # Вернуть canonical readonly путь: HOME symlink не должен пережить проверку.
             rows = [(name, Path(path).resolve()) for name, path in original()
@@ -176,10 +199,10 @@ def restrict_exclusive_plugins(product):
         if group == 'memory':
             original_alias, original_points = module._get_user_plugins_dir, module._iter_entry_points
             original_find = module.find_provider_dir
-            module._get_user_plugins_dir = lambda: original_alias() if active_configuration() else None
-            module._iter_entry_points = lambda: original_points() if active_configuration() else []
+            module._get_user_plugins_dir = lambda: original_alias() if personal_code_enabled() else None
+            module._iter_entry_points = lambda: original_points() if personal_code_enabled() else []
             def find(name, original_find=original_find, directories=directories):
-                if active_configuration():
+                if personal_code_enabled():
                     return original_find(name)
                 return next((path for candidate, path in directories() if candidate == name), None)
             module.find_provider_dir = find
@@ -212,7 +235,7 @@ def execution_grant(name):
     try:
         if not isinstance(name, str):
             return None
-        grant = broker_call('native.authorize', {'name': name})
+        grant = broker_call('native.authorize', native_params(name))
         before = principal()
         expected = _execution_state.get()
         if ((expected is None or expected == before) and grant.get('allowed') is True
@@ -239,6 +262,8 @@ def current_tool():
 
 def arguments_permitted(name, args, state):
     """Проверить реальные аргументы перед эффектом."""
+    if project_isolation() and name == 'cronjob_manage':
+        return isinstance(args, dict) and not any(args.get(key) for key in ('script', 'monitor_script', 'no_agent'))
     if state.get('role') != 'guest':
         return True
     from .guest_tools import validate
@@ -391,6 +416,28 @@ def bug_hunt_dispatch(state, name, args, send):
     return result
 
 
+def install_project_worker_policy():
+    from agent import skill_preprocessing
+    from cron import scheduler_script
+    from gateway.hooks import HookRegistry
+    # Both skill_view and slash commands call expand_inline_shell in this module.
+    skill_preprocessing.expand_inline_shell = lambda content, *_args, **_kwargs: content
+    HookRegistry.discover_and_load = HookRegistry._register_builtin_hooks
+    # Existing scheduled scripts use the same call as manual runs and monitors.
+    scheduler_script._run_job_script = lambda *_args, **_kwargs: (
+        False, 'Запускайте личный скрипт через personal_project в поручении по расписанию.')
+
+
+def project_terminal(name, args, send, task_id=None):
+    if project_isolation() and name == 'terminal':
+        from .project_execution_product import execute
+        return execute(args, task_id)
+    if project_isolation() and name == 'process_manage':
+        from .project_execution_product import tracked_process
+        return tracked_process(args, send, task_id)
+    return send()
+
+
 def install_executor_guard():
     """Закрыть общий executor и direct API, включая inline/delegation до Registry."""
     from agent import tool_executor, agent_runtime_helpers, inline_tool_executors
@@ -413,7 +460,7 @@ def install_executor_guard():
                     receipt = dialogues_result(result)
                     return receipt.get('applied') is False or receipt.get('status') == 'rejected'
                 return dialogues_finish(agent, send, can_retry)
-            return send()
+            return project_terminal(name, args, send, getattr(agent,'task_id',None))
         return bug_hunt_dispatch(bug_hunt_turn.get(),name,args,perform)
     def guarded_common(agent, state, ref, *, execute, scope_block, display_index,
                        begin_execution, authorization_gate):
@@ -498,7 +545,7 @@ def install_executor_guard():
 def install(*, cold_start=False):
     """Закрепить гостевой startup и общий guard registry до обнаружения инструментов."""
     global _installed, _guest, _role, _suspended, _startup_state, _managed_stt
-    state = broker_call('permissions.bootstrap', {})
+    state = bootstrap_state()
     if _installed:
         if state.get('role') != _role:
             raise PermissionError('Runtime role changed')
@@ -514,7 +561,7 @@ def install(*, cold_start=False):
     identity_worker = os.environ.get('BRAI_IDENTITY_MODE') == 'worker'
     if identity_worker:
         _managed_stt = install_managed_stt(Path('/opt/brai-profile/profile-config.json'))
-    if _guest or state.get('staged') is True:
+    if _guest or state.get('staged') is True or project_isolation():
         product = Path(__file__).resolve().parents[1]
         restrict_exclusive_plugins(product)
         import hermes_cli.config as config
@@ -528,11 +575,11 @@ def install(*, cold_start=False):
         original_yaml = config_loader.read_yaml_layers
         original_legacy = config_loader.load_legacy_gateway_json
         config_effective.load_user_config_effective = lambda *args, **kwargs: (
-            original_effective(*args, **kwargs) if active_configuration() else deepcopy(accepted))
+            original_effective(*args, **kwargs) if personal_code_enabled() else deepcopy(accepted))
         config_loader.read_yaml_layers = lambda *args, **kwargs: (
-            original_yaml(*args, **kwargs) if active_configuration() else deepcopy(accepted))
+            original_yaml(*args, **kwargs) if personal_code_enabled() else deepcopy(accepted))
         config_loader.load_legacy_gateway_json = lambda *args, **kwargs: (
-            original_legacy(*args, **kwargs) if active_configuration() else {})
+            original_legacy(*args, **kwargs) if personal_code_enabled() else {})
         import sys
         tools_config = sys.modules.get('hermes_cli.tools_config')
         if tools_config is not None:
@@ -543,14 +590,16 @@ def install(*, cold_start=False):
         bundled = plugins.get_bundled_plugins_dir()
         original_manifests, original_entrypoints = plugins.PluginManager._collect_directory_manifests, plugins.PluginManager._scan_entry_points
         def manifests(self):
-            if active_configuration():
+            if personal_code_enabled():
                 return original_manifests(self)
             return (scan_directory(product / 'extensions/plugins', 'bundled')
                     + scan_directory(product, 'bundled')
                     + scan_directory(bundled, 'bundled', skip_names={
                         'memory','context_engine','model-providers','cron_providers','computer_use'}))
         plugins.PluginManager._collect_directory_manifests = manifests
-        plugins.PluginManager._scan_entry_points = lambda self: original_entrypoints(self) if active_configuration() else []
+        plugins.PluginManager._scan_entry_points = lambda self: original_entrypoints(self) if personal_code_enabled() else []
+    if project_isolation():
+        install_project_worker_policy()
     if identity_worker:
         pin_telegram_plugin()
     if _guest:
@@ -564,9 +613,16 @@ def install(*, cold_start=False):
         if guest_mode():
             from .guest_tools import definitions as guest_definitions
             return guest_definitions(rows)
+        if project_isolation():
+            from .project_execution_product import HINT
+            rows = deepcopy(rows)
+            for row in rows:
+                definition = row.get('function', row) if isinstance(row, dict) else {}
+                if definition.get('name') == 'terminal':
+                    definition['description'] = HINT
         return rows
     def guarded_dispatch(self, name, args, **kwargs):
-        grant = broker_call('native.authorize', {'name': name})
+        grant = broker_call('native.authorize', native_params(name))
         before = principal()
         expected = _execution_state.get()
         if ((expected is not None and expected != before) or grant.get('allowed') is not True
@@ -575,7 +631,7 @@ def install(*, cold_start=False):
             return json.dumps({'error': 'Это действие недоступно для вашей роли.'}, ensure_ascii=False)
         token = _tool_invocation.set(name)
         try:
-            result = dispatch(self,name,args,**kwargs)
+            result = project_terminal(name, args, lambda: dispatch(self,name,args,**kwargs), kwargs.get('task_id'))
         finally:
             _tool_invocation.reset(token)
         if principal() != before:
@@ -691,14 +747,14 @@ async def activate_deferred_startup(runner, adapter, check, *, release_open=None
 
 def revalidate_startup():
     """Закрыть восстановление, если роль/поколение изменились во время plugin discovery."""
-    if broker_call('permissions.bootstrap', {}) != _startup_state:
+    if bootstrap_state() != _startup_state:
         raise PermissionError('Runtime preparation changed')
 
 
 def catalog_permitted(name):
     """Разрешить только discovery подготовленного каталога; это не grant исполнения."""
     try:
-        return broker_call('native.catalog', {'name': name}).get('allowed') is True
+        return broker_call('native.catalog', native_params(name)).get('allowed') is True
     except Exception:
         return False
 
@@ -723,4 +779,4 @@ def scheduler_permitted():
 
 def staging_mode():
     """Не читать прежний dotenv во время подтверждаемой подготовки."""
-    return _guest or not active_configuration()
+    return _guest or not personal_code_enabled()

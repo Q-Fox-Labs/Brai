@@ -12,18 +12,19 @@ const root = resolve(directory, '../../../..');
 const fixtureRoot = mkdtempSync(join(tmpdir(), 'brai-broker-tests-'));
 
 try {
- for (const pattern of ['test_broker.py', 'test_dev_release_broker.py', 'test_development_runner.py', 'test_development_decisions.py', 'test_development_interactions.py', 'test_lifecycle.py', 'test_diagnostics.py']) {
+ for (const pattern of ['test_broker.py', 'test_dev_release_broker.py', 'test_development_runner.py', 'test_development_decisions.py', 'test_development_interactions.py', 'test_project_*.py', 'test_storage_cleanup.py', 'test_lifecycle.py', 'test_diagnostics.py']) {
+  const identityPackage = pattern === 'test_storage_cleanup.py';
   const result = spawnSync('python3', [
     '-B',
     '-m',
     'unittest',
     'discover',
     '-s',
-    'services/hermes/identity/tests',
+    identityPackage ? 'identity/tests' : 'services/hermes/identity/tests',
     '-p',
     pattern,
   ], {
-    cwd: root,
+    cwd: identityPackage ? join(root, 'services/hermes') : root,
     encoding: 'utf8',
     env: {
       ...process.env,

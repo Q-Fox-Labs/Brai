@@ -15,7 +15,8 @@ import { messageColumns, visibleChatMessage, sessionParticipant } from './chat-d
 import { createTelegramChatRead } from './telegram-chat-read.mjs';
 
 import { openCatalogStore, catalogQuery } from './storage-catalog.mjs';
-import { projectFiles, storageUsage } from './storage-usage.mjs';
+import { storageDelete } from './storage-delete.mjs';
+import { managedFiles, projectFiles, storageUsage } from './storage-usage.mjs';
 
 const operations = {
   'admin-storage-files': ['personal.read', 'storageFiles'],
@@ -52,7 +53,7 @@ const toolPolicy = JSON.parse(readFileSync(new URL('./tool-policy.json', import.
 const knownRole = role => toolPolicy.roles.includes(role);
 const manager = role => toolPolicy.managers.includes(role);
 const adminTools = new Set(toolPolicy.adminTools);
-const profileFileTools = toolPolicy.guestClient.filter(name => !['telegram_rename_current_topic','storage_usage','storage_files'].includes(name));
+const profileFileTools = toolPolicy.guestClient.filter(name => !['telegram_rename_current_topic','storage_usage','storage_files','storage_delete'].includes(name));
 const permittedTool = (tool, role) => knownRole(role) && object(tool) && text(tool.name) &&
  !['publish_file','fetch_file'].includes(tool.name) &&
  (role === 'guest' ? toolPolicy.guestRemote.includes(tool.name) : !adminTools.has(tool.name) || manager(role));
@@ -109,6 +110,8 @@ export class Control {
     if (fileListing) {
       if (input.userId === quarantineTarget) return error(400, 'INVALID_ARGUMENT');
       allowed.add('reuse');
+      allowed.add('includeManaged');
+      if (input.includeManaged !== undefined && input.includeManaged !== true) return error(400, 'INVALID_ARGUMENT');
       if (input.reuse !== undefined && input.reuse !== true) return error(400, 'INVALID_ARGUMENT');
       for (const field of ['sort','order','category','purpose','area','project']) allowed.add(field);
       try { fileQuery = catalogQuery(input); } catch { return error(400, 'INVALID_ARGUMENT'); }
@@ -124,9 +127,14 @@ export class Control {
     if (Object.keys(input).some(k => !allowed.has(k)) || Object.keys(input.headers).some(k => !['cookie', 'origin'].includes(k)) || input.headers.origin !== this.origin || !text(input.headers.cookie)) return error(403, 'FORBIDDEN');
     if ((idKey && !text(input[idKey])) || (input.query !== undefined && (typeof input.query !== 'string' || input.query.length > 4096)) || (input.limit !== undefined && (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100))) return error(400, 'INVALID_ARGUMENT');
     try {
-      const session = await this.authCall('session', { headers: input.headers, body: {} });
+      const storageRead = fileListing || operation === 'admin-storage-usage';
+      let session = await this.authCall('session', { headers: input.headers, body: {} });
+      if (storageRead && (session?.status === 401 || session?.status === 200 && !session.body?.session)) {
+        session = await this.authCall('session', {headers:input.headers,body:{scope:'admin-storage'}});
+      }
       if (session?.status !== 200 || !session.body?.session || !manager(session.body?.user?.role) || session.body.user.status !== 'active') return error(403, 'FORBIDDEN');
-      const audit = await this.authCall('admin-audit', { headers: input.headers, body: { userId: input.userId, action: entry[0] } });
+      const action = storageRead && session.body.user.role === 'admin' ? 'storage.read' : entry[0];
+      const audit = await this.authCall('admin-audit', { headers: input.headers, body: { userId: input.userId, action } });
       if (audit?.status !== 200) return error(audit?.status === 403 ? 403 : 503, audit?.status === 403 ? 'FORBIDDEN' : 'AUTH_UNAVAILABLE');
       let selected;
       if (input.userId === quarantineTarget) {
@@ -143,7 +151,7 @@ export class Control {
       const port = this[entry[1]];
       if (typeof port !== 'function') return error(503, 'SOURCE_UNAVAILABLE');
       const binding = { operation, ...(input.source ? { source: input.source } : {}), userId: input.userId, id: idKey ? input[idKey] : null, query: input.query ?? null, limit: input.limit ?? 50, ...(operation === 'admin-chats-get' ? { order: input.order ?? (input.source === 'telegram' ? 'desc' : 'asc') } : {}) };
-      if (fileListing) Object.assign(binding, {fileQuery, profile: selected.profileId, generation: selected.generation ?? 0, actor: session.body.user.id});
+      if (fileListing) Object.assign(binding, {fileQuery, ...(input.includeManaged ? {includeManaged:true} : {}), profile: selected.profileId, generation: selected.generation ?? 0, actor: session.body.user.id});
       if (operation === 'admin-memory-get') {
         if (!text(session.body.user.id) || !text(selected.profileId) || !text(selected.memoryEpoch)) return error(503, 'SOURCE_UNAVAILABLE');
         binding.actor = session.body.user.id;
@@ -155,7 +163,7 @@ export class Control {
       try { cursor = input.cursor === undefined ? undefined : this.decodeCursor(binding, input.cursor); } catch { return error(400, 'INVALID_CURSOR'); }
       const result = operation === 'admin-memory-get'
         ? await this.memoryDetail({ port, selected, input, binding, cursor })
-        : await port({ operation, profile: selected, ...(fileListing ? {fileQuery, reuse:input.reuse === true} : {}), id: idKey ? input[idKey] : undefined, query: input.query, cursor, limit: input.limit ?? 50, order: input.order ?? (input.source === 'telegram' ? 'desc' : 'asc'), source: input.source ?? 'native' });
+        : await port({ operation, profile: selected, ...(fileListing ? {fileQuery, reuse:input.reuse === true, includeManaged:input.includeManaged === true} : {}), id: idKey ? input[idKey] : undefined, query: input.query, cursor, limit: input.limit ?? 50, order: input.order ?? (input.source === 'telegram' ? 'desc' : 'asc'), source: input.source ?? 'native' });
       if (!object(result)) return error(503, 'SOURCE_UNAVAILABLE');
       const body = { ...result };
       if (operation === 'admin-chats-get' && input.source === 'telegram' && typeof this.chatControl === 'function') {
@@ -491,10 +499,18 @@ export class Control {
       if (!profile || profile.status !== 'active' || !text(profile.userId) || !text(profile.profileId)) return { status: 'denied' };
       const resolved = await this.authCall('telegram-resolve', { telegramId: String(telegramId) });
       const user = resolved?.user;
-      if (!user || user.id !== profile.userId || user.profileId !== profile.profileId || user.status !== 'active' || (!preparedProfile(profile, user) || user.role !== 'creator') || String(user.telegramId) !== String(profile.telegramId)) return { status: 'denied' };
+      if (!user || user.id !== profile.userId || user.profileId !== profile.profileId || user.status !== 'active' || !preparedProfile(profile, user) || !manager(user.role) || String(user.telegramId) !== String(profile.telegramId)) return { status: 'denied' };
       const issued = await this.authCall('telegram-code-issue', { telegramId: String(telegramId), requestId });
       if (!/^[0-9A-HJKMNP-TV-Z]{12}$/.test(issued?.code ?? '') || issued.origin !== this.origin || !issued.expiresAt) return { status: 'unavailable' };
-      const message = `Для входа откройте ${this.origin} и введите код: ${issued.code}. Код действует 120 секунд.`;
+      if (user.role === 'admin') {
+        const current = (await this.authCall('telegram-resolve', { telegramId: String(telegramId) }))?.user;
+        if (!current || current.id !== user.id || current.profileId !== user.profileId || current.role !== user.role ||
+            current.generation !== user.generation || String(current.telegramId) !== String(user.telegramId) ||
+            !preparedProfile(profile, current)) return { status: 'denied' };
+      }
+      const message = user.role === 'admin'
+        ? `Для просмотра хранилища откройте ${this.origin}/admin и введите код: ${issued.code}. Код действует 120 секунд.`
+        : `Для входа откройте ${this.origin} и введите код: ${issued.code}. Код действует 120 секунд.`;
       const receipt = await this.telegramSend({ telegramId: String(telegramId), message, ...(threadId === undefined ? {} : { threadId }), ...(messageId === undefined ? {} : { replyToMessageId: Number(messageId) }) });
       return { status: receipt?.ok === true ? 'sent' : receipt?.ok === false ? 'failed' : 'unknown' };
     } catch { return { status: 'unknown' }; }
@@ -820,6 +836,11 @@ export async function startControl(config, adapters = {}) {
       const error = ServiceError.toServiceError(msg);
       if (error?.code === 400 && error.message === 'INVALID_ARGUMENT') throw new Error('STORAGE_VIEW_UNSUPPORTED');
     }
+    if (subject === 'brai.artifacts.v1.delete') {
+      const failure = ServiceError.toServiceError(msg);
+      if (failure?.message === 'DELETE_DATA_UNVERIFIED') throw new Error('DELETE_DATA_UNVERIFIED');
+      if (failure) throw new Error(failure.code === 409 || failure.code === 404 ? 'STALE_SELECTION' : 'SOURCE_UNAVAILABLE');
+    }
     if (msg.data.length > 1048576) throw new Error('SOURCE_UNAVAILABLE');
     return JSON.parse(new TextDecoder().decode(msg.data));
   };
@@ -834,7 +855,7 @@ export async function startControl(config, adapters = {}) {
     });
     if (response.status >= 500 || response.status === 429) return {};
     const value = await response.json();
-    return { ok: value?.ok === true ? true : value?.ok === false ? false : undefined };
+    return { ok: value?.ok === true ? true : value?.ok === false ? false : undefined, messageId:value?.result?.message_id };
   };
   const telegramInfo = async (method, telegramId, offset) => {
     if (!['getMe', 'getChat', 'getUserProfilePhotos'].includes(method)) throw new Error('INVALID_ARGUMENT');
@@ -869,11 +890,13 @@ export async function startControl(config, adapters = {}) {
     control.storageFiles = (input) => {
       if (!source) {
         const database = new DatabaseSync(''); // SQLite private temporary database, removed on close.
-        source = openCatalogStore({db:database,wire,projectFiles,snapshotIdleMs:adminSnapshotIdleMs});
+        source = openCatalogStore({db:database,wire,projectFiles,managedFiles,snapshotIdleMs:adminSnapshotIdleMs});
         control.closeStorage = source.close;
+        control.storageSelect = source.select;
       }
       return source(input);
     };
+    control.deleteArtifact = input => wire('brai.artifacts.v1.delete', input);
     control.usageRead = ({ profile }) => storageUsage(profile);
   }
   control.onIdentityChanged = adapters.onIdentityChanged;
@@ -982,15 +1005,17 @@ export async function privateCall(runtime, method, params) {
     if (Object.keys(params).some(key=>!['uid','telegramId','phase','target','targetTelegramId','threadId'].includes(key))) throw new Error('INVALID_ARGUMENT');
     return control.sendAccountUnlink(params);
   }
+  if (method === 'storage.delete') return storageDelete(params, control, () => privateCall(runtime, 'authorize', {uid:params.uid}));
   if (method === 'storage.files') {
-    if (Object.keys(params).some(k => !['uid','sort','order','category','purpose','area','project','cursor','limit'].includes(k)) ||
+    if (Object.keys(params).some(k => !['uid','sort','order','category','purpose','area','project','cursor','limit','includeManaged'].includes(k)) ||
         !Number.isSafeInteger(params.uid) || params.uid < 1) throw new Error('INVALID_ARGUMENT');
     const profile = await privateCall(runtime, 'authorize', {uid:params.uid});
     const fileQuery = catalogQuery(params), limit = params.limit ?? 50;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('INVALID_ARGUMENT');
-    const binding = {method,owner:profile.userId,profileId:profile.profileId,role:profile.role,generation:profile.generation,fileQuery,limit};
+    if (params.includeManaged !== undefined && params.includeManaged !== true) throw new Error('INVALID_ARGUMENT');
+    const binding = {method,...(params.includeManaged ? {includeManaged:true} : {}),owner:profile.userId,profileId:profile.profileId,role:profile.role,generation:profile.generation,fileQuery,limit};
     const cursor = params.cursor === undefined ? null : control.decodeCursor(binding,params.cursor);
-    const result = await control.storageFiles({profile,fileQuery,cursor,limit});
+    const result = await control.storageFiles({profile,fileQuery,cursor,limit,includeManaged:params.includeManaged === true});
     const current = await privateCall(runtime, 'authorize', {uid:params.uid});
     if (['userId','profileId','role','generation'].some(k=>current[k] !== profile[k])) throw new Error('FORBIDDEN');
     return {...result,nextCursor:result.nextCursor ? control.encodeCursor(binding,result.nextCursor) : null};

@@ -38,6 +38,7 @@ _prepared_inbound = ContextVar('brai_file_prepared_inbound', default=None)
 _inbound_attachments = ContextVar('brai_file_inbound_attachments', default=())
 _VOICE_RETRY_ADMISSION = object()
 _VOICE_REPLY_SECONDS = 180
+TELEGRAM_DOCUMENT_MAX_BYTES = 50 * 1024**2
 _inline_images = ContextVar('brai_file_inline_images', default=frozenset())
 _event_cleanup = ContextVar('brai_file_event_cleanup', default=None)
 _MEDIA = re.compile(r'MEDIA:\s*(?:"([^"\n]+)"|\x27([^\x27\n]+)\x27|([^\s<>]+))')
@@ -1994,7 +1995,8 @@ async def telegram_sender(adapter, chat_id, metadata, kind, items, fallback, rep
         raise FileError('VIDEO_NOTE_DELIVERY_UNCONFIRMED')
     if strict:
         expected = (metadata or {}).get('thread_id') or (metadata or {}).get('message_thread_id') or (metadata or {}).get('direct_messages_topic_id')
-        general_forum = (str(chat_id).startswith('-') and str(expected) == '1') if not require_reply else None
+        forum_chat = str(chat_id).startswith('-')
+        general_forum = None if forum_chat and require_reply else forum_chat and str(expected) == '1'
         for message in result:
             verify_telegram_target(message, target, general_forum=general_forum)
     return [getattr(message, 'message_id', None) for message in result]
@@ -2414,7 +2416,7 @@ def validate_telegram(items):
         kind, file = item.get('presentation') or presentation(item['file']), item['file']
         if kind not in allowed or allowed[kind] is not None and file['mimeType'] not in allowed[kind]:
             raise FileError('FILE_SET_INCOMPATIBLE')
-        if file['sizeBytes'] > (10 if kind == 'photo' else 50) * 1024**2:
+        if file['sizeBytes'] > (10 * 1024**2 if kind == 'photo' else TELEGRAM_DOCUMENT_MAX_BYTES):
             raise FileError('CHANNEL_FILE_TOO_LARGE')
         if not isinstance(item.get('caption', ''), str):
             raise FileError('INVALID_CAPTION')

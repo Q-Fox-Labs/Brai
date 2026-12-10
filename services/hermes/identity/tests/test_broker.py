@@ -1059,16 +1059,22 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
         await sending
         self.assertEqual(await lookup, {'sent': True, 'unknown': False})
 
-    async def test_login_refuses_non_creator_without_issuing_a_code(self):
+    async def test_login_refuses_user_without_issuing_a_code(self):
         await self.broker.call(INGRESS_UID, 'ingress.admit', {
             'telegramId':'111222', 'chatId':'111222', 'privateChat':True, 'turnId':'role-denied',
         })
-        for role in ('admin', 'user'):
-            self.control.role = role
-            result = await self.broker.call(WORKER_UID, 'login.send', {})
-            self.assertEqual(result, {'status':'failed', 'reason':'web-role-unavailable', 'suppressFinal':False})
+        self.control.role = 'user'
+        result = await self.broker.call(WORKER_UID, 'login.send', {})
+        self.assertEqual(result, {'status':'failed', 'reason':'web-role-unavailable', 'suppressFinal':False})
         self.assertFalse(any(method == 'login.send' for method, _params, _timeout in self.control.calls))
         self.assertFalse(self.broker.turns[WORKER_UID]['suppressFinal'])
+
+    async def test_admin_can_request_the_restricted_web_login(self):
+        self.control.role = 'admin'
+        await self.broker.call(INGRESS_UID, 'ingress.admit', {
+            'telegramId':'111222', 'chatId':'111222', 'privateChat':True, 'turnId':'admin-storage-login',
+        })
+        self.assertEqual((await self.broker.call(WORKER_UID, 'login.send', {}))['status'], 'sent')
 
     def _publish_fixture(self, filename="file.bin"):
         root = Path(tempfile.mkdtemp(prefix="broker-publish-", dir=TEMP_ROOT))

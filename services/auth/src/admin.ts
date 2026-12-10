@@ -8,6 +8,10 @@ import { adminUserSelect, operationSelect, lifecycleLock, requestLifecycle } fro
 const userSelect=adminUserSelect;
 const inviteSelect='SELECT id,role,created_at AS "createdAt",expires_at AS "expiresAt",revoked_at AS "revokedAt",consumed_at AS "consumedAt" FROM brai_invite';
 type Operation="users-add"|"users-revoke"|"users-operation-get"|"users-list"|"users-get"|"role-set"|"status-set"|"sessions-revoke"|"invite-create"|"invite-list"|"invite-revoke"|"admin-audit";
+const storageUsersSelect='SELECT u.id,u.name,i.role,i.status FROM brai_identity i JOIN "user" u ON u.id=i.user_id WHERE i.role IN (\'creator\',\'admin\',\'user\',\'guest\') ORDER BY u.id';
+export function storageAdminOperation(operation:string,body:Record<string,string>):boolean {
+ return operation==='users-list'||operation==='admin-audit'&&body.action==='storage.read'&&body.userId!=='__quarantine__';
+}
 /** Исполняет проверенное действие администратора; actor берётся только из сессии. */
 export async function adminAction(pool:Pool,secret:string,actor:string,operation:Operation,body:Record<string,string>,sessionId?:string) {
  const client=await pool.connect();
@@ -20,6 +24,8 @@ export async function adminAction(pool:Pool,secret:string,actor:string,operation
   }
   const admin=await client.query("SELECT role FROM brai_identity WHERE user_id=$1 AND role IN ('creator','admin') AND status='active' FOR UPDATE",[actor]);
   if(!admin.rowCount){await client.query("COMMIT");return {status:403,body:{code:"FORBIDDEN"}};}
+  const webStorageAdmin=!!sessionId&&admin.rows[0].role==='admin';
+  if(webStorageAdmin&&!storageAdminOperation(operation,body)){await client.query("COMMIT");return {status:403,body:{code:"FORBIDDEN"}};}
   if(operation==='invite-create'&&body.role!==undefined&&!['user','guest'].includes(body.role)){await client.query('COMMIT');return {status:400,body:{code:'INVALID_ROLE'}};}
   if(body.role==='creator'&&admin.rows[0].role!=='creator'){await client.query('COMMIT');return {status:403,body:{code:'FORBIDDEN'}};}
   if(body.userId&&['role-set','status-set','users-revoke','sessions-revoke'].includes(operation)){
@@ -43,7 +49,7 @@ export async function adminAction(pool:Pool,secret:string,actor:string,operation
    if(!exists.rowCount){await client.query("COMMIT");return {status:404,body:{code:"NOT_FOUND"}};}
   }
   let result:Record<string,unknown>={success:true};
-  if(operation==="users-list")result={users:(await client.query(userSelect+" ORDER BY u.id")).rows};
+  if(operation==="users-list")result={users:(await client.query(webStorageAdmin?storageUsersSelect:userSelect+" ORDER BY u.id")).rows};
   if(operation==="users-get")result={user:(await client.query(userSelect+" WHERE u.id=$1",[target])).rows[0]};
   if(operation==="sessions-revoke")await client.query('DELETE FROM "session" WHERE "userId"=$1',[target]);
   if(operation==="invite-create"){

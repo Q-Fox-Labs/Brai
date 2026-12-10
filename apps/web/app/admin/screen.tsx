@@ -61,37 +61,54 @@ function accessNotice(operation?: Operation | null): Notice {
 const inviteStatus = (invite: Invite) => invite.revokedAt ? "Отозвано" : invite.consumedAt ? "Использовано" : Date.parse(invite.expiresAt) <= Date.now() ? "Истекло" : "Действует";
 
 type StorageUsage = { usedBytes: number; limitBytes: number | null };
-function UserDirectory({ users, usage, actorId, selected, loading, onSelect, onAdd, onReload, onRetry, requests, busy, issue, onRefreshNames }: {
- users: User[]; usage: Record<string, StorageUsage | null>; actorId: string; selected: string | null; loading: boolean; onSelect: (id: string) => void; onAdd: () => void;
- onReload: () => void; onRetry: (record: RequestRecord) => void; requests: RequestRecord[]; busy: boolean; issue: string; onRefreshNames: () => void;
+function useStorageUsage(users: User[]) {
+ const [usage, setUsage] = useState<Record<string, StorageUsage | null>>({});
+ useEffect(() => {
+  const controller = new AbortController();
+  setUsage({});
+  void readAdminOwners(users, controller.signal, async user => {
+   let value: StorageUsage | null = null;
+   try {
+    value = await call<StorageUsage>("admin-storage-usage", { userId: user.id }, false, controller.signal);
+   } catch { /* Список пользователей доступен и при ошибке чтения одного счётчика. */ }
+   if (!controller.signal.aborted) setUsage(previous => ({ ...previous, [user.id]: value }));
+  });
+  return () => controller.abort();
+ }, [users]);
+ return usage;
+}
+
+function UserDirectory({ users, usage, actorId, selected, loading, onSelect, onAdd, onReload, onRetry, requests = [], busy = false, issue, onRefreshNames }: {
+ users: User[]; usage: Record<string, StorageUsage | null>; actorId: string; selected: string | null; loading: boolean; onSelect: (id: string) => void; onAdd?: () => void;
+ onReload: () => void; onRetry?: (record: RequestRecord) => void; requests?: RequestRecord[]; busy?: boolean; issue: string; onRefreshNames?: () => void;
 }) {
  const [query, setQuery] = useState("");
- const [filter, setFilter] = useState<keyof typeof filters>("available");
+ const [filter, setFilter] = useState<keyof typeof filters>(onAdd ? "available" : "all");
  const term = query.trim().toLocaleLowerCase("ru").replace(/^@/, "");
  const candidates = users.filter(user => filter === "all" || (user.status === "blocked") === (filter === "revoked"));
  const items = candidates.filter(user => {
   const identity = [userName(user), ...telegramContacts(user), ...(user.profiles ?? []).flatMap(item => [item.name, item.username])];
   return !term || identity.some(value => value?.toLocaleLowerCase("ru").includes(term));
  });
- const namesLoading = candidates.some(user => user.profiles === undefined);
- const profileUnavailable = candidates.some(user => user.profiles && telegramContacts(user).some(id =>
+ const namesLoading = onRefreshNames && candidates.some(user => user.profiles === undefined);
+ const profileUnavailable = onRefreshNames && candidates.some(user => user.profiles && telegramContacts(user).some(id =>
   !user.profiles?.some(item => item.telegramId === id && (item.name || item.username))));
 
 
  return <section className="admin-section">
   <header className="admin-section-heading">
    <h1>Пользователи</h1>
-   <Button onClick={onAdd} disabled={busy}><UserPlus aria-hidden="true" />Выдать доступ</Button>
+   {onAdd && <Button onClick={onAdd} disabled={busy}><UserPlus aria-hidden="true" />Выдать доступ</Button>}
   </header>
   <div className="admin-directory-tools">
-   <label className="admin-search"><Search aria-hidden="true" /><input type="search" value={query} onChange={event => setQuery(event.target.value)} aria-label="Поиск пользователей" placeholder="Имя, @ник или Telegram ID" /></label>
+   <label className="admin-search"><Search aria-hidden="true" /><input type="search" value={query} onChange={event => setQuery(event.target.value)} aria-label="Поиск пользователей" placeholder={onRefreshNames ? "Имя, @ник или Telegram ID" : "Имя"} /></label>
    <div className="admin-filters" role="group" aria-label="Доступ">
     {(Object.keys(filters) as (keyof typeof filters)[]).map(key =>
      <button key={key} type="button" aria-pressed={key === filter} onClick={() => setFilter(key)}>{filters[key]}</button>)}
    </div>
   </div>
   {issue && <div className="admin-feedback"><p role="alert">{issue}</p><Button variant="outline" onClick={onReload}>Обновить список</Button></div>}
-  {requests.map(record => <div className="admin-feedback" key={record.requestId}>
+  {onRetry && requests.map(record => <div className="admin-feedback" key={record.requestId}>
    <p role="status">Результат изменения ещё проверяется{record.telegramId ? ` для Telegram ID ${record.telegramId}` :
     users.find(user => user.id === record.userId) ? ` для ${userName(users.find(user => user.id === record.userId)!)}` : ""}.</p>
    <Button variant="outline" disabled={busy} onClick={() => onRetry(record)}>Проверить и повторить</Button>
@@ -112,7 +129,7 @@ function UserDirectory({ users, usage, actorId, selected, loading, onSelect, onA
      return <li key={user.id}><button type="button" className="admin-directory-row" aria-current={user.id === selected ? "true" : undefined} onClick={() => onSelect(user.id)}>
       <span className="admin-identity"><AccountAvatar user={user} /><span>
        <strong>{userName(user)}{user.id === actorId && <small className="admin-self">Вы</small>}</strong>
-       {subtitle && <span className="admin-contact">{subtitle}</span>}
+       {onRefreshNames && subtitle && <span className="admin-contact">{subtitle}</span>}
       </span></span>
       <span className="admin-role">{ROLE_NAMES[user.role]}</span><span className="admin-storage-count">
        {storage ? <>{formatStorage(storage.usedBytes)} <small>{storage.limitBytes === null ? "· без лимита" : "из " + formatStorage(storage.limitBytes)}</small></> : storage === null ? "Недоступно" : "Загрузка…"}
@@ -132,11 +149,41 @@ function UserDirectory({ users, usage, actorId, selected, loading, onSelect, onA
  </section>;
 }
 
+export function AdminStorageOverview({ userId }: { userId: string }) {
+ const [users, setUsers] = useState<User[]>([]);
+ const [selected, setSelected] = useState<string | null>(null);
+ const [loading, setLoading] = useState(true);
+ const [issue, setIssue] = useState("");
+ const [retry, setRetry] = useState(0);
+ const usage = useStorageUsage(users);
+ useEffect(() => {
+  const request = new AbortController();
+  setLoading(true);
+  void call<{users: User[]}>("users-list", {}, false, request.signal).then(result => {
+   if (request.signal.aborted) return;
+   setUsers(result.users);
+   setIssue("");
+  }).catch(error => {
+   if (!request.signal.aborted) setIssue(message(error));
+  }).finally(() => {
+   if (!request.signal.aborted) setLoading(false);
+  });
+  return () => request.abort();
+ }, [userId, retry]);
+ const active = users.find(user => user.id === selected);
+ return <WorkspaceFrame section="admin" title="Хранилище" userId={userId}
+  openRightSignal={active?.id ?? null} rightTabOnOpen="storage" onRightClose={() => setSelected(null)}
+  tabs={active ? [{ id: "storage", label: userName(active), content: <AdminStorage key={active.id} userId={active.id} read={call} /> }] : []}>
+  <main className="admin-screen"><UserDirectory users={users} usage={usage} actorId={userId} selected={selected}
+   loading={loading} issue={issue} onReload={() => setRetry(value => value + 1)} onSelect={setSelected} /></main>
+ </WorkspaceFrame>;
+}
+
 export default function AdminScreen({ userId, actorRole }: { userId: string; actorRole: "creator" | "admin" }) {
  const [section, setSection] = useState<Section>("users");
  const [users, setUsers] = useState<User[]>([]);
  const [directoryReady, setDirectoryReady] = useState(false);
- const [usage, setUsage] = useState<Record<string, StorageUsage | null>>({});
+ const usage = useStorageUsage(users);
  const [usersError, setUsersError] = useState("");
  const usersSequence = useRef(0);
  const [profiles, setProfiles] = useState<Record<string, TelegramProfile[]>>({});
@@ -200,19 +247,6 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
   return () => { usersSequence.current++; invitesSequence.current++; };
  }, [userId]);
  useEffect(() => { if (section === "invites") void loadInvites(); }, [section]);
-
- useEffect(() => {
-  const controller = new AbortController();
-  setUsage({});
-  void readAdminOwners(users, controller.signal, async user => {
-   let value: StorageUsage | null = null;
-   try {
-    value = await call<StorageUsage>("admin-storage-usage", { userId: user.id }, false, controller.signal);
-   } catch { /* Список пользователей доступен и при ошибке чтения одного счётчика. */ }
-   if (!controller.signal.aborted) setUsage(previous => ({ ...previous, [user.id]: value }));
-  });
-  return () => controller.abort();
- }, [users]);
 
  const profileTargets = JSON.stringify(users.filter(user => user.profileId && telegramContacts(user).length).map(user => [user.id, profileKey(user), telegramContacts(user)]));
  useEffect(() => {

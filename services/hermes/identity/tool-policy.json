@@ -31,7 +31,8 @@
     "create_spreadsheet_file",
     "telegram_rename_current_topic",
     "storage_usage",
-    "storage_files"
+    "storage_files",
+    "storage_delete"
   ],
   "guestNative": [
     "memos_search",
@@ -54,6 +55,16 @@
     "browser_vision",
     "browser_dialog"
   ],
+  "projectWorkerDenied": [
+    "execute_code",
+    "code_execution",
+    "open_terminal",
+    "read_terminal",
+    "close_terminal",
+    "computer_use",
+    "manage_connections",
+    "manage_catalog"
+  ],
   "adminTools": [
     "local_ai_models_install",
     "local_ai_models_configure",
@@ -62,5 +73,158 @@
     "local_ai_models_remove",
     "local_ai_cancel",
     "transcription_settings_set"
-  ]
+  ],
+  "projectTools": {
+    "personal_project": {
+      "rpc": "projects.execute",
+      "description": "Личные проекты, сборки и пользовательские скрипты исполняются здесь под отдельным пользователем ОС. list показывает собственные проекты, create сохраняет каталог, run запускает argv в выбранном проекте. Для исполняемого навыка передайте, например, [\"/usr/bin/python3\", \"skills/render.py\"]. Для нового запуска нужен UUID requestId. При обрыве повторите с тем же UUID. Параметры владельца, адрес брокера и секреты не нужны.",
+      "managerActions": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "create",
+              "run"
+            ]
+          },
+          "project": {
+            "type": "string",
+            "description": "Имя личного проекта."
+          },
+          "argv": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
+          "requestId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Новый UUID для новой операции. При проверке той же операции сохраните этот UUID."
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "project_application": {
+      "rpc": "projects.application",
+      "description": "Запустить, остановить или проверить личное приложение. Для app.start передайте command и requestId. Для compose.start передайте manifest и requestId. Чтобы загрузить образ, передайте compose.load_image, относительный путь archive к файлу docker save в проекте и requestId. Журналы можно продолжить с возвращённого курсора. compose.images показывает образы владельца. compose.remove_image требует полный image ID и точную личную команду или подтверждение предложения.",
+      "managerActions": [
+        "compose.images",
+        "compose.remove_image",
+        "compose.load_image",
+        "compose.start",
+        "compose.status",
+        "compose.logs",
+        "compose.stop",
+        "compose.remove"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "enum": [
+              "app.start",
+              "app.status",
+              "app.logs",
+              "app.stop",
+              "app.remove",
+              "compose.images",
+              "compose.remove_image",
+              "compose.load_image",
+              "compose.start",
+              "compose.status",
+              "compose.logs",
+              "compose.stop",
+              "compose.remove"
+            ]
+          },
+          "project": {
+            "type": "string",
+            "description": "Имя личного проекта."
+          },
+          "command": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
+          "requestId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Новый UUID для новой операции. При проверке той же операции сохраните этот UUID."
+          },
+          "archive": {
+            "type": "string",
+            "description": "Путь к архиву образа внутри личного проекта."
+          },
+          "manifest": {
+            "type": "object"
+          },
+          "webService": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "deleteVolumes": {
+            "type": "boolean",
+            "description": "Удалить также тома с данными. Только при явной команде владельца для compose.remove."
+          },
+          "image": {
+            "type": "string",
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "description": "Полный ID образа из compose.images или storage_files."
+          }
+        },
+        "required": [
+          "action",
+          "project"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "project_publication": {
+      "rpc": "projects.publication",
+      "description": "Опубликовать сайт или приложение своего проекта на адресе, назначенном оператором. Для статического сайта укажите относительный каталог сборки, для отката выберите ранее опубликованную версию.",
+      "managerActions": [],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "enum": [
+              "publish_static",
+              "publish_app",
+              "status",
+              "rollback",
+              "unpublish",
+              "purge"
+            ]
+          },
+          "project": {
+            "type": "string",
+            "description": "Имя личного проекта."
+          },
+          "source": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "project"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
 }

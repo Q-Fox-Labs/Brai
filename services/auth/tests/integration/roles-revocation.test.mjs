@@ -11,7 +11,7 @@ import { createAuth } from "../../dist/auth.js";
 import { adminAction } from "../../dist/admin.js";
 import { lifecycleWorker } from "../../dist/lifecycle.js";
 import { issueCode, consumeCode } from "../../dist/login-code.js";
-import { sessionIdentity } from "../../dist/v2.js";
+import { sessionIdentity, v2 } from "../../dist/v2.js";
 import { bridge } from "../../dist/bridge.js";
 
 const fixtureURL = name => {
@@ -49,6 +49,44 @@ const seed = async ({ role = "user", status = "active", name = "Role fixture" } 
   return { id, channel, profileId };
 };
 after(async () => { await Promise.all([app.end(), owner.end()]); });
+
+test("Admin Telegram code grants only storage and role downgrade revokes it", async () => {
+  const ids = [];
+  try {
+    await migrate();
+    const creator = await seed({ role: "creator" }); ids.push(creator.id);
+    const admin = await seed({ role: "admin" }); ids.push(admin.id);
+    const guest = await seed({ role: "guest" }); ids.push(guest.id);
+    const cfg = { identityMode: "telegram", origin: hub, trustedOrigins: [hub, preview], secret };
+    const auth = createAuth(cfg, app);
+    const code = await issueCode(app, secret, admin.channel);
+    assert.ok(code);
+    const signed = await v2("login-code-redeem", {headers:{origin:hub},body:{code:code.code}}, cfg, app, auth.handler);
+    assert.equal(signed.status, 200);
+    const cookie = signed.setCookies.map(value => value.split(";")[0]).join("; ");
+    const headers = { origin: hub, cookie };
+    const action = (operation, body = {}) => v2(operation, { headers, body }, cfg, app, auth.handler);
+    assert.equal(await sessionIdentity(app, cfg, auth.handler, new Headers(headers)), null);
+    assert.equal((await sessionIdentity(app, cfg, auth.handler, new Headers(headers), true)).id, admin.id);
+    const directory = await action("users-list");
+    assert.equal(directory.status, 200);
+    for (const user of [admin, creator, guest]) {
+      const row = directory.body.users.find(item => item.id === user.id);
+      assert.deepEqual(Object.keys(row).sort(), ["id", "name", "role", "status"]);
+    }
+    assert.equal((await action("admin-audit", { userId: guest.id, action: "storage.read" })).status, 200);
+    assert.equal((await action("admin-audit", { userId: guest.id, action: "personal.read" })).status, 401);
+    assert.equal((await action("role-set", { userId: guest.id, role: "admin" })).status, 401);
+    assert.equal(await issueCode(app, secret, guest.channel), null);
+    const pending = await issueCode(app, secret, admin.channel);
+    assert.ok(pending);
+    assert.equal((await adminAction(app, secret, creator.id, "role-set",
+      { userId: admin.id, role: "user", requestId: randomUUID() })).status, 200);
+    assert.equal(await sessionIdentity(app, cfg, auth.handler, new Headers(headers), true), null);
+    assert.equal((await action("users-list")).status, 401);
+    assert.equal(await consumeCode(app, secret, pending.code, "admin-storage-revoked"), null);
+  } finally { await cleanup(ids); }
+});
 
 test("A09 guest не получает код и теряет прежние код, сессию и SSO-билет", async () => {
   const ids = [];

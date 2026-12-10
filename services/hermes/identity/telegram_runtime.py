@@ -21,7 +21,9 @@ from weakref import WeakValueDictionary
 
 from .ingress import Bridge, serve_chat_control
 from .ipc import RpcError
-from .artifact_read import receive_artifact, transcode_voice
+from .artifact_read import receive_artifact, receive_project_file, transcode_voice
+from .project_file_delivery import ALLOWED_ROLES, ticket_valid
+from .storage_cleanup import human_input
 from .development import original_request
 from . import development_telegram
 from .routes import RouteLedger
@@ -688,7 +690,8 @@ class Resolver:
         path = os.environ.get('BRAI_IDENTITY_INGRESS_CONTROL_SOCKET')
         if path and not self.closed and self.control_server is None:
             self.control_server = asyncio.create_task(serve_chat_control(
-                path, self.chat_control, self.release_gate, self.operator_assignment))
+                path, self.chat_control, self.release_gate, self.operator_assignment,
+                self.send_project_file if os.environ.get('BRAI_IDENTITY_INSTANCE') == 'dev' else None))
         if not self.closed and self.supervisor is None:
             self.supervisor = asyncio.create_task(self._supervise())
 
@@ -1478,6 +1481,7 @@ class Resolver:
         turn.pop('accountOfferId', None)
         admitted = await broker_call('ingress.admit', {'inputId': input_id, 'messageId': str(event.message_id), 'expectedUid': uid, 'telegramId': str(profile['telegramId']), 'chatId': route[0],
             'privateChat': private, 'turnId': turn['id'],
+            **(human_input(event, profile) if private else {}),
             'accountAnswer': answer if private and isinstance(answer, str) and len(answer) <= 8192 else '',
             'accountRefused': (getattr(event, 'text', '') or '').strip().casefold().rstrip('.!') in
                 ('нет', 'отмена', 'не подтверждаю', 'не разрешаю', 'не подключай', 'не отвязывай'),
@@ -1689,6 +1693,92 @@ class Resolver:
             return await self.notifications.deliver(profile, route[0], send_notification,
                                                     text=action == 'send')
         return await self._deliver_route(profile, action, payload, route, metadata, turn, current)
+
+    async def send_project_file(self, uid, ticket, operation, userId, profileId, role, generation,
+                                turnId, inputId, chat, thread, message, version):
+        """Send a versioned document only in the still-active private request."""
+        from files.native import telegram_sender, validate_telegram
+
+        if (not ticket_valid(ticket) or type(uid) is not int or uid <= 0
+                or not isinstance(userId, str) or not userId or not isinstance(profileId, str) or not profileId
+                or role not in ALLOWED_ROLES or type(generation) is not int or generation < 0
+                or not all(isinstance(value, str) and re.fullmatch('[0-9a-f]{64}', value)
+                           for value in (operation, inputId, version))
+                or not isinstance(turnId, str) or not turnId
+                or not all(isinstance(value, str) and re.fullmatch('[1-9][0-9]{0,19}', value)
+                           for value in (chat, message))
+                or not isinstance(thread, str) or thread and not re.fullmatch('[1-9][0-9]{0,19}', thread)):
+            raise RpcError(-32602, 'Invalid project file delivery')
+
+        profile = {'uid': uid, 'userId': userId, 'profileId': profileId, 'telegramId': chat,
+                   'role': role, 'generation': generation}
+        turn, route = self.turns.get(uid), (chat, thread)
+        if turn is None or 'actor' in turn:
+            return {'status': 'unavailable'}
+        chat_generation = turn.get('chatGeneration')
+
+        def current():
+            if (self.closed or self.retired or self._startup_held() or self.turns.get(uid) is not turn
+                    or (turn.get('id'), turn.get('inputId'), turn.get('route'), turn.get('messageId'))
+                    != (turnId, inputId, route, message)
+                    or not self.ledger.owns(profile, route, message, outgoing=False)):
+                raise PermissionError('Project file request changed')
+            self._chat_generation(profile, route, chat_generation)
+
+        params = {'uid': uid, 'turnId': turnId, 'inputId': inputId}
+
+        async def authorize():
+            current()
+            await broker_call('ingress.status', params)
+            active = await self._account(profile, chat)
+            if any(active.get(key) != profile[key] for key in ('role', 'generation')):
+                raise PermissionError('Project file owner authorization changed')
+            current()
+
+        claimed = False
+
+        async def before_send():
+            nonlocal claimed
+            await authorize()
+            claimed = self.ledger.claim_project_file_delivery(operation)
+            if not claimed:
+                raise PermissionError('Project file delivery already attempted')
+
+        try:
+            await authorize()
+            prior = self.ledger.project_file_receipt(operation)
+            if prior is not None:
+                return prior
+            metadata, source = await receive_project_file({**params, 'ticket': ticket}, version)
+            with source:
+                route_metadata = dict(turn.get('metadata') or {})
+                topics = [str(route_metadata[key]) for key in (
+                    'thread_id', 'message_thread_id', 'direct_messages_topic_id') if route_metadata.get(key)]
+                if set(topics) != ({thread} if thread else set()):
+                    raise PermissionError('Project file topic metadata changed')
+                item = {'file': metadata, 'readHandle': source, 'caption': '', 'presentation': 'document'}
+                validate_telegram([item])
+                result = await telegram_sender(self.adapter, chat, route_metadata, 'single',
+                    [item], False, reply_to=message, strict=True, before_send=before_send,
+                    before_retry=authorize, topic_anchor=message)
+        except Exception as error:
+            if not claimed:
+                return self.ledger.project_file_receipt(operation) or {'status': 'unavailable'}
+            failure = _private_topic_failure(error)
+            if failure and failure['error_kind'] in ('telegram_rejected', 'forbidden', 'topic_unavailable'):
+                self.ledger.finish_project_file_delivery(operation, 'rejected')
+                return {'status': 'rejected'}
+            # Preserve the written preflight receipt if Telegram may have accepted the document.
+            _logger.warning('project_file_delivery_unknown error=%s', type(error).__name__)
+            return {'status': 'outcome_unknown'}
+
+        if (not isinstance(result, list) or len(result) != 1 or type(result[0]) not in (str, int)
+                or not re.fullmatch('[1-9][0-9]{0,19}', str(result[0]))):
+            return {'status': 'outcome_unknown'}
+        message_id = str(result[0])
+        self.ledger.finish_project_file_delivery(operation, 'sent', message_id)
+        self._index_delivery(profile, route, message_id, chat_generation, created=True)
+        return {'status': 'sent', 'messageId': message_id}
 
     async def _deliver_route(self, profile, action, payload, route, metadata, turn, current, *,
                              before_send=None, before_retry=None, require_reply=True):

@@ -13,8 +13,8 @@ export default async function AuthPage({ searchParams }: { searchParams: Promise
  const params = new URLSearchParams();
  for (const [key, value] of Object.entries(query)) { if (typeof value === "string") params.append(key, value); else if (Array.isArray(value)) for (const item of value) params.append(key, item); }
  const next = continuation(params, config);
- const initialSession = await loadAccountSession(await headers());
- if (initialSession.status === "authenticated") redirect(next ?? "/");
+ const initialSession = await loadAccountSession(await headers(), "admin-storage");
+ if (initialSession.status === "authenticated") redirect(telegramIdentity() && initialSession.user.role === "admin" ? "/admin" : next ?? "/");
  if (initialSession.status === "anonymous" && config?.role === "preview") redirect("/api/auth/sso/start");
  return <Account initialSession={initialSession} authContinuation={next} ssoPreview={config?.role === "preview"} telegramIdentity={telegramIdentity()} />;
 }
