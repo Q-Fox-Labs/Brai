@@ -1,8 +1,17 @@
 # ABOUTME: Запускает поручение Креатора через штатный BB Codex под служебным пользователем.
-# ABOUTME: Повторяет сохранённую квитанцию и удерживает неизвестный результат без нового запуска.
-"""Systemd socket activation (Accept=yes), подключённый UNIX socket на fd 0."""
+# ABOUTME: Передаёт Codex только команду получения поручения и сохраняет квитанцию запуска.
+"""Systemd socket activation (Accept=yes), подключённый UNIX socket на fd 0.
+
+Вызов development.status принимает те же project, requestId и claimToken, что
+development.start, и читает квитанцию. Пока исполнитель держит блокировку
+запуска, status ждёт её освобождения и перечитывает квитанцию. Отсутствующая
+или оставшаяся после сбоя запись даёт outcome_unknown. Заголовок «🔧 Hermes
+<проект> <первые 16 знаков requestId>» служит для ручного поиска треда.
+"""
 import argparse
 import asyncio
+from contextlib import contextmanager, suppress
+import fcntl
 import hashlib
 import json
 import logging
@@ -28,7 +37,13 @@ class Target:
 
 
 PROJECT_PATHS = {'brai': Path('/srv/projects/brai-dev'), 'admin': Path('/srv/projects/admin')}
-PROMPT_HEADER = 'Поручение по разработке из Hermes\n\n'
+HEX_ID = re.compile(r'[0-9a-f]{64}')
+CLAIM_PROMPT = (
+    'Сначала получи поручение из Hermes. Выполни в рабочем каталоге команду\n\n'
+    '/usr/local/bin/brai-dev-development-claim {claim_token}\n\n'
+    'Используй токен только в этой команде. При отказе, ошибке или отсутствии поручения остановись. '
+    'При успехе выполни полученное поручение с соблюдением инструкций репозитория.'
+)
 LOG = logging.getLogger(__name__)
 
 
@@ -74,6 +89,7 @@ class Receipts:
     """Общий журнал запуска для всех экземпляров одноразового исполнителя."""
 
     def __init__(self, path):
+        self.path = path
         directory = path.parent.stat()
         if (not path.is_absolute() or not stat.S_ISDIR(directory.st_mode)
                 or directory.st_uid != os.getuid() or directory.st_mode & 0o077):
@@ -98,22 +114,50 @@ class Receipts:
             self.db.close()
             raise
 
+    @contextmanager
+    def lock_file(self, request_id, *, create=False):
+        """Открыть приватный дескриптор запроса. Сохранять inode для всех ожидающих."""
+        if not HEX_ID.fullmatch(request_id):
+            raise ValueError('Invalid development request identifier')
+        path = self.path.with_name(f'{self.path.name}.{request_id}.lock')
+        flags = os.O_RDWR | os.O_CREAT if create else os.O_RDONLY
+        try:
+            fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        except FileNotFoundError:
+            if create:
+                raise
+            yield None
+            return
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise PermissionError('Private development lock file required')
+            yield fd
+        finally:
+            os.close(fd)
+
+    def lookup(self, request_id, digest):
+        """Прочитать квитанцию. None означает отсутствие строки."""
+        existing = self.db.execute(
+            'SELECT payload_sha256, thread_id FROM launches WHERE request_id = ?', (request_id,),
+        ).fetchone()
+        if existing is None:
+            return None
+        stored_digest, thread_id = existing
+        if stored_digest != digest:
+            raise ValueError('Development request does not match receipt')
+        if thread_id is None:
+            return {'state': 'outcome_unknown'}
+        return {'state': 'started', 'threadId': thread_id}
+
     def reserve(self, request_id, digest):
         """Записать допуск единственного запуска или вернуть сохранённый исход."""
         with self.db:
             self.db.execute('BEGIN IMMEDIATE')
-            existing = self.db.execute(
-                'SELECT payload_sha256, thread_id FROM launches WHERE request_id = ?', (request_id,),
-            ).fetchone()
+            existing = self.lookup(request_id, digest)
             if existing is None:
                 self.db.execute('INSERT INTO launches VALUES (?, ?, NULL)', (request_id, digest))
-                return None
-            stored_digest, thread_id = existing
-            if stored_digest != digest:
-                raise ValueError('Development request does not match receipt')
-            if thread_id is None:
-                return {'state': 'outcome_unknown'}
-            return {'state': 'started', 'threadId': thread_id}
+            return existing
 
     def release(self, request_id):
         """Освободить допуск только при подтверждённом отсутствии вызова BB spawn."""
@@ -125,6 +169,24 @@ class Receipts:
                                   (thread_id, request_id))
         if updated.rowcount != 1:
             raise sqlite3.IntegrityError('Development receipt missing or already finished')
+
+
+async def _wait_for_launch(fd):
+    # AIDEV-NOTE: Дочерний flock ждёт в ядре и использует тот же открытый дескриптор.
+    # Его можно остановить при разрыве RPC, не задерживая завершение экземпляра.
+    process = await asyncio.create_subprocess_exec(
+        '/usr/bin/flock', '--shared', str(fd), pass_fds=(fd,),
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        if await process.wait() != 0:
+            raise OSError('Development lock unavailable')
+    except asyncio.CancelledError:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+        await process.wait()
+        raise
 
 
 class DevelopmentRunner:
@@ -191,15 +253,29 @@ class DevelopmentRunner:
             raise ValueError('BB did not confirm the registered target')
         return thread
 
-    async def _start(self, peer, project, task, request_id):
-        if (not isinstance(project, str) or project not in self.targets or not isinstance(task, str)
-                or not task.strip() or not isinstance(request_id, str) or not re.fullmatch(r'[0-9a-f]{64}', request_id)):
+    def _request_digest(self, project, request_id, claim_token):
+        if (not isinstance(project, str) or project not in self.targets
+                or not isinstance(claim_token, str) or not HEX_ID.fullmatch(claim_token)
+                or not isinstance(request_id, str) or not HEX_ID.fullmatch(request_id)):
             raise ValueError('Invalid development request')
+        payload = json.dumps([project, claim_token]).encode()
+        return hashlib.sha256(payload).hexdigest()
+
+    async def _start(self, peer, project, claim_token, request_id):
+        digest = self._request_digest(project, request_id, claim_token)
+        with self.receipts.lock_file(request_id, create=True) as fd:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return self.receipts.lookup(request_id, digest) or {'state': 'outcome_unknown'}
+            return await self._launch(peer, project, claim_token, request_id, digest)
+
+    async def _launch(self, peer, project, claim_token, request_id, digest):
         target = self.targets[project]
-        payload = json.dumps([project, task], ensure_ascii=False).encode()
-        prompt = (PROMPT_HEADER + task).encode()
+        # AIDEV-NOTE: Текст поручения выдаёт broker после старта Codex, даже если BB держал запуск в очереди.
+        prompt = CLAIM_PROMPT.format(claim_token=claim_token).encode()
         title = f'🔧 Hermes {project} {request_id[:16]}'
-        existing = self.receipts.reserve(request_id, hashlib.sha256(payload).hexdigest())
+        existing = self.receipts.reserve(request_id, digest)
         if existing is not None:
             return existing
         try:
@@ -234,6 +310,22 @@ class DevelopmentRunner:
             return {'state': 'outcome_unknown'}
         return {'state': 'started', 'threadId': thread}
 
+    async def _status(self, project, request_id, claim_token):
+        digest = self._request_digest(project, request_id, claim_token)
+        receipt = self.receipts.lookup(request_id, digest)
+        if receipt is None:
+            return {'state': 'outcome_unknown'}
+        if receipt['state'] == 'started':
+            return receipt
+        with self.receipts.lock_file(request_id) as fd:
+            if fd is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    await _wait_for_launch(fd)
+                return self.receipts.lookup(request_id, digest) or {'state': 'outcome_unknown'}
+        return receipt
+
     async def connection(self, reader, writer, *, broker_uid=0):
         """Принять JSON-RPC только от доверенного UID и дождаться сохранения запущенных операций."""
         if peer_uid(writer) != broker_uid:
@@ -247,13 +339,16 @@ class DevelopmentRunner:
             if not operation.cancelled():
                 operation.exception()
 
-        async def start(project, task, requestId):
-            operation = asyncio.create_task(self._start(peer, project, task, requestId))
+        async def start(project, requestId, claimToken):
+            operation = asyncio.create_task(self._start(peer, project, claimToken, requestId))
             pending.add(operation)
             operation.add_done_callback(finished)
             return await asyncio.shield(operation)
 
-        peer = Peer(reader, writer, {'development.start': start})
+        async def status(project, requestId, claimToken):
+            return await self._status(project, requestId, claimToken)
+
+        peer = Peer(reader, writer, {'development.start': start, 'development.status': status})
         try:
             await peer.run()
         except ConnectionError:

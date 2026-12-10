@@ -333,6 +333,22 @@
       "errors": [ { "$ref": "#/components/errors/InvalidParams" }, { "$ref": "#/components/errors/Unavailable" } ]
     },
     {
+      "name": "dev.development-claim",
+      "description": "Registered DEV Codex account claims the assignment after authorization or acknowledges its delivery in the bound thread.",
+      "paramStructure": "by-name",
+      "params": [{"name": "claimToken", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}, {"name": "threadId", "required": true, "schema": {"type": "string", "pattern": "^thr_[a-z0-9]+$"}}],
+      "result": {"name": "result", "schema": {"type": "object", "additionalProperties": false, "oneOf": [{"required": ["task"]}, {"required": ["state"]}], "maxProperties": 1, "properties": {"task": {"type": "string", "minLength": 1}, "state": {"const": "outcome_unknown"}}}},
+      "errors": [{"$ref": "#/components/errors/InvalidParams"}, {"$ref": "#/components/errors/Unavailable"}]
+    },
+    {
+      "name": "dev.development-delivered",
+      "description": "Registered DEV Codex account claims the assignment after authorization or acknowledges its delivery in the bound thread.",
+      "paramStructure": "by-name",
+      "params": [{"name": "claimToken", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}, {"name": "threadId", "required": true, "schema": {"type": "string", "pattern": "^thr_[a-z0-9]+$"}}],
+      "result": {"name": "result", "schema": {"type": "object", "additionalProperties": false, "required": ["delivered"], "properties": {"delivered": {"const": true}}}},
+      "errors": [{"$ref": "#/components/errors/InvalidParams"}, {"$ref": "#/components/errors/Unavailable"}]
+    },
+    {
       "name": "dev.development-start",
       "description": "Submit the explicit first-party development request from the active private Creator input in DEV.",
       "paramStructure": "by-name",

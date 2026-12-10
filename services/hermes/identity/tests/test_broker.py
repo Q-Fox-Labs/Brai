@@ -1,6 +1,7 @@
 # ABOUTME: Проверяет UID-bound JSON-RPC broker и привилегированные файловые границы.
 # ABOUTME: Использует временные fixtures без модели, сети и live-профилей.
 import asyncio
+import io
 import json
 from contextlib import suppress
 from pathlib import Path
@@ -16,6 +17,7 @@ from unittest import mock
 
 from services.hermes.identity import broker as broker_module, development
 from services.hermes.identity.ipc import Peer
+from services.hermes.identity import development_claim, development_runner
 from services.hermes.identity.broker import Broker
 
 
@@ -57,7 +59,8 @@ class FakeControl:
                 return {"user": {"id": "unknown", "profileId": "unknown", "telegramId": telegram_id,
                                  "status": "inactive"}}
             return {"user": {"id": profile["userId"], "profileId": profile["profileId"],
-                             "telegramId": profile["telegramId"], "status": "active"}}
+                             "telegramId": profile["telegramId"], "status": "active",
+                             "role":getattr(self,"role","user"), "generation":0}}
         if method == "telegram.unlink":
             selected = params.get("targetTelegramId", "333444" if params["target"] == "other" else params["telegramId"])
             if params.get("phase") == "offer":
@@ -98,6 +101,8 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
     async def test_creator_development_uses_only_current_private_message(self):
         self.config['registryPath'] = '/etc/brai-dev/identity/registry.json'
         self.control.role = 'creator'
+        self.broker.development_grants = development.DevelopmentGrants(':memory:')
+        self.addCleanup(self.broker.development_grants.db.close)
         installed = mock.patch.object(broker_module, 'runner_installed', return_value=True)
         installed.start()
         self.addCleanup(installed.stop)
@@ -116,12 +121,14 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
             requests.append(request)
             return {'state': 'started', 'threadId': 'thr_test'}
 
-        with mock.patch.object(broker_module, 'start_request', submit):
+        with mock.patch.object(broker_module, 'runner_request', submit):
             for _ in range(2):
                 await self.broker.call(INGRESS_UID, 'ingress.admit', message)
                 self.assertEqual((await self.broker.call(WORKER_UID, method, {}))['threadId'], 'thr_test')
             self.assertEqual(requests[0], requests[1])
-            self.assertEqual((requests[0]['project'], requests[0]['task']), ('admin', 'проверь сборку'))
+            self.assertNotIn('task', requests[0])
+            grant = self.broker.grants().lookup(requests[0]['claimToken'])
+            self.assertEqual((grant['project'], grant['task']), ('admin', 'проверь сборку'))
             for role in ('admin', 'user', 'guest'):
                 self.control.role = role
                 with self.assertRaises(PermissionError):
@@ -142,7 +149,7 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
                 await recheck()
                 self.fail('Superseded request reached executor')
 
-            with mock.patch.object(broker_module, 'start_request', late_submit), self.assertRaises(PermissionError):
+            with mock.patch.object(broker_module, 'runner_request', late_submit), self.assertRaises(PermissionError):
                 await self.broker.call(WORKER_UID, method, {})
             with self.assertRaises(PermissionError):
                 await self.broker.call(WORKER_UID, method, {})
@@ -151,12 +158,122 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(PermissionError):
                 await self.broker.call(WORKER_UID, method, {})
 
+    async def test_waiting_codex_must_claim_as_active_creator_after_restart(self):
+        self.config['registryPath'] = '/etc/brai-dev/identity/registry.json'
+        self.control.role = 'creator'
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / 'grants.sqlite3'
+            grants = development.DevelopmentGrants(db_path)
+            user = await self.broker.authorize(WORKER_UID)
+            request = {'project':'brai', 'task':'Проверить сборку', 'requestId':'5' * 64}
+            token = grants.issue(WORKER_UID, user, '111222', request)['claimToken']
+            grants.db.close()
+            self.broker.development_grants = restored = development.DevelopmentGrants(db_path)
+            self.addCleanup(restored.db.close)
+            self.assertEqual(restored.issue(WORKER_UID, user, '111222', request)['claimToken'], token)
+            with self.assertRaises(PermissionError):
+                restored.issue(WORKER_UID, {**user, 'generation':1}, '111222', request)
+            args = {'claimToken':token, 'threadId':'thr_fixture'}
+            method = 'dev.development-claim'
+            broker_module.validate_params(method, args)
+            with mock.patch.object(broker_module.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=OTHER_UID)):
+                with self.assertRaises(PermissionError):
+                    await self.broker.call(WORKER_UID, method, args)
+                self.control.role = 'user'
+                with self.assertRaises(PermissionError):
+                    await self.broker.call(OTHER_UID, method, args)
+                self.control.role = 'creator'
+                current = {**user, 'uid':WORKER_UID, 'generation':user['generation'] + 1}
+                with mock.patch.object(self.broker,'resolve',return_value=current), self.assertRaises(PermissionError):
+                    await self.broker.call(OTHER_UID, method, args)
+                receipt = mock.AsyncMock(return_value={'state':'outcome_unknown'})
+                with mock.patch.object(broker_module,'runner_request',receipt):
+                    self.assertEqual(await self.broker.call(OTHER_UID, method, args), {'state':'outcome_unknown'})
+                    self.assertEqual(receipt.call_args.kwargs, {'operation':'development.status'})
+                    receipt.return_value = {'state':'started', 'threadId':'thr_other'}
+                    with self.assertRaises(PermissionError):
+                        await self.broker.call(OTHER_UID, method, args)
+                    receipt.return_value['threadId'] = args['threadId']
+                    self.assertEqual(await self.broker.call(OTHER_UID, method, args), {'task':request['task']})
+                    with self.assertRaises(PermissionError):
+                        await self.broker.call(OTHER_UID, method, {**args, 'threadId':'thr_other'})
+                self.assertEqual(await self.broker.call(OTHER_UID, 'dev.development-delivered', args), {'delivered':True})
+                with self.assertRaises(PermissionError):
+                    await self.broker.call(OTHER_UID, method, args)
+
+    async def test_handoff_from_trusted_ingress_to_running_codex_claim(self):
+        self.control.role = 'creator'
+        self.config['registryPath'] = '/etc/brai-dev/identity/registry.json'
+        self.broker.development_grants = development.DevelopmentGrants(':memory:')
+        self.addCleanup(self.broker.development_grants.db.close)
+        root = Path(tempfile.mkdtemp(dir=TEMP_ROOT))
+        self.addCleanup(shutil.rmtree, root)
+        receipt_path = root / 'receipts.sqlite3'
+        receipt_path.touch(mode=0o600)
+        receipts = development_runner.Receipts(receipt_path)
+        self.addCleanup(receipts.db.close)
+        runner = development_runner.DevelopmentRunner('/unused', receipts, {'brai':object()})
+        runner._verify_target = mock.AsyncMock()
+        runner._spawn = mock.AsyncMock(return_value='thr_scenario')
+        async def serve(reader, writer):
+            await runner.connection(reader, writer, broker_uid=os.getuid())
+        sock = root / 'runner.sock'
+        server = await asyncio.start_unix_server(serve, path=str(sock))
+        self.addCleanup(server.close)
+        with mock.patch.object(development,'RUNNER_SOCKET',sock), \
+             mock.patch.object(development,'runner_installed',return_value=True), \
+             mock.patch.object(broker_module,'runner_installed',return_value=True), \
+             mock.patch.object(development,'peer_uid',return_value=0):
+            message = {'telegramId':'111222','chatId':'111222','turnId':'t','privateChat':True,
+                       'messageId':'12','inputId':'d' * 64}
+            await self.broker.call(INGRESS_UID, 'ingress.admit', message)
+            await self.broker.call(INGRESS_UID, 'ingress.development-bind', {
+                'uid':WORKER_UID, 'turnId':'t', 'inputId':message['inputId'],
+                'text':'Разработка Brai: Проверь пустой экспорт'})
+            result = await self.broker.call(WORKER_UID,'dev.development-start',{})
+            self.assertEqual(result['threadId'],'thr_scenario')
+            grant = self.broker.grants().db.execute('SELECT token FROM grants').fetchone()
+            token = grant['token']
+            self.broker.turns.clear()
+            loop = asyncio.get_running_loop()
+            def call(method, args, **kwargs):
+                broker_module.validate_params(method, args)
+                return asyncio.run_coroutine_threadsafe(self.broker.call(OTHER_UID, method, args), loop).result(5)
+            output = io.StringIO()
+            with mock.patch.object(broker_module.pwd,'getpwnam',return_value=SimpleNamespace(pw_uid=OTHER_UID)), \
+                 mock.patch.object(development_claim,'broker_call',call), \
+                 mock.patch.dict(os.environ,{'BB_THREAD_ID':'thr_scenario'}), \
+                 mock.patch.object(sys,'argv',['claim',token]), mock.patch.object(sys,'stdout',output):
+                await asyncio.to_thread(development_claim.main)
+            self.assertEqual(output.getvalue(),'Проверь пустой экспорт\n')
+            with self.assertRaises(PermissionError):
+                self.broker.grants().lookup(token)
+            runner._spawn.assert_awaited_once()
+        server.close()
+        await server.wait_closed()
+
+    async def test_development_rechecks_final_telegram_resolution(self):
+        self.control.role = 'creator'
+        original = self.control.call
+        for changed in ({'role':'admin'}, {'generation':1}, {'generation':False}):
+            lookups = 0
+            async def resolve(method, params, timeout=None):
+                nonlocal lookups
+                result = await original(method, params, timeout=timeout)
+                if method == 'identity.resolve':
+                    lookups += 1
+                    if lookups == 2:
+                        result['user'].update(changed)
+                return result
+            with mock.patch.object(self.control, 'call', resolve), self.assertRaises(PermissionError):
+                await self.broker.resolve(self.profile['telegramId'], require_generation=True)
+
     async def test_development_handoff_rechecks_on_connected_socket(self):
-        source = {'project':'brai','task':'Проверить тест', 'requestId':'c' * 64}
+        source = {'project':'brai','claimToken':'a' * 64, 'requestId':'c' * 64}
         local_socket = TEMP_ROOT / 'creator.sock'
         async def serve(reader, writer):
-            async def start(project, task, requestId):
-                self.assertEqual({'project':project, 'task':task, 'requestId':requestId}, source)
+            async def start(project, claimToken, requestId):
+                self.assertEqual({'project':project, 'claimToken':claimToken, 'requestId':requestId}, source)
                 await peer.call('development.recheck', {'project':project, 'requestId':requestId})
                 return {'state':'started', 'threadId':'thr_synthetic'}
             peer = Peer(reader, writer, {'development.start':start})
@@ -167,12 +284,12 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
                  mock.patch.object(development,'runner_installed',return_value=True), \
                  mock.patch.object(development,'peer_uid',return_value=0):
                 authorize = mock.AsyncMock()
-                receipt = await development.start_request(source, authorize)
+                receipt = await development.runner_request(source, authorize)
                 self.assertEqual(receipt, {'project':'brai', 'state':'started','requestId':'c' * 64,
                                            'threadId':'thr_synthetic'})
                 self.assertEqual(authorize.await_count,2)
                 with self.assertRaises(PermissionError):
-                    await development.start_request(source, mock.AsyncMock(side_effect=PermissionError))
+                    await development.runner_request(source, mock.AsyncMock(side_effect=PermissionError))
         finally:
             server.close()
             await server.wait_closed()

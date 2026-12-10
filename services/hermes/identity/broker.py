@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import pwd
 import socket
 import sqlite3
 import stat
@@ -18,7 +19,7 @@ import sys
 import time
 import uuid
 
-from .development import bind_request, parse_request, prepared_request, runner_installed, start_request
+from .development import DevelopmentGrants, bind_request, parse_request, prepared_request, runner_installed, runner_request
 from .memory_registry import load_registry
 from .lifecycle import LifecycleRunner
 from .ipc import AUTHORIZATION_TIMEOUT, safe_failure
@@ -287,6 +288,13 @@ class Broker:
         self.files = OwnerFiles(config, control, protected_json)
         self.generated = GeneratedFiles(self.files,self.authorize)
         self._dev_gateway = None
+        self.development_grants = None
+
+    def grants(self):
+        if self.development_grants is None:
+            path = _secure_login_state_path('/var/lib/brai-dev-creator-grants/requests.sqlite3')
+            self.development_grants = DevelopmentGrants(path)
+        return self.development_grants
 
     def dev_gateway(self):
         """Load only the Root-owned fixed DEV dispatcher; caller never supplies paths."""
@@ -384,6 +392,9 @@ class Broker:
         current = await resolved()
         if current is None or any(current[key] != user[key] for key in ('id', 'profileId', 'telegramId', 'status')):
             raise PermissionError('Telegram binding changed')
+        if require_generation and (current.get('role') != checked['role']
+                or type(current.get('generation')) is not int or current['generation'] != checked['generation']):
+            raise PermissionError('Development authority changed')
         development = (checked['role'] == 'creator' and self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
                        and runner_installed())
         return {'state': 'known', 'profile': {'uid': uid, **checked, **({'developmentStart': True} if development else {}),
@@ -586,6 +597,29 @@ class Broker:
         request_turn = self.turns.get(peer_uid)
         ingress = peer_uid == self.config['ingressUid']
         trusted = peer_uid == 0
+        if method in ('dev.development-claim', 'dev.development-delivered'):
+            if (self.config.get('registryPath') != '/etc/brai-dev/identity/registry.json'
+                    or peer_uid != pwd.getpwnam('agent').pw_uid or peer_uid == 0
+                    or ingress or peer_uid in self.profiles()):
+                raise PermissionError('Development executor unavailable')
+            token, thread = params['claimToken'], params['threadId']
+            grants = self.grants()
+            if method == 'dev.development-delivered':
+                return grants.delivered(token, thread)
+            row = grants.lookup(token)
+            async def recheck_claim():
+                current = await self.resolve(row['telegram'], require_generation=True)
+                if (current['role'] != 'creator' or current['uid'] != row['uid'] or current['userId'] != row['owner']
+                        or current['profileId'] != row['profile'] or current['generation'] != row['generation']):
+                    raise PermissionError('Development authority changed')
+            await recheck_claim()
+            grant = {'project':row['project'], 'requestId':row['request_id'], 'claimToken':token}
+            receipt = await runner_request(grant, recheck_claim, operation='development.status')
+            if receipt.get('state') == 'outcome_unknown':
+                return {'state':'outcome_unknown'}
+            if receipt.get('state') != 'started' or receipt.get('threadId') != thread:
+                raise PermissionError('Development thread mismatch')
+            return grants.claim(token, thread)
         if method == 'ingress.development-bind' and ingress:
             uid = params['uid']
             turn = self.turns.get(uid)
@@ -845,7 +879,8 @@ class Broker:
                     raise PermissionError('Development authority changed')
 
             await recheck()
-            return await start_request(request, recheck)
+            grant = self.grants().issue(peer_uid, profile, request_turn['telegramId'], request)
+            return await runner_request(grant, recheck)
         if method == 'dev.release':
             if self.config.get('registryPath') != '/etc/brai-dev/identity/registry.json' or profile['role'] not in ('creator', 'admin'):
                 raise PermissionError('DEV release unavailable')
@@ -1156,6 +1191,8 @@ PARAMETERS = {
     'storage.files': (set(), {'sort','order','category','purpose','area','project','cursor','limit'}),
     'storage.usage': (set(), set()),
     'dev.development-start': (set(), set()),
+    'dev.development-claim': ({'claimToken', 'threadId'}, set()),
+    'dev.development-delivered': ({'claimToken', 'threadId'}, set()),
     'dev.release': ({'action'}, {'requestId','sourceSha','expectedBase','operationId'}),
     'permissions.bootstrap': (set(), set()),
     'permissions.get': (set(), set()),
@@ -1237,7 +1274,11 @@ def validate_params(method, params):
         if not isinstance(params['input'], dict):
             raise ValueError('Invalid topic input')
         uuid.UUID(params['profileId'])
-    if 'threadId' in params and (type(params['threadId']) is not int
+    if method in ('dev.development-claim', 'dev.development-delivered'):
+        if (not isinstance(params['claimToken'], str) or not re.fullmatch(r'[0-9a-f]{64}', params['claimToken'])
+                or not isinstance(params['threadId'], str) or not re.fullmatch(r'thr_[a-z0-9]+', params['threadId'])):
+            raise ValueError('Invalid development claim')
+    elif 'threadId' in params and (type(params['threadId']) is not int
             or not 1 <= params['threadId'] <= 9007199254740991):
         raise ValueError('Invalid Telegram thread')
     if 'telegramId' in params and (not params['telegramId'].isascii() or not params['telegramId'].isdecimal()):
@@ -1479,6 +1520,8 @@ async def serve(config):
         await asyncio.gather(generation_reaper,return_exceptions=True)
         await broker.generated.close()
         await control.close()
+        if broker.development_grants is not None:
+            broker.development_grants.db.close()
         if broker.login_state is not None:
             broker.login_state.close()
         path.unlink(missing_ok=True)

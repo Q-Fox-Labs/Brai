@@ -83,6 +83,7 @@
 
 | Имя | creator | admin | user | guest |
 | --- | --- | --- | --- | --- |
+| `brai_development_start` | DEV, личное поручение | Нет | Нет | Нет |
 | `brai_login` | Код | Отказ по роли | Отказ по роли | Нет |
 | `brai_telegram_link_account` | Да | Да | Да | Нет |
 | `brai_telegram_unlink_account` | Да | Да | Да | Нет |

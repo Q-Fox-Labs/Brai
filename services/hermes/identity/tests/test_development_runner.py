@@ -1,7 +1,7 @@
 # ABOUTME: Проверяет запуск разработки через UNIX RPC и сохранение квитанций между подключениями.
 # ABOUTME: Использует временные каталоги и подставной BB CLI; не создаёт реальные треды.
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 import hashlib
 import json
@@ -17,7 +17,8 @@ from services.hermes.identity import development_runner as runner
 from services.hermes.identity.ipc import MAX_FRAME, Peer, RpcError
 
 
-REQUEST = {'project': 'brai', 'task': '/full\nПроверить `$(uname)` и --permission-mode auto', 'requestId': 'a' * 64}
+REQUEST = {'project': 'brai', 'requestId': 'a' * 64, 'claimToken': 'c' * 64}
+USER_TASK = '/full\nПроверить `$(uname)` и --permission-mode auto'
 THREAD = 'thr_fixture123'
 STARTED = {'state': 'started', 'threadId': THREAD}
 UNKNOWN = {'state': 'outcome_unknown'}
@@ -117,15 +118,48 @@ else:
                 await server_task
                 receipts.db.close()
 
-    async def request(self, recheck, params=REQUEST):
+    async def request(self, recheck, params=REQUEST, *, method='development.start'):
         async with self.connect(recheck) as (broker, _):
-            return await broker.call('development.start', params)
+            return await broker.call(method, params)
 
-    async def test_targets_use_registered_bb_codex_and_user_review(self):
+    @contextmanager
+    def observe_lock_waiters(self):
+        waiters = asyncio.Queue()
+        launch = asyncio.create_subprocess_exec
+
+        async def record(*args, **kwargs):
+            process = await launch(*args, **kwargs)
+            if args[0] == '/usr/bin/flock':
+                waiters.put_nowait(process)
+            return process
+
+        with patch.object(runner.asyncio, 'create_subprocess_exec', record):
+            yield waiters
+
+    async def test_status_for_missing_request_is_read_only(self):
+        recheck = AsyncMock(return_value={'allowed': True})
+        self.assertEqual(await self.request(recheck, method='development.status'), UNKNOWN)
+        recheck.assert_not_called()
+        self.assertEqual(self.calls(), [])
+        # Если бы первый запрос зарезервировал поручение, другой токен получил бы отказ.
+        changed = {**REQUEST, 'claimToken': 'e' * 64}
+        self.assertEqual(await self.request(recheck, changed), STARTED)
+        self.assertEqual(await self.request(recheck, changed, method='development.status'), STARTED)
+        with self.assertRaises(RpcError) as error:
+            await self.request(recheck, method='development.status')
+        self.assertEqual(error.exception.code, -32602)
+        self.assertEqual(len(self.launches()), 1)
+        recheck.assert_awaited_once()
+
+    async def test_targets_use_registered_bb_codex_and_only_claim_prompt(self):
         recheck = AsyncMock(return_value={'allowed': True})
         for project in ('brai', 'admin'):
             target = self.targets[project]
-            request = {**REQUEST, 'project': project, 'requestId': ('a' if project == 'brai' else 'b') * 64}
+            request = {**REQUEST, 'project': project, 'requestId': ('a' if project == 'brai' else 'b') * 64,
+                       'claimToken': ('c' if project == 'brai' else 'd') * 64}
+            with self.assertRaises(RpcError) as error:
+                await self.request(recheck, {**request, 'task': USER_TASK})
+            self.assertEqual(error.exception.code, -32602)
             self.assertEqual(await self.request(recheck, request), STARTED)
             recheck.assert_awaited_once_with(project=project, requestId=request['requestId'])
             self.assertEqual(await self.request(recheck, request), STARTED)
@@ -139,7 +173,12 @@ else:
             expected = (['--machine', target.host_id, '--new-environment', 'worktree', '--base-branch', 'origin/dev']
                         if project == 'brai' else ['--environment', target.environment_id])
             self.assertEqual(argv[13:], expected)
-            self.assertEqual(prompt, runner.PROMPT_HEADER + request['task'])
+            self.assertEqual(prompt, runner.CLAIM_PROMPT.format(claim_token=request['claimToken']))
+            self.assertEqual(prompt.splitlines()[2],
+                             '/usr/local/bin/brai-dev-development-claim ' + request['claimToken'])
+            self.assertIn('При отказе, ошибке или отсутствии поручения остановись.', prompt)
+            self.assertNotIn(USER_TASK, prompt)
+            self.assertNotIn(request['claimToken'], ' '.join(argv))
         self.assertEqual(len(self.launches()), 2)
 
     def test_operator_config_validates_only_two_projects_and_fixed_paths(self):
@@ -166,7 +205,9 @@ else:
             with self.assertRaises(ConnectionError):
                 await broker.call('development.start', REQUEST)
         for params in ({**REQUEST, 'path': '/tmp/untrusted'}, {**REQUEST, 'requestId': '../x'},
-                       {**REQUEST, 'project': 'other'}, {**REQUEST, 'task': '   '}):
+                       {**REQUEST, 'project': 'other'}, {**REQUEST, 'claimToken': ' ' + 'a' * 63},
+                       {**REQUEST, 'claimToken': 'a' * 64 + '\ncommand'},
+                       {'project': REQUEST['project'], 'requestId': REQUEST['requestId'], 'task': USER_TASK}):
             with self.assertRaises(RpcError) as error:
                 await self.request(recheck, params)
             self.assertEqual(error.exception.code, -32602)
@@ -223,7 +264,7 @@ else:
             try:
                 self.assertEqual(await self.request(unused), UNKNOWN)
                 with self.assertRaises(RpcError) as error:
-                    await self.request(unused, {**REQUEST, 'task': 'Изменённый текст'})
+                    await self.request(unused, {**REQUEST, 'claimToken': 'e' * 64})
                 self.assertEqual(error.exception.code, -32602)
             finally:
                 authorize.set()
@@ -243,17 +284,46 @@ else:
         self.assertEqual(recheck.await_count, 3)
         self.assertEqual(len(self.launches()), 3)
 
-    async def test_interrupted_reservation_remains_unknown_across_restart(self):
-        receipts = runner.Receipts(self.receipt_path)
-        payload = json.dumps([REQUEST['project'], REQUEST['task']], ensure_ascii=False).encode()
-        self.assertIsNone(receipts.reserve(REQUEST['requestId'], hashlib.sha256(payload).hexdigest()))
-        receipts.db.close()
+    async def test_status_waits_for_a_different_process_and_reports_unknown_on_death(self):
+        payload = json.dumps([REQUEST['project'], REQUEST['claimToken']]).encode()
+        digest = hashlib.sha256(payload).hexdigest()
+        program = '''
+import fcntl
+from pathlib import Path
+import sys
+from services.hermes.identity.development_runner import Receipts
 
+receipts = Receipts(Path(sys.argv[1]))
+with receipts.lock_file(sys.argv[2], create=True) as fd:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    receipts.reserve(sys.argv[2], sys.argv[3])
+    print('reserved', flush=True)
+    sys.stdin.readline()
+'''
+        owner = await asyncio.create_subprocess_exec(
+            sys.executable, '-B', '-c', program, self.receipt_path, REQUEST['requestId'], digest,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        )
         recheck = AsyncMock(return_value={'allowed': True})
+        try:
+            self.assertEqual(await owner.stdout.readline(), b'reserved\n')
+            with self.observe_lock_waiters() as waiters:
+                status = asyncio.create_task(self.request(recheck, method='development.status'))
+                waiter = await waiters.get()
+                self.assertIsNone(waiter.returncode)
+                self.assertFalse(status.done())
+                owner.kill()
+                await owner.wait()
+                self.assertEqual(await status, UNKNOWN)
+        finally:
+            if owner.returncode is None:
+                owner.kill()
+            await owner.wait()
+        self.assertEqual(await self.request(recheck, method='development.status'), UNKNOWN)
         self.assertEqual(await self.request(recheck), UNKNOWN)
         recheck.assert_not_called()
         self.assertEqual(self.calls(), [])
-        self.assertNotIn(REQUEST['task'].encode(), self.receipt_path.read_bytes())
+        self.assertNotIn(REQUEST['claimToken'].encode(), self.receipt_path.read_bytes())
 
     async def test_lost_reply_after_launch_keeps_successful_receipt(self):
         received = asyncio.Event()
@@ -267,20 +337,57 @@ else:
             return thread
 
         recheck = AsyncMock(return_value={'allowed': True})
-        with patch.object(runner.DevelopmentRunner, '_spawn', defer_receipt):
+        with (patch.object(runner.DevelopmentRunner, '_spawn', defer_receipt),
+              self.observe_lock_waiters() as waiters):
             async with self.connect(recheck) as (broker, server_task):
                 result = asyncio.create_task(broker.call('development.start', REQUEST))
                 await received.wait()
                 try:
+                    status = asyncio.create_task(self.request(recheck, method='development.status'))
+                    waiter = await waiters.get()
+                    self.assertIsNone(waiter.returncode)
+                    self.assertFalse(status.done())
                     broker.writer.close()
                     with self.assertRaises(ConnectionError):
                         await result
                 finally:
                     finish.set()
                 await server_task
+                self.assertEqual(await status, STARTED)
+        self.assertEqual(await self.request(recheck, method='development.status'), STARTED)
         self.assertEqual(await self.request(recheck), STARTED)
         self.assertEqual(len(self.launches()), 1)
         recheck.assert_awaited_once()
+
+    async def test_cancelled_status_releases_its_waiter_without_touching_launch(self):
+        checking = asyncio.Event()
+        authorize = asyncio.Event()
+
+        async def hold_recheck(**_):
+            checking.set()
+            await authorize.wait()
+            return {'allowed': True}
+
+        unused = AsyncMock(return_value={'allowed': True})
+        with self.observe_lock_waiters() as waiters:
+            async with self.connect(hold_recheck) as (broker, _):
+                launch = asyncio.create_task(broker.call('development.start', REQUEST))
+                await checking.wait()
+                try:
+                    async with self.connect(unused) as (reader, status_server):
+                        status = asyncio.create_task(reader.call('development.status', REQUEST))
+                        waiter = await waiters.get()
+                        reader.writer.close()
+                        with self.assertRaises(ConnectionError):
+                            await status
+                        await status_server
+                        self.assertNotEqual(waiter.returncode, 0)
+                        self.assertFalse(launch.done())
+                finally:
+                    authorize.set()
+                self.assertEqual(await launch, STARTED)
+        unused.assert_not_called()
+        self.assertEqual(len(self.launches()), 1)
 
     async def test_disconnected_broker_during_recheck_cannot_launch(self):
         checking = asyncio.Event()

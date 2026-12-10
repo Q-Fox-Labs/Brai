@@ -4,6 +4,8 @@ import asyncio
 import hashlib
 import json
 import re
+import secrets
+import sqlite3
 import stat
 from pathlib import Path
 
@@ -69,6 +71,54 @@ def prepared_request(turn, profile):
     return {'state': 'prepared', **bound[1]}
 
 
+class DevelopmentGrants:
+    """Keep the assignment private until the running Codex thread proves its current authority."""
+
+    def __init__(self, path):
+        self.db = sqlite3.connect(path)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute('PRAGMA synchronous = FULL')
+        self.db.execute('PRAGMA secure_delete = ON')
+        self.db.execute("""CREATE TABLE IF NOT EXISTS grants (
+            request_id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, uid INTEGER NOT NULL,
+            owner TEXT NOT NULL, profile TEXT NOT NULL, generation INTEGER NOT NULL,
+            telegram TEXT NOT NULL, project TEXT NOT NULL, digest TEXT NOT NULL, task TEXT, thread TEXT)""")
+
+    def issue(self, uid, profile, telegram, request):
+        digest = hashlib.sha256(request['task'].encode()).hexdigest()
+        binding = (uid, profile['userId'], profile['profileId'], profile['generation'],
+                   telegram, request['project'], digest)
+        with self.db:
+            self.db.execute("""INSERT INTO grants VALUES (?,?,?,?,?,?,?,?,?,?,NULL)
+                ON CONFLICT(request_id) DO NOTHING""",
+                (request['requestId'], secrets.token_hex(32), *binding, request['task']))
+            row = self.db.execute('SELECT * FROM grants WHERE request_id=?', (request['requestId'],)).fetchone()
+            if tuple(row[k] for k in ('uid','owner','profile','generation','telegram','project','digest')) != binding:
+                raise PermissionError('Development grant changed')
+        return {'project':request['project'], 'requestId':request['requestId'], 'claimToken':row['token']}
+
+    def lookup(self, token):
+        row = self.db.execute('SELECT * FROM grants WHERE token=?', (token,)).fetchone()
+        if row is None or row['task'] is None:
+            raise PermissionError('Development grant unavailable')
+        return row
+
+    def claim(self, token, thread):
+        with self.db:
+            change = self.db.execute("""UPDATE grants SET thread=? WHERE token=? AND task IS NOT NULL
+                AND (thread IS NULL OR thread=?)""", (thread, token, thread))
+            if change.rowcount != 1:
+                raise PermissionError('Development grant unavailable')
+            return {'task': self.lookup(token)['task']}
+
+    def delivered(self, token, thread):
+        with self.db:
+            change = self.db.execute('UPDATE grants SET task=NULL WHERE token=? AND thread=?', (token, thread))
+            if change.rowcount != 1:
+                raise PermissionError('Development grant unavailable')
+        return {'delivered':True}
+
+
 def runner_installed():
     """The socket is created by systemd under a root-owned directory."""
     try:
@@ -81,7 +131,7 @@ def runner_installed():
             and sock.st_uid == 0 and not sock.st_mode & 0o077)
 
 
-async def start_request(request, authorize):
+async def runner_request(request, authorize, *, operation='development.start'):
     if not runner_installed():
         raise ConnectionError('Development runner unavailable')
     reader, writer = await asyncio.open_unix_connection(str(RUNNER_SOCKET), limit=MAX_FRAME + 1)
@@ -100,8 +150,8 @@ async def start_request(request, authorize):
     peer = Peer(reader, writer, {'development.recheck': recheck})
     receive = asyncio.create_task(peer.run())
     try:
-        payload = {key: request[key] for key in ('project', 'task', 'requestId')}
-        result = await peer.call('development.start', payload)
+        payload = {key: request[key] for key in ('project', 'claimToken', 'requestId')}
+        result = await peer.call(operation, payload)
     except RpcError as error:
         if error.code == -32003:
             raise PermissionError('Development request denied') from error
