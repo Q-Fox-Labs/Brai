@@ -22,6 +22,17 @@ def encoded(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def analysis_reserve(state_message, count, requested, limit):
+    # Сначала полностью разместить неизменный префикс и актуальный рабочий файл.
+    # Если копия прежнего файла съела бы всё свободное место, оставшееся окно
+    # делится между новыми наблюдениями и ответом с обновлённым файлом.
+    fixed = count([{"role":"system","content":INSTRUCTIONS}, state_message])
+    remaining = min(limit, CONTEXT_LIMIT) - fixed
+    if remaining <= 1:
+        raise ValueError("WATCHER_STATE_TOO_LARGE")
+    return min(requested, max(1, remaining // 2))
+
+
 def build_context(history, observations, checkpoint, count, reserve, summarize, limit=CONTEXT_LIMIT):
     """Сворачивать только историю. Порции наблюдений принимаются целиком или остаются ожидающими."""
     def messages(instruction, parts):
@@ -34,23 +45,12 @@ def build_context(history, observations, checkpoint, count, reserve, summarize, 
     history = list(history)
     recent = []
     state = "Текущий рабочий файл:\n" + checkpoint
+    reserve = analysis_reserve({"role":"user","content":state}, count, reserve, limit)
     active = lambda: messages(INSTRUCTIONS, history + recent + [state])
     if not fits(messages(INSTRUCTIONS, [state])):
         raise ValueError("WATCHER_STATE_TOO_LARGE")
     used = 0
     def short_observation(item, key):
-        nonlocal state
-        minimal = encoded({"key":key, "summary":"…"})
-        while not fits(messages(INSTRUCTIONS, [minimal, state])):
-            old = state
-            if not fits(messages(SUMMARY, [old])):
-                raise ValueError("WATCHER_STATE_TOO_LARGE")
-            compact = summarize(messages(SUMMARY, [old]))
-            if not isinstance(compact, str) or not compact.strip():
-                raise ValueError("WATCHER_EMPTY_SUMMARY")
-            state = "Текущий рабочий файл:\n" + compact
-            if count(messages(SUMMARY, [state])) >= count(messages(SUMMARY, [old])):
-                raise ValueError("WATCHER_SUMMARY_NO_PROGRESS")
         # Сырой материал остаётся в БД. В модель поступают порции одной записи
         # с тем же ключом, даже когда она больше окна целиком.
         pieces = [item]

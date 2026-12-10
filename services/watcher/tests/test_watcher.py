@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.watcher.context import build_context, INSTRUCTIONS
+from services.watcher.context import analysis_reserve, build_context, INSTRUCTIONS
 from services.watcher.observe import observe, reference
 from services.watcher.schedule import slot_start, wake_reasons
 from services.watcher.store import Store
@@ -102,7 +102,9 @@ class RecoveryTest(unittest.TestCase):
                     model.count,model.state_reserve(state),lambda msgs:"x")
         self.assertEqual(used,1)
         self.assertIn(key,json.loads(messages[-2]["content"])["key"])
-        self.assertLessEqual(model.count(messages)+model.state_reserve(state),model.limit)
+        self.assertEqual(messages[-1]["content"],"Текущий рабочий файл:\n"+state)
+        reserve = analysis_reserve(messages[-1], model.count, model.state_reserve(state), model.limit)
+        self.assertLessEqual(model.count(messages)+reserve,model.limit)
 
 
     def test_sqlite_backup_recovers_checkpoint_position_and_transfer(self):

@@ -3,7 +3,7 @@
 """Персональный Responses transport. Ключ подписки остаётся у штатного egress."""
 import http.client
 import json
-from .context import CONTEXT_LIMIT, INSTRUCTIONS, encoded
+from .context import CONTEXT_LIMIT, INSTRUCTIONS, analysis_reserve, encoded
 
 
 class Model:
@@ -35,7 +35,11 @@ class Model:
                            {"role":"user","content":"Текущий рабочий файл:\n" + state}]) + self.state_reserve(state) < self.limit
 
     def request(self, messages):
-        if self.count(messages) + self.reserve > self.limit:
+        # У свёртки нет рабочего файла. Та же граница сборки контекста
+        # подтверждается здесь перед фактической отправкой каждого запроса.
+        reserve = (analysis_reserve(messages[-1], self.count, self.reserve, self.limit)
+                   if messages[0]["content"] == INSTRUCTIONS else 1)
+        if self.count(messages) + reserve > self.limit:
             raise ValueError("watcher model input exceeds context")
         payload = {"model": self.name, "instructions": messages[0]["content"],
                    "input": messages[1:], "store": False, "stream": True}
