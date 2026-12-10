@@ -301,7 +301,14 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
                  mock.patch.dict(os.environ,{'BB_THREAD_ID':'thr_scenario'}), \
                  mock.patch.object(sys,'argv',['claim',token]), mock.patch.object(sys,'stdout',output):
                 await asyncio.to_thread(development_claim.main)
-            self.assertEqual(output.getvalue(),'Проверь пустой экспорт\n')
+            instructions, task = output.getvalue().split('\n\nПоручение Креатора\n')
+            self.assertIn('AskUserQuestion', instructions)
+            self.assertIn('в исходном чате Hermes', instructions)
+            self.assertIn('репозитория, номер PR, исходную и целевую ветки и полный проверенный SHA головы PR', instructions)
+            self.assertIn('«Согласен на слияние» и «Отказываюсь от слияния»', instructions)
+            self.assertIn('Перед слиянием сверь эти данные заново', instructions)
+            self.assertIn('Если PR, ветка или SHA изменились, задай вопрос повторно', instructions)
+            self.assertEqual(task, 'Проверь пустой экспорт\n')
             with self.assertRaises(PermissionError):
                 self.broker.grants().lookup(token)
             runner._spawn.assert_awaited_once()
