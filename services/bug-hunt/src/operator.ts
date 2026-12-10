@@ -12,7 +12,7 @@ const schema=JSON.parse(readFileSync(new URL("../schemas/operator.schema.json",i
 const ajv=new Ajv.default();
 formats.default(ajv);
 ajv.addSchema(schema);
-const actions=["prepare","installed","task-read","summary"] as const;
+const actions=["prepare","installed","task-read","summary","problems","problem-cases","problem-finding"] as const;
 const validators=Object.fromEntries(actions.map(action=>[action,ajv.getSchema(schema.$id+"#/definitions/"+action)!]));
 
 export function validateOperator(input:unknown,allowed:readonly string[]):void {
