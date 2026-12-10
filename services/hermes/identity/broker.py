@@ -29,6 +29,7 @@ except ImportError:
     from files.generated import GeneratedFiles
 
 TOOL_POLICY = json.loads((Path(__file__).with_name('tool-policy.json')).read_text())
+VAULT_TOOLS = TOOL_POLICY['vaultTools']
 
 MAX_FRAME = 2 * 1024 * 1024 + 65536
 REQUEST_SLOTS = 32
@@ -572,6 +573,12 @@ class Broker:
         """Принять один запрос; worker никогда не выбирает собственный UID или owner."""
         if not isinstance(params, dict):
             raise ValueError('Invalid params')
+        if method == 'vault.profile':
+            from .vault_bridge import profile_call
+            return await profile_call(self, peer_uid, params['action'], params['arguments'])
+        if method == 'vault.delegate':
+            from .vault_bridge import delegated_call
+            return await delegated_call(self, peer_uid, params, read_grants=protected_json)
         if method == 'browser.lifecycle':
             return await self.browser_lifecycle(peer_uid, peer_pid, params['action'])
         # Вызов закрепляется до первой авторизации/ожидания, не по более позднему turn.
@@ -782,6 +789,8 @@ class Broker:
             result = await self.control.call(method, {'uid': peer_uid})
             if not isinstance(result, dict):
                 raise ValueError('Tool catalog unavailable')
+            if self.config.get('vaultServiceSocket') and result.get('role') in ('creator', 'admin', 'user'):
+                result = {**result, 'managedVault': True}
             if self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json':
                 result = {**result, 'storageUsage': True}
             if self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json' and result.get('role') in ('creator', 'admin'):
@@ -799,6 +808,9 @@ class Broker:
                     'create_text_file','create_document_file','create_spreadsheet_file','read_text_file','fetch_file','publish_file','brai_login','brai_telegram_accounts','brai_telegram_link_account','brai_telegram_unlink_account','telegram_rename_current_topic'))
             if name == 'mcp__brai__brai_telegram_access':
                 allowed = state['role'] in ('creator', 'admin')
+            if name.startswith('mcp__brai__brai_vault_'):
+                allowed = (state['role'] in ('creator', 'admin', 'user') and bool(self.config.get('vaultServiceSocket'))
+                           and name.removeprefix('mcp__brai__') in VAULT_TOOLS)
             if name in ('mcp__brai__storage_usage','mcp__brai__storage_files'):
                 allowed = self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
             if name == 'mcp__brai__brai_dev_release':
@@ -839,6 +851,9 @@ class Broker:
                     'create_text_file','create_document_file','create_spreadsheet_file','read_text_file','fetch_file','publish_file','brai_login','brai_telegram_accounts','brai_telegram_link_account','brai_telegram_unlink_account','telegram_rename_current_topic'))
             if name == 'mcp__brai__brai_telegram_access':
                 allowed = profile['role'] in ('creator', 'admin')
+            if name.startswith('mcp__brai__brai_vault_'):
+                allowed = (profile['role'] in ('creator', 'admin', 'user') and bool(self.config.get('vaultServiceSocket'))
+                           and name.removeprefix('mcp__brai__') in VAULT_TOOLS)
             if name in ('mcp__brai__storage_usage','mcp__brai__storage_files'):
                 allowed = self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
             if name == 'mcp__brai__brai_dev_release':
@@ -1093,6 +1108,8 @@ class Broker:
 
 # Только именованные параметры; worker никогда не передаёт свой UID или owner.
 PARAMETERS = {
+    'vault.profile': ({'action', 'arguments'}, set()),
+    'vault.delegate': ({'grant', 'token', 'action', 'arguments'}, set()),
     'browser.lifecycle': ({'action'}, set()),
     'authorize': ({'uid'}, set()),
     'dialogues.authorize': (set(), set()),

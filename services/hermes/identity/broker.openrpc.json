@@ -7,6 +7,86 @@
   },
   "methods": [
     {
+      "name": "vault.profile",
+      "description": "The kernel peer UID and active Auth profile select the personal account store. Guests are denied. Enabled when the dedicated vault service is configured.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "action",
+          "required": true,
+          "schema": {
+            "enum": [
+              "list",
+              "remember",
+              "update_steps",
+              "forget"
+            ]
+          }
+        },
+        {
+          "name": "arguments",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/VaultArguments"
+          }
+        }
+      ],
+      "result": {
+        "name": "accountMetadata",
+        "schema": {
+          "$ref": "#/components/schemas/VaultResult"
+        }
+      }
+    },
+    {
+      "name": "vault.delegate",
+      "description": "The authenticated connector UID and revocable grant select one live Auth profile. Read scope lists accounts. Manage scope remembers passwordless accounts, updates login steps or removes an account. Responses contain account descriptions or a removal receipt.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "grant",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          }
+        },
+        {
+          "name": "token",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        {
+          "name": "action",
+          "required": true,
+          "schema": {
+            "enum": [
+              "list",
+              "remember",
+              "update_steps",
+              "forget"
+            ]
+          }
+        },
+        {
+          "name": "arguments",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/VaultArguments"
+          }
+        }
+      ],
+      "result": {
+        "name": "accountMetadata",
+        "schema": {
+          "$ref": "#/components/schemas/VaultResult"
+        }
+      }
+    },
+    {
       "name": "storage.files",
       "description": "List metadata for the authenticated owner. Filters apply across both sources before paging; cursors bind the owner and original query.",
       "paramStructure": "by-name",
@@ -104,11 +184,27 @@
           "required": [
             "items",
             "total",
-            "nextCursor", "status", "missing"
+            "nextCursor",
+            "status",
+            "missing"
           ],
           "properties": {
-            "status": {"enum": ["building", "ready"]},
-            "missing": {"type": "array", "uniqueItems": true, "items": {"enum": ["project", "artifact"]}},
+            "status": {
+              "enum": [
+                "building",
+                "ready"
+              ]
+            },
+            "missing": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "project",
+                  "artifact"
+                ]
+              }
+            },
             "items": {
               "type": "array",
               "items": {
@@ -312,7 +408,10 @@
               "maxLength": 60
             },
             "icon": {
-              "type": ["integer", "null"],
+              "type": [
+                "integer",
+                "null"
+              ],
               "minimum": 0
             }
           }
@@ -423,19 +522,69 @@
       "description": "Только ingress: авторизованные active профили и UUID всех зарегистрированных профилей; ошибка при недоступном Auth.",
       "paramStructure": "by-name",
       "params": [],
-      "result": {"name": "result", "schema": {"type": "object", "required": ["profiles", "allProfileIds"],
-        "properties": {"profiles": {"type": "array", "items": {"type": "object"}},
-          "allProfileIds": {"type": "array", "items": {"type": "string"}}}}}
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object",
+          "required": [
+            "profiles",
+            "allProfileIds"
+          ],
+          "properties": {
+            "profiles": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "allProfileIds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
     },
     {
       "name": "ingress.resolve-known",
       "description": "Только ingress: подтверждённый null Auth отличает незарегистрированный аккаунт от отказа и недоступности.",
       "paramStructure": "by-name",
       "params": [
-        {"name": "telegramId", "required": true, "schema": {"type": "string", "pattern": "^[0-9]+$"}}
+        {
+          "name": "telegramId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          }
+        }
       ],
-      "result": {"name": "result", "schema": {"type": "object", "required": ["state"],
-        "properties": {"state": {"enum": ["known", "unregistered", "forbidden"]}, "welcomePending": {"type": "boolean"}, "profile": {"type": "object"}}}}
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object",
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "enum": [
+                "known",
+                "unregistered",
+                "forbidden"
+              ]
+            },
+            "welcomePending": {
+              "type": "boolean"
+            },
+            "profile": {
+              "type": "object"
+            }
+          }
+        }
+      }
     },
     {
       "name": "identity.resolve",
@@ -651,27 +800,136 @@
       "description": "Trusted ingress only: check the persisted code delivery outcome for the same private Telegram input, including after a restart. Does not reveal the code or message contents.",
       "paramStructure": "by-name",
       "params": [
-        { "name": "uid", "required": true, "schema": { "type": "integer", "minimum": 1 } },
-        { "name": "telegramId", "required": true, "schema": { "type": "string", "pattern": "^[0-9]+$" } },
-        { "name": "chatId", "required": true, "schema": { "type": "string", "pattern": "^[0-9]+$" } },
-        { "name": "deliveryId", "required": true, "schema": { "type": "string", "pattern": "^[0-9a-f]{64}$" } },
-        { "name": "inputId", "required": false, "schema": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }
+        {
+          "name": "uid",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        {
+          "name": "telegramId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          }
+        },
+        {
+          "name": "chatId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          }
+        },
+        {
+          "name": "deliveryId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        {
+          "name": "inputId",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
       ],
-      "result": { "name": "result", "schema": { "type": "object", "additionalProperties": false, "required": ["sent", "unknown"], "properties": { "sent": { "type": "boolean" }, "unknown": { "type": "boolean" } } } },
-      "errors": [ { "$ref": "#/components/errors/InvalidParams" }, { "$ref": "#/components/errors/Unavailable" } ]
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sent",
+            "unknown"
+          ],
+          "properties": {
+            "sent": {
+              "type": "boolean"
+            },
+            "unknown": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/InvalidParams"
+        },
+        {
+          "$ref": "#/components/errors/Unavailable"
+        }
+      ]
     },
     {
       "name": "ingress.bind-delivery",
       "description": "Bind the trusted durable input to the active admitted turn before dispatch.",
       "paramStructure": "by-name",
       "params": [
-        { "name": "uid", "required": true, "schema": { "type": "integer", "minimum": 1 } },
-        { "name": "turnId", "required": true, "schema": { "type": "string", "minLength": 1 } },
-        { "name": "inputId", "required": true, "schema": { "type": "string", "pattern": "^[0-9a-f]{64}$" } },
-        { "name": "deliveryId", "required": true, "schema": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }
+        {
+          "name": "uid",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        {
+          "name": "turnId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        {
+          "name": "inputId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        {
+          "name": "deliveryId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
       ],
-      "result": { "name": "result", "schema": { "type": "object", "additionalProperties": false, "required": ["bound"], "properties": { "bound": { "type": "boolean" } } } },
-      "errors": [ { "$ref": "#/components/errors/InvalidParams" }, { "$ref": "#/components/errors/Unavailable" } ]
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "bound"
+          ],
+          "properties": {
+            "bound": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/InvalidParams"
+        },
+        {
+          "$ref": "#/components/errors/Unavailable"
+        }
+      ]
     },
     {
       "name": "ingress.status",
@@ -2916,6 +3174,194 @@
             "pattern": "^[0-9a-f]{64}$"
           }
         }
+      },
+      "VaultArguments": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "origin",
+              "identifier",
+              "identifier_type",
+              "label",
+              "login_steps"
+            ],
+            "properties": {
+              "origin": {
+                "type": "string"
+              },
+              "identifier": {
+                "type": "string"
+              },
+              "identifier_type": {
+                "enum": [
+                  "username",
+                  "email",
+                  "phone"
+                ]
+              },
+              "label": {
+                "type": "string"
+              },
+              "login_steps": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "email_code",
+                    "sms_code",
+                    "provider_approval",
+                    "passkey"
+                  ]
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "handle",
+              "login_steps"
+            ],
+            "properties": {
+              "handle": {
+                "type": "string",
+                "pattern": "^vault_[0-9a-f]{12}$"
+              },
+              "login_steps": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "password",
+                    "totp",
+                    "email_code",
+                    "sms_code",
+                    "provider_approval",
+                    "passkey"
+                  ]
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "handle"
+            ],
+            "properties": {
+              "handle": {
+                "type": "string",
+                "pattern": "^vault_[0-9a-f]{12}$"
+              }
+            }
+          }
+        ]
+      },
+      "VaultDescription": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "origin": {
+            "type": "string"
+          },
+          "identifier": {
+            "type": "string"
+          },
+          "identifier_type": {
+            "enum": [
+              "username",
+              "email",
+              "phone"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "login_steps": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "password",
+                "totp",
+                "email_code",
+                "sms_code",
+                "provider_approval",
+                "passkey"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "handle": {
+            "type": "string",
+            "pattern": "^vault_[0-9a-f]{12}$"
+          }
+        },
+        "required": [
+          "handle",
+          "label",
+          "origin",
+          "identifier_type",
+          "identifier",
+          "login_steps"
+        ]
+      },
+      "VaultResult": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "account"
+            ],
+            "properties": {
+              "account": {
+                "$ref": "#/components/schemas/VaultDescription"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "accounts"
+            ],
+            "properties": {
+              "accounts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/VaultDescription"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "removed"
+            ],
+            "properties": {
+              "removed": {
+                "type": "boolean"
+              }
+            }
+          }
+        ]
       }
     }
   }

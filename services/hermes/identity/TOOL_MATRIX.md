@@ -83,6 +83,7 @@
 
 | Имя | creator | admin | user | guest |
 | --- | --- | --- | --- | --- |
+| `brai_vault_accounts`, `brai_vault_remember_account`, `brai_vault_update_steps`, `brai_vault_forget_account` (при подключённой службе) | Да | Да | Да | Нет |
 | `brai_login` | Код | Отказ по роли | Отказ по роли | Нет |
 | `brai_telegram_link_account` | Да | Да | Да | Нет |
 | `brai_telegram_unlink_account` | Да | Да | Да | Нет |

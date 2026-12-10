@@ -62,5 +62,126 @@
     "local_ai_models_remove",
     "local_ai_cancel",
     "transcription_settings_set"
-  ]
+  ],
+  "vaultTools": {
+    "brai_vault_accounts": {
+      "action": "list",
+      "tool": {
+        "name": "brai_vault_accounts",
+        "description": "Показать учётки сайтов и способы входа в связанном личном профиле.",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {}
+        }
+      }
+    },
+    "brai_vault_update_steps": {
+      "action": "update_steps",
+      "tool": {
+        "name": "brai_vault_update_steps",
+        "description": "Обновить способ входа для существующей учётки связанного профиля.",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "handle",
+            "login_steps"
+          ],
+          "properties": {
+            "handle": {
+              "type": "string",
+              "pattern": "^vault_[0-9a-f]{12}$"
+            },
+            "login_steps": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "password",
+                  "totp",
+                  "email_code",
+                  "sms_code",
+                  "provider_approval",
+                  "passkey"
+                ]
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          }
+        }
+      }
+    },
+    "brai_vault_remember_account": {
+      "action": "remember",
+      "tool": {
+        "name": "brai_vault_remember_account",
+        "description": "Сохранить способ беспарольного входа для своей учётки на указанном HTTPS-сайте.",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "origin",
+            "identifier",
+            "identifier_type",
+            "label",
+            "login_steps"
+          ],
+          "properties": {
+            "origin": {
+              "type": "string"
+            },
+            "identifier": {
+              "type": "string"
+            },
+            "identifier_type": {
+              "enum": [
+                "username",
+                "email",
+                "phone"
+              ]
+            },
+            "label": {
+              "type": "string"
+            },
+            "login_steps": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "email_code",
+                  "sms_code",
+                  "provider_approval",
+                  "passkey"
+                ]
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          }
+        }
+      }
+    },
+    "brai_vault_forget_account": {
+      "action": "forget",
+      "tool": {
+        "name": "brai_vault_forget_account",
+        "description": "По просьбе владельца удалить запись связанного профиля по её handle.",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "handle"
+          ],
+          "properties": {
+            "handle": {
+              "type": "string",
+              "pattern": "^vault_[0-9a-f]{12}$"
+            }
+          }
+        }
+      }
+    }
+  }
 }

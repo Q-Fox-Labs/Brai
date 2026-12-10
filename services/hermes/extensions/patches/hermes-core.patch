@@ -42990,7 +42990,7 @@ index 3e5ce697..e6f99299 100644
 +    with pytest.raises(VaultError):
 +        one.list_items()
 diff --git a/tests/tools/test_browser_vault.py b/tests/tools/test_browser_vault.py
-index 13663766..537a1825 100644
+index 13663766..d7234073 100644
 --- a/tests/tools/test_browser_vault.py
 +++ b/tests/tools/test_browser_vault.py
 @@ -89,7 +89,8 @@ class TestVaultStore:
@@ -43003,7 +43003,7 @@ index 13663766..537a1825 100644
          # Identifier IS visible metadata now.
          assert items[0].identifier == "user@example.com"
          assert items[0].identifier_type == "email"
-@@ -826,3 +827,36 @@ class TestTwoFactor:
+@@ -826,3 +827,38 @@ class TestTwoFactor:
               patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval):
              out = json.loads(browser_vault_tool.browser_vault_enter_code(task_id="t"))
          assert out["error_type"] == "no_code_field"
@@ -43014,17 +43014,19 @@ index 13663766..537a1825 100644
 +    monkeypatch.setattr("agent.vault_store.get_vault_store", lambda: store)
 +    monkeypatch.setattr(browser, "_current_page_origin", lambda _: "https://accounts.example.test")
 +
-+    args = {"action": "remember", "label": "Personal", "identifier_type": "username",
++    monkeypatch.setattr(browser, "_focus_bound_origin", lambda *args: None)
++    origin = "https://accounts.example.test"
++    args = {"action": "remember", "expected_origin": origin, "label": "Personal", "identifier_type": "username",
 +            "identifier": "example", "login_steps": ["email_code"]}
 +    item = json.loads(browser._manage_local_login(args, "example"))["item"]
 +    handle = item["id"]
 +    assert json.loads(browser._manage_local_login(args, "example"))["item"]["id"] == handle
 +    assert json.loads(browser.browser_vault_list())["items"][0]["login_steps"] == ["email_code"]
-+    updated = {"action": "update_steps", "handle": handle, "login_steps": ["sms_code"]}
++    updated = {"action": "update_steps", "expected_origin": origin, "handle": handle, "login_steps": ["sms_code"]}
 +    assert json.loads(browser._manage_local_login(updated, "example"))["item"]["login_steps"] == ["sms_code"]
 +
 +    monkeypatch.setattr(browser, "_current_page_origin", lambda _: "https://another.example.test")
-+    forget = {"action": "forget", "handle": handle}
++    forget = {"action": "forget", "expected_origin": origin, "handle": handle}
 +    assert not json.loads(browser._manage_local_login(forget, "example"))["success"]
 +    assert store.get_meta(handle) is not None
 +    monkeypatch.setattr(browser, "_current_page_origin", lambda _: "https://accounts.example.test")
@@ -43074,7 +43076,7 @@ index f1246884..17e023af 100644
 +    assert "error" in call("vault.update_login_steps", {"id": handle, "login_steps": ["password"]})
 +    assert "error" in call("vault.update_login_steps", {"id": handle, "login_steps": ["unspecified"]})
 diff --git a/tools/browser_vault_tool.py b/tools/browser_vault_tool.py
-index f41e4d12..8bf1d942 100644
+index f41e4d12..7e24f40c 100644
 --- a/tools/browser_vault_tool.py
 +++ b/tools/browser_vault_tool.py
 @@ -242,6 +242,8 @@ def browser_vault_list() -> str:
@@ -43136,12 +43138,12 @@ index f41e4d12..8bf1d942 100644
      nonce = secrets.token_hex(8)  # binds this fill to THIS inspection's stamps
      inspect = _eval_js(effective_task_id, build_inspection_js(nonce))
      if not inspect.get("success"):
-@@ -697,6 +719,72 @@ def _fenced_page_op(task_id: Optional[str], fn) -> str:
+@@ -697,6 +719,79 @@ def _fenced_page_op(task_id: Optional[str], fn) -> str:
      return res["raw"] if "raw" in res else json.dumps(res)
  
  
 +def _manage_local_login(args, tid):
-+    """Manage descriptions and handles in the local profile on the current HTTPS origin."""
++    """Manage descriptions and handles in the local profile for the requested open HTTPS origin."""
 +    from agent.vault_store import VaultError, get_vault_store
 +
 +    action = args.get("action")
@@ -43150,11 +43152,17 @@ index f41e4d12..8bf1d942 100644
 +        "update_steps": {"action", "handle", "login_steps"},
 +        "forget": {"action", "handle"},
 +    }
-+    if not isinstance(action, str) or set(args) != fields.get(action):
++    if action not in ("remember", "update_steps", "forget") or set(args) != fields[action] | {"expected_origin"}:
 +        return json.dumps({"success": False, "error_type": "invalid_parameters"})
-+    origin = _current_page_origin(tid)
-+    if not origin or not origin.startswith("https://"):
++    expected = args["expected_origin"]
++    if not isinstance(expected, str) or not expected.startswith("https://"):
 +        return json.dumps({"success": False, "error_type": "no_https_origin"})
++    # The supervisor might have attached to a different tab. The hint may narrow
++    # the set of matching targets, but may never stand in for a browser observation.
++    _focus_bound_origin(tid, expected, "account")
++    origin = _current_page_origin(tid)
++    if origin != expected:
++        return json.dumps({"success": False, "error_type": "origin_mismatch"})
 +    if action != "forget" and not isinstance(args["login_steps"], list):
 +        return json.dumps({"success": False, "error_type": "invalid_login_steps"})
 +    store = get_vault_store()
@@ -43184,13 +43192,14 @@ index f41e4d12..8bf1d942 100644
 +BROWSER_VAULT_ACCOUNT_SCHEMA = {
 +    "name": "browser_vault_account",
 +    "description": (
-+        "Manage this profile's local login for the current HTTPS site. Use remember for a passwordless "
++        "Manage this profile's local login on an open site. Supply its exact HTTPS expected_origin. Use remember for a passwordless "
 +        "account (label, identifier_type, identifier, login_steps). Use update_steps with handle and "
 +        "login_steps, or forget with handle when the owner asks to remove the saved account. "
 +        "Use browser_vault_save_login for passwords. Never pass a password or a code to this tool."
 +    ),
-+    "parameters": {"type": "object", "additionalProperties": False, "required": ["action"],
++    "parameters": {"type": "object", "additionalProperties": False, "required": ["action", "expected_origin"],
 +                   "properties": {
++                       "expected_origin": {"type": "string"},
 +                       "action": {"type": "string", "enum": ["remember", "update_steps", "forget"]},
 +                       "label": {"type": "string"}, "identifier": {"type": "string"},
 +                       "identifier_type": {"type": "string", "enum": ["username", "email", "phone"]},
@@ -43209,7 +43218,7 @@ index f41e4d12..8bf1d942 100644
  def _handle_vault_enter_code(args: dict[str, Any], **kwargs) -> str:
      tid = kwargs.get("task_id")
      return _fenced_page_op(tid, lambda: browser_vault_enter_code(handle=str(args.get("handle") or ""), task_id=tid))
-@@ -724,6 +812,15 @@ from tools.registry import no_cache_check_fn, registry
+@@ -724,6 +819,15 @@ from tools.registry import no_cache_check_fn, registry
  
  _check_vault_available = no_cache_check_fn(_check_vault_available)
  

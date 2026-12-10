@@ -11,6 +11,7 @@ import sys
 import uuid
 
 TOOL_POLICY = json.loads(Path(__file__).with_name('tool-policy.json').read_text())
+VAULT_TOOLS = TOOL_POLICY['vaultTools']
 
 MAX_FRAME = 2 * 1024 * 1024 + 65536
 TOPIC_RENAME = 'telegram_rename_current_topic'
@@ -243,11 +244,18 @@ def handle(method, params):
                 'inputSchema':{'type':'object','properties':{'action':{'enum':['release','status']},
                     'requestId':{'type':'string'},'sourceSha':{'type':'string'},'expectedBase':{'type':'string'},
                     'operationId':{'type':'string'}},'required':['action'],'additionalProperties':False}})
+        if result.get('managedVault') is True and role in ('creator', 'admin', 'user'):
+            if any(tool['name'] in VAULT_TOOLS for tool in tools):
+                raise RuntimeError('Invalid vault tool catalog')
+            client_tools.extend(entry['tool'] for entry in VAULT_TOOLS.values())
         return {'tools': [*tools, *(item for item in client_tools if role != 'guest' or item['name'] in TOOL_POLICY['guestClient'])]}
     if method == 'tools/call':
         name, arguments = params.get('name'), params.get('arguments', {})
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise ValueError('Invalid tool call')
+        if name in VAULT_TOOLS:
+            result = broker_call('vault.profile', {'action': VAULT_TOOLS[name]['action'], 'arguments': arguments})
+            return {'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=False)}], 'structuredContent': result}
         if name == 'storage_files':
             result = broker_call('storage.files', arguments)
             return {'content':[{'type':'text','text':json.dumps(result,ensure_ascii=False)}], 'structuredContent':result}
