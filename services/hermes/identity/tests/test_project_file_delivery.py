@@ -136,6 +136,38 @@ class ProjectFileDeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.bot.send_document.assert_not_awaited()
         self.assertTrue(self.file_metadata[0].closed)
 
+    async def test_legacy_ingress_refuses_without_opening_grant_or_sending(self):
+        methods = []
+        chat_control = AsyncMock()
+
+        class LegacyPeer(Peer):
+            async def _one(self, obj):
+                methods.append(obj['method'])
+                return await super()._one(obj)
+
+        async def legacy(reader, writer):
+            await LegacyPeer(reader, writer, {'chats.control': chat_control}).run()
+
+        path = self.ingress_socket.with_name('legacy.sock')
+        server = await asyncio.start_unix_server(legacy, path)
+        with patch.object(delivery, 'ingress_path', return_value=str(path)), \
+                patch.object(delivery, 'open_granted', wraps=delivery.open_granted) as open_grant:
+            async with server:
+                result = (await self.rpc())['result']
+            open_grant.assert_not_awaited()
+        self.assertEqual(result['status'], 'unavailable')
+        self.assertEqual(methods, [delivery.PORT])
+        chat_control.assert_not_awaited()
+        self.bot.send_document.assert_not_awaited()
+        self.assertNotIn(delivery.GRANT, self.broker.turns[UID])
+        self.assertEqual(len(self.file_metadata), 1)
+        self.assertTrue(self.file_metadata[0].closed)
+
+        with patch.object(tool_client, 'broker_call', return_value=result):
+            answer = tool_client.handle('tools/call', {'name': tool_client.PROJECT_FILE_SEND, 'arguments': ITEM})
+        self.assertEqual(answer['structuredContent'], result)
+        self.assertEqual(answer['content'], [{'type': 'text', 'text': 'Отправка файлов проекта в Telegram сейчас недоступна.'}])
+
     async def test_worker_cannot_choose_destination_and_guest_cannot_send(self):
         self.assertEqual((await self.rpc({**ITEM, 'chatId': '999'}))['error']['code'], -32602)
         self.profile['role'] = 'guest'

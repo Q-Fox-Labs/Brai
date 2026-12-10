@@ -354,7 +354,10 @@ def handle(method, params):
             except OSError as error:
                 result = {'status': 'unavailable' if getattr(error, 'rpc_code', None) is not None
                           else 'outcome_unknown'}
-            return {'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=False)}],
+            text = ('Отправка файлов проекта в Telegram сейчас недоступна.'
+                    if isinstance(result, dict) and result.get('status') == 'unavailable'
+                    else json.dumps(result, ensure_ascii=False))
+            return {'content': [{'type': 'text', 'text': text}],
                     'structuredContent': result}
         if name == TOPIC_RENAME:
             result = rename_topic(arguments)
