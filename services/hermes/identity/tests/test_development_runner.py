@@ -177,6 +177,7 @@ else:
             self.assertEqual(prompt.splitlines()[2],
                              '/usr/local/bin/brai-dev-development-claim ' + request['claimToken'])
             self.assertIn('При отказе, ошибке или отсутствии поручения остановись.', prompt)
+            self.assertIn('require_escalated', prompt)
             self.assertNotIn(USER_TASK, prompt)
             self.assertNotIn(request['claimToken'], ' '.join(argv))
         self.assertEqual(len(self.launches()), 2)
