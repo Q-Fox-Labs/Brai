@@ -476,6 +476,7 @@ def _one(request):
             response = {'jsonrpc': '2.0', 'id': ident, 'result': {'isError': True, 'content': [{'type': 'text', 'text': json.dumps(details, ensure_ascii=False)}]}}
         elif project_call:
             messages = {
+                'BUSY': 'Другая операция с проектом ещё выполняется. Дождитесь её завершения и проверьте состояние.',
                 'STORAGE_FULL': 'На диске сервера закончилось место. Сообщите администратору.',
                 'INVALID_ARGUMENT': 'Проверьте параметры действия и имя проекта.',
                 'FORBIDDEN': 'У текущего профиля нет доступа к этому действию.',

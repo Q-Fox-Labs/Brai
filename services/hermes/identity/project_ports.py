@@ -39,6 +39,8 @@ def failure_reason(error):
             return 'OWNER_QUOTA_EXCEEDED'
         if error.errno == errno.ENOSPC:
             return 'STORAGE_FULL'
+    if isinstance(error, BlockingIOError):
+        return 'BUSY'
     if isinstance(error, FileNotFoundError):
         return 'NOT_FOUND'
     if isinstance(error, ValueError):

@@ -174,6 +174,14 @@ class ProjectPortsTests(unittest.IsolatedAsyncioTestCase):
                     detail = json.loads(reply['result']['content'][0]['text'])
                     self.assertEqual(detail['code'], reason)
 
+    async def test_external_operator_lock_reports_temporary_contention(self):
+        self.services['project_application'].side_effect = BlockingIOError('private lock name')
+        arguments = {'action': 'app.status', 'project': 'demo'}
+        self.assertEqual((await self.rpc('projects.application', arguments))['error']['data']['reason'], 'BUSY')
+        reply = await self.mcp('tools/call', {'name': 'project_application', 'arguments': arguments})
+        self.assertIn('Другая операция с проектом', reply['error']['message'])
+        self.assertNotIn('private lock name', str(reply))
+
     async def test_app_change_wakes_route_restore_even_if_the_result_is_unknown(self):
         wake = self.broker.project_wake
         service = self.services['project_application']

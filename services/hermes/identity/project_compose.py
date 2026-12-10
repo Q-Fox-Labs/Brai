@@ -1,6 +1,7 @@
 # ABOUTME: Persist the desired state of DEV owner applications and reconcile it against current Auth.
 # ABOUTME: A distinct root-owned journal serializes each owner's changes and records start receipts.
-from contextlib import closing, contextmanager
+import asyncio
+from contextlib import asynccontextmanager, closing, contextmanager
 import fcntl
 import hashlib
 import json
@@ -9,6 +10,7 @@ from pathlib import Path
 import sqlite3
 import stat
 import uuid
+from weakref import WeakValueDictionary
 
 from . import project_execution as execution
 from .project_compose_runtime import Runtime, StorageFailure, check_grant, _docker_socket, _engine_request, _owner_metadata, owner_docker_volumes
@@ -49,6 +51,24 @@ def _guard(owner):
         yield
     finally:
         os.close(fd)
+
+
+_owner_locks = WeakValueDictionary()
+
+
+@asynccontextmanager
+async def _owner_state(owner, *, background=False):
+    # A status request just after start can overlap the broker's own health check.
+    # Readers wait locally; the supervisor moves on when another task owns this account.
+    lock = _owner_locks.get(owner)
+    if lock is None:
+        lock = asyncio.Lock()
+        _owner_locks[owner] = lock
+    if background and lock.locked():
+        raise BlockingIOError('Выполняется другая операция с приложениями владельца.')
+    async with lock:
+        with _guard(owner), _database() as db:
+            yield db
 
 
 @contextmanager
@@ -257,10 +277,10 @@ async def _load_image(db, broker, uid, profile, params, runtime):
 
 async def _remove_object(broker, uid, profile, current, *args):
     from .storage_cleanup import context
-    checked = await _authorize(broker, uid, profile, 'compose')
-    _, key = execution.scope(checked)
     settings = execution.load_settings(broker.config)
-    with _guard(checked['userId']), _database() as db:
+    async with _owner_state(profile['userId']) as db:
+        checked = await _authorize(broker, uid, profile, 'compose')
+        _, key = execution.scope(checked)
         grant = execution.admission_lock(key, checked)
         try:
             await current()
@@ -336,9 +356,9 @@ async def remove_volume(broker, uid, profile, item, current):
 
 async def _select_volumes(broker, uid, profile, params):
     from . import storage_cleanup
-    checked = await _authorize(broker, uid, profile, 'compose')
-    owner, project = checked['userId'], params['project']
-    with _guard(owner), _database() as db:
+    owner, project = profile['userId'], params['project']
+    async with _owner_state(owner) as db:
+        checked = await _authorize(broker, uid, profile, 'compose')
         row = _saved(db, owner, project)
         if row and (row['kind'] != 'compose' or row['desired'] != 'removed' or not row['settled']):
             return {'state':'remove_containers_first',
@@ -368,7 +388,7 @@ async def request(broker, uid, profile, params):
             {'area':'docker', 'id':image, 'version':image.removeprefix('sha256:')}]})
     settings = execution.load_settings(broker.config)
     owner, name = profile['userId'], params['project']
-    with _guard(owner), _database() as db:
+    async with _owner_state(owner) as db:
         checked = await _authorize(broker, uid, profile, kind)
         _, key = execution.scope(checked)
         grant = execution.admission_lock(key, checked)
@@ -451,7 +471,7 @@ async def reconcile(broker):
     pending = changed = False
     for owner, project in pairs:
         try:
-            with _guard(owner), _database() as db:
+            async with _owner_state(owner, background=True) as db:
                 row = _saved(db, owner, project)
                 if not row:
                     continue

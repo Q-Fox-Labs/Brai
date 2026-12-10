@@ -1,5 +1,6 @@
 # ABOUTME: Exercise owner app restoration, managed volumes and public routing eligibility on temporary data.
 # ABOUTME: The Compose config check uses the installed client with an unavailable local socket and never creates containers.
+import asyncio
 from copy import deepcopy
 import json
 import os
@@ -344,6 +345,30 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
     async def call(self, action, owner=OWNER, **extra):
         self.broker.authorize.return_value=owner
         return await apps.request(self.broker,owner['uid'],owner,{'action':action,'project':'site',**extra})
+
+    async def test_status_after_start_can_wait_for_the_current_health_check(self):
+        await self.call('app.start', command=['/usr/bin/python3', 'site.py'], requestId=FIRST)
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = FakeRuntime.status
+
+        async def slow_health(runtime, kind, spec):
+            entered.set()
+            await release.wait()
+            return await original(runtime, kind, spec)
+
+        with patch.object(FakeRuntime, 'status', slow_health):
+            health = asyncio.create_task(apps.reconcile(self.broker))
+            await entered.wait()
+            status = asyncio.create_task(self.call('app.status'))
+            try:
+                await asyncio.sleep(0)
+                self.assertFalse(status.done())
+                async with apps._owner_state('independent-owner', background=True):
+                    pass
+            finally:
+                release.set()
+            self.assertEqual((await health)['state'], 'ready')
+            self.assertEqual((await status)['state'], 'running')
 
     async def test_owner_can_restart_application_and_stale_request_does_not_restart_it(self):
         owner={**OWNER,'role':'user'}
