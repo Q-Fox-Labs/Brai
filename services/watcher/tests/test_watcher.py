@@ -2,12 +2,14 @@
 # ABOUTME: Синтетические данные не требуют Telegram, подписки или пользовательских записей.
 import json
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 from services.watcher.context import analysis_reserve, build_context, INSTRUCTIONS
-from services.watcher.observe import observe, reference
+from services.watcher.observe import model_decision, observe, reference
 from services.watcher.schedule import slot_start, wake_reasons
 from services.watcher.store import Store
 
@@ -40,6 +42,52 @@ class Ports:
 
 
 class WatcherTest(unittest.TestCase):
+    def test_missing_next_check_never_cancels_a_scheduled_wake(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            ports = Ports()
+            ports.batches = {"timeline":{"position":"t","entries":[]}}
+            ports.analyze = lambda messages: '{"state":"open","next_check":"1970-01-01T01:00:00+00:00","findings":[]}'
+            observe(store, ports, 100, 100, "UTC", 100)
+            ports.analyze = lambda messages: '{"state":"open","findings":[]}'
+            with self.assertRaises(ValueError):
+                observe(store, ports, 200, 200, "UTC", 200)
+            self.assertEqual(store.state()["next_check"], 3600)
+
+    def test_retry_at_context_limit_reuses_the_original_request(self):
+        ports = Ports()
+        prompt = [{"role":"system","content":INSTRUCTIONS},{"role":"user","content":"x" * 2000},
+                  {"role":"user","content":"Текущий рабочий файл:\n"}]
+        ports.limit = ports.count(prompt) + ports.reserve
+        responses = iter(("invalid", '{"state":"ok","next_check":null,"findings":[]}'))
+        calls = []
+        def analyze(messages):
+            self.assertLessEqual(ports.count(messages) + ports.reserve, ports.limit)
+            calls.append(messages)
+            return next(responses)
+        ports.analyze = analyze
+        self.assertEqual(model_decision(ports, prompt, lambda key:False, set(), 0), ([],("ok",None,[])))
+        self.assertEqual(calls, [prompt,prompt])
+
+    def test_malformed_model_answer_is_retried_before_committing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            ports = Ports()
+            ports.batches = {"timeline":{"position":"t","entries":[]}}
+            decision = json.dumps({"state":"Актуально","next_check":None,"findings":[]})
+            replies = iter(("проверка завершена", "```json\n" + decision + "\n```"))
+            calls = []
+            def answer(messages):
+                calls.append(messages)
+                return next(replies)
+            ports.analyze = answer
+            result = observe(store, ports, 100, 100, "UTC", None)
+            self.assertEqual(result["status"], "analyzed")
+            self.assertEqual(store.checkpoint(), "Актуально")
+            self.assertEqual(calls[0][:-1], calls[1][:-2])
+            self.assertEqual(calls[0][-1], calls[1][-1])
+            self.assertEqual(json.loads(calls[0][1]["content"])["now"],"1970-01-01T00:01:40+00:00")
+
     def test_profile_slots(self):
         self.assertEqual([slot_start(1501, i, 10) for i in range(3)], [1500,1650,1800])
         self.assertEqual(slot_start(27, 24, 25), 1440)
@@ -89,6 +137,16 @@ class WatcherTest(unittest.TestCase):
 
 
 class RecoveryTest(unittest.TestCase):
+    def test_isolated_profile_entrypoint_without_pythonpath(self):
+        runner = Path(__file__).resolve().parents[1] / "runner.py"
+        with tempfile.TemporaryDirectory() as home:
+            response = subprocess.run(
+                [sys.executable, "-I", "-B", str(runner)], cwd=home,
+                env={"HERMES_HOME":home}, text=True, capture_output=True, check=True,
+                input=json.dumps({"operation":"receipt","id":"unseen","receipt":{"accepted":True}}),
+            )
+            self.assertEqual(json.loads(response.stdout), {"status":"recorded"})
+
     def test_checkpoint_cannot_exhaust_the_next_output_reserve(self):
         from services.watcher.model import Model
         model = Model("watcher-test", 1)

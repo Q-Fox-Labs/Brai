@@ -7,8 +7,11 @@ import os
 from pathlib import Path
 import sys
 
-# Независимый entrypoint из неизменяемой поставки. Из cwd и пользовательского site код не загружаем.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# У нативного gateway окружение меняется после первого хода. Дочерний
+# интерпретатор в изолированном режиме получает модули из поставки профиля.
+services = Path(__file__).resolve().parents[1]
+sys.path[:0] = ["/opt/brai-profile/site-packages", "/opt/brai-profile/engine",
+                str(services), str(services / "hermes")]
 from watcher.context import CONTEXT_LIMIT
 from watcher.model import Model
 from watcher.observe import observe

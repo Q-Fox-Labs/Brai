@@ -2,7 +2,7 @@
 // ABOUTME: Проверка плана не создаёт вывод по похожему сообщению.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {exactSignature} from '../dist/projection.js';
+import {exactSignature,observedTargetHint} from '../dist/projection.js';
 import {currentReviewSets,reportTarget} from '../dist/current-review.js';
 
 const item=(id,extra={})=>({id,revision:1,owner_scope:'one',binding:'binding-'+id,component:'dialogues',target:'DEV',
@@ -23,6 +23,25 @@ test('candidate graph does not join a chain into one problem or cross owner, tar
  assert.ok(result.every(set=>set.members.length<=3));
  for(const id of ['prod','foreign','other','excluded'])assert.equal(result.find(set=>set.members.some(m=>m.id===id)).members.length,1);
  assert.deepEqual(currentReviewSets([...rows].reverse()),result);
+});
+test('an observed location stays with its report and cannot select a version or reuse a conclusion',()=>{
+ const base={title:'В локальной сборке не доставлен ответ',operation:'Сообщение второго аккаунта',component_id:'hermes',
+  observed:'На RELEASE хранится копия журнала. Второй ответ остался в очереди.',expected:'Доставка',commit_sha:'a'.repeat(40)};
+ const production={...base,title:'В RELEASE не доставлен ответ'};
+ const reported={...base,title:'Обработанный вход остался без ответа',observed:'На RELEASE два входа приняты. Ответ остался pending.'};
+ assert.equal(observedTargetHint(reported),'RELEASE');
+ assert.equal(reportTarget(reported),'unspecified');
+ assert.equal(observedTargetHint({...reported,observed:'На RELEASE вход принят. На DEV результат иной.'}),undefined);
+ assert.equal(observedTargetHint({...reported,observed:'Файл существует в RELEASE.'}),undefined);
+ assert.equal(observedTargetHint(production),undefined);
+ assert.equal(observedTargetHint({...base,observed:'На RELEASE нужно сверить результат'}),'RELEASE');
+ assert.equal(reportTarget(base),'unspecified');
+ assert.notEqual(exactSignature('installation','owner',base)?.canonical,exactSignature('installation','owner',production)?.canonical);
+ const [set]=currentReviewSets([item('a',{target:'unspecified',observed_target_hint:observedTargetHint(reported)}),
+  item('b',{target:'unspecified',related:['a']})],{environment:'RELEASE',components:{dialogues:'a'.repeat(40)}});
+ assert.equal(set.target,'unspecified');
+ assert.equal(set.current_commit,undefined);
+ assert.deepEqual(set.members.map(m=>[m.id,m.observed_target_hint]),[['a','RELEASE'],['b',undefined]]);
 });
 test('the reporter does not determine the reported deployment',()=>{
  assert.equal(reportTarget({title:'Ошибка',operation:'Проверка текущего RELEASE'}),'RELEASE');

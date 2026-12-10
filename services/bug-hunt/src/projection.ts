@@ -15,6 +15,15 @@ export function reportTarget(observation:Observation):ReportTarget {
  return [...mentioned][0] as ReportTarget;
 }
 
+/** A reported location directs a reviewer to evidence. It cannot assign an installation. */
+export function observedTargetHint(observation:Observation):"DEV"|"RELEASE"|"PROD"|undefined {
+ if(reportTarget(observation)!=="unspecified")return;
+ const observed=observation.observed?.trim()??"";
+ const location=/^(?:На|на|В|в|On|on|In|in)\s+(?:the\s+|контуре\s+|установке\s+)?(DEV|RELEASE|PROD)(?=[\s,:])/u.exec(observed);
+ if(!location || new Set(observed.match(/\b(?:DEV|RELEASE|PROD)\b/g)).size!==1)return;
+ return location[1] as "DEV"|"RELEASE"|"PROD";
+}
+
 export const EMBEDDING_MODEL = { modelId: "embeddinggemma-2-q8", revision: "bfcd298762cc34d0357ece5ebdd31791a3a374d8", profileId: "embeddinggemma2_llama_cpp" } as const;
 export const PROJECTION_VERSION = "1";
 export const GENERATION = "gemma2-symmetric-v1";
