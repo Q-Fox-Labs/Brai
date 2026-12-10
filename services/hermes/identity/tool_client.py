@@ -184,7 +184,7 @@ def handle(method, params):
         if not isinstance(result, dict) or not isinstance(result.get('tools'), list):
             raise RuntimeError('Broker tools unavailable')
         tools = result['tools']
-        if any(not isinstance(item, dict) or item.get('name') in ('brai_login', 'brai_telegram_access', 'brai_telegram_accounts', 'brai_telegram_link_account', 'brai_telegram_unlink_account', 'publish_file', 'fetch_file', 'brai_dev_release', 'storage_usage', 'storage_files', TOPIC_RENAME) for item in tools):
+        if any(not isinstance(item, dict) or item.get('name') in ('brai_login', 'brai_telegram_access', 'brai_telegram_accounts', 'brai_telegram_link_account', 'brai_telegram_unlink_account', 'publish_file', 'fetch_file', 'brai_dev_release', 'brai_development_start', 'storage_usage', 'storage_files', TOPIC_RENAME) for item in tools):
             raise RuntimeError('Invalid tool catalog')
         role = result.get('role')
         if role not in TOOL_POLICY['roles']:
@@ -237,6 +237,10 @@ def handle(method, params):
                 'inputSchema':{'type':'object','properties':{'action':{'enum':['applications','users','grant']},
                     'cursor':{'type':'string'}, 'profile':{'type':'string','description':'Имя пользователя Telegram с @ или без него, ссылка t.me или ссылка на Telegram-пользователя'},
                     'role':{'enum':['guest','user']}},'required':['action'],'additionalProperties':False}})
+        if role == 'creator' and result.get('developmentStart') is True:
+            client_tools.append({'name':'brai_development_start',
+                'description':'Передать Codex исходное личное поручение Креатора «Разработка Brai: …» или «Разработка Admin: …». Верни идентификатор задачи из ответа started. При outcome_unknown сообщи, что запуск не подтверждён, и сохрани номер запроса для сверки.',
+                'inputSchema':{'type':'object','properties':{},'additionalProperties':False}})
         if role in ('creator', 'admin') and result.get('devRelease') is True:
             client_tools.append({'name':'brai_dev_release',
                 'description':'Запустить выпуск точного commit в DEV или проверить состояние по идентификатору операции. При неизвестном результате проверяй тот же идентификатор, не повторяй выпуск.',
@@ -265,6 +269,11 @@ def handle(method, params):
             operation = {'create_text_file': 'files.create-text', 'read_text_file': 'files.read-text', 'create_document_file': 'files.create-document', 'create_spreadsheet_file': 'files.create-spreadsheet'}[name]
             value = broker_call(operation, arguments)
             return {'content':[{'type':'text','text':value.get('markdown') or json.dumps(value,ensure_ascii=False)}], 'structuredContent':value}
+        if name == 'brai_development_start':
+            if arguments:
+                raise ValueError('Development request takes no arguments')
+            result = broker_call('dev.development-start', {}, timeout=None)
+            return {'content':[{'type':'text','text':json.dumps(result,ensure_ascii=False)}], 'structuredContent':result}
         if name == 'brai_dev_release':
             if arguments.get('action') == 'release' and set(arguments) == {'action','requestId','sourceSha','expectedBase'}:
                 pass

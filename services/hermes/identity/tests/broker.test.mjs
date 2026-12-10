@@ -12,7 +12,7 @@ const root = resolve(directory, '../../../..');
 const fixtureRoot = mkdtempSync(join(tmpdir(), 'brai-broker-tests-'));
 
 try {
- for (const pattern of ['test_broker.py', 'test_lifecycle.py', 'test_diagnostics.py']) {
+ for (const pattern of ['test_broker.py', 'test_dev_release_broker.py', 'test_development_runner.py', 'test_lifecycle.py', 'test_diagnostics.py']) {
   const result = spawnSync('python3', [
     '-B',
     '-m',

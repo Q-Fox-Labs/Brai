@@ -320,6 +320,38 @@
       }
     },
     {
+      "name": "ingress.development-bind",
+      "description": "Trusted DEV ingress binds the original Creator text to the admitted input before dispatch.",
+      "paramStructure": "by-name",
+      "params": [
+        { "name": "uid", "required": true, "schema": { "type": "integer", "minimum": 1 } },
+        { "name": "turnId", "required": true, "schema": { "type": "string", "minLength": 1 } },
+        { "name": "inputId", "required": true, "schema": { "type": "string", "pattern": "^[0-9a-f]{64}$" } },
+        { "name": "text", "required": true, "schema": { "type": "string", "minLength": 1 } }
+      ],
+      "result": { "name": "result", "schema": { "type": "object", "required": ["bound"], "properties": { "bound": { "const": true } }, "additionalProperties": false } },
+      "errors": [ { "$ref": "#/components/errors/InvalidParams" }, { "$ref": "#/components/errors/Unavailable" } ]
+    },
+    {
+      "name": "dev.development-start",
+      "description": "Submit the explicit first-party development request from the active private Creator input in DEV.",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": { "name": "result", "schema": {
+        "type": "object", "additionalProperties": false, "required": ["state", "requestId"],
+        "properties": {
+          "state": { "enum": ["started", "outcome_unknown"] }, "project": { "enum": ["brai", "admin"] },
+          "threadId": { "type": "string", "pattern": "^thr_[A-Za-z0-9_-]+$" },
+          "requestId": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        },
+        "oneOf": [
+          { "properties": { "state": { "const": "started" } }, "required": ["project", "threadId"] },
+          { "properties": { "state": { "const": "outcome_unknown" } }, "maxProperties": 2 }
+        ]
+      } },
+      "errors": [ { "$ref": "#/components/errors/InvalidParams" }, { "$ref": "#/components/errors/Unavailable" } ]
+    },
+    {
       "name": "dev.release",
       "description": "DEV-only creator/admin request to prepare and queue an exact source or read one operation. No caller path or command is accepted; a lost response requires status by the same operation ID.",
       "paramStructure": "by-name",

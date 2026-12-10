@@ -22,6 +22,7 @@ from weakref import WeakValueDictionary
 from .ingress import Bridge, serve_chat_control
 from .ipc import RpcError
 from .artifact_read import receive_artifact, transcode_voice
+from .development import original_request
 from .routes import RouteLedger
 from .notifications import NotificationTopics
 from .scope import UNSCOPED, request_scope
@@ -1462,6 +1463,12 @@ class Resolver:
             'accountRefused': (getattr(event, 'text', '') or '').strip().casefold().rstrip('.!') in
                 ('нет', 'отмена', 'не подтверждаю', 'не разрешаю', 'не подключай', 'не отвязывай'),
             **({'threadId': int(route[1])} if route[1] else {})})
+        if (private and profile.get('role') == 'creator' and isinstance(admitted, dict)
+                and admitted.get('developmentStart') is True and os.environ.get('BRAI_IDENTITY_INSTANCE') == 'dev'):
+            development_input = original_request(event, profile)
+            if development_input:
+                await broker_call('ingress.development-bind', {'uid': uid, 'turnId': turn['id'],
+                                  'inputId': input_id, 'text': development_input})
         if grouped:
             if (not isinstance(admitted, dict) or not isinstance(admitted.get('role'), str)
                     or type(admitted.get('generation')) is not int):

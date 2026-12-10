@@ -38,6 +38,37 @@ def topic_module(name):
     return module
 
 
+class DevelopmentAdmissionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_only_raw_authored_creator_text_in_dev_is_admitted(self):
+        source = 'Разработка Brai: проверь сборку'
+        author = NS(id=123, is_bot=False)
+        raw = dict(message_id=55, from_user=author, chat=NS(id=123, type='private'), text=source)
+        cases = [
+            ('dev', 'creator', {}, source),
+            ('dev', 'creator', {'text':'Разработка Admin\nпервая строка\nвторая'}, 'Разработка Admin\nпервая строка\nвторая'),
+            ('dev', 'user', {}, None), ('dev', 'admin', {}, None), ('dev', 'guest', {}, None),
+            ('release', 'creator', {}, None), ('dev', 'creator', {'text':'обычная задача'}, None),
+            ('dev', 'creator', {'text':'Разработка Braı: вопрос'}, None),
+            ('dev', 'creator', {'forward_origin':object()}, None),
+            ('dev', 'creator', {'edit_date':object()}, None),
+            ('dev', 'creator', {'entities':[NS(offset=0,type='blockquote')]}, None),
+            ('dev', 'creator', {'from_user': NS(id=123, is_bot=True)}, None),
+            ('dev', 'creator', {'from_user': NS(id=124, is_bot=False)}, None),
+        ]
+        for instance, role, changed, expected in cases:
+            with self.subTest(instance=instance, role=role, changed=list(changed)):
+                resolver = runtime.Resolver(NS(), journal=None)
+                self.addCleanup(resolver.ledger.close)
+                incoming = NS(source=NS(chat_id='123',thread_id=None,chat_type='dm'),
+                              text='Разработка Admin: обогащенный текст', message_id='55',message_type='text',
+                              raw_message=NS(**{**raw, **changed}), media_urls=[])
+                call = AsyncMock(return_value={'developmentStart':True})
+                with patch.dict(runtime.os.environ, {'BRAI_IDENTITY_INSTANCE':instance}), patch.object(runtime, 'broker_call', call):
+                    await resolver.prepare({**profile(), 'role':role}, incoming)
+                bound = [args[1]['text'] for args, kwargs in call.call_args_list if args[0] == 'ingress.development-bind']
+                self.assertEqual(bound, [expected] if expected else [])
+
+
 class TopicNamingTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.owner = {**profile(), 'profileId': 'profile-a', 'role': 'user', 'generation': 8}

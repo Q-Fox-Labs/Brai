@@ -1,0 +1,121 @@
+# ABOUTME: Bind an explicit development request to one original private Telegram message.
+# ABOUTME: Project selection never comes from generated text, a path, or a model tool argument.
+import asyncio
+import hashlib
+import json
+import re
+import stat
+from pathlib import Path
+
+from .ipc import MAX_FRAME, Peer, RpcError, peer_uid
+
+
+RUNNER_SOCKET = Path('/run/brai-dev-creator-development/runner.sock')
+
+
+def parse_request(text):
+    if not isinstance(text, str):
+        return None
+    match = re.fullmatch(r'Разработка[ \t]+((?ai:brai|admin))[ \t]*(?::|\r?\n)[ \t\r\n]*(.+)',
+                         text, re.IGNORECASE | re.DOTALL)
+    if not match or not match[2].strip():
+        return None
+    return {'project': match[1].lower(), 'task': match[2].strip()}
+
+
+def original_request(event, profile):
+    message = getattr(event, 'raw_message', None)
+    author = getattr(message, 'from_user', None)
+    chat = getattr(message, 'chat', None)
+    if (getattr(chat, 'type', None) != 'private' or getattr(author, 'is_bot', True)
+            or str(getattr(author, 'id', None)) != str(profile['telegramId'])
+            or getattr(chat, 'id', None) != getattr(author, 'id', None)
+            or str(getattr(message, 'message_id', None)) != str(event.message_id)):
+        return None
+    if any(getattr(message, field, None) for field in (
+            'forward_origin', 'forward_date', 'is_automatic_forward', 'edit_date',
+            'via_bot', 'sender_chat', 'business_connection_id', 'sender_business_bot')):
+        return None
+    # A reply can contain a quote. Only the author's own plain text is eligible.
+    text = getattr(message, 'text', None)
+    if not parse_request(text):
+        return None
+    # Telegram offsets use UTF-16. The header consists only of BMP characters.
+    end = re.search(r'[:\n]', text).end()
+    for entity in getattr(message, 'entities', ()) or ():
+        if entity.offset < end and entity.type in ('blockquote', 'expandable_blockquote', 'code', 'pre'):
+            return None
+    return text
+
+
+def bind_request(text, profile, message_id, chat_id):
+    request = parse_request(text)
+    generation = profile.get('generation')
+    if (not request or profile.get('role') != 'creator' or type(generation) is not int
+            or generation < 0 or not isinstance(message_id, str)
+            or not re.fullmatch(r'[1-9][0-9]*', message_id)):
+        return None
+    owner = (profile['userId'], profile['profileId'], generation)
+    # A redelivery of the same Telegram message identifies the same request.
+    source = json.dumps([profile['userId'], str(chat_id), message_id], separators=(',', ':'))
+    return owner, {**request, 'requestId': hashlib.sha256(source.encode()).hexdigest()}
+
+
+def prepared_request(turn, profile):
+    bound = turn.get('development') if turn and turn.get('privateChat') else None
+    if (not bound or profile.get('role') != 'creator'
+            or bound[0] != (profile['userId'], profile['profileId'], profile['generation'])):
+        raise PermissionError('Creator development request unavailable')
+    return {'state': 'prepared', **bound[1]}
+
+
+def runner_installed():
+    """The socket is created by systemd under a root-owned directory."""
+    try:
+        directory = RUNNER_SOCKET.parent.lstat()
+        sock = RUNNER_SOCKET.lstat()
+    except FileNotFoundError:
+        return False
+    return (stat.S_ISDIR(directory.st_mode) and directory.st_uid == 0
+            and not directory.st_mode & 0o022 and stat.S_ISSOCK(sock.st_mode)
+            and sock.st_uid == 0 and not sock.st_mode & 0o077)
+
+
+async def start_request(request, authorize):
+    if not runner_installed():
+        raise ConnectionError('Development runner unavailable')
+    reader, writer = await asyncio.open_unix_connection(str(RUNNER_SOCKET), limit=MAX_FRAME + 1)
+    # For a systemd listening socket Linux reports the credentials of its creator.
+    if peer_uid(writer) != 0:
+        writer.close()
+        await writer.wait_closed()
+        raise PermissionError('Development runner unavailable')
+
+    async def recheck(project, requestId):
+        if project != request['project'] or requestId != request['requestId']:
+            raise PermissionError('Development request changed')
+        await authorize()
+        return {'allowed': True}
+
+    peer = Peer(reader, writer, {'development.recheck': recheck})
+    receive = asyncio.create_task(peer.run())
+    try:
+        payload = {key: request[key] for key in ('project', 'task', 'requestId')}
+        result = await peer.call('development.start', payload)
+    except RpcError as error:
+        if error.code == -32003:
+            raise PermissionError('Development request denied') from error
+        raise
+    except (TimeoutError, ConnectionError):
+        result = {'state': 'outcome_unknown'}
+    finally:
+        writer.close()
+        await asyncio.gather(receive, return_exceptions=True)
+    await authorize()
+    if result == {'state': 'outcome_unknown'}:
+        return {**result, 'requestId': request['requestId']}
+    if (not isinstance(result, dict) or set(result) != {'state', 'threadId'}
+            or result['state'] != 'started' or not isinstance(result['threadId'], str)
+            or not re.fullmatch(r'thr_[A-Za-z0-9_-]+', result['threadId'])):
+        raise ValueError('Invalid development receipt')
+    return {**result, 'project': request['project'], 'requestId': request['requestId']}
