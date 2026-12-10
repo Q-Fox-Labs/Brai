@@ -18,6 +18,11 @@ SYNTHESIS_TOOL = 'local_ai_invoke_synthesize'
 # AIDEV-NOTE: Local AI уже даёт синтезу 180 секунд; штатный command provider ждёт 200.
 SYNTHESIS_BROKER_TIMEOUT = 200
 DIALOGUES_RECEIPTS = {}
+TIMELINE_INSTANCE = str(uuid.uuid4())
+TIMELINE_RECEIPTS = {}
+TIMELINE_PENDING = {}
+TIMELINE_NAMES = {'timeline_turn','timeline_record','timeline_get','timeline_search','timeline_search_time',
+                  'diary_get','diary_create_text','diary_list'}
 
 
 def dialogues_call_scope(name, arguments):
@@ -184,7 +189,7 @@ def handle(method, params):
         if not isinstance(result, dict) or not isinstance(result.get('tools'), list):
             raise RuntimeError('Broker tools unavailable')
         tools = result['tools']
-        if any(not isinstance(item, dict) or item.get('name') in ('brai_login', 'brai_telegram_access', 'brai_telegram_accounts', 'brai_telegram_link_account', 'brai_telegram_unlink_account', 'publish_file', 'fetch_file', 'brai_dev_release', 'storage_usage', 'storage_files', TOPIC_RENAME) for item in tools):
+        if any(not isinstance(item, dict) or item.get('name') in ('brai_login', 'brai_telegram_access', 'brai_telegram_accounts', 'brai_telegram_link_account', 'brai_telegram_unlink_account', 'publish_file', 'fetch_file', 'brai_dev_release', 'brai_development_start', 'storage_usage', 'storage_files', TOPIC_RENAME) for item in tools):
             raise RuntimeError('Invalid tool catalog')
         role = result.get('role')
         if role not in TOOL_POLICY['roles']:
@@ -237,6 +242,10 @@ def handle(method, params):
                 'inputSchema':{'type':'object','properties':{'action':{'enum':['applications','users','grant']},
                     'cursor':{'type':'string'}, 'profile':{'type':'string','description':'Имя пользователя Telegram с @ или без него, ссылка t.me или ссылка на Telegram-пользователя'},
                     'role':{'enum':['guest','user']}},'required':['action'],'additionalProperties':False}})
+        if role == 'creator' and result.get('developmentStart') is True:
+            client_tools.append({'name':'brai_development_start',
+                'description':'Передать Codex исходное личное поручение Креатора «Разработка Brai: …» или «Разработка Admin: …». Верни идентификатор задачи из ответа started. При outcome_unknown сообщи, что запуск не подтверждён, и сохрани номер запроса для сверки.',
+                'inputSchema':{'type':'object','properties':{},'additionalProperties':False}})
         if role in ('creator', 'admin') and result.get('devRelease') is True:
             client_tools.append({'name':'brai_dev_release',
                 'description':'Запустить выпуск точного commit в DEV или проверить состояние по идентификатору операции. При неизвестном результате проверяй тот же идентификатор, не повторяй выпуск.',
@@ -248,6 +257,38 @@ def handle(method, params):
         name, arguments = params.get('name'), params.get('arguments', {})
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise ValueError('Invalid tool call')
+        if name in TIMELINE_NAMES:
+            scope = broker_call('timeline.scope', {})
+            session = arguments.pop('_timelineSession', None)
+            instance = str(uuid.uuid5(uuid.UUID(TIMELINE_INSTANCE),session)) if isinstance(session,str) and session else TIMELINE_INSTANCE
+            key = (scope['thread'],instance)
+            if name == 'timeline_turn':
+                # Зафиксировать базу при первом запросе данного хода, включая все страницы и повторы.
+                previous = TIMELINE_PENDING.get(key)
+                if not previous or previous[0] != scope['turn']:
+                    TIMELINE_PENDING[key] = (scope['turn'], TIMELINE_RECEIPTS.get(key))
+                receipt = TIMELINE_PENDING[key][1]
+                arguments = {**arguments, 'request_id': scope['turn']}
+                if receipt:
+                    arguments['receipt'] = receipt[1]
+                else:
+                    arguments.pop('receipt', None)
+            result = broker_call('timeline.call', {'name':name, 'turnId':scope['turn'], 'instance':instance, 'args':arguments})
+            content = result.get('structuredContent', {})
+            if name == 'timeline_turn' and not result.get('isError'):
+                version = int(content['version'])
+                current = TIMELINE_RECEIPTS.get(key)
+                pending = TIMELINE_PENDING.get(key)
+                duplicate = current == (version,content['delivery_id'])
+                replaced = content.get('mode') == 'snapshot' and current and version > current[0]
+                if not duplicate and (pending != (scope['turn'],receipt) or (current != receipt and not replaced)):
+                    raise ValueError('TIMELINE_STALE_DELIVERY')
+                if content.get('mode') != 'snapshot' and not duplicate:
+                    if not current or content.get('base_id') != current[1] or int(content.get('base_version') or 0) != current[0]:
+                        raise ValueError('TIMELINE_STALE_DELIVERY')
+                if not content.get('next_cursor'):
+                    TIMELINE_RECEIPTS[key] = (version,content['delivery_id'])
+            return result
         if name == 'storage_files':
             result = broker_call('storage.files', arguments)
             return {'content':[{'type':'text','text':json.dumps(result,ensure_ascii=False)}], 'structuredContent':result}
@@ -265,6 +306,11 @@ def handle(method, params):
             operation = {'create_text_file': 'files.create-text', 'read_text_file': 'files.read-text', 'create_document_file': 'files.create-document', 'create_spreadsheet_file': 'files.create-spreadsheet'}[name]
             value = broker_call(operation, arguments)
             return {'content':[{'type':'text','text':value.get('markdown') or json.dumps(value,ensure_ascii=False)}], 'structuredContent':value}
+        if name == 'brai_development_start':
+            if arguments:
+                raise ValueError('Development request takes no arguments')
+            result = broker_call('dev.development-start', {}, timeout=None)
+            return {'content':[{'type':'text','text':json.dumps(result,ensure_ascii=False)}], 'structuredContent':result}
         if name == 'brai_dev_release':
             if arguments.get('action') == 'release' and set(arguments) == {'action','requestId','sourceSha','expectedBase'}:
                 pass

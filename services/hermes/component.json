@@ -241,8 +241,15 @@
       "services/hermes/identity/permissions.py",
       "services/hermes/identity/ipc.py",
       "services/hermes/identity/broker.py",
+      "services/hermes/identity/timeline.py",
       "services/hermes/identity/network.py",
       "services/hermes/identity/browser_demand.py",
+      "services/hermes/identity/development.py",
+      "services/hermes/identity/development_runner.py",
+      "services/hermes/identity/development_telegram.py",
+      "services/hermes/identity/development_interactions.py",
+      "services/hermes/identity/development_decisions.py",
+      "services/hermes/identity/development_claim.py",
       "services/hermes/identity/telegram_runtime.py",
       "services/hermes/identity/welcome_telegram.py",
       "services/hermes/identity/telegram_markdown.py",
@@ -435,6 +442,9 @@
       "services/hermes/identity/tests/test_profile_release.py",
       "services/hermes/identity/tests/test_profile_resume_health.py",
       "services/hermes/identity/tests/test_dev_release_broker.py",
+      "services/hermes/identity/tests/test_development_runner.py",
+      "services/hermes/identity/tests/test_development_decisions.py",
+      "services/hermes/identity/tests/test_development_interactions.py",
       "services/hermes/identity/tests/test_release_contract.py",
       "services/hermes/identity/tests/test_transport_inbox.py",
       "services/hermes/identity/tests/test_update_inbox.py",
@@ -575,6 +585,15 @@
       "delivery": [
         "services/bug-hunt/schemas",
         "services/bug-hunt/contracts"
+      ]
+    },
+    {
+      "id": "timeline",
+      "inputs": [
+        "services/timeline/contracts/tools.json"
+      ],
+      "delivery": [
+        "services/timeline/contracts/tools.json"
       ]
     }
   ],
@@ -1013,6 +1032,7 @@
       "services/hermes/identity/README.md",
       "services/hermes/identity/worker.openrpc.json",
       "services/hermes/identity/tool_client.py",
+      "services/hermes/identity/timeline.py",
       "services/hermes/identity/transcribe.py",
       "services/hermes/identity/audio_parts.py",
       "services/hermes/identity/skills.py",
@@ -1030,6 +1050,12 @@
       "services/hermes/identity/broker.py",
       "services/hermes/identity/network.py",
       "services/hermes/identity/browser_demand.py",
+      "services/hermes/identity/development.py",
+      "services/hermes/identity/development_runner.py",
+      "services/hermes/identity/development_telegram.py",
+      "services/hermes/identity/development_interactions.py",
+      "services/hermes/identity/development_decisions.py",
+      "services/hermes/identity/development_claim.py",
       "services/hermes/identity/telegram_runtime.py",
       "services/hermes/identity/welcome_telegram.py",
       "services/hermes/identity/telegram_markdown.py",

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import pwd
 import socket
 import sqlite3
 import stat
@@ -18,6 +19,10 @@ import sys
 import time
 import uuid
 
+from . import timeline
+from .development import (DevelopmentGrants, bind_request, parse_request, prepared_request, runner_installed,
+                          runner_interaction, runner_request)
+from .development_decisions import DECISION_METHODS, DevelopmentDecisions, validate_decision_params
 from .memory_registry import load_registry
 from .lifecycle import LifecycleRunner
 from .ipc import AUTHORIZATION_TIMEOUT, safe_failure
@@ -286,6 +291,28 @@ class Broker:
         self.files = OwnerFiles(config, control, protected_json)
         self.generated = GeneratedFiles(self.files,self.authorize)
         self._dev_gateway = None
+        self.development_grants = None
+        self._development_decisions = None
+
+    def grants(self):
+        if self.development_grants is None:
+            path = _secure_login_state_path('/var/lib/brai-dev-creator-grants/requests.sqlite3')
+            self.development_grants = DevelopmentGrants(path)
+        return self.development_grants
+
+    def development_ready(self):
+        return self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json' and runner_installed()
+
+    def development_decisions(self):
+        if self._development_decisions is None:
+            async def resolve(telegram_id, *, require_generation):
+                return await self.resolve(telegram_id, require_generation=require_generation)
+
+            async def runner(request, authorize, *, operation, payload):
+                return await runner_interaction(request, authorize, operation=operation, payload=payload)
+
+            self._development_decisions = DevelopmentDecisions(self.grants().db, resolve, runner)
+        return self._development_decisions
 
     def dev_gateway(self):
         """Load only the Root-owned fixed DEV dispatcher; caller never supplies paths."""
@@ -322,7 +349,7 @@ class Broker:
         """Повторно прочитать защищённый реестр после каждого обновления."""
         return load_registry(self.config['registryPath'])
 
-    async def authorize(self, uid, *, timeout=AUTHORIZATION_TIMEOUT):
+    async def authorize(self, uid, *, timeout=AUTHORIZATION_TIMEOUT, require_generation=False):
         """Сверить профиль с текущим состоянием Auth."""
         profile = self.profiles().get(uid)
         if not profile or profile['status'] != 'active':
@@ -333,16 +360,20 @@ class Broker:
             raise PermissionError('Principal mismatch')
         if principal.get('role') not in TOOL_POLICY['roles']:
             raise PermissionError('Role unavailable')
-        return {**profile, 'role': principal['role'], 'generation': principal.get('generation', 0)}
+        generation = principal.get('generation', 0)
+        if require_generation and (type(principal.get('generation')) is not int or generation < 0):
+            raise PermissionError('Creator generation unavailable')
+        return {**profile, 'role': principal['role'], 'generation': generation}
 
-    async def resolve(self, telegram_id):
+    async def resolve(self, telegram_id, *, require_generation=False):
         """Найти только действующую связь Telegram → системный профиль."""
-        resolved = await self.resolve_known(telegram_id)
+        resolved = (await self.resolve_known(telegram_id, require_generation=True) if require_generation
+                    else await self.resolve_known(telegram_id))
         if resolved.get('state') != 'known':
             raise PermissionError('Invitation required')
         return resolved['profile']
 
-    async def resolve_known(self, telegram_id):
+    async def resolve_known(self, telegram_id, *, require_generation=False):
         """Различить достоверное отсутствие Auth от отказа или сбоя до Telegram ack."""
         if not isinstance(telegram_id, str) or not telegram_id.isascii() or not telegram_id.isdecimal():
             raise ValueError('Invalid Telegram identity')
@@ -372,13 +403,19 @@ class Broker:
         if len(matches) != 1:
             raise PermissionError('Profile unavailable')
         uid, profile = matches[0]
-        checked = await self.authorize(uid, timeout=None)
+        checked = (await self.authorize(uid, timeout=None, require_generation=True) if require_generation
+                   else await self.authorize(uid, timeout=None))
         if checked['userId'] != user['id'] or checked['profileId'] != user['profileId']:
             raise PermissionError('Principal changed')
         current = await resolved()
         if current is None or any(current[key] != user[key] for key in ('id', 'profileId', 'telegramId', 'status')):
             raise PermissionError('Telegram binding changed')
-        return {'state': 'known', 'profile': {'uid': uid, **checked,
+        if require_generation and (current.get('role') != checked['role']
+                or type(current.get('generation')) is not int or current['generation'] != checked['generation']):
+            raise PermissionError('Development authority changed')
+        development = checked['role'] == 'creator' and self.development_ready()
+        development_flags = {'developmentStart': True, 'developmentDecisions': True} if development else {}
+        return {'state': 'known', 'profile': {'uid': uid, **checked, **development_flags,
                 'authorTelegramId': str(profile['telegramId']), 'telegramId': telegram_id}}
 
     async def publish(self, uid, profile, params):
@@ -578,6 +615,56 @@ class Broker:
         request_turn = self.turns.get(peer_uid)
         ingress = peer_uid == self.config['ingressUid']
         trusted = peer_uid == 0
+        if method in DECISION_METHODS:
+            if not ingress or not self.development_ready():
+                raise PermissionError('Development decisions unavailable')
+            validate_params(method, params)
+            decisions = self.development_decisions()
+            if method == 'ingress.development-notices':
+                return await decisions.notices()
+            if method == 'ingress.development-notice-check':
+                return await decisions.notice_check(**params)
+            if method == 'ingress.development-notified':
+                return decisions.notified(**params)
+            return await decisions.answer(**params)
+        if method in ('dev.development-claim', 'dev.development-delivered'):
+            if (self.config.get('registryPath') != '/etc/brai-dev/identity/registry.json'
+                    or peer_uid != pwd.getpwnam('agent').pw_uid or peer_uid == 0
+                    or ingress or peer_uid in self.profiles()):
+                raise PermissionError('Development executor unavailable')
+            token, thread = params['claimToken'], params['threadId']
+            grants = self.grants()
+            if method == 'dev.development-delivered':
+                return grants.delivered(token, thread)
+            row = grants.lookup(token)
+            async def recheck_claim():
+                current = await self.resolve(row['telegram'], require_generation=True)
+                if (current['role'] != 'creator' or current['uid'] != row['uid'] or current['userId'] != row['owner']
+                        or current['profileId'] != row['profile'] or current['generation'] != row['generation']):
+                    raise PermissionError('Development authority changed')
+            await recheck_claim()
+            grant = {'project':row['project'], 'requestId':row['request_id'], 'claimToken':token}
+            receipt = await runner_request(grant, recheck_claim, operation='development.status')
+            if receipt.get('state') == 'outcome_unknown':
+                return {'state':'outcome_unknown'}
+            if receipt.get('state') != 'started' or receipt.get('threadId') != thread:
+                raise PermissionError('Development thread mismatch')
+            self.development_decisions().confirm(row['request_id'], thread)
+            return grants.claim(token, thread)
+        if method == 'ingress.development-bind' and ingress:
+            uid = params['uid']
+            turn = self.turns.get(uid)
+            if (self.config.get('registryPath') != '/etc/brai-dev/identity/registry.json'
+                    or not turn or not turn.get('developmentOwner') or not turn['privateChat']
+                    or turn['turnId'] != params['turnId'] or turn['inputId'] != params['inputId']):
+                raise PermissionError('Development input unavailable')
+            current = await self.resolve(turn['telegramId'], require_generation=True)
+            bound = bind_request(params['text'], current, turn['messageId'], turn['chatId'])
+            if (self.turns.get(uid) is not turn or current['uid'] != uid or not bound
+                    or turn['developmentOwner'] != bound[0] or turn.get('development', bound) != bound):
+                raise PermissionError('Development input changed')
+            turn['development'] = bound
+            return {'bound': True}
         if method == 'ingress.delivery-artifact' and ingress:
             if set(params) != {'uid', 'artifactId'}:
                 raise ValueError('Invalid delivery artifact')
@@ -596,6 +683,7 @@ class Broker:
             return {'profiles': profiles, 'allProfileIds': [candidate['profileId'] for candidate in registry.values()]}
         if method == 'ingress.profiles' and ingress and not params:
             profiles = []
+            development_ready = self.development_ready()
             for uid, candidate in self.profiles().items():
                 if candidate['status'] != 'active':
                     continue
@@ -603,7 +691,8 @@ class Broker:
                     profile = await self.authorize(uid)
                 except PermissionError:
                     continue
-                profiles.append({'uid': uid, **profile})
+                flags = {'developmentDecisions': True} if development_ready and profile['role'] == 'creator' else {}
+                profiles.append({'uid': uid, **profile, **flags})
             return {'profiles': profiles}
         if method == 'dialogues.authorize':
             if params:
@@ -726,6 +815,8 @@ class Broker:
                     'accountExpires': candidate['expires'] if candidate else 0,
                     'unlinkTarget': candidate['targetTelegramId'] if candidate and unlink_answer else None,
                     'unlinkMode': candidate['target'] if candidate and unlink_answer else None}
+                if private and 'inputId' in params and profile.get('developmentStart'):
+                    self.turns[profile['uid']]['developmentOwner'] = (profile['userId'], profile['profileId'], profile['generation'])
                 return profile
             uid = params.get('uid')
             turn = self.turns.get(uid)
@@ -782,10 +873,16 @@ class Broker:
             result = await self.control.call(method, {'uid': peer_uid})
             if not isinstance(result, dict):
                 raise ValueError('Tool catalog unavailable')
+            if self.config.get('timelineConfigPath') and (not request_turn or request_turn.get('privateChat')) and result.get('role') in ('user','admin','creator') and (self.profiles().get(peer_uid) or {}).get('status')=='active':
+                profile = await self.authorize(peer_uid)
+                b = timeline.binding(self.config, protected_json, profile)
+                if b:
+                    extras = [t for t in b['tools'] if t['name'] in timeline.PERSONAL]
+                    result = {**result, 'tools': [t for t in result['tools'] if t['name'] not in timeline.PERSONAL] + extras}
             if self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json':
                 result = {**result, 'storageUsage': True}
             if self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json' and result.get('role') in ('creator', 'admin'):
-                return {**result, 'devRelease': True}
+                return {**result, 'devRelease': True, 'developmentStart': result['role'] == 'creator' and runner_installed()}
             return result
         if method == 'native.catalog' and set(params) == {'name'} and isinstance(params['name'], str):
             state = await self.control.call('permissions.bootstrap', {'uid': peer_uid})
@@ -797,15 +894,55 @@ class Broker:
                 allowed = any(tool.get('name') == short for tool in catalog['tools']) or (
                     short in TOOL_POLICY['guestClient'] if state['role'] == 'guest' else short in (
                     'create_text_file','create_document_file','create_spreadsheet_file','read_text_file','fetch_file','publish_file','brai_login','brai_telegram_accounts','brai_telegram_link_account','brai_telegram_unlink_account','telegram_rename_current_topic'))
+            if name.removeprefix('mcp__brai__') in timeline.PERSONAL and self.config.get('timelineConfigPath'):
+                allowed = (not request_turn or request_turn.get('privateChat') is True) and (self.profiles().get(peer_uid) or {}).get('status')=='active' and bool(timeline.binding(self.config, protected_json, await self.authorize(peer_uid)))
             if name == 'mcp__brai__brai_telegram_access':
                 allowed = state['role'] in ('creator', 'admin')
             if name in ('mcp__brai__storage_usage','mcp__brai__storage_files'):
                 allowed = self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
+            if name == 'mcp__brai__brai_development_start':
+                allowed = self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json' and state['role'] == 'creator' and runner_installed()
             if name == 'mcp__brai__brai_dev_release':
                 allowed = state['role'] in ('creator', 'admin') and self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
             current = await self.control.call('permissions.bootstrap', {'uid': peer_uid})
             return {'allowed': allowed and current == state, 'role': state['role'], 'generation': state['generation']}
         profile = await self.authorize(peer_uid)
+        if method in ('timeline.scope', 'timeline.call'):
+            b = timeline.binding(self.config, protected_json, profile)
+            if not b or not request_turn or not request_turn.get('privateChat'):
+                raise PermissionError('Personal timeline context required')
+            thread = json.dumps([request_turn['chatId'],request_turn.get('threadId')], separators=(',', ':'))
+            turn = request_turn['turnId']
+            if method == 'timeline.scope':
+                return {'thread': thread, 'turn': turn}
+            if params['turnId'] != turn or params['name'] not in timeline.PERSONAL:
+                raise PermissionError('Timeline context changed')
+            context = {'thread':thread, 'turn':turn, 'instance':str(uuid.UUID(params['instance'])), 'private':True}
+            result = await asyncio.to_thread(timeline.call, b, params['name'], params['args'], context, MAX_FRAME)
+            current = await self.authorize(peer_uid)
+            if self.turns.get(peer_uid) is not request_turn or any(current[k] != profile[k] for k in ('userId','profileId','role','generation')):
+                raise PermissionError('Timeline context changed')
+            return result
+        if method == 'dev.development-start':
+            if (params or self.config.get('registryPath') != '/etc/brai-dev/identity/registry.json'
+                    or request_turn is not self.turns.get(peer_uid)):
+                raise PermissionError('Creator development request unavailable')
+            request = prepared_request(request_turn, profile)
+
+            async def recheck():
+                current = await self.resolve(request_turn['telegramId'], require_generation=True)
+                if (current['uid'] != peer_uid or self.turns.get(peer_uid) is not request_turn
+                        or prepared_request(request_turn, current) != request):
+                    raise PermissionError('Development authority changed')
+
+            await recheck()
+            grant = self.grants().issue(peer_uid, profile, request_turn['telegramId'], request)
+            decisions = self.development_decisions()
+            decisions.stage(request['requestId'], request_turn)
+            result = await runner_request(grant, recheck)
+            if result.get('state') == 'started':
+                decisions.confirm(request['requestId'], result['threadId'])
+            return result
         if method == 'dev.release':
             if self.config.get('registryPath') != '/etc/brai-dev/identity/registry.json' or profile['role'] not in ('creator', 'admin'):
                 raise PermissionError('DEV release unavailable')
@@ -837,10 +974,14 @@ class Broker:
                 allowed = any(tool.get('name') == short for tool in catalog['tools']) or (
                     short in TOOL_POLICY['guestClient'] if profile['role'] == 'guest' else short in (
                     'create_text_file','create_document_file','create_spreadsheet_file','read_text_file','fetch_file','publish_file','brai_login','brai_telegram_accounts','brai_telegram_link_account','brai_telegram_unlink_account','telegram_rename_current_topic'))
+            if name.removeprefix('mcp__brai__') in timeline.PERSONAL and self.config.get('timelineConfigPath'):
+                allowed = (not request_turn or request_turn.get('privateChat') is True) and (self.profiles().get(peer_uid) or {}).get('status')=='active' and bool(timeline.binding(self.config, protected_json, await self.authorize(peer_uid)))
             if name == 'mcp__brai__brai_telegram_access':
                 allowed = profile['role'] in ('creator', 'admin')
             if name in ('mcp__brai__storage_usage','mcp__brai__storage_files'):
                 allowed = self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
+            if name == 'mcp__brai__brai_development_start':
+                allowed = self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json' and profile['role'] == 'creator' and runner_installed()
             if name == 'mcp__brai__brai_dev_release':
                 allowed = profile['role'] in ('creator', 'admin') and self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
             current = await self.authorize(peer_uid)
@@ -1112,6 +1253,7 @@ class Broker:
 
 # Только именованные параметры; worker никогда не передаёт свой UID или owner.
 PARAMETERS = {
+    **DECISION_METHODS,
     'browser.lifecycle': ({'action'}, set()),
     'authorize': ({'uid'}, set()),
     'dialogues.authorize': (set(), set()),
@@ -1122,6 +1264,7 @@ PARAMETERS = {
     'identity.link-redeem': ({'telegramId', 'code'}, set()),
     'identity.invite-redeem': ({'telegramId', 'code'}, {'name'}),
     'ingress.admit': ({'telegramId', 'turnId', 'chatId', 'privateChat'}, {'inputId', 'threadId', 'messageId', 'accountAnswer', 'expectedUid', 'accountRefused'}),
+    'ingress.development-bind': ({'uid', 'turnId', 'inputId', 'text'}, set()),
     'ingress.status': ({'uid', 'turnId'}, {'inputId'}),
     'ingress.login-receipt': ({'uid', 'telegramId', 'chatId', 'deliveryId'}, {'inputId'}),
     'ingress.bind-delivery': ({'uid', 'turnId', 'inputId', 'deliveryId'}, set()),
@@ -1132,6 +1275,9 @@ PARAMETERS = {
     'ingress.open-artifact': ({'uid', 'artifactId'}, {'turnId', 'inputId'}),
     'storage.files': (set(), {'sort','order','category','purpose','area','project','cursor','limit'}),
     'storage.usage': (set(), set()),
+    'dev.development-start': (set(), set()),
+    'dev.development-claim': ({'claimToken', 'threadId'}, set()),
+    'dev.development-delivered': ({'claimToken', 'threadId'}, set()),
     'dev.release': ({'action'}, {'requestId','sourceSha','expectedBase','operationId'}),
     'permissions.bootstrap': (set(), set()),
     'permissions.get': (set(), set()),
@@ -1145,6 +1291,8 @@ PARAMETERS = {
     'files.read-text': ({'artifactId'}, set()),
     'files.create-document': ({'filename','document','requestId'}, set()),
     'files.create-spreadsheet': ({'filename','workbook','requestId'}, set()),
+    'timeline.scope': (set(), set()),
+    'timeline.call': ({'name','args','turnId','instance'}, set()),
     'tools.list': (set(), set()),
     'tools.call': ({'name', 'args'}, set()),
     'ingress.input-ready': (set(), set()),
@@ -1178,6 +1326,11 @@ def validate_params(method, params):
     required, optional = PARAMETERS[method]
     if not isinstance(params, dict) or not required <= set(params) or set(params) - required - optional:
         raise ValueError('Invalid params')
+    if method in DECISION_METHODS:
+        validate_decision_params(method, params)
+    if method == 'ingress.development-bind' and (not parse_request(params['text'])
+            or not isinstance(params['inputId'], str) or not re.fullmatch(r'[0-9a-f]{64}', params['inputId'])):
+        raise ValueError('Invalid development input')
     if method == 'ingress.open-artifact' and 'inputId' in params and 'turnId' not in params:
         raise ValueError('Input requires turn')
     for key in ('turnId', 'requestId', 'path', 'name', 'code', 'telegramId'):
@@ -1210,7 +1363,11 @@ def validate_params(method, params):
         if not isinstance(params['input'], dict):
             raise ValueError('Invalid topic input')
         uuid.UUID(params['profileId'])
-    if 'threadId' in params and (type(params['threadId']) is not int
+    if method in ('dev.development-claim', 'dev.development-delivered'):
+        if (not isinstance(params['claimToken'], str) or not re.fullmatch(r'[0-9a-f]{64}', params['claimToken'])
+                or not isinstance(params['threadId'], str) or not re.fullmatch(r'thr_[a-z0-9]+', params['threadId'])):
+            raise ValueError('Invalid development claim')
+    elif 'threadId' in params and (type(params['threadId']) is not int
             or not 1 <= params['threadId'] <= 9007199254740991):
         raise ValueError('Invalid Telegram thread')
     if 'telegramId' in params and (not params['telegramId'].isascii() or not params['telegramId'].isdecimal()):
@@ -1452,6 +1609,8 @@ async def serve(config):
         await asyncio.gather(generation_reaper,return_exceptions=True)
         await broker.generated.close()
         await control.close()
+        if broker.development_grants is not None:
+            broker.development_grants.db.close()
         if broker.login_state is not None:
             broker.login_state.close()
         path.unlink(missing_ok=True)

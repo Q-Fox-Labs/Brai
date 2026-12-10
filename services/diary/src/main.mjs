@@ -12,7 +12,7 @@ if(!meta.isFile()||meta.uid!==0||meta.nlink!==1||(meta.mode&0o027))throw Error('
 const cfg=JSON.parse(await readFile(path,'utf8'));
 const app=new pg.Pool({connectionString:cfg.appDatabaseUrl,max:4,connectionTimeoutMillis:3000,statement_timeout:10000});
 const worker=new pg.Pool({connectionString:cfg.workerDatabaseUrl,max:2,connectionTimeoutMillis:3000,statement_timeout:10000});
-const nc=await connect(cfg.nats),store=createStore(app,worker),ports=createAdapters(cfg,nc);
+const nc=await connect(cfg.nats),store=createStore(app,worker,{timelineEnabled:!!cfg.timeline}),ports=createAdapters(cfg,nc);
 await app.query('SELECT 1 FROM diary.entries LIMIT 0');
 const server=createDiaryServer(cfg,store,ports);
 await new Promise(resolve=>server.listen(cfg.port,cfg.host,resolve));

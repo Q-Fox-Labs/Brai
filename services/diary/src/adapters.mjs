@@ -3,6 +3,10 @@
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {serviceDataScope} from '../../auth/contracts/service-data-scope.mjs';
 import {DiaryFault,id} from './domain.mjs';
+import {runTerra} from './terra.mjs';
+import {editorDraft} from './editor.mjs';
+import {timelineClient,personalBinding} from './timeline.mjs';
+import {normalizeWhen} from '../../timeline/src/time.mjs';
 import {correctWithLuna} from './luna.mjs';
 import {prepareAudioFiles} from './audio.mjs';
 import {createReadStream} from 'node:fs';
@@ -29,8 +33,11 @@ export function createAdapters(cfg,nc){
   if(authorization.startsWith('Bearer ')){
    const digest=createHash('sha256').update(authorization.slice(7)).digest();
    const binding=cfg.mcpBindings.find(b=>timingSafeEqual(createHash('sha256').update(b.token).digest(),digest));
-   if(!binding)throw new DiaryFault('UNAUTHORIZED',401);
-   return active(binding.userId,binding.profileId);
+   const source=binding??personalBinding(cfg.timeline?.sourceKey,authorization.slice(7));
+   if(!source)throw new DiaryFault('UNAUTHORIZED',401);
+   const user=await active(source.userId,source.profileId);
+   if(!binding&&!['user','admin','creator'].includes(user.role))throw new DiaryFault('UNAUTHORIZED',403);
+   return user;
   }
   const headers={cookie:req.headers.cookie??''};
   const r=await request('brai.auth.v1.session',{headers,body:{}});
@@ -109,7 +116,22 @@ export function createAdapters(cfg,nc){
    return {version:1,sampleRate:files.sampleRate,totalFrames:files.totalFrames,durationSeconds:files.durationSeconds,parts};
   }finally{await files.cleanup();}
  }
- return {authenticate,active,prepared,file,prepareAudio,
+ const timeline=timelineClient(cfg.timeline);
+ const editorReady=async e=>{
+  const u=await active(e.ownerId,e.profileId);
+  if(!['user','admin','creator'].includes(u.role))throw new DiaryFault('USER_REVOKED',403);
+  if(!cfg.timeline?.writerKey&&!cfg.timeline?.bindings?.some(b=>b.owner===e.ownerId&&b.profile===e.profileId))throw new DiaryFault('TIMELINE_NOT_CONFIGURED',503);
+ };
+ return {authenticate,active,prepared,file,prepareAudio,timeline,editorReady,
+  async edit(e){
+   const turn=async()=>{
+    const pages=[];let cursor;
+    do{const page=await timeline(e,'timeline_turn',{request_id:e.editor.attemptId??e.requestId,...(cursor?{cursor}:{})});pages.push(page);cursor=page.next_cursor;}while(cursor);
+    return pages.length===1?pages[0]:pages;
+   };
+   const draft=editorDraft(e,turn,w=>{try{return normalizeWhen(w,Date.now());}catch{throw new DiaryFault('INVALID_ARGUMENT');}});
+   return runTerra(cfg.terra??{socketUrl:cfg.luna?.socketUrl,cwd:cfg.luna?.cwd},draft,()=>editorReady(e));
+  },
   async transcriptionStatus(e){
    const part=e.audioProcessing?.parts.find(p=>typeof p.rawText!=='string');
    return transcription(e,'request.submit',{clientIdempotencyKey:part?partKey(e,part):e.id,audioArtifactId:part?.artifactId??e.audioArtifactId,requestedModel:null,deadlineAt:null});
