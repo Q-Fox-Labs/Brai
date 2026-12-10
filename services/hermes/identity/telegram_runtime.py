@@ -22,6 +22,8 @@ from weakref import WeakValueDictionary
 from .ingress import Bridge, serve_chat_control
 from .ipc import RpcError
 from .artifact_read import receive_artifact, transcode_voice
+from .development import original_request
+from . import development_telegram
 from .routes import RouteLedger
 from .notifications import NotificationTopics
 from .scope import UNSCOPED, request_scope
@@ -296,6 +298,10 @@ async def admit_update(update, adapter):
                     snapshot['state'] = 'processing_failed'
                 _logger.warning('BRAI_TELEGRAM_JOURNAL_WRITE_FAILED')
                 return False
+        if (private and os.environ.get('BRAI_IDENTITY_INSTANCE') == 'dev'
+                and await development_telegram.answer(update, adapter, broker_call, _control_reply,
+                    available=profile.get('role') == 'creator' and profile.get('developmentDecisions') is True)):
+            return False
         if starting:
             await _control_reply(adapter, telegram, message, 'Здравствуйте! Я Brai. Напишите, с чем помочь.')
             return False
@@ -435,6 +441,7 @@ class Resolver:
         self.topic_names = self.topic_rename = None
         self.topic_tasks = set()
         self.welcome_tasks = {}
+        self.development_delivery = None
         self.topic_locks = WeakValueDictionary()
         self.welcome_access = welcome_access
 
@@ -718,6 +725,8 @@ class Resolver:
         """Проверить каждого active worker после удержания входного транспорта."""
         blocked = {'operationId': operationId, 'state': 'blocked', 'reason': 'worker_control_unavailable'}
         try:
+            if self.development_delivery is not None and not self.development_delivery.done():
+                return {'operationId': operationId, 'state': 'draining', 'reason': 'development_notices'}
             if self.operator_assignment is not None and (self.operator_assignment.tasks or self.operator_assignment.deliveries):
                 return {'operationId': operationId, 'state': 'draining', 'reason': 'operator_assignments'}
             # Native batch callbacks outlive PTB queue.task_done and can still dispatch.
@@ -782,7 +791,8 @@ class Resolver:
         if self.closed:
             return
         self.closed = True
-        tasks = (*self.topic_tasks, *self.welcome_tasks.values())
+        tasks = (*self.topic_tasks, *self.welcome_tasks.values(),
+                 *((self.development_delivery,) if self.development_delivery is not None else ()))
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -877,6 +887,12 @@ class Resolver:
         operation = os.environ.get('BRAI_IDENTITY_RELEASE_HOLD_OPERATION')
         return operation is not None and getattr(self.release_gate, 'operation', None) == operation
 
+    async def _development_notices(self):
+        try:
+            await development_telegram.deliver(self, broker_call)
+        except Exception as error:
+            _logger.warning('development_notices_unavailable error=%s', type(error).__name__)
+
     async def _supervise(self):
         """Обрыв одного worker не отключает расписания соседних владельцев."""
         semaphore = asyncio.Semaphore(8)
@@ -906,6 +922,10 @@ class Resolver:
                 profiles = response.get('profiles') if isinstance(response, dict) else None
                 if not isinstance(profiles, list) or len(profiles) > 10000:
                     raise ValueError('Invalid active profiles')
+                if (os.environ.get('BRAI_IDENTITY_INSTANCE') == 'dev' and getattr(self.release_gate, 'operation', None) is None
+                        and (self.development_delivery is None or self.development_delivery.done())
+                        and any(profile.get('developmentDecisions') is True for profile in profiles)):
+                    self.development_delivery = asyncio.create_task(self._development_notices())
                 await asyncio.gather(*(ready(profile) for profile in profiles))
                 if not self._startup_held():
                     if self.mirror is not None:
@@ -1462,6 +1482,12 @@ class Resolver:
             'accountRefused': (getattr(event, 'text', '') or '').strip().casefold().rstrip('.!') in
                 ('нет', 'отмена', 'не подтверждаю', 'не разрешаю', 'не подключай', 'не отвязывай'),
             **({'threadId': int(route[1])} if route[1] else {})})
+        if (private and profile.get('role') == 'creator' and isinstance(admitted, dict)
+                and admitted.get('developmentStart') is True and os.environ.get('BRAI_IDENTITY_INSTANCE') == 'dev'):
+            development_input = original_request(event, profile)
+            if development_input:
+                await broker_call('ingress.development-bind', {'uid': uid, 'turnId': turn['id'],
+                                  'inputId': input_id, 'text': development_input})
         if grouped:
             if (not isinstance(admitted, dict) or not isinstance(admitted.get('role'), str)
                     or type(admitted.get('generation')) is not int):

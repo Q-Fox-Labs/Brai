@@ -1,6 +1,7 @@
 # ABOUTME: Учитывает native Telegram claim до и после разрешения UID.
 # ABOUTME: Не паркует обработчики и не разрешает неизвестную принадлежность.
 import asyncio
+import os
 import re
 from contextvars import ContextVar
 
@@ -775,11 +776,18 @@ class BatchOwnership:
         self.poisoned = False
 
     def text_key(self, event):
-        """Сохранять отдельный вход для запроса и ответа в диалоге аватара."""
+        """Сохранять исходное сообщение для действий, требующих отдельного входа."""
+        key = self.native_text_key(event)
         raw = getattr(event, 'raw_message', None)
+        binding = getattr(event, '_brai_release_binding', ())
+        if (os.environ.get('BRAI_IDENTITY_INSTANCE') == 'dev' and len(binding) == 7
+                and binding[5] == 'creator'):
+            from .development import original_request
+            if original_request(event, {'telegramId': binding[3]}):
+                return f'{key}:development:{event.message_id}'
         reply = (getattr(event, 'reply_to_message_id', None) is not None
                  or getattr(raw, 'external_reply', None) is not None)
-        return self.avatar_key(self.native_text_key(event), event, raw, getattr(raw, 'text', None), reply)
+        return self.avatar_key(key, event, raw, getattr(raw, 'text', None), reply)
 
     def photo_key(self, event, raw):
         """Не смешивать отдельное фото аватара с соседними снимками."""

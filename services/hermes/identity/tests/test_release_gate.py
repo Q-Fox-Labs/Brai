@@ -316,11 +316,15 @@ class ReleaseWorkersTest(unittest.IsolatedAsyncioTestCase):
         resolver.release_workers = {}
         resolver.bridges = {}
         resolver.operator_assignment = None
+        resolver.development_delivery = None
         resolver.adapter = SimpleNamespace(**{name: {} for name in ('_pending_text_batches', '_pending_text_batch_tasks', '_pending_photo_batches', '_pending_photo_batch_tasks', '_media_group_events', '_media_group_tasks')}, _held_inbound_events=[], _held_inbound_redispatch_task=None)
         resolver._bridge = lambda profile: bridges[profile['uid']]
         async def broker(method, params):
             return {'profiles': [{'uid': 1}, {'uid': 2}]}
         with patch('identity.telegram_runtime.broker_call', broker):
+            resolver.development_delivery = SimpleNamespace(done=lambda:False)
+            self.assertEqual((await resolver.release_status('one'))['reason'], 'development_notices')
+            resolver.development_delivery = None
             resolver.adapter._media_group_tasks['pending'] = object()
             self.assertEqual((await resolver.release_status('one'))['reason'], 'telegram_batches')
             resolver.adapter._media_group_tasks.clear()

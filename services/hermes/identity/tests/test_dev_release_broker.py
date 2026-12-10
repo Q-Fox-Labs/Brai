@@ -50,6 +50,18 @@ class ToolCatalog(unittest.TestCase):
    with self.subTest(role=role,enabled=enabled),patch.object(tool_client,'broker_call',return_value={'tools':[],'role':role,'devRelease':enabled}):
     names=[row['name'] for row in tool_client.handle('tools/list',{})['tools']]
     self.assertEqual('brai_dev_release' in names,expected)
+ def test_development_tool_requires_its_own_creator_capability(self):
+  for role,enabled in [('guest',True),('user',True),('admin',True),('creator',False),('creator',True)]:
+   catalog = {'tools':[], 'role':role, 'devRelease':True, 'developmentStart':enabled}
+   with self.subTest(role=role,enabled=enabled), patch.object(tool_client, 'broker_call',return_value=catalog):
+    names = [row['name'] for row in tool_client.handle('tools/list',{})['tools']]
+    self.assertEqual('brai_development_start' in names, role == 'creator' and enabled)
+  with patch.object(tool_client,'broker_call',return_value={'state':'started','threadId':'thr_test'}) as call:
+   result = tool_client.handle('tools/call',{'name':'brai_development_start','arguments':{}})
+   self.assertEqual(result['structuredContent']['threadId'],'thr_test')
+   call.assert_called_once_with('dev.development-start',{},timeout=None)
+   with self.assertRaises(ValueError):
+    tool_client.handle('tools/call',{'name':'brai_development_start','arguments':{'task':'другая'}})
  def test_tool_forwards_only_bounded_request_without_deadline(self):
   args={'action':'status','operationId':ID}
   with patch.object(tool_client,'broker_call',return_value={'operation':{'releaseId':ID}}) as call:

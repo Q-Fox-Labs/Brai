@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from identity.ordinary_admission import BatchOwnership, Tracker
 
@@ -74,6 +74,20 @@ class PatchedFixture(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(self.batch.text_key(second), self.batch.text_key(first))
         second.raw_message.text = 'Сравни этот снимок с предыдущим'
         self.assertEqual(self.batch.text_key(second), self.batch.text_key(first))
+
+    async def test_each_creator_request_has_its_own_native_text_batch(self):
+        creator = (*B1[:5], 'creator', B1[6])
+        first, second, ordinary = [event(creator, n) for n in (1,2,3)]
+        for n, item in enumerate((first, second, ordinary), start=1):
+            item.message_id = str(n)
+            item.raw_message = NS(chat=NS(id=42, type='private'), from_user=NS(id=42,is_bot=False),
+                                  message_id=n, text='Разработка Admin: проверить' if n < 3 else 'привет')
+        with patch.dict('os.environ', {'BRAI_IDENTITY_INSTANCE':'dev'}):
+            self.assertEqual(len({self.batch.text_key(e) for e in (ordinary, first, second)}), 3)
+            first.raw_message.forward_origin = object()
+            self.assertEqual(self.batch.text_key(first), self.batch.text_key(ordinary))
+        with patch.dict('os.environ', {'BRAI_IDENTITY_INSTANCE':'release'}):
+            self.assertEqual(self.batch.text_key(second), self.batch.text_key(ordinary))
 
     async def test_single_avatar_photo_is_separate_and_explicit_album_stays_together(self):
         picture = event(B1, 1)
