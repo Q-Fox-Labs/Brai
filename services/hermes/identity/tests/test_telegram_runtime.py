@@ -69,6 +69,109 @@ class DevelopmentAdmissionTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(bound, [expected] if expected else [])
 
 
+class DevelopmentDecisionsTelegramTest(unittest.IsolatedAsyncioTestCase):
+    def reply(self):
+        chat = NS(type='private', id=123)
+        source = NS(id=123,is_bot=False)
+        bot = NS(id=22,is_bot=True)
+        parent = NS(chat=chat, from_user=bot, text='Вопрос\nЗапрос Hermes ' + '8' * 32, message_id=50, is_topic_message=True, message_thread_id=7)
+        message = NS(chat=chat, from_user=source, message_id=51, text='Первый',
+                     is_topic_message=True, message_thread_id=7, reply_to_message=parent)
+        return NS(message=message), NS(_bot=bot)
+
+    async def test_exact_private_reply_is_consumed_before_ordinary_dispatch(self):
+        update, adapter = self.reply()
+        call = AsyncMock(return_value={'handled':True, 'text':'Ответ передан в Codex.'})
+        send = AsyncMock()
+        self.assertTrue(await runtime.development_telegram.answer(update, adapter, call, send))
+        call.assert_awaited_once_with('ingress.development-answer', {'telegramId':'123','chatId':'123',
+            'messageId':'51','replyTo':'50','text':'Первый','threadId':7,'noticeId':'8' * 32}, timeout=None)
+        send.assert_awaited_once_with(adapter,'123',update.message,'Ответ передан в Codex.')
+        call.return_value = {'handled':False}
+        self.assertTrue(await runtime.development_telegram.answer(update, adapter, call, send))
+        self.assertIn('не нашёл', send.await_args.args[-1])
+        call.reset_mock()
+        update.message.reply_to_message.text = 'Предыдущее обычное сообщение'
+        self.assertFalse(await runtime.development_telegram.answer(update, adapter, call, send))
+        call.assert_not_awaited()
+
+    async def test_reply_to_unconfirmed_notice_stays_out_of_ordinary_chat(self):
+        update, adapter = self.reply()
+        notice_id = '8' * 32
+        update.message.reply_to_message.text = f'Вопрос по документации\nЗапрос Hermes {notice_id}'
+        call = AsyncMock(side_effect=PermissionError('broker unavailable'))
+        send = AsyncMock()
+        self.assertTrue(await runtime.development_telegram.answer(update, adapter, call, send))
+        self.assertEqual(call.await_args.args[1]['noticeId'], notice_id)
+        self.assertIn('BB', send.await_args.args[-1])
+        call.reset_mock()
+        self.assertTrue(await runtime.development_telegram.answer(update, adapter, call, send, available=False))
+        call.assert_not_awaited()
+        update.message.reply_to_message.text = 'Обычный ответ'
+        self.assertFalse(await runtime.development_telegram.answer(update, adapter, call, send, available=False))
+
+    async def test_notice_send_rejection_is_distinct_from_lost_telegram_response(self):
+        notice = {'id':'8' * 32, 'chatId':'123', 'text':'Выберите документ'}
+        calls = []
+        async def broker(method, params, **opts):
+            calls.append((method, params))
+            return {'ingress.development-notices':{'notices':[notice]}, 'identity.resolve':{'role':'creator'},
+                    'ingress.development-notice-check':{'allowed':True}}.get(method, {'ok':True})
+        sender = AsyncMock(side_effect=TimeoutError())
+        resolver = NS(adapter=NS(_bot=NS(send_message=sender)), journal=None, closed=False, release_gate=None)
+        for rejected in (False, True):
+            calls.clear()
+            with patch.object(runtime.development_telegram, '_rejected_by_telegram', return_value=rejected):
+                await runtime.development_telegram.deliver(resolver, broker)
+            receipts = [params for method, params in calls if method == 'ingress.development-notified']
+            self.assertEqual(receipts, [{'id':notice['id'], 'rejected':True}] if rejected else [])
+
+    async def test_other_bot_sender_topic_forward_and_edit_never_supply_a_decision(self):
+        for key,value in (('from_user',NS(id=44,is_bot=False)),('message_thread_id',8),
+                          ('edit_date',True),('via_bot',True),('forward_origin',object()),
+                          ('entities',[NS(type='blockquote')]),('parent_bot',NS(id=111,is_bot=True))):
+            update, adapter = self.reply()
+            if key == 'parent_bot':
+                update.message.reply_to_message.from_user = value
+            else:
+                setattr(update.message, key, value)
+            call = AsyncMock()
+            self.assertFalse(await runtime.development_telegram.answer(update, adapter, call, AsyncMock()))
+            call.assert_not_awaited()
+
+    async def test_notice_checks_role_and_uses_exact_topic_at_send(self):
+        notice = {'id':'q','chatId':'123','threadId':7,'text':'Что проверить?'}
+        events = []
+        async def broker(method, params, **opts):
+            events.append((method, params))
+            if method == 'ingress.development-notices':
+                return {'notices':[notice]}
+            if method == 'identity.resolve':
+                return {'role':'creator'}
+            if method == 'ingress.development-notice-check':
+                return {'allowed':True}
+            return {'ok':True}
+        sender = AsyncMock(return_value=NS(chat_id=123, message_thread_id=7, message_id=50))
+        resolver = NS(adapter=NS(_bot=NS(send_message=sender)), journal=None, closed=False, release_gate=None)
+        await runtime.development_telegram.deliver(resolver, broker)
+        sender.assert_awaited_once_with(chat_id=123, message_thread_id=7, text=notice['text'], parse_mode=None,
+                                       disable_web_page_preview=True)
+        self.assertEqual([m for m, _ in events], ['ingress.development-notices','identity.resolve',
+                                                  'ingress.development-notice-check','ingress.development-notified'])
+        self.assertEqual(events[-1][1], {'id':'q','messageId':'50'})
+        resolver.release_gate = NS(operation='live-release')
+        await runtime.development_telegram.deliver(resolver, broker)
+        self.assertEqual(events[-1], ('ingress.development-notified',{'id':'q','deferred':True}))
+        self.assertEqual(sender.await_count, 1)
+        resolver.release_gate = None
+        resolver.journal = NS(chat_state=Mock(return_value={'paused':True}))
+        notice['threadId'] = 1
+        await runtime.development_telegram.deliver(resolver, broker)
+        resolver.journal.chat_state.assert_called_once_with({'role':'creator'}, ('123', ''))
+        self.assertEqual(sender.await_count, 1)
+
+
+
 class TopicNamingTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.owner = {**profile(), 'profileId': 'profile-a', 'role': 'user', 'generation': 8}
@@ -767,6 +870,25 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
         resolver.mirror.pump.assert_awaited_once()
         resolver.reply_outbox.flush.assert_awaited_once()
         self.assertEqual([c.args[0] for c in peer.call.await_args_list], ['health', 'health', 'outbox.flush'])
+
+    async def test_decision_observer_requires_dev_and_advertised_creator_profile(self):
+        for instance, flags, expected in (
+                ('dev', {}, False), ('release', {'developmentDecisions':True}, False),
+                ('dev', {'developmentDecisions':True}, True)):
+            with self.subTest(instance=instance, flags=flags):
+                resolver = runtime.Resolver(NS())
+                self.addAsyncCleanup(resolver.close)
+                observe = AsyncMock()
+                stop_after_one_poll = AsyncMock(side_effect=asyncio.CancelledError)
+                response = {'profiles':[{**profile(), **flags}]}
+                with patch.dict(runtime.os.environ, {'BRAI_IDENTITY_INSTANCE':instance}), \
+                        patch.object(runtime, 'broker_call', AsyncMock(return_value=response)), \
+                        patch.object(resolver, '_bridge', return_value=NS(connect=AsyncMock())), \
+                        patch.object(resolver, '_development_notices', observe), \
+                        patch.object(runtime.asyncio, 'sleep', stop_after_one_poll):
+                    with self.assertRaises(asyncio.CancelledError):
+                        await resolver._supervise()
+                self.assertEqual(observe.await_count, int(expected))
 
     async def test_supervisor_accepts_and_sends_reply_in_second_accounts_topic(self):
         resolver = runtime.Resolver(NS(send=AsyncMock(return_value={'success': True, 'message_id': '56'})))

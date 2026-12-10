@@ -34,6 +34,7 @@ class DevelopmentRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.cli = self.root / 'fake-bb'
         self.log = self.root / 'calls.jsonl'
         self.fixture = self.root / 'fixture.json'
+        self.spawned = self.root / 'spawned.json'
         self.configuration = {'brai': {'projectId': 'proj_braifake', 'hostId': 'host_bbfixture'},
                               'admin': {'projectId': 'proj_adminfake', 'hostId': 'host_bbfixture',
                                         'environmentId': 'env_adminfixture'}}
@@ -56,35 +57,67 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 args = sys.argv[1:]
 prompt = sys.stdin.read()
 with Path({str(self.log)!r}).open('a') as log:
     log.write(json.dumps([os.getcwd(), args, prompt]) + '\\n')
 fixture = json.loads(Path({str(self.fixture)!r}).read_text())
+spawned = Path({str(self.spawned)!r})
 if args[:2] == ['project', 'show']:
     print(json.dumps(fixture['projects'][args[2]]))
 elif args[:2] == ['environment', 'show']:
     print(json.dumps(fixture['environment']))
 elif args[:2] == ['thread', 'spawn']:
+    project = args[args.index('--project') + 1]
+    title = args[args.index('--title') + 1]
+    created = time.time_ns() // 1_000_000
+    saved = []
+    for candidate in fixture['recovery']:
+        thread = {{'id': {THREAD!r}, 'projectId': project, 'title': title, 'providerId': 'codex',
+                   'environmentId': 'env_fixture', 'createdAt': created, **candidate.get('thread', {{}})}}
+        environment = {{'id': 'env_fixture', 'projectId': project, 'hostId': 'host_bbfixture', 'status': 'ready',
+                        'managed': True, 'isWorktree': True, 'environmentProviderId': 'git-worktree',
+                        'workspaceProvisionType': 'managed-worktree', 'mergeBaseBranch': 'origin/dev'}}
+        if '--environment' in args:
+            environment = fixture['environment']
+            thread['environmentId'] = environment['id']
+        environment = {{**environment, **candidate.get('environment', {{}})}}
+        data = {{'source': 'spawn', 'input': [{{'type': 'text', 'text': prompt, 'mentions': []}}]}}
+        event = {{'threadId': thread['id'], 'seq': 1, 'type': 'client/turn/requested',
+                  'createdAt': thread['createdAt'], 'data': {{**data, **candidate.get('event_data', {{}})}}}}
+        detail = {{'thread': {{**thread, **candidate.get('shown_thread', {{}})}}, 'environment': environment}}
+        saved.append([thread, event, detail])
+    spawned.write_text(json.dumps(saved))
     if fixture['spawn'] == 'error':
         sys.exit(1)
     if fixture['spawn'] == 'malformed':
         print('invalid JSON')
     else:
-        project = args[args.index('--project') + 1]
         if fixture['spawn'] == 'wrong_project':
             project = 'proj_unexpected'
         environment = args[args.index('--environment') + 1] if '--environment' in args else 'env_fixture'
+        if fixture['spawn'] == 'no_environment':
+            environment = None
         print(json.dumps({{'id': {THREAD!r}, 'projectId': project, 'environmentId': environment}}))
+elif args[:2] == ['thread', 'list']:
+    entries = json.loads(spawned.read_text())
+    offset = int(args[args.index('--offset') + 1])
+    limit = int(args[args.index('--limit') + 1])
+    print(json.dumps([item[0] for item in entries[offset:offset + limit]]))
+elif args[:2] in (['thread', 'log'], ['thread', 'show']):
+    entries = json.loads(spawned.read_text())
+    _, event, detail = next(item for item in entries if item[0]['id'] == args[2])
+    print(json.dumps([event] if args[1] == 'log' else detail))
 else:
     sys.exit(2)
 ''')
         self.cli.chmod(0o700)
 
-    def write_fixture(self, *, spawn='success'):
+    def write_fixture(self, *, spawn='success', recovery=()):
         self.fixture.write_text(json.dumps({'projects': self.projects, 'environment': self.environment,
-                                            'spawn': spawn}))
+                                            'spawn': spawn, 'recovery': recovery}))
 
     def calls(self):
         if not self.log.exists():
@@ -284,6 +317,84 @@ else:
             self.assertEqual(await self.request(recheck, request), UNKNOWN)
         self.assertEqual(recheck.await_count, 3)
         self.assertEqual(len(self.launches()), 3)
+
+    async def test_read_only_recovery_confirms_exact_spawn_and_handles_late_environment(self):
+        recheck = AsyncMock(return_value={'allowed': True})
+        unrelated = {'thread': {'id': 'thr_unrelated'},
+                     'event_data': {'input': [{'type': 'text', 'text': 'Другое поручение', 'mentions': []}]}}
+        candidate = {'thread': {'environmentId': None}, 'shown_thread': {'environmentId': 'env_fixture'}}
+        for number, mode in enumerate(('error', 'malformed', 'no_environment')):
+            request = {**REQUEST, 'requestId': str(number) * 64}
+            self.write_fixture(spawn=mode, recovery=[unrelated, candidate])
+            self.assertEqual(await self.request(recheck, request), STARTED)
+            self.assertEqual(await self.request(recheck, request, method='development.status'), STARTED)
+            self.assertEqual(await self.request(recheck, request), STARTED)
+        self.assertEqual(len(self.launches()), 3)
+        self.assertEqual(recheck.await_count, 3)
+        self.assertNotIn(REQUEST['claimToken'].encode(), self.receipt_path.read_bytes())
+
+    async def test_read_only_recovery_confirms_only_registered_admin_checkout(self):
+        recheck = AsyncMock(return_value={'allowed': True})
+        self.write_fixture(spawn='malformed', recovery=[{}])
+        self.assertEqual(await self.request(recheck, {**REQUEST, 'project': 'admin'}), STARTED)
+        self.assertEqual(len(self.launches()), 1)
+
+    async def test_read_only_recovery_rejects_duplicate_even_on_later_page(self):
+        recheck = AsyncMock(return_value={'allowed': True})
+        self.write_fixture(spawn='error', recovery=[{}, {'thread': {'id': 'thr_duplicate'}}])
+        with patch.object(runner, 'BB_THREAD_LIST_PAGE', 1):
+            self.assertEqual(await self.request(recheck), UNKNOWN)
+        arguments = [item[1] for item in self.calls()]
+        list_offsets = [args[args.index('--offset') + 1] for args in arguments if args[:2] == ['thread', 'list']]
+        self.assertEqual(list_offsets, ['0', '1'])
+        self.assertFalse(any(args[:2] == ['thread', 'show'] for args in arguments))
+        self.assertEqual(await self.request(recheck, method='development.status'), UNKNOWN)
+        self.assertEqual(await self.request(recheck), UNKNOWN)
+        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual(len(self.calls()), len(arguments))
+
+    async def test_read_only_recovery_refuses_stale_unbound_and_changed_matches(self):
+        recheck = AsyncMock(return_value={'allowed': True})
+        cases = (
+            {'thread': {'createdAt': 1}},
+            {'thread': {'archivedAt': 1}},
+            {'thread': {'title': 'Другая задача'}},
+            {'thread': {'projectId': 'proj_unexpected'}},
+            {'thread': {'providerId': 'other'}},
+            {'event_data': {'source': 'tell'}},
+            {'event_data': {'input': []}},
+            {'shown_thread': {'environmentId': 'env_unexpected'}},
+            {'shown_thread': {'title': 'Заголовок изменился'}},
+            {'environment': {'hostId': 'host_other'}},
+            {'environment': {'status': 'creating'}},
+            {'environment': {'mergeBaseBranch': 'origin/main'}},
+        )
+        for number, candidate in enumerate(cases):
+            with self.subTest(candidate=candidate):
+                request = {**REQUEST, 'requestId': f'{number:064x}'}
+                self.write_fixture(spawn='error', recovery=[candidate])
+                self.assertEqual(await self.request(recheck, request), UNKNOWN)
+                self.assertEqual(await self.request(recheck, request, method='development.status'), UNKNOWN)
+        self.assertEqual(len(self.launches()), len(cases))
+
+    async def test_read_only_recovery_timeout_releases_status_without_another_spawn(self):
+        recheck = AsyncMock(return_value={'allowed': True})
+        self.write_fixture(spawn='error')
+        cancelled = asyncio.Event()
+
+        async def slow_recovery(*_):
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        with (patch.object(runner.DevelopmentRunner, '_recover_spawn', slow_recovery),
+              patch.object(runner, 'BB_RECOVERY_TIMEOUT', 0.05)):
+            self.assertEqual(await self.request(recheck), UNKNOWN)
+        self.assertTrue(cancelled.is_set())
+        self.assertEqual(await self.request(recheck, method='development.status'), UNKNOWN)
+        self.assertEqual(await self.request(recheck), UNKNOWN)
+        self.assertEqual(len(self.launches()), 1)
 
     async def test_status_waits_for_a_different_process_and_reports_unknown_on_death(self):
         payload = json.dumps([REQUEST['project'], REQUEST['claimToken']]).encode()

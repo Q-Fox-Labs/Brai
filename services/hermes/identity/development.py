@@ -131,7 +131,7 @@ def runner_installed():
             and sock.st_uid == 0 and not sock.st_mode & 0o077)
 
 
-async def runner_request(request, authorize, *, operation='development.start'):
+async def _runner_call(request, authorize, operation, payload=None):
     if not runner_installed():
         raise ConnectionError('Development runner unavailable')
     reader, writer = await asyncio.open_unix_connection(str(RUNNER_SOCKET), limit=MAX_FRAME + 1)
@@ -150,17 +150,24 @@ async def runner_request(request, authorize, *, operation='development.start'):
     peer = Peer(reader, writer, {'development.recheck': recheck})
     receive = asyncio.create_task(peer.run())
     try:
-        payload = {key: request[key] for key in ('project', 'claimToken', 'requestId')}
-        result = await peer.call(operation, payload)
+        binding = {key: request[key] for key in ('project', 'claimToken', 'requestId')}
+        result = await peer.call(operation, {**binding, **(payload or {})})
     except RpcError as error:
         if error.code == -32003:
             raise PermissionError('Development request denied') from error
+        if payload is not None and error.code == -32602:
+            raise ValueError('Development interaction changed') from error
         raise
     except (TimeoutError, ConnectionError):
         result = {'state': 'outcome_unknown'}
     finally:
         writer.close()
         await asyncio.gather(receive, return_exceptions=True)
+    return result
+
+
+async def runner_request(request, authorize, *, operation='development.start'):
+    result = await _runner_call(request, authorize, operation)
     await authorize()
     if result == {'state': 'outcome_unknown'}:
         return {**result, 'requestId': request['requestId']}
@@ -169,3 +176,21 @@ async def runner_request(request, authorize, *, operation='development.start'):
             or not re.fullmatch(r'thr_[A-Za-z0-9_-]+', result['threadId'])):
         raise ValueError('Invalid development receipt')
     return {**result, 'project': request['project'], 'requestId': request['requestId']}
+
+
+async def runner_interaction(request, authorize, *, operation, payload):
+    if operation not in ('development.pending', 'development.resolve'):
+        raise ValueError('Invalid development operation')
+    result = await _runner_call(request, authorize, operation, payload)
+    if isinstance(result, dict):
+        if operation == 'development.pending':
+            await authorize()
+            if result.get('state') in ('finished', 'outcome_unknown') and set(result) == {'state'}:
+                return result
+            if (result.get('state') == 'pending' and set(result) == {'state', 'interactions'}
+                    and isinstance(result['interactions'], list)):
+                return result
+        elif result.get('state') in ('accepted', 'outcome_unknown'):
+            return {'state': result['state']}
+    # Once a resolve call crossed the socket, a malformed reply has an uncertain outcome.
+    return {'state': 'outcome_unknown'}

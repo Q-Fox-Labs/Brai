@@ -333,6 +333,61 @@
       "errors": [ { "$ref": "#/components/errors/InvalidParams" }, { "$ref": "#/components/errors/Unavailable" } ]
     },
     {
+      "name": "ingress.development-notices",
+      "description": "Только доверенный ingress DEV. Проверяет активные квитанции запуска и резервирует одно уведомление для исходного личного чата и темы. До отправки обязательно получить allowed от ingress.development-notice-check. Новый опрос может заменить ещё не проверенную бронь. Последняя строка сообщения «Запрос Hermes <id>» нужна для ответа на уведомление с потерянной квитанцией доставки. В журнале сохраняются привязки, состояния и отпечатки, а содержимое запросов и ответов не сохраняется.",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": { "name": "result", "schema": { "type": "object", "required": ["notices"], "additionalProperties": false,
+        "properties": { "notices": { "type": "array", "maxItems": 1, "items": { "type": "object",
+          "required": ["id", "chatId", "text"], "additionalProperties": false, "properties": {
+            "id": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+            "chatId": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
+            "threadId": { "type": "integer", "minimum": 1 },
+            "text": { "type": "string", "maxLength": 4096 }
+          } } } } } },
+      "errors": [ { "$ref": "#/components/errors/InvalidParams" }, { "$ref": "#/components/errors/Unavailable" } ]
+    },
+    {
+      "name": "ingress.development-notice-check",
+      "description": "Только доверенный ingress DEV. Повторно проверяет владельца, роль, поколение Auth и Telegram-аккаунт непосредственно перед отправкой. Только первый успешный вызов для брони даёт право одной отправки. При неопределённом результате отправки повтор запрещён.",
+      "paramStructure": "by-name",
+      "params": [ { "name": "id", "required": true, "schema": { "type": "string", "pattern": "^[0-9a-f]{32}$" } } ],
+      "result": { "name": "result", "schema": { "type": "object", "required": ["allowed"], "additionalProperties": false,
+        "properties": { "allowed": { "type": "boolean" } } } },
+      "errors": [ { "$ref": "#/components/errors/InvalidParams" }, { "$ref": "#/components/errors/Unavailable" } ]
+    },
+    {
+      "name": "ingress.development-notified",
+      "description": "Только доверенный ingress DEV. Передайте ровно один результат: messageId после подтверждённой отправки, deferred: true до одноразовой проверки для возврата брони в очередь или rejected: true после достоверного отказа Telegram. При неизвестном исходе состояние сохраняется и отправка не повторяется. Повтор подтверждённой квитанции требует того же messageId.",
+      "paramStructure": "by-name",
+      "params": [
+        { "name": "id", "required": true, "schema": { "type": "string", "pattern": "^[0-9a-f]{32}$" } },
+        { "name": "messageId", "required": false, "schema": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" } },
+        { "name": "deferred", "required": false, "schema": { "const": true } },
+        { "name": "rejected", "required": false, "schema": { "const": true } }
+      ],
+      "result": { "name": "result", "schema": { "type": "object", "required": ["ok"], "additionalProperties": false,
+        "properties": { "ok": { "const": true } } } },
+      "errors": [ { "$ref": "#/components/errors/InvalidParams" }, { "$ref": "#/components/errors/Unavailable" } ]
+    },
+    {
+      "name": "ingress.development-answer",
+      "description": "Только доверенный ingress DEV. Принимает личный, непересланный прямой ответ автора на сохранённое сообщение бота в исходном чате и теме. noticeId читается из последней строки исходного сообщения бота и служит только для сообщения о неподтверждённой доставке. Для решения нужен подтверждённый Telegram messageId. Брокер сверяет живой запрос Codex и допускает не больше одного нативного ответа. При обрыве сообщает, что получение ответа не подтверждено, и не повторяет внешнее действие. handled: false оставляет сообщение штатной обработке ingress.",
+      "paramStructure": "by-name",
+      "params": [
+        { "name": "telegramId", "required": true, "schema": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" } },
+        { "name": "chatId", "required": true, "schema": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" } },
+        { "name": "threadId", "required": false, "schema": { "type": "integer", "minimum": 1 } },
+        { "name": "messageId", "required": true, "schema": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" } },
+        { "name": "replyTo", "required": true, "schema": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" } },
+        { "name": "noticeId", "required": false, "schema": { "type": "string", "pattern": "^[0-9a-f]{32}$" } },
+        { "name": "text", "required": true, "schema": { "type": "string", "maxLength": 4096 } }
+      ],
+      "result": { "name": "result", "schema": { "type": "object", "required": ["handled"], "additionalProperties": false,
+        "properties": { "handled": { "type": "boolean" }, "text": { "type": "string" } } } },
+      "errors": [ { "$ref": "#/components/errors/InvalidParams" }, { "$ref": "#/components/errors/Unavailable" } ]
+    },
+    {
       "name": "dev.development-claim",
       "description": "Registered DEV Codex account claims the assignment after authorization or acknowledges its delivery in the bound thread.",
       "paramStructure": "by-name",

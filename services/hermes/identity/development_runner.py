@@ -4,9 +4,10 @@
 
 Вызов development.status принимает те же project, requestId и claimToken, что
 development.start, и читает квитанцию. Пока исполнитель держит блокировку
-запуска, status ждёт её освобождения и перечитывает квитанцию. Отсутствующая
-или оставшаяся после сбоя запись даёт outcome_unknown. Заголовок «🔧 Hermes
-<проект> <первые 16 знаков requestId>» служит для ручного поиска треда.
+запуска, status ждёт её освобождения и перечитывает квитанцию. После неясного
+ответа BB исполнитель один раз сверяет тред по заголовку, исходному запросу
+и назначенной среде без повторного spawn. Отсутствующая или оставшаяся после
+сбоя запись даёт outcome_unknown.
 """
 import argparse
 import asyncio
@@ -21,6 +22,7 @@ import re
 import socket
 import sqlite3
 import stat
+import time
 from dataclasses import dataclass
 
 from .ipc import AUTHORIZATION_TIMEOUT, MAX_FRAME, Peer, RpcError, peer_uid
@@ -38,6 +40,10 @@ class Target:
 
 PROJECT_PATHS = {'brai': Path('/srv/projects/brai-dev'), 'admin': Path('/srv/projects/admin')}
 HEX_ID = re.compile(r'[0-9a-f]{64}')
+THREAD_ID = re.compile(r'thr_[a-z0-9]+')
+ENVIRONMENT_ID = re.compile(r'env_[a-z0-9]+')
+BB_THREAD_LIST_PAGE = 200  # Documented default page size of bb thread list.
+BB_RECOVERY_TIMEOUT = 20  # Whole read-only pass while status waits on the existing launch lock.
 CLAIM_PROMPT = (
     'Сначала получи поручение из Hermes. Выполни в рабочем каталоге команду\n\n'
     '/usr/local/bin/brai-dev-development-claim {claim_token}\n\n'
@@ -199,20 +205,30 @@ class DevelopmentRunner:
         self.bb_path = bb_path
         self.receipts = receipts
         self.targets = targets
+        self._interaction_port = None
         # AIDEV-NOTE: Контекст интерактивного треда не должен наследоваться CLI.
         self.env = {'HOME': str(Path.home()), 'PATH': os.environ.get('PATH', os.defpath)}
+        if 'BB_DATA_DIR' in os.environ:
+            self.env['BB_DATA_DIR'] = os.environ['BB_DATA_DIR']
 
-    async def _bb(self, target, *arguments, prompt=None):
+    async def _bb(self, target, *arguments, prompt=None, response_type=dict):
         process = await asyncio.create_subprocess_exec(
             self.bb_path, *arguments, cwd=target.path, env=self.env,
             stdin=asyncio.subprocess.DEVNULL if prompt is None else asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         )
-        output, _ = await process.communicate(prompt)
+        try:
+            output, _ = await process.communicate(prompt)
+        except asyncio.CancelledError:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+            await process.wait()
+            raise
         if process.returncode != 0:
             raise ValueError('BB command failed')
         reply = json.loads(output)
-        if not isinstance(reply, dict) or reply.get('ok') is False:
+        if not isinstance(reply, response_type) or isinstance(reply, dict) and reply.get('ok') is False:
             raise ValueError('Invalid BB response')
         return reply
 
@@ -231,11 +247,21 @@ class DevelopmentRunner:
             raise ValueError('BB source changed')
         if target.environment_id is not None:
             environment = await self._bb(target, 'environment', 'show', target.environment_id, '--json')
-            expected = {'id': target.environment_id, 'projectId': target.project_id, 'hostId': target.host_id,
-                        'path': str(target.path), 'status': 'ready', 'branchName': 'main',
-                        'environmentProviderId': 'project-checkout'}
-            if any(environment.get(key) != value for key, value in expected.items()):
+            if not self._matches_environment(target, target.environment_id, environment):
                 raise ValueError('BB checkout changed')
+
+    @staticmethod
+    def _matches_environment(target, environment_id, environment):
+        expected = {'id': environment_id, 'projectId': target.project_id, 'hostId': target.host_id, 'status': 'ready'}
+        if target.environment_id is not None:
+            expected.update(path=str(target.path), branchName='main', environmentProviderId='project-checkout')
+        else:
+            expected.update(environmentProviderId='git-worktree', mergeBaseBranch='origin/dev',
+                            workspaceProvisionType='managed-worktree')
+            if environment.get('managed') is not True or environment.get('isWorktree') is not True:
+                return False
+        return (target.environment_id in (None, environment_id)
+                and all(environment.get(key) == value for key, value in expected.items()))
 
     async def _spawn(self, target, prompt, title):
         command = ['thread', 'spawn', '--project', target.project_id, '--provider', 'codex',
@@ -249,11 +275,76 @@ class DevelopmentRunner:
         result = await self._bb(target, *command, prompt=prompt)
         thread = result.get('id')
         environment = result.get('environmentId')
-        if (not isinstance(thread, str) or not re.fullmatch(r'thr_[a-z0-9]+', thread)
+        if (not isinstance(thread, str) or not THREAD_ID.fullmatch(thread)
                 or result.get('projectId') != target.project_id
-                or not isinstance(environment, str) or not re.fullmatch(r'env_[a-z0-9]+', environment)
+                or not isinstance(environment, str) or not ENVIRONMENT_ID.fullmatch(environment)
                 or (target.environment_id is not None and environment != target.environment_id)):
             raise ValueError('BB did not confirm the registered target')
+        return thread
+
+    async def _spawn_event(self, target, thread_id, prompt):
+        events = await self._bb(target, 'thread', 'log', thread_id, '--limit', '1', '--json', response_type=list)
+        if len(events) != 1 or not isinstance(events[0], dict):
+            raise ValueError('BB initial event unavailable')
+        event = events[0]
+        if (event.get('threadId') != thread_id or type(event.get('seq')) is not int or event['seq'] != 1
+                or event.get('type') != 'client/turn/requested'):
+            raise ValueError('Invalid BB initial event')
+        data = event.get('data')
+        if not isinstance(data, dict) or data.get('source') != 'spawn' or not isinstance(data.get('input'), list):
+            raise ValueError('Invalid BB initial request')
+        expected = [{'type': 'text', 'text': prompt, 'mentions': []}]
+        return event if data.get('input') == expected else None
+
+    async def _recover_spawn(self, target, prompt, title, not_before):
+        """One read-only pass over registered project threads. Persist only a proved match."""
+        offset, seen, match = 0, set(), None
+        while True:
+            rows = await self._bb(target, 'thread', 'list', '--project', target.project_id,
+                                  '--include-archived', '--include-hidden', '--limit', str(BB_THREAD_LIST_PAGE),
+                                  '--offset', str(offset), '--json', response_type=list)
+            if len(rows) > BB_THREAD_LIST_PAGE:
+                raise ValueError('Invalid BB thread list page')
+            for row in rows:
+                if not isinstance(row, dict) or row.get('projectId') != target.project_id:
+                    raise ValueError('Invalid BB thread list item')
+                thread = row.get('id')
+                if not isinstance(thread, str) or not THREAD_ID.fullmatch(thread) or thread in seen:
+                    raise ValueError('Unstable BB thread list')
+                seen.add(thread)
+                if row.get('title') != title:
+                    continue
+                event = await self._spawn_event(target, thread, prompt)
+                if event is None:
+                    continue
+                if match is not None:
+                    raise ValueError('Ambiguous BB launch receipt')
+                created, requested = row.get('createdAt'), event.get('createdAt')
+                environment = row.get('environmentId')
+                if (type(created) is not int or type(requested) is not int
+                        or not not_before <= created <= requested <= time.time_ns() // 1_000_000
+                        or row.get('providerId') != 'codex' or row.get('parentThreadId') is not None
+                        or row.get('archivedAt') is not None or row.get('deletedAt') is not None):
+                    raise ValueError('BB launch does not match the current request')
+                match = thread, environment, created
+            if len(rows) < BB_THREAD_LIST_PAGE:
+                break
+            offset += len(rows)
+        if match is None:
+            raise ValueError('BB launch not confirmed')
+        thread, listed_environment, created = match
+        confirmed = await self._bb(target, 'thread', 'show', thread, '--json')
+        current, environment = confirmed.get('thread'), confirmed.get('environment')
+        if not isinstance(current, dict) or not isinstance(environment, dict):
+            raise ValueError('BB launch thread or environment unavailable')
+        environment_id = current.get('environmentId')
+        expected_thread = {'id': thread, 'title': title, 'projectId': target.project_id, 'providerId': 'codex',
+                           'createdAt': created, 'parentThreadId': None, 'archivedAt': None, 'deletedAt': None}
+        if (any(current.get(key) != value for key, value in expected_thread.items())
+                or not isinstance(environment_id, str) or not ENVIRONMENT_ID.fullmatch(environment_id)
+                or listed_environment not in (None, environment_id)
+                or not self._matches_environment(target, environment_id, environment)):
+            raise ValueError('BB launch environment does not match the registered target')
         return thread
 
     def _request_digest(self, project, request_id, claim_token):
@@ -287,26 +378,19 @@ class DevelopmentRunner:
             except (OSError, ValueError) as exc:
                 LOG.warning('BB target unavailable for development project %s', project)
                 raise RpcError(-32001, 'BB target unavailable') from exc
-            try:
-                approval = await peer.call('development.recheck', {'project': project, 'requestId': request_id},
-                                           timeout=AUTHORIZATION_TIMEOUT)
-            except RpcError as exc:
-                if exc.code == -32003:
-                    raise PermissionError('Development authorization denied') from exc
-                raise RpcError(-32001, 'Development authorization unavailable') from exc
-            except (ConnectionError, TimeoutError) as exc:
-                raise RpcError(-32001, 'Development authorization unavailable') from exc
-            if (not isinstance(approval, dict) or set(approval) != {'allowed'}
-                    or approval['allowed'] is not True or peer.closed):
-                raise PermissionError('Development authorization unavailable')
+            await self._recheck(peer, project, request_id)
         except (RpcError, PermissionError, asyncio.CancelledError):
             self.receipts.release(request_id)
             raise
 
-        # AIDEV-NOTE: После передачи BB любой сбой оставляет квитанцию с неизвестным исходом.
-        # При обрыве сокета уже начатый вызов продолжает работу и сохраняет результат.
+        # AIDEV-NOTE: После передачи BB разрешена только сверка. Второй запуск невозможен.
+        not_before = time.time_ns() // 1_000_000
         try:
-            thread = await self._spawn(target, prompt, title)
+            try:
+                thread = await self._spawn(target, prompt, title)
+            except (OSError, ValueError):
+                async with asyncio.timeout(BB_RECOVERY_TIMEOUT):
+                    thread = await self._recover_spawn(target, prompt.decode(), title, not_before)
             self.receipts.started(request_id, thread)
         except (OSError, ValueError, sqlite3.Error):
             LOG.warning('BB launch outcome unknown for development project %s', project)
@@ -328,6 +412,56 @@ class DevelopmentRunner:
                     await _wait_for_launch(fd)
                 return self.receipts.lookup(request_id, digest) or {'state': 'outcome_unknown'}
         return receipt
+
+    def _confirmed_target(self, project, request_id, claim_token, thread_id):
+        digest = self._request_digest(project, request_id, claim_token)
+        receipt = self.receipts.lookup(request_id, digest)
+        if receipt != {'state': 'started', 'threadId': thread_id}:
+            raise PermissionError('Development interaction requires a confirmed launch')
+        return self.targets[project]
+
+    def _interactions(self):
+        if self._interaction_port is None:
+            from .development_interactions import DevelopmentInteractions
+
+            # Use the SDK from the same installed BB distribution as the runner CLI.
+            sdk_path = Path(self.bb_path).parent.parent / 'lib/node_modules/bb-app/dist/index.js'
+            self._interaction_port = DevelopmentInteractions(sdk_path)
+        return self._interaction_port
+
+    async def _recheck(self, peer, project, request_id):
+        try:
+            approval = await peer.call('development.recheck', {'project': project, 'requestId': request_id},
+                                       timeout=AUTHORIZATION_TIMEOUT)
+        except RpcError as exc:
+            if exc.code == -32003:
+                raise PermissionError('Development authorization denied') from exc
+            raise RpcError(-32001, 'Development authorization unavailable') from exc
+        except (ConnectionError, TimeoutError) as exc:
+            raise RpcError(-32001, 'Development authorization unavailable') from exc
+        if approval != {'allowed': True} or approval['allowed'] is not True or peer.closed:
+            raise PermissionError('Development authorization unavailable')
+
+    async def _pending_interactions(self, peer, project, request_id, claim_token, thread_id):
+        target = self._confirmed_target(project, request_id, claim_token, thread_id)
+
+        async def authorize():
+            await self._recheck(peer, project, request_id)
+
+        return await self._interactions().watch(thread_id, authorize=authorize, claim_token=claim_token,
+                                                expected_prompt=CLAIM_PROMPT.format(claim_token=claim_token),
+                                                expected_project_id=target.project_id)
+
+    async def _resolve_interaction(self, peer, project, request_id, claim_token, thread_id, interaction_id, request_hash, decision):
+        target = self._confirmed_target(project, request_id, claim_token, thread_id)
+
+        async def authorize():
+            await self._recheck(peer, project, request_id)
+
+        return await self._interactions().resolve(thread_id, interaction_id, request_hash, decision,
+                                                  authorize=authorize, claim_token=claim_token,
+                                                  expected_prompt=CLAIM_PROMPT.format(claim_token=claim_token),
+                                                  expected_project_id=target.project_id)
 
     async def connection(self, reader, writer, *, broker_uid=0):
         """Принять JSON-RPC только от доверенного UID и дождаться сохранения запущенных операций."""
@@ -351,7 +485,14 @@ class DevelopmentRunner:
         async def status(project, requestId, claimToken):
             return await self._status(project, requestId, claimToken)
 
-        peer = Peer(reader, writer, {'development.start': start, 'development.status': status})
+        async def interactions(project, requestId, claimToken, threadId):
+            return await self._pending_interactions(peer, project, requestId, claimToken, threadId)
+
+        async def resolve(project, requestId, claimToken, threadId, interactionId, requestHash, decision):
+            return await self._resolve_interaction(peer, project, requestId, claimToken, threadId, interactionId, requestHash, decision)
+
+        peer = Peer(reader, writer, {'development.start': start, 'development.status': status,
+                                    'development.pending': interactions, 'development.resolve': resolve})
         try:
             await peer.run()
         except ConnectionError:

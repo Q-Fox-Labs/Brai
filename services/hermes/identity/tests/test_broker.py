@@ -7,6 +7,7 @@ from contextlib import suppress
 from pathlib import Path
 import os
 import socket
+import sqlite3
 import stat
 import shutil
 import sys
@@ -200,6 +201,61 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await self.broker.call(OTHER_UID, 'dev.development-delivered', args), {'delivered':True})
                 with self.assertRaises(PermissionError):
                     await self.broker.call(OTHER_UID, method, args)
+
+    async def test_restore_grants_and_launch_receipts_without_replaying_work(self):
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
+            root = Path(directory)
+            backup = root / 'restore'
+            backup.mkdir(mode=0o700)
+            source_grants = development.DevelopmentGrants(root / 'requests.sqlite3')
+            source_receipts = development_runner.Receipts(root / 'receipts.sqlite3')
+            self.addCleanup(source_grants.db.close)
+            self.addCleanup(source_receipts.db.close)
+            profile = {'userId':'owner', 'profileId':'profile', 'generation':3}
+            cases = []
+            for index, state in enumerate(('pending','delivered','unknown'), 1):
+                request_id = str(index) * 64
+                request = {'project':'brai', 'task':f'Проверить документ {index}', 'requestId':request_id}
+                issued = source_grants.issue(WORKER_UID, profile, '111222', request)
+                token = issued['claimToken']
+                runner = development_runner.DevelopmentRunner('/unused', source_receipts, {'brai':object()})
+                digest = runner._request_digest('brai', request_id, token)
+                source_receipts.reserve(request_id, digest)
+                thread = f'thr_restore{index}'
+                if state != 'unknown':
+                    source_receipts.started(request_id, thread)
+                if state == 'delivered':
+                    source_grants.claim(token, thread)
+                    source_grants.delivered(token, thread)
+                cases.append((request, token, thread, state))
+
+            for db, filename in ((source_grants.db, 'requests.sqlite3'), (source_receipts.db, 'receipts.sqlite3')):
+                destination = backup / filename
+                destination.touch(mode=0o600)
+                snapshot = sqlite3.connect(destination)
+                try:
+                    db.backup(snapshot)
+                    self.assertEqual(snapshot.execute('PRAGMA integrity_check').fetchone(), ('ok',))
+                finally:
+                    snapshot.close()
+
+            restored = development.DevelopmentGrants(backup / 'requests.sqlite3')
+            receipts = development_runner.Receipts(backup / 'receipts.sqlite3')
+            self.addCleanup(restored.db.close)
+            self.addCleanup(receipts.db.close)
+            runner = development_runner.DevelopmentRunner('/unused', receipts, {'brai':object()})
+            runner._spawn = mock.AsyncMock()
+            for request, token, thread, state in cases:
+                self.assertEqual(restored.issue(WORKER_UID, profile, '111222', request)['claimToken'], token)
+                expected = {'state':'outcome_unknown'} if state == 'unknown' else {'state':'started','threadId':thread}
+                self.assertEqual(await runner._status('brai', request['requestId'], token), expected)
+                self.assertEqual(await runner._start(None, 'brai', token, request['requestId']), expected)
+                if state == 'pending':
+                    self.assertEqual(restored.claim(token, thread), {'task':request['task']})
+                if state == 'delivered':
+                    with self.assertRaises(PermissionError):
+                        restored.claim(token, thread)
+            runner._spawn.assert_not_awaited()
 
     async def test_handoff_from_trusted_ingress_to_running_codex_claim(self):
         self.control.role = 'creator'

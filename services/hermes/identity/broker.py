@@ -19,7 +19,9 @@ import sys
 import time
 import uuid
 
-from .development import DevelopmentGrants, bind_request, parse_request, prepared_request, runner_installed, runner_request
+from .development import (DevelopmentGrants, bind_request, parse_request, prepared_request, runner_installed,
+                          runner_interaction, runner_request)
+from .development_decisions import DECISION_METHODS, DevelopmentDecisions, validate_decision_params
 from .memory_registry import load_registry
 from .lifecycle import LifecycleRunner
 from .ipc import AUTHORIZATION_TIMEOUT, safe_failure
@@ -289,12 +291,27 @@ class Broker:
         self.generated = GeneratedFiles(self.files,self.authorize)
         self._dev_gateway = None
         self.development_grants = None
+        self._development_decisions = None
 
     def grants(self):
         if self.development_grants is None:
             path = _secure_login_state_path('/var/lib/brai-dev-creator-grants/requests.sqlite3')
             self.development_grants = DevelopmentGrants(path)
         return self.development_grants
+
+    def development_ready(self):
+        return self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json' and runner_installed()
+
+    def development_decisions(self):
+        if self._development_decisions is None:
+            async def resolve(telegram_id, *, require_generation):
+                return await self.resolve(telegram_id, require_generation=require_generation)
+
+            async def runner(request, authorize, *, operation, payload):
+                return await runner_interaction(request, authorize, operation=operation, payload=payload)
+
+            self._development_decisions = DevelopmentDecisions(self.grants().db, resolve, runner)
+        return self._development_decisions
 
     def dev_gateway(self):
         """Load only the Root-owned fixed DEV dispatcher; caller never supplies paths."""
@@ -395,9 +412,9 @@ class Broker:
         if require_generation and (current.get('role') != checked['role']
                 or type(current.get('generation')) is not int or current['generation'] != checked['generation']):
             raise PermissionError('Development authority changed')
-        development = (checked['role'] == 'creator' and self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
-                       and runner_installed())
-        return {'state': 'known', 'profile': {'uid': uid, **checked, **({'developmentStart': True} if development else {}),
+        development = checked['role'] == 'creator' and self.development_ready()
+        development_flags = {'developmentStart': True, 'developmentDecisions': True} if development else {}
+        return {'state': 'known', 'profile': {'uid': uid, **checked, **development_flags,
                 'authorTelegramId': str(profile['telegramId']), 'telegramId': telegram_id}}
 
     async def publish(self, uid, profile, params):
@@ -597,6 +614,18 @@ class Broker:
         request_turn = self.turns.get(peer_uid)
         ingress = peer_uid == self.config['ingressUid']
         trusted = peer_uid == 0
+        if method in DECISION_METHODS:
+            if not ingress or not self.development_ready():
+                raise PermissionError('Development decisions unavailable')
+            validate_params(method, params)
+            decisions = self.development_decisions()
+            if method == 'ingress.development-notices':
+                return await decisions.notices()
+            if method == 'ingress.development-notice-check':
+                return await decisions.notice_check(**params)
+            if method == 'ingress.development-notified':
+                return decisions.notified(**params)
+            return await decisions.answer(**params)
         if method in ('dev.development-claim', 'dev.development-delivered'):
             if (self.config.get('registryPath') != '/etc/brai-dev/identity/registry.json'
                     or peer_uid != pwd.getpwnam('agent').pw_uid or peer_uid == 0
@@ -619,6 +648,7 @@ class Broker:
                 return {'state':'outcome_unknown'}
             if receipt.get('state') != 'started' or receipt.get('threadId') != thread:
                 raise PermissionError('Development thread mismatch')
+            self.development_decisions().confirm(row['request_id'], thread)
             return grants.claim(token, thread)
         if method == 'ingress.development-bind' and ingress:
             uid = params['uid']
@@ -652,6 +682,7 @@ class Broker:
             return {'profiles': profiles, 'allProfileIds': [candidate['profileId'] for candidate in registry.values()]}
         if method == 'ingress.profiles' and ingress and not params:
             profiles = []
+            development_ready = self.development_ready()
             for uid, candidate in self.profiles().items():
                 if candidate['status'] != 'active':
                     continue
@@ -659,7 +690,8 @@ class Broker:
                     profile = await self.authorize(uid)
                 except PermissionError:
                     continue
-                profiles.append({'uid': uid, **profile})
+                flags = {'developmentDecisions': True} if development_ready and profile['role'] == 'creator' else {}
+                profiles.append({'uid': uid, **profile, **flags})
             return {'profiles': profiles}
         if method == 'dialogues.authorize':
             if params:
@@ -880,7 +912,12 @@ class Broker:
 
             await recheck()
             grant = self.grants().issue(peer_uid, profile, request_turn['telegramId'], request)
-            return await runner_request(grant, recheck)
+            decisions = self.development_decisions()
+            decisions.stage(request['requestId'], request_turn)
+            result = await runner_request(grant, recheck)
+            if result.get('state') == 'started':
+                decisions.confirm(request['requestId'], result['threadId'])
+            return result
         if method == 'dev.release':
             if self.config.get('registryPath') != '/etc/brai-dev/identity/registry.json' or profile['role'] not in ('creator', 'admin'):
                 raise PermissionError('DEV release unavailable')
@@ -1170,6 +1207,7 @@ class Broker:
 
 # Только именованные параметры; worker никогда не передаёт свой UID или owner.
 PARAMETERS = {
+    **DECISION_METHODS,
     'browser.lifecycle': ({'action'}, set()),
     'authorize': ({'uid'}, set()),
     'dialogues.authorize': (set(), set()),
@@ -1239,6 +1277,8 @@ def validate_params(method, params):
     required, optional = PARAMETERS[method]
     if not isinstance(params, dict) or not required <= set(params) or set(params) - required - optional:
         raise ValueError('Invalid params')
+    if method in DECISION_METHODS:
+        validate_decision_params(method, params)
     if method == 'ingress.development-bind' and (not parse_request(params['text'])
             or not isinstance(params['inputId'], str) or not re.fullmatch(r'[0-9a-f]{64}', params['inputId'])):
         raise ValueError('Invalid development input')
