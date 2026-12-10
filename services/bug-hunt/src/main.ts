@@ -156,7 +156,9 @@ export async function startRuntime(cfg=loadConfig()){
         return store.remediation(p,action);
        }
        if (endpoint==="operator-list") {
-        validateOperator(action,["summary"]);
+        validateOperator(action,["summary","problems","problem-cases","problem-finding"]);
+        if(action.action==="problem-finding")return store.readProblemFinding(p,action);
+        if(action.action!=="summary")return store.operatorProblems(p,action);
         return store.operatorSummary(p);
        }
        validateOperator(action,["task-read"]);
@@ -221,6 +223,8 @@ export async function startRuntime(cfg=loadConfig()){
   mcp=await startMcp(cfg.mcp,gate,authorization=>codexPrincipal(wire,cfg.mcp.principalsFile,authorization),executeAgent,executeSystem,executeVerification,async(op,p,input,ctx)=>{
    if (p.source!=="codex" || (!p.installationInvestigator && !cfg.mcp.investigators?.includes(p.actorId))) throw new Fault("FORBIDDEN");
    const store=makeStore(ctx.deadlineAt);
+   if(op==="corrections")return store.settleSourceCorrections(p,input);
+   if(op==="link")return store.linkInvestigations(p,input);
    if(op==="dispatch")return store.markInvestigationDispatch(p,input);
    if(op==="recover")return store.recoverInvestigationBatch(p,input);
    if(op==="list")return store.listInvestigationQueue(p,input);

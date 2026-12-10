@@ -11,7 +11,7 @@ const object = (properties: Record<string, object>, required = Object.keys(prope
 });
 
 export const resultSchema = object({
- verdict: {enum: ["confirmed", "expected_behavior", "fixed", "insufficient_evidence"]},
+ verdict: {enum: ["confirmed", "expected_behavior", "fixed", "obsolete", "insufficient_evidence"]},
  description: text,
  evidence: {type: "array", items: object({source: text, observed_at: {type: "string", format: "date-time"}, fact: text})},
  scope: object({component_version: text, commit_sha: text, deployment_revision: text}, []),
@@ -21,6 +21,8 @@ export const resultSchema = object({
 export const investigationSchemas = {
  list: schemas.list,
  card: object({case_id: uuid}),
+ corrections: object({request_id:uuid,case_ids:{type:"array",minItems:1,maxItems:limits.maxPage,uniqueItems:true,items:uuid}}),
+ link: object({request_id:uuid,representative:uuid,investigation_ids:{type:"array",minItems:2,uniqueItems:true,items:uuid},explanation:text}),
  recover: object({request_id: uuid}),
  dispatch: object({request_id: uuid, investigation_id: uuid}),
  claim: object({request_id: uuid, batch_id: uuid, current_check:object({representative:uuid,proof_hash:{type:"string",pattern:"^[a-f0-9]{64}$"},commit_sha:{type:"string",pattern:"^[a-f0-9]{40}$"}}), expected_case_revision:{type:"integer",minimum:1,maximum:2147483647}, previous_investigation_id: uuid, case_id: uuid, component: {enum:["agent","hermes"]}}, ["request_id"]),
@@ -31,7 +33,7 @@ export const investigationSchemas = {
 export const requestWitnessSource="ansible:brai-dev-bug-hunt:report_changed_payload_rejected";
 
 export type DiagnosticResult = {
- verdict: "confirmed" | "expected_behavior" | "fixed" | "insufficient_evidence";
+ verdict: "confirmed" | "expected_behavior" | "fixed" | "obsolete" | "superseded" | "insufficient_evidence";
  description: string;
  evidence: {source: string; observed_at: string; fact: string}[];
  scope: Partial<Record<"component_version" | "commit_sha" | "deployment_revision", string>>;
@@ -46,6 +48,8 @@ addFormats.default(ajv);
 const validators = {
  list: ajv.compile(investigationSchemas.list),
  card: ajv.compile(investigationSchemas.card),
+ corrections: ajv.compile(investigationSchemas.corrections),
+ link: ajv.compile(investigationSchemas.link),
  recover: ajv.compile(investigationSchemas.recover),
  dispatch: ajv.compile(investigationSchemas.dispatch),
  claim: ajv.compile(investigationSchemas.claim),

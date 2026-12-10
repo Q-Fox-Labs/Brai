@@ -4,6 +4,7 @@ import { Archive, ArrowDown, Check, ChevronRight, Inbox, RefreshCw, Search, Slid
 import { Button } from "@/components/ui/button";
 import type { BugHuntRequest } from "./api";
 import { OperatorStatistics } from "./operator";
+import { Problems } from "./problems";
 import { Repeats } from "./repeats";
 import { searchOperatorPage, type QueueFilters } from "./queue-search";
 import { formatDate, mergePage, sources, states, type Coverage, type Page, type ReviewState, type SearchRow, type Summary } from "./model";
@@ -26,6 +27,8 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
   locked: boolean; refreshed: number; showGroups: boolean; onToggleGroups: () => void;
 }) {
   const [view, setView] = useState<ReviewState | "">(admin ? "new" : "");
+  const [problems, setProblems] = useState(admin);
+  const showingProblems = admin && problems && !showGroups;
   const [query, setQuery] = useState("");
   const [submitted, setSubmitted] = useState("");
   const [draft, setDraft] = useState(noFilters);
@@ -43,7 +46,7 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
   const filterCount = Object.values(filters).filter(Boolean).length;
 
   useEffect(() => {
-    if (showGroups) return;
+    if (showGroups || showingProblems) return;
     const controller = new AbortController();
     const isMore = more?.key === requestKey;
     setLoading(true);
@@ -73,7 +76,7 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
     }).catch((failure: Error) => { if (!controller.signal.aborted) setError(failure.message); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [request, admin, view, submitted, filters, reload, refreshed, more, requestKey, showGroups]);
+  }, [request, admin, view, submitted, filters, reload, refreshed, more, requestKey, showGroups, showingProblems]);
 
   function refresh() { setMore(null); setReload(value => value + 1); }
   function clearFilters() { setDraft(noFilters); setFilters(noFilters); setQuery(""); setSubmitted(""); setMore(null); setFilterError(""); }
@@ -81,18 +84,20 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
     <h1 className="sr-only">{admin ? "Bug Hunt" : "Наблюдения"}</h1>
     <div className="bh-queue-nav">
       <nav className="bh-views" aria-label="Разделы наблюдений">
-        {views.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-pressed={!showGroups && view === id}
-          onClick={() => { if (showGroups) onToggleGroups(); if (view !== id) { setMore(null); setView(id); } }}>{Icon && <Icon aria-hidden="true" />}{admin && id === "new" ? "К разбору" : label}</button>)}
+        {admin && <button type="button" aria-pressed={showingProblems} onClick={() => { setProblems(true); if (showGroups) onToggleGroups(); }}>Проблемы</button>}
+        {views.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-pressed={!showingProblems && !showGroups && view === id}
+          onClick={() => { setProblems(false); if (showGroups) onToggleGroups(); if (view !== id) { setMore(null); setView(id); } }}>{Icon && <Icon aria-hidden="true" />}{admin && id === "new" ? "К разбору" : label}</button>)}
         {admin && <button type="button" aria-pressed={showGroups} onClick={()=>{if(!showGroups)onToggleGroups();}}>Статистика</button>}
         {!admin && <button type="button" aria-pressed={showGroups} onClick={() => { if (!showGroups) onToggleGroups(); }}>Повторы</button>}
       </nav>
-      <Button variant="ghost" size="icon" title={showGroups ? (admin ? "Обновить статистику" : "Обновить повторы") : "Обновить очередь"}
-        aria-label={showGroups ? (admin ? "Обновить статистику" : "Обновить повторы") : "Обновить очередь"} disabled={loading && !showGroups} onClick={refresh}><RefreshCw /></Button>
+      <Button variant="ghost" size="icon" title={showGroups ? (admin ? "Обновить статистику" : "Обновить повторы") : showingProblems ? "Обновить проблемы" : "Обновить очередь"}
+        aria-label={showGroups ? (admin ? "Обновить статистику" : "Обновить повторы") : showingProblems ? "Обновить проблемы" : "Обновить очередь"} disabled={loading && !showGroups && !showingProblems} onClick={refresh}><RefreshCw /></Button>
     </div>
     {showGroups && admin && <OperatorStatistics request={request} refresh={reload+refreshed} />}
     {showGroups && !admin && <Repeats request={request} refresh={reload} selected={selected} locked={locked} onOpen={onSelect}
       onShowAll={() => { clearFilters(); setView(""); onToggleGroups(); }} />}
-    {!showGroups && <>
+    {showingProblems && <Problems request={request} refresh={reload+refreshed} onOpen={onSelect} locked={locked}/>}
+    {!showGroups && !showingProblems && <>
       <div className="bh-tools">
         <form className="bh-search" onSubmit={event => {
           event.preventDefault();

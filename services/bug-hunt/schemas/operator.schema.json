@@ -95,6 +95,19 @@
       ],
       "additionalProperties": false
     },
+    "problems": {
+      "type":"object","additionalProperties":false,"required":["action"],
+      "properties":{"action":{"const":"problems"},"cursor":{"type":"string","maxLength":2048},"limit":{"type":"integer","minimum":1,"maximum":100}}
+    },
+    "problem-cases": {
+      "type":"object","additionalProperties":false,"required":["action","problem_id"],
+      "properties":{"action":{"const":"problem-cases"},"problem_id":{"type":"string","format":"uuid"},"cursor":{"type":"string","maxLength":2048},"limit":{"type":"integer","minimum":1,"maximum":100}}
+    },
+
+    "problems-response": {"type": "object", "additionalProperties": false, "properties": {"items": {"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {"id": {"type": "string", "format": "uuid"}, "title": {"type": "string"}, "member_count": {"type": "integer", "minimum": 1}, "confirmed_count": {"type": "integer", "minimum": 1}, "updated_at": {"type": "string", "format": "date-time"}}, "required": ["id", "title", "member_count", "confirmed_count", "updated_at"]}}, "next_cursor": {"type": ["string", "null"]}}, "required": ["items", "next_cursor"]},
+    "problem-cases-response": {"type": "object", "additionalProperties": false, "properties": {"items": {"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {"id": {"type": "string", "format": "uuid"}, "title": {"type": "string"}, "problem_title": {"type": "string"}, "source": {"type": "string"}, "component_id": {"type": "string"}, "investigation_id": {"type": ["string", "null"], "format": "uuid"}, "verdict": {"type": ["string", "null"]}, "scope": {"type": ["object", "null"], "additionalProperties": {"type": "string"}}, "updated_at": {"type": "string", "format": "date-time"}, "report_id": {"type": "string", "format": "uuid"}}, "required": ["id", "title", "problem_title", "source", "component_id", "investigation_id", "verdict", "scope", "updated_at", "report_id"]}}, "next_cursor": {"type": ["string", "null"]}}, "required": ["items", "next_cursor"]},
+    "problem-finding": {"type": "object", "additionalProperties": false, "properties": {"action": {"const": "problem-finding"}, "problem_id": {"type": "string", "format": "uuid"}, "investigation_id": {"type": "string", "format": "uuid"}}, "required": ["action", "problem_id", "investigation_id"]},
+    "problem-finding-response": {"type": "object", "additionalProperties": false, "properties": {"id": {"type": "string", "format": "uuid"}, "case_id": {"type": "string", "format": "uuid"}, "result": {"type": "object", "additionalProperties": false, "properties": {"verdict": {"enum": ["confirmed", "expected_behavior", "fixed", "insufficient_evidence"]}, "scope": {"type": "object", "additionalProperties": {"type": "string"}}, "description": {"type": "string"}, "evidence": {"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {"source": {"type": "string"}, "observed_at": {"type": "string", "format": "date-time"}, "fact": {"type": "string"}}, "required": ["source", "observed_at", "fact"]}}, "advice": {"type": "object", "additionalProperties": false, "properties": {"kind": {"type": "string"}, "text": {"type": "string"}}, "required": ["kind", "text"]}}, "required": ["verdict", "scope", "description", "evidence"]}}, "required": ["id", "case_id", "result"]},
     "summary": {
       "type": "object",
       "properties": {
