@@ -53,7 +53,7 @@ export async function exchange(store:Store,owner:string,raw:unknown,afterRespons
    const request_id=contextId(args.request_id,dialogue,'server');
    const inputs=input?args.messages.map((message:{id:string})=>message.id):[];
    try{
-    return {...receipt,context:await store.pullThread(owner,dialogue,request_id,inputs,afterResponse,context?.reset===true)};
+    return {...receipt,...(input?{source_ref:await store.timelineRef(owner,dialogue)}:{}),context:await store.pullThread(owner,dialogue,request_id,inputs,afterResponse,context?.reset===true)};
    }catch(error){
     return {...receipt,context_error:{code:error instanceof DialoguesFault?error.code:'CONTEXT_UNAVAILABLE'}};
    }

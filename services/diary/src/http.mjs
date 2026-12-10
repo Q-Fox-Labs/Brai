@@ -12,7 +12,7 @@ const uuid={type:'string',format:'uuid'};
 const toolList=[
  {name:'diary_list',description:'Читает собственные записи дневника, 50 на страницу.',inputSchema:schema({offset:{type:'integer',minimum:0}},[])},
  {name:'diary_get',description:'Читает собственную запись, raw, исправленный текст и происхождение даты.',inputSchema:schema({id:uuid},['id'])},
- {name:'diary_create_text',description:'Сохраняет точный текст в собственный дневник. Неизвестная дата остаётся null; requestId повторяется точно.',inputSchema:schema({requestId:uuid,title:{type:'string'},text:{type:'string'},eventDate:{type:['string','null']}},['requestId','text'])}
+ {name:'diary_create_text',description:'Сохраняет точный текст в собственный дневник. Неизвестная дата остаётся null; requestId повторяется точно.',inputSchema:schema({requestId:uuid,title:{type:'string'},text:{type:'string'},eventDate:{type:['string','null']},timelineLinks:{"type":"array","items":{"type":"object","additionalProperties":false,"required":["event_id","evidence"],"properties":{"event_id":{"type":"string","format":"uuid"},"evidence":{"type":"string","minLength":1}}}}},['requestId','text'])}
 ];
 async function body(req,max=2*1024*1024){const parts=[];let size=0;for await(const part of req){size+=part.length;if(size>max)throw new DiaryFault('TOO_LARGE',413);parts.push(part);}try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts,size)));}catch{throw new DiaryFault('INVALID_ARGUMENT');}}
 function send(res,status,value){if(res.destroyed||res.writableEnded)return;const bytes=Buffer.from(JSON.stringify(value));if(bytes.length>4*1024*1024)throw new DiaryFault('TOO_LARGE',413);res.writeHead(status,{'content-type':'application/json','cache-control':'private, no-store','x-content-type-options':'nosniff'});res.end(bytes);}
@@ -27,6 +27,12 @@ export function createDiaryServer(cfg,store,ports){
    const url=new URL(req.url,'http://diary');
    if(req.method==='GET'&&url.pathname==='/health'){send(res,200,{status:'ready'});return;}
    const user=await ports.authenticate(req);
+   const timelineRef=req.method==='HEAD'&&/^\/internal\/timeline-ref\/([a-f0-9-]{36})$/i.exec(url.pathname);
+   if(timelineRef){
+    if(!req.headers.authorization||req.headers['x-brai-user-id']!==user.id||req.headers['x-brai-profile-id']!==user.profileId)throw new DiaryFault('FORBIDDEN',403);
+    const entry=await store.get(user.id,id(timelineRef[1]));
+    res.writeHead(entry.profileId===user.profileId?204:404,{'cache-control':'no-store'});res.end();return;
+   }
    const mutation=req.method!=='GET'&&req.method!=='HEAD';
    if(req.headers.origin&&req.headers.origin!==cfg.origin)throw new DiaryFault('ORIGIN',403);
    if(mutation&&!req.headers.authorization&&req.headers.origin!==cfg.origin)throw new DiaryFault('ORIGIN',403);

@@ -3,6 +3,10 @@
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {serviceDataScope} from '../../auth/contracts/service-data-scope.mjs';
 import {DiaryFault,id} from './domain.mjs';
+import {runTerra} from './terra.mjs';
+import {editorDraft} from './editor.mjs';
+import {timelineClient} from './timeline.mjs';
+import {normalizeWhen} from '../../timeline/src/time.mjs';
 import {correctWithLuna} from './luna.mjs';
 import {prepareAudioFiles} from './audio.mjs';
 import {createReadStream} from 'node:fs';
@@ -109,7 +113,22 @@ export function createAdapters(cfg,nc){
    return {version:1,sampleRate:files.sampleRate,totalFrames:files.totalFrames,durationSeconds:files.durationSeconds,parts};
   }finally{await files.cleanup();}
  }
- return {authenticate,active,prepared,file,prepareAudio,
+ const timeline=timelineClient(cfg.timeline);
+ const editorReady=async e=>{
+  const u=await active(e.ownerId,e.profileId);
+  if(!['user','admin','creator'].includes(u.role))throw new DiaryFault('USER_REVOKED',403);
+  if(!cfg.timeline?.bindings?.some(b=>b.owner===e.ownerId&&b.profile===e.profileId))throw new DiaryFault('TIMELINE_NOT_CONFIGURED',503);
+ };
+ return {authenticate,active,prepared,file,prepareAudio,timeline,editorReady,
+  async edit(e){
+   const turn=async()=>{
+    const pages=[];let cursor;
+    do{const page=await timeline(e,'timeline_turn',{request_id:e.requestId,...(cursor?{cursor}:{})});pages.push(page);cursor=page.next_cursor;}while(cursor);
+    return pages.length===1?pages[0]:pages;
+   };
+   const draft=editorDraft(e,turn,w=>{try{return normalizeWhen(w,Date.now());}catch{throw new DiaryFault('INVALID_ARGUMENT');}});
+   return runTerra(cfg.terra??{socketUrl:'ws+unix:/run/diary-codex/control.sock:/',cwd:'/tmp'},draft,()=>editorReady(e));
+  },
   async transcriptionStatus(e){
    const part=e.audioProcessing?.parts.find(p=>typeof p.rawText!=='string');
    return transcription(e,'request.submit',{clientIdempotencyKey:part?partKey(e,part):e.id,audioArtifactId:part?.artifactId??e.audioArtifactId,requestedModel:null,deadlineAt:null});

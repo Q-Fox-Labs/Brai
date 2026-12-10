@@ -1,0 +1,79 @@
+{
+  "formatVersion": 1,
+  "id": "timeline",
+  "type": "container",
+  "status": "active",
+  "environments": [
+    "dev"
+  ],
+  "executableSources": [
+    "services/timeline/src/main.mjs",
+    "services/timeline/src/migrate.mjs"
+  ],
+  "inputs": {
+    "build": [],
+    "runtime": [
+      "services/timeline/src/http.mjs",
+      "services/timeline/src/main.mjs",
+      "services/timeline/src/migrate.mjs",
+      "services/timeline/src/store.mjs",
+      "services/timeline/src/time.mjs",
+      "services/timeline/contracts/tools.json",
+      "services/timeline/migrations/001.sql",
+      "services/timeline/package.json",
+      "services/timeline/CONTRACT.md"
+    ],
+    "checks": [
+      "services/timeline/tests/postgres.test.mjs"
+    ]
+  },
+  "dependencies": [
+    {
+      "id": "auth",
+      "inputs": [
+        "services/auth/contracts/**"
+      ],
+      "delivery": []
+    }
+  ],
+  "commands": {
+    "build": "npm run build",
+    "check": "node --test tests/*.test.mjs"
+  },
+  "delivery": {
+    "kind": "oci-context",
+    "files": [
+      "services/timeline/package.json",
+      "services/timeline/CONTRACT.md",
+      "services/timeline/src",
+      "services/timeline/contracts",
+      "services/timeline/migrations"
+    ],
+    "entrypoints": [
+      "services/timeline/src/main.mjs",
+      "services/timeline/src/migrate.mjs"
+    ],
+    "smokeImports": [
+      "services/timeline/src/time.mjs"
+    ],
+    "systemRequirements": [
+      "Node.js 24.22.1",
+      "PostgreSQL, NATS Auth identity-get"
+    ]
+  },
+  "deploy": {
+    "units": [
+      "timeline",
+      "timeline-migrate"
+    ],
+    "migrations": [
+      "services/timeline/migrations/001.sql"
+    ],
+    "health": "Authenticated MCP and GET /health with the sys_sources database probe"
+  },
+  "npm": {
+    "workspaces": [
+      "services/timeline"
+    ]
+  }
+}

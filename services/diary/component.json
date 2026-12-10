@@ -30,7 +30,10 @@
       "services/diary/src/recovery.mjs",
       "services/diary/src/store.mjs",
       "services/diary/src/http.mjs",
-      "services/diary/src/audio.mjs"
+      "services/diary/src/audio.mjs",
+      "services/diary/src/editor.mjs",
+      "services/diary/src/terra.mjs",
+      "services/diary/src/timeline.mjs"
     ],
     "checks": [
       "services/diary/tests/recovery.test.mjs",
@@ -40,7 +43,8 @@
       "services/diary/tests/audio.test.mjs",
       "services/diary/tests/parts.test.mjs",
       "services/diary/tests/retry-http.test.mjs",
-      "services/diary/tests/transcription-contract.test.mjs"
+      "services/diary/tests/transcription-contract.test.mjs",
+      "services/diary/tests/terra-live.mjs"
     ]
   },
   "dependencies": [
@@ -68,6 +72,17 @@
         "services/transcription/schemas/**"
       ],
       "delivery": []
+    },
+    {
+      "id": "timeline",
+      "inputs": [
+        "services/timeline/CONTRACT.md",
+        "services/timeline/contracts/**",
+        "services/timeline/src/time.mjs"
+      ],
+      "delivery": [
+        "services/timeline/src/time.mjs"
+      ]
     }
   ],
   "commands": {

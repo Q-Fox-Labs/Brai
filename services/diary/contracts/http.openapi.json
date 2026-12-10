@@ -479,6 +479,27 @@
               "null"
             ],
             "format": "date"
+          },
+          "timelineLinks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "event_id",
+                "evidence"
+              ],
+              "properties": {
+                "event_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "evidence": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
           }
         },
         "required": [
@@ -787,6 +808,10 @@
                 "maximum": 128
               }
             }
+          },
+          "timelineStatus": {
+            "type": "object",
+            "description": "Обработка редактором и доставка событий, включая число принятых квитанций."
           }
         }
       },
@@ -828,6 +853,10 @@
           },
           "audioProgress": {
             "$ref": "#/components/schemas/Entry/properties/audioProgress"
+          },
+          "timelineStatus": {
+            "type": "object",
+            "description": "Обработка редактором и доставка событий, включая число принятых квитанций."
           }
         }
       },

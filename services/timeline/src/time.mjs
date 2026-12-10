@@ -103,7 +103,7 @@ export function layers(events,now,cal) {
   }
   for(const [key,rows] of Object.entries(result))rows.sort((a,b)=>
     Number(!!b.ongoing)-Number(!!a.ongoing)||(key==='on_this_day'?-1:1)*compare(a.date,b.date)||
-    compare(a.start??'',b.start??'')||compare(a.id,b.id));
+    (a.start&&b.start?compare(Date.parse(a.date+'T'+a.start),Date.parse(b.date+'T'+b.start)):compare(a.start??'',b.start??''))||compare(a.id,b.id));
   return result;
 }
 export function changes(previous,current) {

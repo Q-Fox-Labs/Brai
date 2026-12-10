@@ -18,6 +18,11 @@ SYNTHESIS_TOOL = 'local_ai_invoke_synthesize'
 # AIDEV-NOTE: Local AI уже даёт синтезу 180 секунд; штатный command provider ждёт 200.
 SYNTHESIS_BROKER_TIMEOUT = 200
 DIALOGUES_RECEIPTS = {}
+TIMELINE_INSTANCE = str(uuid.uuid4())
+TIMELINE_RECEIPTS = {}
+TIMELINE_PENDING = {}
+TIMELINE_NAMES = {'timeline_turn','timeline_record','timeline_get','timeline_search','timeline_search_time',
+                  'diary_get','diary_create_text','diary_list'}
 
 
 def dialogues_call_scope(name, arguments):
@@ -248,6 +253,27 @@ def handle(method, params):
         name, arguments = params.get('name'), params.get('arguments', {})
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise ValueError('Invalid tool call')
+        if name in TIMELINE_NAMES:
+            scope = broker_call('timeline.scope', {})
+            key = scope['thread']
+            if name == 'timeline_turn':
+                # Зафиксировать базу при первом запросе данного хода, включая все страницы и повторы.
+                previous = TIMELINE_PENDING.get(key)
+                if not previous or previous[0] != scope['turn']:
+                    TIMELINE_PENDING[key] = (scope['turn'], TIMELINE_RECEIPTS.get(key))
+                receipt = TIMELINE_PENDING[key][1]
+                arguments = {**arguments, 'request_id': scope['turn']}
+                if receipt:
+                    arguments['receipt'] = receipt[1]
+                else:
+                    arguments.pop('receipt', None)
+            result = broker_call('timeline.call', {'name':name, 'turnId':scope['turn'], 'instance':TIMELINE_INSTANCE, 'args':arguments})
+            content = result.get('structuredContent', {})
+            if name == 'timeline_turn' and not result.get('isError') and not content.get('next_cursor'):
+                version = int(content['version'])
+                if version >= TIMELINE_RECEIPTS.get(key, (0, None))[0]:
+                    TIMELINE_RECEIPTS[key] = (version,content['delivery_id'])
+            return result
         if name == 'storage_files':
             result = broker_call('storage.files', arguments)
             return {'content':[{'type':'text','text':json.dumps(result,ensure_ascii=False)}], 'structuredContent':result}
