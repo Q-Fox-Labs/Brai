@@ -16,7 +16,7 @@ function inspection(overrides={}) {
  const state = [id,'/brai-release-diary',endpoint.imageId,true,'healthy','1000:1000',
   {'com.docker.compose.project':'brai-release-diary','com.docker.compose.service':'diary'},
   ['/usr/local/bin/node'],['src/main.mjs'],mounts,
-  {brai_release_artifacts_internal:{},brai_release_database_private:{},brai_release_nats_private:{}},{},true];
+  {brai_release_artifacts_internal:{},brai_release_database_private:{},brai_release_nats_private:{}},{},true,1234];
  return Buffer.from(Object.assign(state,overrides).map(v=>JSON.stringify(v)).join('\n'));
 }
 test('Diary is listed only for an exact owner and profile; calls resolve the container afresh',async()=>{
@@ -32,7 +32,7 @@ test('Diary is listed only for an exact owner and profile; calls resolve the con
  };
  for(const profile of [{...user,userId:'other'},{...user,profileId:'other'}])
   assert.equal(createOwnerDiary(profile,endpoint,docker),null);
- const client=createOwnerDiary(user,endpoint,docker);
+ const client=createOwnerDiary(user,endpoint,docker,async pid=>assert.equal(pid,1234));
  assert.deepEqual(client.list().map(t=>t.name),['diary_list','diary_get','diary_create_text']);
  const uuid='3ca93f4f-dd7a-49ce-aa00-870185914124';
  await client.call('diary_create_text',{requestId:uuid,text:'Первая строка.\nПоследняя строка.'});
@@ -48,6 +48,18 @@ test('Diary fails closed when the selected image, mount or network changes',asyn
   const client=createOwnerDiary(user,endpoint,async args=>{
    assert.equal(args[0],'inspect');return inspection(override);
   });
-  await assert.rejects(client.call('diary_list',{}),/DIARY_UNAVAILABLE/);
+  await assert.rejects(client.call('diary_list',{}),/UPSTREAM_UNAVAILABLE/);
  }
+});
+
+test('replacing a live Diary binding stops before a write or a read result', async()=>{
+ let checks=0, executions=0;
+ const client=createOwnerDiary(user,endpoint,async args=>{
+  if(args[0]==='inspect')return inspection();
+  executions++;return Buffer.from('{"entries":[]}');
+ },async()=>{if(++checks>=2)throw Error('fixture mount changed');});
+ await assert.rejects(client.call('diary_list',{}),/UPSTREAM_UNAVAILABLE/);
+ assert.equal(executions,1);
+ await assert.rejects(client.call('diary_create_text',{requestId:'3ca93f4f-dd7a-49ce-aa00-870185914124',text:'День'}),/OUTCOME_UNKNOWN/);
+ assert.equal(executions,1);
 });

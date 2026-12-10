@@ -77,7 +77,7 @@ def broker_call(method, params, *, path=None, timeout=120):
 def diary_transcript_args(arguments):
     """Resolve an exact, complete STT receipt in the current worker's private home."""
     operation = arguments.get('operationId')
-    if (set(arguments) - {'operationId', 'title', 'eventDate'}
+    if (set(arguments) != {'operationId'}
             or not isinstance(operation, str) or not re.fullmatch('[a-f0-9]{64}', operation)):
         raise ValueError('Invalid transcript receipt')
     folder = Path(os.environ['HERMES_HOME']) / 'workspace' / '.stt-progress'
@@ -102,8 +102,8 @@ def diary_transcript_args(arguments):
         os.close(directory)
     if not row or not isinstance(row[0], str) or not row[0].strip():
         raise ValueError('Transcript unavailable')
-    return {'requestId': str(uuid.uuid5(uuid.NAMESPACE_URL, 'urn:brai:diary:transcript:' + operation)), 'text': row[0],
-            **{k: v for k, v in arguments.items() if k != 'operationId'}}
+    request_id = uuid.uuid5(uuid.NAMESPACE_URL, 'urn:brai:diary:transcript:' + operation)
+    return {'requestId': str(request_id), 'text': row[0]}
 
 
 def handle(method, params):
@@ -162,8 +162,7 @@ def handle(method, params):
             client_tools.append({'name': 'diary_save_transcript',
                 'description': 'Сохрани полную расшифровку без пересказа, когда из содержания и контекста ясно, что это запись Дневника. Обычную голосовую просьбу выполни. Если назначение неоднозначно, уточни у автора.',
                 'inputSchema': {'type': 'object', 'additionalProperties': False, 'required': ['operationId'],
-                                'properties': {'operationId': {'type': 'string', 'pattern': '^[a-f0-9]{64}$'},
-                                               'title': {'type': 'string'}, 'eventDate': {'type': ['string', 'null']}}}})
+                                'properties': {'operationId': {'type': 'string', 'pattern': '^[a-f0-9]{64}$'}}}})
         if role in ('creator', 'admin') and result.get('devRelease') is True:
             client_tools.append({'name':'brai_dev_release',
                 'description':'Запустить выпуск точного commit в DEV или проверить состояние по идентификатору операции. При неизвестном результате проверяй тот же идентификатор, не повторяй выпуск.',
@@ -267,8 +266,17 @@ def handle(method, params):
         thread, arguments = dialogues_call_scope(name, arguments)
         try:
             result = broker_call('tools.call', {'name': name, 'args': arguments})
-        except TimeoutError:
-            if name not in ('dialogues_exchange', 'dialogues_context_ack'):
+        except (TimeoutError, ConnectionError) as error:
+            if name in ('diary_get', 'diary_list', 'diary_create_text'):
+                reason = (getattr(error, 'diagnostic', None) or {}).get('reason')
+                if reason not in ('FORBIDDEN', 'NOT_FOUND', 'INVALID_ARGUMENT', 'CONFLICT', 'OUTCOME_UNKNOWN'):
+                    reason = 'OUTCOME_UNKNOWN' if name == 'diary_create_text' else 'UPSTREAM_UNAVAILABLE'
+                report = {'code': reason}
+                if reason == 'OUTCOME_UNKNOWN':
+                    report['requestId'] = arguments['requestId']
+                    report['next_action'] = 'Повтори прежнюю квитанцию или requestId, чтобы сверить запись.'
+                return {'isError': True, 'content': [{'type': 'text', 'text': json.dumps(report, ensure_ascii=False)}]}
+            if not isinstance(error, TimeoutError) or name not in ('dialogues_exchange', 'dialogues_context_ack'):
                 raise
             message = {'code': 'DEADLINE_EXCEEDED',
                        'next_action': 'Вызови bug_hunt_help, зарегистрируй тайм-аут и продолжай работу. Сверь исход по прежнему request_id.'}

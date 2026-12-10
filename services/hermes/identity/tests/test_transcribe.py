@@ -550,9 +550,9 @@ class DiaryTranscriptReceiptTests(unittest.TestCase):
                 db.execute('CREATE TABLE job(result TEXT)')
                 db.execute('INSERT INTO job VALUES(?)', (original,))
             path.chmod(0o600)
-            args = diary_transcript_args({'operationId': operation, 'title': 'День'})
+            args = diary_transcript_args({'operationId': operation})
             self.assertEqual(args['text'], original)
-            self.assertEqual(args, diary_transcript_args({'operationId': operation, 'title': 'День'}))
+            self.assertEqual(args, diary_transcript_args({'operationId': operation}))
             self.assertEqual(str(uuid.UUID(args['requestId'])), args['requestId'])
             with self.assertRaises(ValueError):
                 diary_transcript_args({'operationId': operation, 'ownerId':'other'})

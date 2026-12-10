@@ -702,7 +702,8 @@ class Broker:
             if name.startswith('mcp__brai__'):
                 short = name.removeprefix('mcp__brai__')
                 catalog = await self.control.call('tools.list', {'uid': peer_uid})
-                allowed = any(tool.get('name') == short for tool in catalog['tools']) or (
+                resolved = 'diary_create_text' if short == 'diary_save_transcript' and state['role'] != 'guest' else short
+                allowed = any(tool.get('name') == resolved for tool in catalog['tools']) or (
                     short in TOOL_POLICY['guestClient'] if state['role'] == 'guest' else short in (
                     'create_text_file','create_document_file','create_spreadsheet_file','read_text_file','fetch_file','publish_file','brai_login','brai_telegram_accounts','brai_telegram_link_account','brai_telegram_unlink_account'))
             if name == 'mcp__brai__brai_dev_release':
@@ -738,7 +739,8 @@ class Broker:
             if name.startswith('mcp__brai__'):
                 short = name.removeprefix('mcp__brai__')
                 catalog = await self.control.call('tools.list', {'uid': peer_uid})
-                allowed = any(tool.get('name') == short for tool in catalog['tools']) or (
+                resolved = 'diary_create_text' if short == 'diary_save_transcript' and profile['role'] != 'guest' else short
+                allowed = any(tool.get('name') == resolved for tool in catalog['tools']) or (
                     short in TOOL_POLICY['guestClient'] if profile['role'] == 'guest' else short in (
                     'create_text_file','create_document_file','create_spreadsheet_file','read_text_file','fetch_file','publish_file','brai_login','brai_telegram_accounts','brai_telegram_link_account','brai_telegram_unlink_account'))
             if name == 'mcp__brai__brai_dev_release':

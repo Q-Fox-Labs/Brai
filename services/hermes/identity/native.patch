@@ -1559,7 +1559,29 @@ index e9819bc..800c70d 100644
 
 --- a/plugins/platforms/telegram/adapter.py
 +++ b/plugins/platforms/telegram/adapter.py
-@@ -3699,6 +3699,17 @@
+@@ -596,6 +596,9 @@
+     def __init__(self, config: PlatformConfig):
+         super().__init__(config, Platform.TELEGRAM)
+         extra = self.config.extra
++        if "BRAI_TELEGRAM_LOCAL_SOCKET" in os.environ or "BRAI_TELEGRAM_LOCAL_ROOT" in os.environ:
++            from identity.telegram_local_audio import configure_local_api
++            configure_local_api(extra)
+         self._app: Optional[Application] = None
+         self._seen_update_ids: dict = {}
+         self._inflight_update_ids: dict = {}
+@@ -2993,6 +2996,10 @@
+                 kwargs["limits"] = _pool_limits
+             return kwargs
+-
++
++        if "BRAI_TELEGRAM_LOCAL_SOCKET" in os.environ or "BRAI_TELEGRAM_LOCAL_ROOT" in os.environ:
++            from identity.telegram_local_audio import unix_requests
++            return unix_requests(self, request_kwargs, _pool_limits, _updates_limits, HTTPXRequest)
++
+         disable_fallback = os.getenv("HERMES_TELEGRAM_DISABLE_FALLBACK_IPS", "").strip().lower() in {"1", "true", "yes", "on"}
+         fallback_ips = [] if disable_fallback else self._fallback_ips()
+         if not fallback_ips and not disable_fallback:
+@@ -3698,6 +3705,17 @@
          chunks: list[str] = []
          delivered: list[str] = []
          try:
@@ -1725,7 +1747,7 @@ index e9819bc..800c70d 100644
 diff --git a/plugins/image_gen/openai-codex/__init__.py b/plugins/image_gen/openai-codex/__init__.py
 --- a/plugins/image_gen/openai-codex/__init__.py
 +++ b/plugins/image_gen/openai-codex/__init__.py
-@@ -69,6 +69,9 @@
+@@ -69,5 +69,8 @@
      the image request goes to the host the token's credential routes to (pool row /
      ``model.base_url`` / profile override), never a default it does not belong to (#121486).
      ``(None, None)`` without a usable token."""
@@ -1734,21 +1756,3 @@ diff --git a/plugins/image_gen/openai-codex/__init__.py b/plugins/image_gen/open
 +        return shared_provider_credentials()
      try:
          from agent.auxiliary_client import _resolve_codex_credential_and_base
- 
---- a/plugins/platforms/telegram/adapter.py
-+++ b/plugins/platforms/telegram/adapter.py
-@@ -597,4 +597,7 @@
-         super().__init__(config, Platform.TELEGRAM)
-         extra = self.config.extra
-+        if "BRAI_TELEGRAM_LOCAL_SOCKET" in os.environ or "BRAI_TELEGRAM_LOCAL_ROOT" in os.environ:
-+            from identity.telegram_local_audio import configure_local_api
-+            configure_local_api(extra)
-         self._app: Optional[Application] = None
-         self._seen_update_ids: dict = {}
-@@ -2996,2 +2999,6 @@
-+        if "BRAI_TELEGRAM_LOCAL_SOCKET" in os.environ or "BRAI_TELEGRAM_LOCAL_ROOT" in os.environ:
-+            from identity.telegram_local_audio import unix_requests
-+            return unix_requests(self, request_kwargs, _pool_limits, _updates_limits, HTTPXRequest)
-+
-         disable_fallback = os.getenv("HERMES_TELEGRAM_DISABLE_FALLBACK_IPS", "").strip().lower() in {"1", "true", "yes", "on"}
-         fallback_ips = [] if disable_fallback else self._fallback_ips()

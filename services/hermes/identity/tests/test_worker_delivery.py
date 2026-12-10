@@ -151,17 +151,17 @@ class PersonalRichDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call.kwargs['api_kwargs']['message_thread_id'], 7)
 
     async def test_personal_final_deltas_do_not_enter_stream_split_path(self):
-        engine = os.environ.get('BRAI_RICH_TEST_ENGINE')
-        if not engine:
-            self.skipTest('BRAI_RICH_TEST_ENGINE requires the pinned composed engine')
         root = Path(self.temp.name)
         relative = 'gateway/run_turn_runner.py'
         target = root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(Path(engine) / relative, target)
+        fixture = Path(__file__).parent / 'fixtures/ordinary_release' / relative
+        shutil.copyfile(fixture, target)
         patch_text = (Path(__file__).resolve().parents[1] / 'native.patch').read_text()
         marker = '\n--- a/' + relative + '\n+++ b/' + relative + '\n'
-        delta = marker.lstrip('\n') + patch_text.rsplit(marker, 1)[1]
+        sections = (part.split('\n--- a/', 1)[0] for part in patch_text.split(marker)[1:])
+        rich_section, = (part for part in sections if '+            want_stream_deltas = False' in part)
+        delta = marker.lstrip('\n') + rich_section + '\n'
         subprocess.run(['git', 'apply', '--include=' + relative, '-'], cwd=root,
                        input=delta, text=True, check=True, capture_output=True)
         tree = ast.parse(target.read_text())

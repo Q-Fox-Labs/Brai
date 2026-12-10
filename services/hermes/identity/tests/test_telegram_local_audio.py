@@ -4,11 +4,14 @@ from __future__ import annotations
 import ast
 import asyncio
 from contextlib import contextmanager
+from functools import cache
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 from types import MethodType, SimpleNamespace
@@ -24,14 +27,29 @@ except ImportError:
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from files import transport
 from identity import native_ingress
-from identity.telegram_local_audio import audio_hooks, configure_local_api
+from identity.telegram_local_audio import audio_hooks
+
+
+@cache
+def patched_adapter_class():
+    """Наложить поставляемую секцию на исходную fixture в отдельном временном каталоге."""
+    relative = 'plugins/platforms/telegram/adapter.py'
+    identity = Path(__file__).resolve().parents[1]
+    marker = f'--- a/{relative}\n+++ b/{relative}\n'
+    delta = marker + (identity / 'native.patch').read_text().rsplit(marker, 1)[1].split('--- a/', 1)[0]
+    with tempfile.TemporaryDirectory() as directory:
+        target = Path(directory) / relative
+        target.parent.mkdir(parents=True)
+        shutil.copyfile(identity / 'tests/fixtures/ordinary_release' / relative, target)
+        subprocess.run(['git', 'apply', '-'], cwd=directory, input=delta, text=True, check=True)
+        tree = ast.parse(target.read_text())
+    return next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'TelegramAdapter')
 
 
 def pinned_adapter_method(name, **namespace):
-    fixture = Path(__file__).parent / 'fixtures/ordinary_release/plugins/platforms/telegram/adapter.py'
-    tree = ast.parse(fixture.read_text())
-    method, = (node for node in ast.walk(tree) if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef))
-               and node.name == name)
+    fixture = 'plugins/platforms/telegram/adapter.py'
+    method, = (node for node in patched_adapter_class().body
+               if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)) and node.name == name)
     code = ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[]))
     exec(compile(code, str(fixture), 'exec'), namespace)
     return namespace[name]
@@ -324,9 +342,24 @@ class LocalBotTransportTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(NetworkError):
                     await bot.get_updates(timeout=0)
 
+    def construct_adapter(self, extra):
+        # Полный __init__ из поставки. Инициализация базового SDK и его таймеры изолированы.
+        config = SimpleNamespace(extra=extra)
+        adapter = Mock()
+        parent = SimpleNamespace(__init__=lambda value, _: setattr(adapter, 'config', value))
+        adapter._coerce_bool_extra = MethodType(pinned_adapter_method('_coerce_bool_extra'), adapter)
+        initialize = pinned_adapter_method('__init__', os=os, asyncio=asyncio, super=lambda: parent,
+                                           Platform=SimpleNamespace(TELEGRAM='telegram'),
+                                           env_float=lambda _, default: default)
+        with patch.dict(sys.modules, {'hermes_constants': SimpleNamespace(get_hermes_home=lambda: self.path.parent)}):
+            initialize(adapter, config)
+        return adapter
+
     async def test_local_mode_preserves_queue_and_rejects_incomplete_configuration(self):
         extra = {'drop_pending_on_cold_boot': True}
-        configure_local_api(extra)
+        adapter = self.construct_adapter(extra)
+        self.assertIs(adapter._drop_pending_on_cold_boot, False)
+        self.assertEqual(adapter._max_doc_bytes, 2 * 1024**3)
         self.assertEqual(extra, {**self.extra, 'drop_pending_on_cold_boot': False})
         for mode in ('worker', 'ingress'):
             with self.subTest(mode=mode), patch.dict(os.environ, BRAI_IDENTITY_MODE=mode):
@@ -340,7 +373,7 @@ class LocalBotTransportTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         os.environ[name] = value
                     with self.assertRaises(RuntimeError):
-                        configure_local_api({})
+                        self.construct_adapter({})
                     with self.assertRaises(RuntimeError):
                         await self.build(self.adapter)
 
@@ -364,6 +397,10 @@ class LocalBotTransportTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(self.adapter, '_fallback_ips', return_value=['192.0.2.1']) as fallback:
             for key in ('BRAI_TELEGRAM_LOCAL_SOCKET', 'BRAI_TELEGRAM_LOCAL_ROOT', 'HERMES_TELEGRAM_DISABLE_FALLBACK_IPS'):
                 os.environ.pop(key, None)
+            cloud = self.construct_adapter({})
+            self.assertEqual(cloud.config.extra, {})
+            self.assertIs(cloud._drop_pending_on_cold_boot, True)
+            self.assertEqual(cloud._max_doc_bytes, 20 * 1024**2)
             general, polling = await self.build(self.adapter)
             async with general, polling:
                 bot = Bot('123:fixture', request=general, get_updates_request=polling)
