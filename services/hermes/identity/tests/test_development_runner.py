@@ -377,21 +377,13 @@ else:
                 self.assertEqual(await self.request(recheck, request, method='development.status'), UNKNOWN)
         self.assertEqual(len(self.launches()), len(cases))
 
-    async def test_read_only_recovery_timeout_releases_status_without_another_spawn(self):
+    async def test_interrupted_reconciliation_preserves_unknown_receipt(self):
         recheck = AsyncMock(return_value={'allowed': True})
         self.write_fixture(spawn='error')
-        cancelled = asyncio.Event()
-
-        async def slow_recovery(*_):
-            try:
-                await asyncio.Future()
-            finally:
-                cancelled.set()
-
-        with (patch.object(runner.DevelopmentRunner, '_recover_spawn', slow_recovery),
-              patch.object(runner, 'BB_RECOVERY_TIMEOUT', 0.05)):
+        unavailable = AsyncMock(side_effect=ConnectionError('lost read-only query'))
+        with patch.object(runner.DevelopmentRunner, '_recover_spawn', unavailable):
             self.assertEqual(await self.request(recheck), UNKNOWN)
-        self.assertTrue(cancelled.is_set())
+        unavailable.assert_awaited_once()
         self.assertEqual(await self.request(recheck, method='development.status'), UNKNOWN)
         self.assertEqual(await self.request(recheck), UNKNOWN)
         self.assertEqual(len(self.launches()), 1)

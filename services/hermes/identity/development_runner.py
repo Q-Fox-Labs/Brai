@@ -43,7 +43,6 @@ HEX_ID = re.compile(r'[0-9a-f]{64}')
 THREAD_ID = re.compile(r'thr_[a-z0-9]+')
 ENVIRONMENT_ID = re.compile(r'env_[a-z0-9]+')
 BB_THREAD_LIST_PAGE = 200  # Documented default page size of bb thread list.
-BB_RECOVERY_TIMEOUT = 20  # Whole read-only pass while status waits on the existing launch lock.
 CLAIM_PROMPT = (
     'Сначала получи поручение из Hermes. Выполни в рабочем каталоге команду\n\n'
     '/usr/local/bin/brai-dev-development-claim {claim_token}\n\n'
@@ -389,8 +388,7 @@ class DevelopmentRunner:
             try:
                 thread = await self._spawn(target, prompt, title)
             except (OSError, ValueError):
-                async with asyncio.timeout(BB_RECOVERY_TIMEOUT):
-                    thread = await self._recover_spawn(target, prompt.decode(), title, not_before)
+                thread = await self._recover_spawn(target, prompt.decode(), title, not_before)
             self.receipts.started(request_id, thread)
         except (OSError, ValueError, sqlite3.Error):
             LOG.warning('BB launch outcome unknown for development project %s', project)
