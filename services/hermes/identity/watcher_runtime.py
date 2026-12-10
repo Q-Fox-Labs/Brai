@@ -20,7 +20,7 @@ async def execute(worker, owner, request):
     if owner != worker.user_id or not worker.operational.is_set() or worker.release.operation is not None:
         raise PermissionError("Watcher profile unavailable")
     entry = Path(__file__).resolve().parents[2] / "watcher" / "runner.py"
-    child = await asyncio.create_subprocess_exec(sys.executable, "-s", "-P", "-B", str(entry),
+    child = await asyncio.create_subprocess_exec(sys.executable, "-I", "-B", str(entry),
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     try:
         out, _ = await child.communicate(json.dumps(request).encode())

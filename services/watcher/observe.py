@@ -3,9 +3,9 @@
 """Исполнение Watcher под блокировкой одного профиля."""
 import fcntl
 import json
-from datetime import datetime
+from datetime import datetime, timezone as utc_timezone
 
-from .context import build_context, encoded
+from .context import CONTEXT_LIMIT, analysis_reserve, build_context, encoded
 from .schedule import review_window, wake_reasons
 
 
@@ -13,12 +13,14 @@ def reference(entry):
     return encoded([entry["source"], entry["ref"], entry["version"]])
 
 
-def parse_result(raw, known, now):
-    value = json.loads(raw)
-    if not isinstance(value, dict) or not isinstance(value.get("state"), str) or not isinstance(value.get("findings"), list):
+def parse_result(value, known, now):
+    if (not isinstance(value, dict) or "next_check" not in value
+            or not isinstance(value.get("state"), str) or not isinstance(value.get("findings"), list)):
         raise ValueError("invalid watcher decision")
     due = value.get("next_check")
     if due is not None:
+        if not isinstance(due, str):
+            raise ValueError("invalid next wake time")
         stamp = datetime.fromisoformat(due)
         if stamp.tzinfo is None or stamp.timestamp() <= now:
             raise ValueError("invalid next wake time")
@@ -32,6 +34,35 @@ def parse_result(raw, known, now):
         if finding.get("related") is not None and not isinstance(finding["related"], str):
             raise ValueError("invalid related finding")
     return value["state"], due, value["findings"]
+
+
+def model_decision(ports, messages, known, expanded, now):
+    prompt = messages
+    for attempt in range(2):
+        raw = ports.analyze(prompt).strip()
+        lines = raw.splitlines()
+        if len(lines) >= 3 and lines[0].lower() in ("```json", "```") and lines[-1] == "```":
+            raw = "\n".join(lines[1:-1])
+        try:
+            value = json.loads(raw)
+            if isinstance(value, dict) and "read" in value:
+                keys = value["read"]
+                if (set(value) != {"read"} or not isinstance(keys, list) or not keys
+                        or any(not isinstance(key, str) or key in expanded or not known(key) for key in keys)
+                        or len(set(keys)) != len(keys)):
+                    raise ValueError("invalid detail selection")
+                return keys, None
+            return [], parse_result(value, known, now)
+        except ValueError:
+            if attempt:
+                raise
+            correction = {"role":"user","content":"Исправь формат. Верни ровно один JSON-объект по схеме из инструкции. "
+                          "Скопируй нужные key без изменений. Если срока нет, укажи next_check=null."}
+            corrected = [*messages[:-1], correction, messages[-1]]
+            limit = getattr(ports, "limit", CONTEXT_LIMIT)
+            reserve = analysis_reserve(messages[-1], ports.count, ports.reserve, limit)
+            if ports.count(corrected) + reserve <= limit:
+                prompt = corrected
 
 
 def collect(store, sources, read):
@@ -91,12 +122,17 @@ def observe(store, ports, now, slot, timezone, last_human):
         history = json.loads(current["history"])
         selected = []
         def items():
+            review = {"reasons":reasons, "now":datetime.fromtimestamp(now, utc_timezone.utc).isoformat(),
+                      "timezone":timezone}
             for seq, entry in store.pending():
                 item = json.loads(entry)
                 selected.append((seq, item))
-                yield {"key": reference(item), "data": item}
+                record = {"key": reference(item), "data": item}
+                if len(selected) == 1:
+                    record["review"] = review
+                yield record
             if not selected:
-                yield {"reasons": reasons}
+                yield review
 
         messages, history, used = build_context(history, items(), store.checkpoint(), ports.count,
                                                  ports.reserve, ports.summarize, getattr(ports, "limit", 300_000))
@@ -107,16 +143,11 @@ def observe(store, ports, now, slot, timezone, last_human):
                     is not None) and store.current_ref(key) and json.loads(key)[0] in catalog
         expanded = set()
         while True:
-            reply = ports.analyze(messages)
-            command = json.loads(reply)
-            if "read" not in command:
+            keys, decision = model_decision(ports, messages, known, expanded, now)
+            if decision is not None:
                 break
-            if not isinstance(command["read"], list) or not command["read"]:
-                raise ValueError("invalid detail selection")
             details = []
-            for key in command["read"]:
-                if not isinstance(key, str) or not known(key) or key in expanded:
-                    raise ValueError("unknown or repeated Watcher detail")
+            for key in keys:
                 source, ref, _ = json.loads(key)
                 detail = ports.detail(catalog[source], ref)
                 expanded.add(key)
@@ -126,7 +157,7 @@ def observe(store, ports, now, slot, timezone, last_human):
             if consumed_details != len(details):
                 # Остальные ссылки можно запросить ещё раз без потери исходного наблюдения.
                 expanded.difference_update(d["key"] for d in details[consumed_details:])
-        checkpoint, next_check, findings = parse_result(reply, known, now)
+        checkpoint, next_check, findings = decision
         if not ports.state_fits(checkpoint):
             raise ValueError("checkpoint exceeds model context")
         # Архивный снимок может описывать обстоятельства, но сам не инициирует сообщение.
