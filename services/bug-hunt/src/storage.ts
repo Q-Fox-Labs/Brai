@@ -13,7 +13,7 @@ import {exactSignature,prepareExternalProjection} from "./projection.js";
 import {requestWitnessSource,validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
 
 import {matchingCorrections} from "./source-corrections.js";
-import {problemMembers,problemListQuery,problemCasesQuery,problemFindingQuery} from "./problem-register.js";
+import {problemMembers,problemListQuery,problemCasesQuery,problemFindingQuery,problemTaskQuery} from "./problem-register.js";
 
 interface Options {targetGeneration?:()=>string;installationId:string;cursorKey:string;maxReports:number;reportsPerMinute:number;deadlineAt?:number;maxDatabaseBytes?:number}
 interface Cursor {at:string;id:string;binding:string}
@@ -378,6 +378,32 @@ export function createStore(pool:Pool,options:Options) {
      } else await appendRemediation(db,p,{owner_id:row.owner_id,id:row.id},"diagnostic-problem-link",record);
     }
     return {problem_id:problemId,representative:input.representative,members:found.rows.length};
+   });
+  },
+  async problemTask(p:Principal,input:{problem_id:string}) {
+   if (!p.reviewer || p.source!=="web") throw new Fault("FORBIDDEN");
+   return transaction(async db=>{
+    const {rows}=await db.query(diagnosticRows+problemMembers+problemTaskQuery,[installationId,null,input.problem_id]);
+    if(rows.length!==1) throw new Fault("NOT_FOUND");
+    const {task_id,problem_id,installation}=rows[0];
+    return {task_id,problem_id,installation:installation && {change_ref:installation.change_ref,
+     installed_version:installation.installed_version,verification:installation.verification}};
+   },true);
+  },
+  async recordProblemInstallation(p:Principal,input:{request_id:string;problem_id:string;task_id:string;change_ref:string;installed_version:string;verification:string}) {
+   if (!p.reviewer || p.source!=="web") throw new Fault("FORBIDDEN");
+   return mutation(p,"record-problem-installation",input,async db=>{
+    const {rows}=await db.query(diagnosticRows+problemMembers+problemTaskQuery,[installationId,null,input.problem_id]);
+    const problem=rows[0];
+    if(rows.length!==1 || problem.task_id!==input.task_id || problem.installation) throw new Fault("REVISION_CONFLICT");
+    const members=await db.query(diagnosticRows+problemMembers+` SELECT id AS case_id,investigation_id,verdict,scope
+      FROM members WHERE problem_id=$3::uuid ORDER BY id`,[installationId,problem.owner_id,problem.problem_id]);
+    await appendRemediation(db,p,{owner_id:problem.owner_id,id:problem.task_id},"problem-installed",{
+     members:members.rows,
+     problem_id:problem.problem_id,task_id:problem.task_id,change_ref:input.change_ref,
+     installed_version:input.installed_version,verification:input.verification
+    });
+    return {problem_id:problem.problem_id,task_id:problem.task_id};
    });
   },
   async readProblemFinding(p:Principal,input:{problem_id:string;investigation_id:string}) {

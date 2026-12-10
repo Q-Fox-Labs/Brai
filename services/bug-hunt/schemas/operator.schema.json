@@ -95,6 +95,27 @@
       ],
       "additionalProperties": false
     },
+    "problem-task-response": {
+      "type":"object","additionalProperties":false,"required":["problem_id","task_id","installation"],
+      "properties":{"problem_id":{"type":"string","format":"uuid"},"task_id":{"type":"string","format":"uuid"},
+        "installation":{"anyOf":[{"type":"null"},{"type":"object","additionalProperties":false,"required":["change_ref","installed_version","verification"],
+          "properties":{"change_ref":{"type":"string"},"installed_version":{"type":"string"},"verification":{"type":"string"}}}]}}
+    },
+    "problem-installed-response": {
+      "type":"object","additionalProperties":false,"required":["problem_id","task_id","replayed"],
+      "properties":{"problem_id":{"type":"string","format":"uuid"},"task_id":{"type":"string","format":"uuid"},"replayed":{"type":"boolean"}}
+    },
+    "problem-task": {
+      "type":"object","additionalProperties":false,"required":["action","problem_id"],
+      "properties":{"action":{"const":"problem-task"},"problem_id":{"type":"string","format":"uuid"}}
+    },
+    "problem-installed": {
+      "type":"object","additionalProperties":false,"required":["action","request_id","problem_id","task_id","change_ref","installed_version","verification"],
+      "properties":{"action":{"const":"problem-installed"},"request_id":{"$ref":"#/definitions/installed/properties/request_id"},
+        "problem_id":{"type":"string","format":"uuid"},"task_id":{"$ref":"#/definitions/installed/properties/task_id"},
+        "change_ref":{"$ref":"#/definitions/installed/properties/change_ref"},"installed_version":{"$ref":"#/definitions/installed/properties/installed_version"},
+        "verification":{"$ref":"#/definitions/installed/properties/verification"}}
+    },
     "problems": {
       "type":"object","additionalProperties":false,"required":["action"],
       "properties":{"action":{"const":"problems"},"cursor":{"type":"string","maxLength":2048},"limit":{"type":"integer","minimum":1,"maximum":100}}

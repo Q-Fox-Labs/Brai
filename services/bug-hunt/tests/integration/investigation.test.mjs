@@ -242,6 +242,18 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal((await store.operatorProblems(reviewer,{action:'problem-cases',problem_id:linkedProblem.problem_id})).items[0].problem_title,linkInput.explanation);
   assert.equal((await store.linkInvestigations(service,linkInput)).replayed,true);
   assert.equal((await store.operatorProblems(reviewer,{action:'problem-cases',problem_id:linkedProblem.problem_id})).items.length,2);
+  const groupTask=await store.problemTask(reviewer,{problem_id:linkedProblem.problem_id});
+  assert.equal(groupTask.installation,null);
+  const installGroup={action:"problem-installed",problem_id:groupTask.problem_id,task_id:groupTask.task_id,
+   request_id:randomUUID(),change_ref:"group fix",installed_version:"fixture-v2",verification:"Both original checks passed."};
+  validateOperator(installGroup,["problem-installed"]);
+  await assert.rejects(store.recordProblemInstallation(principal,installGroup),{code:"FORBIDDEN"});
+  await assert.rejects(store.recordProblemInstallation(reviewer,{...installGroup,task_id:randomUUID()}),{code:"REVISION_CONFLICT"});
+  await store.recordProblemInstallation(reviewer,installGroup);
+  assert.equal((await store.recordProblemInstallation(reviewer,installGroup)).replayed,true);
+  assert.equal((await store.problemTask(reviewer,{problem_id:groupTask.problem_id})).installation.installed_version,"fixture-v2");
+  assert.ok(!(await store.operatorProblems(reviewer,{action:"problems",limit:100})).items.some(row=>row.id===groupTask.problem_id));
+  assert.equal((await store.operatorProblems(reviewer,{action:"problem-cases",problem_id:groupTask.problem_id})).items.length,2);
   const addLaterFinding=async(operation,fact,source='functional-check:catalog-fixture')=>{
    const obs=await store.report(principal,{request_id:randomUUID(),observation:{...input.observation,operation}},noEvidence);
    const job=await store.claimInvestigation(service,{request_id:randomUUID(),case_id:obs.case_id,batch_id:randomUUID()});
@@ -263,6 +275,8 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
    investigation_ids:[...linkInput.investigation_ids,later.id]});
   assert.equal(extended.problem_id,linkedProblem.problem_id);
   assert.equal(extended.members,3);
+  assert.notEqual((await store.problemTask(reviewer,{problem_id:extended.problem_id})).task_id,groupTask.task_id);
+  assert.ok((await store.operatorProblems(reviewer,{action:"problems",limit:100})).items.some(row=>row.id===groupTask.problem_id));
   await store.review(reviewer,{request_id:randomUUID(),case_id:links[0].case_id,expected_revision:1,review_state:'triaged',explanation:'New revision for an independent finding'});
   const changedJob=await store.claimInvestigation(service,{request_id:randomUUID(),case_id:links[0].case_id,batch_id:randomUUID()});
   await store.finishInvestigation(service,'complete',{request_id:randomUUID(),investigation_id:changedJob.investigation_id,result});

@@ -76,6 +76,9 @@
               },
               {
                 "$ref": "schemas/operator.schema.json#/definitions/problem-finding-response"
+              },
+              {
+                "$ref": "schemas/operator.schema.json#/definitions/problem-task-response"
               }
             ]
           }
@@ -89,6 +92,9 @@
               },
               {
                 "$ref": "schemas/operator.schema.json#/definitions/mutation-response"
+              },
+              {
+                "$ref": "schemas/operator.schema.json#/definitions/problem-installed-response"
               }
             ]
           }
@@ -262,6 +268,9 @@
                     "oneOf": [
                       {
                         "$ref": "schemas/operator.schema.json#/definitions/problem-finding"
+                      },
+                      {
+                        "$ref": "schemas/operator.schema.json#/definitions/problem-task"
                       }
                     ]
                   }
@@ -306,6 +315,9 @@
                       },
                       {
                         "$ref": "schemas/operator.schema.json#/definitions/installed"
+                      },
+                      {
+                        "$ref": "schemas/operator.schema.json#/definitions/problem-installed"
                       }
                     ]
                   }

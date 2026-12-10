@@ -152,11 +152,13 @@ export async function startRuntime(cfg=loadConfig()){
        const store=makeStore(ctx.deadlineAt);
        const action=input.input;
        if (endpoint==="review") {
-        validateOperator(action,["prepare","installed"]);
+        validateOperator(action,["prepare","installed","problem-installed"]);
+        if(action.action==="problem-installed")return store.recordProblemInstallation(p,action);
         return store.remediation(p,action);
        }
        if (endpoint==="operator-list") {
-        validateOperator(action,["summary","problems","problem-cases","problem-finding"]);
+        validateOperator(action,["summary","problems","problem-cases","problem-finding","problem-task"]);
+        if(action.action==="problem-task")return store.problemTask(p,action);
         if(action.action==="problem-finding")return store.readProblemFinding(p,action);
         if(action.action!=="summary")return store.operatorProblems(p,action);
         return store.operatorSummary(p);
