@@ -6,8 +6,11 @@ export const problemMembers = `, latest AS (
 ), cases AS (
  SELECT c.id,c.owner_id,c.title,c.source,c.component_id,c.review_state,c.registered_at,
         CASE WHEN d.state='completed' AND d.result IS NOT NULL THEN d.id END AS investigation_id,
-        d.result->>'verdict' AS verdict,d.result->'scope' AS scope,d.batch_id,d.current_check
+        d.result->>'verdict' AS verdict,d.result->'scope' AS scope,d.batch_id,d.current_check,
+        (attested.result->>'problem_id')::uuid AS attested_problem,attested.result->>'explanation' AS explanation
  FROM bug_case c LEFT JOIN latest d ON (d.owner_id,d.case_id,d.case_revision)=(c.owner_id,c.id,c.revision)
+ LEFT JOIN verification_mutation attested ON attested.installation_id=c.installation_id AND attested.owner_id=c.owner_id
+  AND attested.actor_id=d.actor_id AND attested.request_id=d.id::text AND attested.operation='diagnostic-problem-link'
  WHERE c.installation_id=$1
 ), replaced AS (
  SELECT c.owner_id,c.id,(v.result->>'successor')::uuid AS successor
@@ -21,9 +24,7 @@ export const problemMembers = `, latest AS (
  SELECT c.owner_id,c.id,c.batch_id::uuid FROM cases c
  WHERE c.current_check->>'representative' IS NOT NULL AND c.batch_id IS NOT NULL AND c.verdict='confirmed'
  UNION ALL
- SELECT c.owner_id,c.id,(v.result->>'problem_id')::uuid FROM cases c JOIN verification_mutation v
- ON v.installation_id=$1 AND v.owner_id=c.owner_id AND v.request_id=c.investigation_id::text
- AND v.operation='diagnostic-problem-link' WHERE c.verdict='confirmed'
+ SELECT owner_id,id,attested_problem FROM cases WHERE verdict='confirmed' AND attested_problem IS NOT NULL
 ), adjacent AS (
  SELECT DISTINCT x.owner_id,x.link AS a,y.link AS b FROM links x JOIN links y
  ON x.owner_id=y.owner_id AND x.id=y.id AND x.link<>y.link
@@ -47,7 +48,8 @@ export const problemMembers = `, latest AS (
 ), problems AS (
  SELECT owner_id,problem_id, count(*)::int AS member_count,
    count(*) FILTER (WHERE verdict='confirmed' AND review_state<>'archived')::int AS confirmed_count,
-   (array_agg(title ORDER BY registered_at DESC,id DESC) FILTER (WHERE verdict='confirmed' AND review_state<>'archived'))[1] AS title,
+   (array_agg(coalesce(explanation,title) ORDER BY (explanation IS NOT NULL) DESC,registered_at DESC,id DESC)
+     FILTER (WHERE verdict='confirmed' AND review_state<>'archived'))[1] AS title,
    date_trunc('milliseconds',max(registered_at)) AS updated_at
  FROM members GROUP BY owner_id,problem_id
  HAVING bool_or(verdict='confirmed' AND review_state<>'archived')

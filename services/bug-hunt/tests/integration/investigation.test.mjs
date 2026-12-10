@@ -239,6 +239,7 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   await assert.rejects(store.linkInvestigations(principal,linkInput),{code:'FORBIDDEN'});
   const linkedProblem=await store.linkInvestigations(service,linkInput);
   assert.equal(linkedProblem.members,2);
+  assert.equal((await store.operatorProblems(reviewer,{action:'problem-cases',problem_id:linkedProblem.problem_id})).items[0].problem_title,linkInput.explanation);
   assert.equal((await store.linkInvestigations(service,linkInput)).replayed,true);
   assert.equal((await store.operatorProblems(reviewer,{action:'problem-cases',problem_id:linkedProblem.problem_id})).items.length,2);
   await store.review(reviewer,{request_id:randomUUID(),case_id:links[0].case_id,expected_revision:1,review_state:'triaged',explanation:'New revision for an independent finding'});
