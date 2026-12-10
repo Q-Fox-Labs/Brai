@@ -5,7 +5,7 @@ import fcntl
 import json
 from datetime import datetime, timezone as utc_timezone
 
-from .context import build_context, encoded
+from .context import CONTEXT_LIMIT, analysis_reserve, build_context, encoded
 from .schedule import review_window, wake_reasons
 
 
@@ -14,7 +14,8 @@ def reference(entry):
 
 
 def parse_result(value, known, now):
-    if not isinstance(value, dict) or not isinstance(value.get("state"), str) or not isinstance(value.get("findings"), list):
+    if (not isinstance(value, dict) or "next_check" not in value
+            or not isinstance(value.get("state"), str) or not isinstance(value.get("findings"), list)):
         raise ValueError("invalid watcher decision")
     due = value.get("next_check")
     if due is not None:
@@ -57,7 +58,11 @@ def model_decision(ports, messages, known, expanded, now):
                 raise
             correction = {"role":"user","content":"Исправь формат. Верни ровно один JSON-объект по схеме из инструкции. "
                           "Скопируй нужные key без изменений. Если срока нет, укажи next_check=null."}
-            prompt = [*messages[:-1], correction, messages[-1]]
+            corrected = [*messages[:-1], correction, messages[-1]]
+            limit = getattr(ports, "limit", CONTEXT_LIMIT)
+            reserve = analysis_reserve(messages[-1], ports.count, ports.reserve, limit)
+            if ports.count(corrected) + reserve <= limit:
+                prompt = corrected
 
 
 def collect(store, sources, read):
