@@ -94,6 +94,7 @@ class RecoveryTest(unittest.TestCase):
         model = Model("watcher-test", 1)
         model.encoding = None
         self.assertFalse(model.state_fits("a"*170000))
+        self.assertFalse(model.state_fits("a"*149045))
         self.assertTrue(model.state_fits("a"*10000))
 
 

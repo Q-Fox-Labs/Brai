@@ -29,7 +29,9 @@ class Model:
             {"state":state,"next_check":None,"findings":[]},ensure_ascii=False)}])
 
     def state_fits(self, state):
-        return self.count([{"role":"system","content":INSTRUCTIONS},
+        # Даже тихому запуску нужна отдельная запись с причинами обхода.
+        review = encoded({"reasons":["active","due","change","review"]})
+        return self.count([{"role":"system","content":INSTRUCTIONS},{"role":"user","content":review},
                            {"role":"user","content":"Текущий рабочий файл:\n" + state}]) + self.state_reserve(state) < self.limit
 
     def request(self, messages):

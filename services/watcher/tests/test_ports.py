@@ -99,15 +99,25 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await handoff(worker,"alice",first,"33",item))["state"],"accepted")
             self.assertEqual(len(messages),1)
             self.assertEqual(messages[0]["session_key"],"33")
-            steer = []
-            runner._running_agents["33"] = types.SimpleNamespace(steer=lambda body:steer.append(body) or True)
+            task = asyncio.get_running_loop().create_future()
+            worker.adapter._session_tasks["33"] = task
+            engine = types.SimpleNamespace(select_context=lambda messages, **kw:messages)
+            runner._running_agents["33"] = types.SimpleNamespace(context_compressor=engine)
             self.assertEqual((await handoff(worker,"alice","b"*64,"33",item))["state"],"blocked")
             update = {**item,"related":first,"text":"Новый адрес"}
             self.assertEqual((await handoff(worker,"alice","c"*64,"33",update))["state"],"transferring")
-            self.assertEqual(len(steer),1)
+            original = [{"role":"system","content":"Правила"}]
+            projected = engine.select_context(original)
+            self.assertEqual(len(projected),1)
+            self.assertEqual(projected[0]["role"],"system")
+            self.assertIn("Новый адрес",projected[0]["content"])
+            self.assertEqual(original[0]["content"],"Правила")
+            task.set_result(None)
+            await asyncio.sleep(0)
+            worker.adapter._session_tasks.clear()
+            self.assertEqual(engine.select_context(original),original)
             self.assertEqual((await handoff(worker,"alice",first,"",None,True))["state"],"accepted")
             runner._running_agents.clear()
-            runner.async_session_store.load_transcript = AsyncMock(return_value=[{"role":"user","content":steer[0]}])
             self.assertEqual((await handoff(worker,"alice","c"*64,"",None,True))["state"],"accepted")
             async def lost(**kwargs):
                 raise ConnectionError("lost dispatch")
