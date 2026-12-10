@@ -125,13 +125,19 @@ function ProblemBrief({id,request}: {id:string;request:BugHuntRequest}) {
   const [proof,setProof]=useState("");
   const [refresh,setRefresh]=useState(0);
   const [legacy,setLegacy]=useState(false);
+  const previousTask=useRef<string|null>(null);
   const pending=useRef<{request_id:string;task_id:string;problem_id:string;change_ref:string;installed_version:string;verification:string}|null>(null);
   useEffect(()=>()=>active.current?.abort(),[]);
   useEffect(()=>{
     const controller=new AbortController();
-    setTask(null);setError("");
+    setTask(null);setLegacy(false);setError("");
     void request<ProblemTask>("problem-task",{problem_id:id},controller.signal).then(value=>{
       if(controller.signal.aborted)return;
+      if(previousTask.current && previousTask.current!==value.task_id){
+        pending.current=null;setChange("");setVersion("");setProof("");
+        setError("Состав подтверждений изменился. Проверьте новое поручение перед записью результата.");
+      }
+      previousTask.current=value.task_id;
       setTask(value);setLegacy(false);
     }).catch((failure:Error)=>{
       if(controller.signal.aborted)return;
@@ -160,7 +166,7 @@ function ProblemBrief({id,request}: {id:string;request:BugHuntRequest}) {
     }
   }
   async function download() {
-    if(active.current) return;
+    if(active.current || (!task && !legacy)) return;
     const controller=new AbortController();
     active.current=controller;setBusy(true);setError("");
     try {
@@ -207,7 +213,7 @@ function ProblemBrief({id,request}: {id:string;request:BugHuntRequest}) {
     }
   }
   return <section className="bh-card-section"><h3>Поручение на исправление</h3>
-    <Button variant="outline" disabled={busy} onClick={()=>void download()}>Скачать поручение по проблеме</Button>
+    <Button variant="outline" disabled={busy || (!task && !legacy)} onClick={()=>void download()}>Скачать поручение по проблеме</Button>
     {legacy && <p className="bh-muted">Результат установки можно записать в исходной заявке.</p>}
     {task?.installation ? <dl className="bh-facts">
       <div><dt>Изменение</dt><dd>{task.installation.change_ref}</dd></div>

@@ -76,8 +76,13 @@ export const problemFindingQuery = `SELECT d.id,d.case_id,d.result FROM members 
  WHERE d.id=$4::uuid AND (p.problem_id=$3::uuid OR EXISTS
    (SELECT FROM aliases a WHERE a.owner_id=m.owner_id AND a.seed=$3::uuid AND a.problem_id=m.problem_id))`;
 
-export const problemTaskQuery = `SELECT p.owner_id,p.problem_id,p.task_id,done.result AS installation FROM problems p
+export function problemTaskQuery(withMembers=false) {
+ const snapshot=withMembers ? `, (SELECT jsonb_agg(jsonb_build_object('case_id',m.id,
+   'investigation_id',m.investigation_id,'verdict',m.verdict,'scope',m.scope) ORDER BY m.id)
+   FROM members m WHERE (m.owner_id,m.problem_id)=(p.owner_id,p.problem_id)) AS members` : "";
+ return `SELECT p.owner_id,p.problem_id,p.task_id,done.result AS installation${snapshot} FROM problems p
  LEFT JOIN verification_mutation done ON done.installation_id=$1 AND done.owner_id=p.owner_id
   AND done.operation='problem-installed' AND done.request_id=p.task_id::text
  WHERE p.problem_id=$3::uuid OR EXISTS (SELECT FROM aliases a
   WHERE a.owner_id=p.owner_id AND a.seed=$3::uuid AND a.problem_id=p.problem_id)`;
+}

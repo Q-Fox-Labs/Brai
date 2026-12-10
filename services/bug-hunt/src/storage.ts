@@ -383,7 +383,7 @@ export function createStore(pool:Pool,options:Options) {
   async problemTask(p:Principal,input:{problem_id:string}) {
    if (!p.reviewer || p.source!=="web") throw new Fault("FORBIDDEN");
    return transaction(async db=>{
-    const {rows}=await db.query(diagnosticRows+problemMembers+problemTaskQuery,[installationId,null,input.problem_id]);
+    const {rows}=await db.query(diagnosticRows+problemMembers+problemTaskQuery(),[installationId,null,input.problem_id]);
     if(rows.length!==1) throw new Fault("NOT_FOUND");
     const {task_id,problem_id,installation}=rows[0];
     return {task_id,problem_id,installation:installation && {change_ref:installation.change_ref,
@@ -393,13 +393,11 @@ export function createStore(pool:Pool,options:Options) {
   async recordProblemInstallation(p:Principal,input:{request_id:string;problem_id:string;task_id:string;change_ref:string;installed_version:string;verification:string}) {
    if (!p.reviewer || p.source!=="web") throw new Fault("FORBIDDEN");
    return mutation(p,"record-problem-installation",input,async db=>{
-    const {rows}=await db.query(diagnosticRows+problemMembers+problemTaskQuery,[installationId,null,input.problem_id]);
+    const {rows}=await db.query(diagnosticRows+problemMembers+problemTaskQuery(true),[installationId,null,input.problem_id]);
     const problem=rows[0];
     if(rows.length!==1 || problem.task_id!==input.task_id || problem.installation) throw new Fault("REVISION_CONFLICT");
-    const members=await db.query(diagnosticRows+problemMembers+` SELECT id AS case_id,investigation_id,verdict,scope
-      FROM members WHERE problem_id=$3::uuid ORDER BY id`,[installationId,problem.owner_id,problem.problem_id]);
     await appendRemediation(db,p,{owner_id:problem.owner_id,id:problem.task_id},"problem-installed",{
-     members:members.rows,
+     members:problem.members,
      problem_id:problem.problem_id,task_id:problem.task_id,change_ref:input.change_ref,
      installed_version:input.installed_version,verification:input.verification
     });
