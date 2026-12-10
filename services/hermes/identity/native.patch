@@ -1737,11 +1737,18 @@ diff --git a/plugins/image_gen/openai-codex/__init__.py b/plugins/image_gen/open
  
 --- a/plugins/platforms/telegram/adapter.py
 +++ b/plugins/platforms/telegram/adapter.py
-@@ -2996,3 +2996,7 @@
-+        if os.environ.get("BRAI_TELEGRAM_LOCAL_SOCKET"):
+@@ -597,4 +597,7 @@
+         super().__init__(config, Platform.TELEGRAM)
+         extra = self.config.extra
++        if "BRAI_TELEGRAM_LOCAL_SOCKET" in os.environ or "BRAI_TELEGRAM_LOCAL_ROOT" in os.environ:
++            from identity.telegram_local_audio import configure_local_api
++            configure_local_api(extra)
+         self._app: Optional[Application] = None
+         self._seen_update_ids: dict = {}
+@@ -2996,2 +2999,6 @@
++        if "BRAI_TELEGRAM_LOCAL_SOCKET" in os.environ or "BRAI_TELEGRAM_LOCAL_ROOT" in os.environ:
 +            from identity.telegram_local_audio import unix_requests
 +            return unix_requests(self, request_kwargs, _pool_limits, _updates_limits, HTTPXRequest)
 +
          disable_fallback = os.getenv("HERMES_TELEGRAM_DISABLE_FALLBACK_IPS", "").strip().lower() in {"1", "true", "yes", "on"}
          fallback_ips = [] if disable_fallback else self._fallback_ips()
-         if not fallback_ips and not disable_fallback:

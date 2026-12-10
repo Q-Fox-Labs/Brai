@@ -596,6 +596,9 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.TELEGRAM)
         extra = self.config.extra
+        if "BRAI_TELEGRAM_LOCAL_SOCKET" in os.environ or "BRAI_TELEGRAM_LOCAL_ROOT" in os.environ:
+            from identity.telegram_local_audio import configure_local_api
+            configure_local_api(extra)
         self._app: Optional[Application] = None
         self._seen_update_ids: dict = {}
         self._inflight_update_ids: dict = {}
@@ -2993,7 +2996,7 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
                 kwargs["limits"] = _pool_limits
             return kwargs
 
-        if os.environ.get("BRAI_TELEGRAM_LOCAL_SOCKET"):
+        if "BRAI_TELEGRAM_LOCAL_SOCKET" in os.environ or "BRAI_TELEGRAM_LOCAL_ROOT" in os.environ:
             from identity.telegram_local_audio import unix_requests
             return unix_requests(self, request_kwargs, _pool_limits, _updates_limits, HTTPXRequest)
 

@@ -44,7 +44,8 @@ def copy_audio(root, path, size, cache, fallback, sniff):
                     out.write(chunk)
                     copied += len(chunk)
                 after = os.fstat(fd)
-                if source.read(1) or (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+                if (source.read(1) or after.st_nlink != 1 or after.st_size != before.st_size
+                        or after.st_mtime_ns != before.st_mtime_ns or after.st_ctime_ns != before.st_ctime_ns):
                     raise ValueError('Local Telegram attachment changed')
                 out.flush()
                 os.fsync(out.fileno())
@@ -110,13 +111,23 @@ def audio_hooks(adapter, root, admitted):
 
     return {'_cache_inbound_av': av, '_cache_inbound_document': document}
 
+def configure_local_api(extra):
+    socket = os.environ.get('BRAI_TELEGRAM_LOCAL_SOCKET', '')
+    root = os.environ.get('BRAI_TELEGRAM_LOCAL_ROOT', '')
+    if (os.environ.get('BRAI_IDENTITY_MODE') != 'telegram' or not os.path.isabs(socket)
+            or not os.path.isabs(root)):
+        raise RuntimeError('Incomplete local Telegram ingress configuration')
+    extra.update(base_url='http://localhost/bot', base_file_url='http://localhost/file/bot',
+                 local_mode=True, drop_pending_on_cold_boot=False)
+
+
 def unix_requests(adapter, request_kwargs, pool_limits, updates_limits, request_class):
     """Use only the local protected socket for both Bot API traffic and polling."""
     from httpx import AsyncHTTPTransport
-    path = os.environ['BRAI_TELEGRAM_LOCAL_SOCKET']
+    path = os.environ.get('BRAI_TELEGRAM_LOCAL_SOCKET', '')
     extra = adapter.config.extra
     if (os.environ.get('BRAI_IDENTITY_MODE') != 'telegram' or not os.path.isabs(path)
-            or not os.environ.get('BRAI_TELEGRAM_LOCAL_ROOT') or extra.get('local_mode') is not True
+            or not os.path.isabs(os.environ.get('BRAI_TELEGRAM_LOCAL_ROOT', '')) or extra.get('local_mode') is not True
             or extra.get('base_url') != 'http://localhost/bot'
             or extra.get('base_file_url') != 'http://localhost/file/bot'):
         raise RuntimeError('Invalid local Telegram ingress configuration')
