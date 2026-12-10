@@ -351,10 +351,23 @@ export function createStore(pool:Pool,options:Options) {
     const first=found.rows[0];
     if (!first || found.rows.length!==input.investigation_ids.length || !first.batch_id ||
         !found.rows.some(row=>row.case_id===input.representative)) throw new Fault("REVISION_CONFLICT");
-    const sources=(result:DiagnosticResult)=>result.evidence.map(e=>e.source).filter(source=>source.startsWith("functional-check:"));
-    const shared=sources(first.result).filter(source=>found.rows.every(row=>sources(row.result).includes(source)));
-    if (!shared.length || found.rows.some(row=>row.dispatched || row.owner_id!==first.owner_id || row.batch_id!==first.batch_id ||
+    if (found.rows.some(row=>row.dispatched || !row.batch_id || row.owner_id!==first.owner_id ||
         canonical(row.result.scope)!==canonical(first.result.scope))) throw new Fault("REVISION_CONFLICT");
+    const oneBatch=found.rows.every(row=>row.batch_id===first.batch_id);
+    // Внутри общего запуска сценарий закреплён batch_id. Между запусками
+    // связываем только идентичные наборы первичных функциональных доказательств.
+    const checks=(result:DiagnosticResult)=>result.evidence.filter(item=>item.source.startsWith("functional-check:"));
+    const firstChecks=checks(first.result);
+    if (!firstChecks.length) throw new Fault("REVISION_CONFLICT");
+    if (oneBatch) {
+     const shared=firstChecks.some(check=>found.rows.every(row=>checks(row.result).some(item=>item.source===check.source)));
+     if (!shared) throw new Fault("REVISION_CONFLICT");
+    } else {
+     if (firstChecks.some(item=>!item.source.slice("functional-check:".length).trim())) throw new Fault("REVISION_CONFLICT");
+     const evidenceSet=(result:DiagnosticResult)=>canonical(checks(result).map(item=>canonical(item)).sort());
+     const expected=evidenceSet(first.result);
+     if (found.rows.some(row=>evidenceSet(row.result)!==expected)) throw new Fault("REVISION_CONFLICT");
+    }
     const problemId=found.rows.find(row=>row.case_id===input.representative).id;
     for (const row of found.rows) {
      const record={problem_id:problemId,representative:input.representative,batch_id:row.batch_id,case_id:row.case_id,explanation:input.explanation};
