@@ -96,6 +96,13 @@ class RecoveryTest(unittest.TestCase):
         self.assertFalse(model.state_fits("a"*170000))
         self.assertFalse(model.state_fits("a"*149045))
         self.assertTrue(model.state_fits("a"*10000))
+        state = "a"*149003
+        key = json.dumps(["timeline","0"*36,"a"*64])
+        messages, _, used = build_context([], [{"key": key,"data":"событие"*120}], state,
+                    model.count,model.state_reserve(state),lambda msgs:"x")
+        self.assertEqual(used,1)
+        self.assertIn(key,json.loads(messages[-2]["content"])["key"])
+        self.assertLessEqual(model.count(messages)+model.state_reserve(state),model.limit)
 
 
     def test_sqlite_backup_recovers_checkpoint_position_and_transfer(self):

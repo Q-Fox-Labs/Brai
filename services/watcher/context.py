@@ -39,6 +39,18 @@ def build_context(history, observations, checkpoint, count, reserve, summarize, 
         raise ValueError("WATCHER_STATE_TOO_LARGE")
     used = 0
     def short_observation(item, key):
+        nonlocal state
+        minimal = encoded({"key":key, "summary":"…"})
+        while not fits(messages(INSTRUCTIONS, [minimal, state])):
+            old = state
+            if not fits(messages(SUMMARY, [old])):
+                raise ValueError("WATCHER_STATE_TOO_LARGE")
+            compact = summarize(messages(SUMMARY, [old]))
+            if not isinstance(compact, str) or not compact.strip():
+                raise ValueError("WATCHER_EMPTY_SUMMARY")
+            state = "Текущий рабочий файл:\n" + compact
+            if count(messages(SUMMARY, [state])) >= count(messages(SUMMARY, [old])):
+                raise ValueError("WATCHER_SUMMARY_NO_PROGRESS")
         # Сырой материал остаётся в БД. В модель поступают порции одной записи
         # с тем же ключом, даже когда она больше окна целиком.
         pieces = [item]
@@ -61,7 +73,18 @@ def build_context(history, observations, checkpoint, count, reserve, summarize, 
             if fits(messages(INSTRUCTIONS, [condensed, state])):
                 return condensed
             if len(condensed) >= len(item):
-                raise ValueError("WATCHER_SUMMARY_NO_PROGRESS")
+                # Сохраняем ссылку и максимальную вмещающуюся выдержку.
+                # Полная запись остаётся доступна через выборочное чтение.
+                value = "\n".join(summaries)
+                lo, hi = 0, len(value)
+                while lo < hi:
+                    mid = (lo + hi + 1) // 2
+                    part = encoded({"key":key, "summary":value[:mid] + "…"})
+                    if fits(messages(INSTRUCTIONS, [part, state])):
+                        lo = mid
+                    else:
+                        hi = mid - 1
+                return encoded({"key":key, "summary":value[:lo] + "…"})
             pieces, item = [condensed], condensed
 
     for observation in observations:

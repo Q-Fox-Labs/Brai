@@ -101,7 +101,7 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(messages[0]["session_key"],"33")
             task = asyncio.get_running_loop().create_future()
             worker.adapter._session_tasks["33"] = task
-            engine = types.SimpleNamespace(select_context=lambda messages, **kw:messages)
+            engine = types.SimpleNamespace(select_context=lambda messages, **kw:messages, on_turn_complete=lambda *args, **kw:None)
             runner._running_agents["33"] = types.SimpleNamespace(context_compressor=engine)
             self.assertEqual((await handoff(worker,"alice","b"*64,"33",item))["state"],"blocked")
             update = {**item,"related":first,"text":"Новый адрес"}
@@ -112,6 +112,9 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(projected[0]["role"],"system")
             self.assertIn("Новый адрес",projected[0]["content"])
             self.assertEqual(original[0]["content"],"Правила")
+            engine.on_turn_complete([],usage=None,interrupted=True)
+            self.assertEqual((await handoff(worker,"alice","c"*64,"",None,True))["state"],"transferring")
+            engine.on_turn_complete([],usage={"output_tokens":20},interrupted=False,failed=False)
             task.set_result(None)
             await asyncio.sleep(0)
             worker.adapter._session_tasks.clear()
