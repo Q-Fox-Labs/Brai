@@ -113,6 +113,7 @@
 | `browser_scroll` | Да | Да | Да | Да, ограниченные аргументы |
 | `browser_snapshot` | Да | Да | Да | Да, ограниченные аргументы |
 | `browser_type` | Да | Да | Да | Да, ограниченные аргументы |
+| `browser_vault_account` | Да | Да | Да | Нет |
 | `browser_vault_enter_code` | Да | Да | Да | Нет |
 | `browser_vault_fill` | Да | Да | Да | Нет |
 | `browser_vault_list` | Да | Да | Да | Нет |
