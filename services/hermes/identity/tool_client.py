@@ -276,7 +276,8 @@ def handle(method, params):
                 current = TIMELINE_RECEIPTS.get(key)
                 pending = TIMELINE_PENDING.get(key)
                 duplicate = current == (version,content['delivery_id'])
-                if not duplicate and (pending != (scope['turn'],receipt) or current != receipt):
+                replaced = content.get('mode') == 'snapshot' and current and version > current[0]
+                if not duplicate and (pending != (scope['turn'],receipt) or (current != receipt and not replaced)):
                     raise ValueError('TIMELINE_STALE_DELIVERY')
                 if content.get('mode') != 'snapshot' and not duplicate:
                     if not current or content.get('base_id') != current[1] or int(content.get('base_version') or 0) != current[0]:
