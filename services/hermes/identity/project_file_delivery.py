@@ -95,9 +95,9 @@ def ingress_path(config, load_protected):
 
 async def request(broker, uid, profile, turn, params, load_protected):
     try:
-        from ..files.native import TELEGRAM_DOCUMENT_MAX_BYTES
+        from ..files.telegram_limits import TELEGRAM_DOCUMENT_MAX_BYTES
     except ImportError:
-        from files.native import TELEGRAM_DOCUMENT_MAX_BYTES
+        from files.telegram_limits import TELEGRAM_DOCUMENT_MAX_BYTES
 
     await authorize(broker, uid, turn, profile)
     if GRANT in turn:

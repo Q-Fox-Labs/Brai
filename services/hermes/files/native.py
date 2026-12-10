@@ -19,6 +19,7 @@ import time
 import tempfile
 from urllib.parse import unquote, urlparse
 from .store import FileStore, FileError, FileMaterializationError, canonical, key, deliver, workspace_in_use
+from .telegram_limits import TELEGRAM_DOCUMENT_MAX_BYTES
 
 _store = None
 _telegram_observer = None
@@ -38,7 +39,6 @@ _prepared_inbound = ContextVar('brai_file_prepared_inbound', default=None)
 _inbound_attachments = ContextVar('brai_file_inbound_attachments', default=())
 _VOICE_RETRY_ADMISSION = object()
 _VOICE_REPLY_SECONDS = 180
-TELEGRAM_DOCUMENT_MAX_BYTES = 50 * 1024**2
 _inline_images = ContextVar('brai_file_inline_images', default=frozenset())
 _event_cleanup = ContextVar('brai_file_event_cleanup', default=None)
 _MEDIA = re.compile(r'MEDIA:\s*(?:"([^"\n]+)"|\x27([^\x27\n]+)\x27|([^\s<>]+))')
