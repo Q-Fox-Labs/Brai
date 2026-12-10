@@ -135,7 +135,10 @@ export class Control {
       if (session?.status !== 200 || !session.body?.session || !manager(session.body?.user?.role) || session.body.user.status !== 'active') return error(403, 'FORBIDDEN');
       const action = storageRead && session.body.user.role === 'admin' ? 'storage.read' : entry[0];
       const audit = await this.authCall('admin-audit', { headers: input.headers, body: { userId: input.userId, action } });
-      if (audit?.status !== 200) return error(audit?.status === 403 ? 403 : 503, audit?.status === 403 ? 'FORBIDDEN' : 'AUTH_UNAVAILABLE');
+      if (audit?.status !== 200) {
+        if (audit?.status === 403 || action === 'storage.read' && audit?.status === 401) return error(403, 'FORBIDDEN');
+        return error(503, 'AUTH_UNAVAILABLE');
+      }
       let selected;
       if (input.userId === quarantineTarget) {
         if (!this.archiveProfile) return error(503, 'SOURCE_UNAVAILABLE');

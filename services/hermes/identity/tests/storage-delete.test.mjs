@@ -113,6 +113,10 @@ test('scoped administrator session audits only storage and preserves Creator ses
  assert.equal((await control.invoke('admin-storage-usage',{userId:'test',headers})).status,200);
  assert.deepEqual(calls.map(c=>c[1]),[{}, {scope:'admin-storage'}, {userId:'test',action:'storage.read'},{scope:'admin-storage'}]);
  const verified=control.authCall;
+ control.authCall=(method,params)=>method==='admin-audit' ? Promise.resolve({status:401}) : verified(method,params);
+ control.usageRead=async()=>assert.fail('Revoked administrator should not reach the disk');
+ assert.equal((await control.invoke('admin-storage-usage',{userId:'test',headers})).status,403);
+ control.authCall=verified;
  control.usageRead=async()=>{
    control.authCall=async()=>({status:200,body:{user:{id:'admin',status:'active',role:'user'},session:{id:'s'}}});
    return {usedBytes:64};

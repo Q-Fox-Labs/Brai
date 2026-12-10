@@ -45,6 +45,8 @@ def list_text(entries):
     for e in entries:
         place = {'project':'Проект','artifact':'Артефакты','docker':'Docker','publication':'Версия сайта'}[e.area]
         identity = e.id if e.area in ('project','publication') else f'{e.name} ({e.id})'
+        if e.area == 'docker' and e.id == 'retained-engine':
+            identity += ' — все сохранённые образы, контейнеры, тома с базами данных и кэш'
         size = 'размер неизвестен' if e.size is None else f'{e.size} Б'
         rows.append(f'• {place} — {label(identity)}, {size}')
     return 'Удалить эти файлы безвозвратно?\n' + '\n'.join(rows)

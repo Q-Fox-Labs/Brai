@@ -56,7 +56,7 @@ function AccountSession({ telegramIdentity, ssoPreview, authContinuation, initia
   const current = generation.current;
   const request = new AbortController(); refreshRequest.current = request;
   try {
-   const sessionUrl = pathname === "/auth" || pathname === "/admin" ? "/api/auth/session?scope=admin-storage" : "/api/auth/session";
+   const sessionUrl = pathname === "/admin" || pathname === "/auth" && telegramIdentity ? "/api/auth/session?scope=admin-storage" : "/api/auth/session";
    const response = await fetch(sessionUrl, { cache: "no-store", signal: request.signal });
    if (current !== generation.current) return false;
    if (response.ok) { const data = await response.json() as { user: User }; if (current !== generation.current) return false; if (expectedEmail && data.user.email?.trim().toLowerCase() !== expectedEmail.trim().toLowerCase()) return false; setUser(data.user); setReady(true); return true; }
@@ -64,7 +64,7 @@ function AccountSession({ telegramIdentity, ssoPreview, authContinuation, initia
   } catch { /* Потеря связи не превращает подтверждённый вход в успешный выход. */ }
   finally { if (refreshRequest.current === request) refreshRequest.current = null; }
   return false;
- }, [pathname]);
+ }, [pathname, telegramIdentity]);
  useEffect(() => {
   const revalidate = () => { if (!locked.current && document.visibilityState === "visible") void refresh(); };
   if (initialSession.status === "unavailable") revalidate();

@@ -200,21 +200,24 @@ def _held(profile, settings):
 
         # Revocation may still fence routes and stop live apps while this cold tree is being measured.
         reader = lockfile('.lock',fcntl.LOCK_SH)
+        grant = grant_dir/(key+'.json')
+        def check_binding():
+            if profile['role'] == 'guest':
+                if grant.exists():
+                    raise PermissionError('Project role transition pending')
+            else:
+                from .broker import protected_json
+                actual = protected_json(grant)
+                if actual.get('userId') != owner or actual.get('role') != 'user' or any(
+                        k in profile and actual.get(k) != profile[k] for k in ('generation','profileId')):
+                    raise PermissionError('Project grant changed')
+        check_binding()
         def freeze():
             # Do not wait for a concurrent writer while holding the reader. The new
             # grant cannot be issued before this short final section releases both locks.
             lockfile('.writer',fcntl.LOCK_EX)
             fcntl.flock(reader,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        grant = grant_dir/(key+'.json')
-        if profile['role'] == 'guest':
-            if grant.exists():
-                raise PermissionError('Project role transition pending')
-        else:
-            from .broker import protected_json
-            actual = protected_json(grant)
-            if actual.get('userId') != owner or actual.get('role') != 'user' or any(
-                    k in profile and actual.get(k) != profile[k] for k in ('generation','profileId')):
-                raise PermissionError('Project grant changed')
+            check_binding()
         account = pwd.getpwnam('bproj-'+hashlib.sha256(('dev:'+owner).encode()).hexdigest()[:24])
         if account.pw_uid <= 0 or account.pw_gid <= 0 or set(os.getgrouplist(account.pw_name,account.pw_gid)) != {account.pw_gid}:
             raise PermissionError('Invalid engine account')
@@ -250,10 +253,15 @@ async def inspect(profile,settings):
 
 
 def _schema(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS archive_removals (
-        owner TEXT NOT NULL, command TEXT NOT NULL, version TEXT NOT NULL, volume TEXT NOT NULL,
-        inode INTEGER NOT NULL, uid INTEGER NOT NULL, quota INTEGER NOT NULL, state TEXT NOT NULL,
-        PRIMARY KEY(owner,command))""")
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        db.execute("""CREATE TABLE IF NOT EXISTS archive_removals (
+            owner TEXT NOT NULL, command TEXT NOT NULL, version TEXT NOT NULL, volume TEXT NOT NULL,
+            inode INTEGER NOT NULL, uid INTEGER NOT NULL, quota INTEGER NOT NULL,
+            generation INTEGER NOT NULL DEFAULT -1, state TEXT NOT NULL, PRIMARY KEY(owner,command))""")
+        columns = {row[1] for row in db.execute('PRAGMA table_info(archive_removals)')}
+        if 'generation' not in columns:
+            db.execute('ALTER TABLE archive_removals ADD COLUMN generation INTEGER NOT NULL DEFAULT -1')
 
 
 def _trash(parent,open_entry):
@@ -316,6 +324,9 @@ def _finish(db, receipt, settings):
                 os.rmdir(name,dir_fd=trash)
                 os.fsync(trash)
         with db:
+            # A later promotion may have started a new, independent graph for the same owner.
+            db.execute("DELETE FROM apps WHERE owner=? AND kind='compose' AND json_extract(profile,'$.generation') <= ?",
+                       (receipt['owner'],receipt['generation']))
             db.execute("UPDATE archive_removals SET state='deleted' WHERE owner=? AND command=?", (receipt['owner'],command))
         return {'status':'deleted'}
 
@@ -359,9 +370,10 @@ async def remove(broker,uid,profile,item,current):
                 freeze()
                 info = os.fstat(source)
                 with db:
-                    db.execute("INSERT OR REPLACE INTO archive_removals VALUES (?,?,?,?,?,?,?,'planned')",
+                    db.execute("INSERT OR REPLACE INTO archive_removals(owner,command,version,volume,inode,uid,quota,generation,state) "
+                               "VALUES (?,?,?,?,?,?,?,?,'planned')",
                                (owner,command,item['version'],settings['volumeUuid'],info.st_ino,info.st_uid,
-                                _quota(source,directory=True)))
+                                _quota(source,directory=True),profile['generation']))
                 target = key+'-'+command
                 trash = _trash(parent,open_entry)
                 try:
@@ -379,6 +391,8 @@ async def remove(broker,uid,profile,item,current):
     await authorized()
     try:
         return await asyncio.to_thread(perform)
+    except BlockingIOError:
+        return {'status':'busy'}
     finally:
         wake = getattr(broker,'project_wake',None)
         if wake is not None:

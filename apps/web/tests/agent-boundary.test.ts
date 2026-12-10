@@ -73,15 +73,17 @@ test("Telegram Agent admits only active administrators and uses their session id
     }
   } finally { f.close(); if (previous === undefined) delete process.env.WEB_IDENTITY_MODE; else process.env.WEB_IDENTITY_MODE = previous; }
 });
-test("Telegram members and demoted admins cannot reach raw Agent operations or finalize", async () => {
+test("Telegram members and storage admins cannot reach raw Agent operations or finalize", async () => {
   const previous = process.env.WEB_IDENTITY_MODE, f = fixture();
   try {
     process.env.WEB_IDENTITY_MODE = "telegram";
-    Object.assign(f.session.user, { role: "admin", status: "active" });
+    Object.assign(f.session.user, { role: "creator", status: "active" });
     f.setAgent({ marks: {} });
     const route = (action: string) => ({ params: Promise.resolve({ path: [action] }) });
     assert.equal((await f.agent.agentGet(f.request("readState"), route("readState"))).status, 200);
     assert.equal(f.calls.at(-1)?.payload.ownerId, "local-user");
+    Object.assign(f.session.user, { role: "admin" });
+    assert.equal((await f.agent.agentGet(f.request("readState"), route("readState"))).status, 401);
     Object.assign(f.session.user, { role: "user" });
     const before = f.calls.filter(call => call.subject === "brai.agent.v3.rpc").length;
     for (const action of ["projects", "threads", "open", "turns", "items", "events"]) {

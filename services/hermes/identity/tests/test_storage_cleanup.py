@@ -34,6 +34,24 @@ class StorageCleanup(IsolatedAsyncioTestCase):
         self.assertEqual([c['op'] for c in self.calls],['select','apply','apply'])
         self.assertEqual(self.calls[-2],self.calls[-1])
 
+    async def test_guest_exact_command_routes_retained_objects_to_archived_owner(self):
+        from unittest.mock import patch
+        from identity import project_compose_archive, project_publication
+        cases = (
+            ('docker','retained-engine',project_compose_archive,'remove'),
+            ('publication','old-site/'+'b'*64,project_publication,'remove_retained_revision'),
+        )
+        for idx,(area,object_id,module,method) in enumerate(cases):
+            with self.subTest(area=area):
+                self.row.update(area=area,id=object_id,name=object_id)
+                self.items = [{k:self.row[k] for k in ('area','id','version')}]
+                self.turn('удали '+object_id,idx+2)
+                with patch.object(module,method,new_callable=AsyncMock,return_value={'status':'deleted'}) as remove:
+                    self.assertEqual((await self.run_remove())['items'][0]['status'],'deleted')
+                    remove.assert_awaited_once()
+                    self.assertEqual(remove.await_args.args[:3],(self.broker,101,self.profile))
+                self.assertFalse(any(c['op']=='apply' for c in self.calls))
+
     async def test_real_confirmation(self):
         self.turn('Что занимает много места?')
         self.assertEqual((await self.run_remove())['status'],'awaiting_confirmation')

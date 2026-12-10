@@ -3,6 +3,8 @@
 import asyncio
 from contextlib import closing,contextmanager,ExitStack
 import hashlib
+import fcntl
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -54,7 +56,9 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         def database():
             with closing(sqlite3.connect(self.root/'metadata.sqlite')) as db:
                 db.row_factory=sqlite3.Row
+                db.execute('CREATE TABLE IF NOT EXISTS apps (owner TEXT, kind TEXT, profile TEXT)')
                 yield db
+        self.production_held=archive._held
         for name,target in (('_database',database),('_held',held),('_quota',lambda *_a,**_k:123),
                             ('_helpers',lambda:(lambda _root,_key:123,open_entry)),('_trash',trash)):
             stack.enter_context(patch.object(archive,name,target))
@@ -105,7 +109,13 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.graph.exists())
         self.graph.mkdir()
         (self.graph/'fresh').write_text('later generation')
+        with archive._database() as db,db:
+            db.executemany('INSERT INTO apps VALUES (?,?,?)',[(PROFILE['userId'],kind,json.dumps({'generation':g}))
+                for kind,g in [('compose',2),('compose',4),('app',1)]])
         self.assertFalse(await archive.reconcile(SETTINGS))
+        with archive._database() as db:
+            self.assertEqual(sorted((r['kind'],json.loads(r['profile'])['generation']) for r in db.execute('SELECT * FROM apps')),
+                             [('app',1),('compose',4)])
         self.assertEqual(await archive.remove(self.broker,100,PROFILE,item,self.current),{'status':'deleted'})
         self.assertEqual((self.graph/'fresh').read_text(),'later generation')
         self.assertEqual(outside.read_text(),'keep')
@@ -115,6 +125,36 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         os.link(self.graph/'payload',self.root/'other')
         with self.assertRaises(PermissionError):
             await archive.inspect(PROFILE,SETTINGS)
+
+    def test_scan_leaves_operator_free_to_fence_before_final_detach(self):
+        self.graph.chmod(0o700)
+        grants=self.root/'project-grants'
+        grants.mkdir()
+        locks=[grants/(self.key+suffix) for suffix in ('.writer','.lock')]
+        for path in locks:
+            path.touch(mode=0o600)
+        ids={p.stat().st_ino for p in locks}
+        account=SimpleNamespace(pw_uid=os.getuid(),pw_gid=os.getgid(),pw_name='fixture')
+        if not account.pw_uid or not account.pw_gid:
+            self.skipTest('Requires a non-root synthetic owner')
+        fstat=os.fstat
+        def owned(fd):
+            row=fstat(fd)
+            if row.st_ino in ids:
+                return SimpleNamespace(st_uid=0,st_mode=row.st_mode,st_nlink=1)
+            return row
+        with patch.object(archive.execution,'SETTINGS',self.root/'project-runner.json'), \
+                patch.object(archive,'_cold'),patch.object(archive.pwd,'getpwnam',return_value=account), \
+                patch.object(archive.os,'getgrouplist',return_value=[account.pw_gid]),patch.object(archive.os,'fstat',owned):
+            with self.production_held(PROFILE,SETTINGS) as held, locks[0].open() as writer:
+                fcntl.flock(writer,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                fcntl.flock(writer,fcntl.LOCK_UN)
+                held[-1]()
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(writer,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            (grants/(self.key+'.json')).write_text('{}')
+            with self.assertRaises(PermissionError), self.production_held(PROFILE,SETTINGS):
+                pass
 
     def test_owner_manager_must_be_offline_even_for_readonly_inspection(self):
         account=SimpleNamespace(pw_uid=1234,pw_gid=1234)
