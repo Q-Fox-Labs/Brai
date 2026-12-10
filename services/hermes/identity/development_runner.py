@@ -19,11 +19,13 @@ import logging
 import os
 from pathlib import Path
 import re
+import shutil
+import signal
 import socket
 import sqlite3
 import stat
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .ipc import AUTHORIZATION_TIMEOUT, MAX_FRAME, Peer, RpcError, peer_uid
 
@@ -36,9 +38,14 @@ class Target:
     host_id: str
     path: Path
     environment_id: str | None = None
+    workspace: Path | None = None
+    branch: str | None = None
 
 
 PROJECT_PATHS = {'brai': Path('/srv/projects/brai-dev'), 'admin': Path('/srv/projects/admin')}
+BRAI_CHECKOUTS = Path('/var/lib/brai-dev-creator-checkouts')
+BRAI_ORIGIN = 'https://github.com/Q-Fox-Labs/Brai.git'
+PREPARE = '/usr/local/bin/brai-worktree-prepare'
 HEX_ID = re.compile(r'[0-9a-f]{64}')
 THREAD_ID = re.compile(r'thr_[a-z0-9]+')
 ENVIRONMENT_ID = re.compile(r'env_[a-z0-9]+')
@@ -206,32 +213,102 @@ class DevelopmentRunner:
         self.targets = targets
         self._interaction_port = None
         # AIDEV-NOTE: Контекст интерактивного треда не должен наследоваться CLI.
-        self.env = {'HOME': str(Path.home()), 'PATH': os.environ.get('PATH', os.defpath)}
+        self.env = {'HOME': str(Path.home()), 'PATH': os.environ.get('PATH', os.defpath), 'GIT_TERMINAL_PROMPT': '0'}
         if 'BB_DATA_DIR' in os.environ:
             self.env['BB_DATA_DIR'] = os.environ['BB_DATA_DIR']
 
-    async def _bb(self, target, *arguments, prompt=None, response_type=dict):
+    async def _command(self, cwd, *arguments, prompt=None):
         process = await asyncio.create_subprocess_exec(
-            self.bb_path, *arguments, cwd=target.path, env=self.env,
+            *arguments, cwd=cwd, env=self.env, start_new_session=True,
             stdin=asyncio.subprocess.DEVNULL if prompt is None else asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         )
         try:
             output, _ = await process.communicate(prompt)
         except asyncio.CancelledError:
-            if process.returncode is None:
-                with suppress(ProcessLookupError):
-                    process.kill()
+            # Git fetch and credential helpers can fork. Stop the whole local command.
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
             await process.wait()
             raise
         if process.returncode != 0:
-            raise ValueError('BB command failed')
+            raise ValueError('Development command failed')
+        return output
+
+    async def _bb(self, target, *arguments, prompt=None, response_type=dict):
+        output = await self._command(target.path, self.bb_path, *arguments, prompt=prompt)
         reply = json.loads(output)
         if not isinstance(reply, response_type) or isinstance(reply, dict) and reply.get('ok') is False:
             raise ValueError('Invalid BB response')
         return reply
 
-    async def _verify_target(self, target):
+    async def _prepare_checkout(self, target, request_id):
+        """Prepare an independent, private Git repository before publishing its path to BB."""
+        root = BRAI_CHECKOUTS
+        info = root.lstat()
+        if (root.resolve(strict=True) != root or not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700):
+            raise PermissionError('Private checkout directory required')
+
+        origin = await self._command(target.path, '/usr/bin/git', 'remote', 'get-url', 'origin')
+        if origin.strip() != BRAI_ORIGIN.encode():
+            raise ValueError('Unexpected Brai Git origin')
+        destination = root / request_id
+        # mkdir is exclusive. A directory left by an interrupted launch requires reconciliation.
+        destination.mkdir(mode=0o700)
+        try:
+            await self._command(destination, '/usr/bin/git', 'init', '--quiet')
+            await self._command(destination, '/usr/bin/git', 'remote', 'add', 'origin', BRAI_ORIGIN)
+            await self._command(destination, '/usr/bin/git', 'fetch', '--no-tags', 'origin',
+                      'refs/heads/dev:refs/remotes/origin/dev')
+            base = await self._command(destination, '/usr/bin/git', 'rev-parse', '--verify', 'refs/remotes/origin/dev^{commit}')
+            base = base.strip()
+            if not re.fullmatch(rb'[0-9a-f]{40}', base):
+                raise ValueError('Invalid Brai base commit')
+            branch = f'feature/creator-{request_id[:16]}-{base.decode()[:8]}'
+            await self._command(destination, '/usr/bin/git', 'checkout', '--quiet', '--no-track', '-b', branch, 'origin/dev')
+            await self._command(destination, PREPARE, str(destination))
+            await self._command(destination, PREPARE, '--check', str(destination))
+            await self._configure_checkout_hooks(target.path, destination)
+            return replace(target, workspace=destination, branch=branch)
+        except BaseException:
+            # BB has never been given this newly created path. There is no user work here.
+            shutil.rmtree(destination)
+            raise
+
+    async def _configure_checkout_hooks(self, source, destination):
+        """Retain the registered repository's hooks without sharing mutable per-repository files."""
+        args = ('/usr/bin/git', 'rev-parse', '--path-format=absolute', '--git-path', 'hooks')
+        source_hooks = Path(os.fsdecode((await self._command(source, *args)).rstrip(b'\n')))
+        dest_hooks = Path(os.fsdecode((await self._command(destination, *args)).rstrip(b'\n')))
+        if source_hooks == dest_hooks:
+            # A system or operator hook path already applies identically to both repositories.
+            return
+        if source_hooks != source / '.git/hooks':
+            # A repository can use a versioned directory such as .githooks.
+            if (source_hooks.resolve(strict=True) != source_hooks or not source_hooks.is_relative_to(source)
+                    or source_hooks.is_relative_to(source / '.git')):
+                raise ValueError('Unsupported repository-local hooks directory')
+            relative = source_hooks.relative_to(source)
+            new_hooks = destination / relative
+            if new_hooks.resolve(strict=True) != new_hooks or not new_hooks.is_dir():
+                raise ValueError('Versioned hooks unavailable in the new checkout')
+            await self._command(destination, '/usr/bin/git', 'config', '--local', 'core.hooksPath', str(relative))
+            return
+        if (source_hooks.resolve() != source_hooks or dest_hooks != destination / '.git/hooks'
+                or dest_hooks.resolve() != dest_hooks):
+            raise ValueError('Unsupported hooks directory')
+        if not source_hooks.exists():
+            return
+        # Copy symlinks as links, never dereference them. Reject before the copy can be handed to BB.
+        shutil.copytree(source_hooks, dest_hooks, dirs_exist_ok=True, symlinks=True,
+                        ignore=shutil.ignore_patterns('*.sample'))
+        for folder, directories, files in os.walk(dest_hooks):
+            for entry in (*directories, *files):
+                if (Path(folder) / entry).is_symlink():
+                    raise ValueError('External Git hook is not a standalone checkout file')
+
+    async def _verify_target(self, target, request_id=None):
         if target.path.resolve(strict=True) != target.path or not target.path.is_dir():
             raise ValueError('BB source is not the registered directory')
         project = await self._bb(target, 'project', 'show', target.project_id, '--json')
@@ -248,16 +325,37 @@ class DevelopmentRunner:
             environment = await self._bb(target, 'environment', 'show', target.environment_id, '--json')
             if not self._matches_environment(target, target.environment_id, environment):
                 raise ValueError('BB checkout changed')
+        else:
+            await self._verify_folders(target)
+            if request_id is not None:
+                return await self._prepare_checkout(target, request_id)
+        return target
+
+    async def _verify_folders(self, target):
+        folders = await self._bb(target, 'project', 'folder', 'list', target.project_id, '--machine',
+                                 target.host_id, '--json', response_type=list)
+        if folders:
+            raise ValueError('Extra mutable project folders are outside the Brai task checkout')
+
+    async def _confirm_environment(self, target, environment_id):
+        environment = await self._bb(target, 'environment', 'show', environment_id, '--json')
+        if not self._matches_environment(target, environment_id, environment):
+            raise ValueError('BB did not confirm the registered request environment')
+        if target.workspace is not None:
+            await self._verify_folders(target)
 
     @staticmethod
     def _matches_environment(target, environment_id, environment):
-        expected = {'id': environment_id, 'projectId': target.project_id, 'hostId': target.host_id, 'status': 'ready'}
+        expected = {'id': environment_id, 'projectId': target.project_id, 'hostId': target.host_id, 'status': 'ready',
+                    'additionalPaths': []}
         if target.environment_id is not None:
             expected.update(path=str(target.path), branchName='main', environmentProviderId='project-checkout')
         else:
-            expected.update(environmentProviderId='git-worktree', mergeBaseBranch='origin/dev',
-                            workspaceProvisionType='managed-worktree')
-            if environment.get('managed') is not True or environment.get('isWorktree') is not True:
+            if target.workspace is None or target.branch is None:
+                return False
+            expected.update(environmentProviderId='project-checkout', path=str(target.workspace),
+                            branchName=target.branch, workspaceProvisionType='unmanaged')
+            if environment.get('managed') is not False or environment.get('isWorktree') is not False:
                 return False
         return (target.environment_id in (None, environment_id)
                 and all(environment.get(key) == value for key, value in expected.items()))
@@ -266,8 +364,10 @@ class DevelopmentRunner:
         command = ['thread', 'spawn', '--project', target.project_id, '--provider', 'codex',
                    '--permission-mode', 'accept-edits', '--prompt-file', '-', '--json', '--title', title]
         if target.environment_id is None:
-            command += ['--machine', target.host_id, '--new-environment', 'worktree',
-                        '--base-branch', 'origin/dev']
+            if target.workspace is None or target.branch is None:
+                raise ValueError('Verified Brai checkout required')
+            command += ['--machine', target.host_id, '--environment-provider', 'project-checkout',
+                        '--environment-inputs', json.dumps({'path': str(target.workspace)})]
         else:
             # BB разрешает указать либо готовую среду, либо хост. Хост среды проверен перед запуском.
             command += ['--environment', target.environment_id]
@@ -279,6 +379,7 @@ class DevelopmentRunner:
                 or not isinstance(environment, str) or not ENVIRONMENT_ID.fullmatch(environment)
                 or (target.environment_id is not None and environment != target.environment_id)):
             raise ValueError('BB did not confirm the registered target')
+        await self._confirm_environment(target, environment)
         return thread
 
     async def _spawn_event(self, target, thread_id, prompt):
@@ -344,6 +445,7 @@ class DevelopmentRunner:
                 or listed_environment not in (None, environment_id)
                 or not self._matches_environment(target, environment_id, environment)):
             raise ValueError('BB launch environment does not match the registered target')
+        await self._confirm_environment(target, environment_id)
         return thread
 
     def _request_digest(self, project, request_id, claim_token):
@@ -373,16 +475,31 @@ class DevelopmentRunner:
             return existing
         try:
             try:
-                await self._verify_target(target)
+                target = await self._verify_target(target, request_id)
             except (OSError, ValueError) as exc:
                 LOG.warning('BB target unavailable for development project %s', project)
                 raise RpcError(-32001, 'BB target unavailable') from exc
+            if isinstance(target, Target) and target.workspace is not None:
+                try:
+                    await self._verify_folders(target)
+                except (OSError, ValueError) as exc:
+                    raise RpcError(-32001, 'BB target unavailable') from exc
             await self._recheck(peer, project, request_id)
         except (RpcError, PermissionError, asyncio.CancelledError):
+            if isinstance(target, Target) and target.workspace is not None:
+                shutil.rmtree(target.workspace)
             self.receipts.release(request_id)
             raise
 
-        # AIDEV-NOTE: После передачи BB разрешена только сверка. Второй запуск невозможен.
+        # Передача BB и запись квитанции завершаются под тем же lock даже при обрыве RPC.
+        submitted = asyncio.create_task(self._submit(target, prompt, title, project, request_id))
+        try:
+            return await asyncio.shield(submitted)
+        except asyncio.CancelledError:
+            await submitted
+            raise
+
+    async def _submit(self, target, prompt, title, project, request_id):
         not_before = time.time_ns() // 1_000_000
         try:
             try:
@@ -423,8 +540,12 @@ class DevelopmentRunner:
             from .development_interactions import DevelopmentInteractions
 
             # Use the SDK from the same installed BB distribution as the runner CLI.
-            sdk_path = Path(self.bb_path).parent.parent / 'lib/node_modules/bb-app/dist/index.js'
-            self._interaction_port = DevelopmentInteractions(sdk_path)
+            executable = Path(self.bb_path).resolve(strict=True)
+            package = next((parent for parent in executable.parents if parent.name == 'bb-app'
+                            and (parent / 'package.json').is_file()), None)
+            if package is None:
+                raise ValueError('BB CLI must belong to the installed bb-app package')
+            self._interaction_port = DevelopmentInteractions(package / 'dist/index.js')
         return self._interaction_port
 
     async def _recheck(self, peer, project, request_id):
@@ -467,18 +588,8 @@ class DevelopmentRunner:
             writer.close()
             await writer.wait_closed()
             return
-        pending = set()
-
-        def finished(operation):
-            pending.discard(operation)
-            if not operation.cancelled():
-                operation.exception()
-
         async def start(project, requestId, claimToken):
-            operation = asyncio.create_task(self._start(peer, project, claimToken, requestId))
-            pending.add(operation)
-            operation.add_done_callback(finished)
-            return await asyncio.shield(operation)
+            return await self._start(peer, project, claimToken, requestId)
 
         async def status(project, requestId, claimToken):
             return await self._status(project, requestId, claimToken)
@@ -495,8 +606,6 @@ class DevelopmentRunner:
             await peer.run()
         except ConnectionError:
             pass
-        finally:
-            await asyncio.gather(*pending, return_exceptions=True)
 
 
 async def _serve(socket_fd, bb_path, receipt_path, targets):

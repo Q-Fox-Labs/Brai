@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -47,10 +48,25 @@ class DevelopmentRunnerTest(unittest.IsolatedAsyncioTestCase):
                 {'hostId': target.host_id, 'projectId': target.project_id, 'path': str(target.path),
                  'type': 'local_path'},
             ]}
+        self.checkouts = self.root / 'checkouts'
+        self.checkouts.mkdir(mode=0o700)
+        self.enterContext(patch.object(runner, 'BRAI_CHECKOUTS', self.checkouts))
+        source = self.targets['brai'].path
+        self.origin = source.as_uri()
+        self.enterContext(patch.object(runner, 'BRAI_ORIGIN', self.origin))
+        self.enterContext(patch.object(runner, 'PREPARE', '/usr/bin/true'))
+        def git(*args):
+            return subprocess.check_output(['/usr/bin/git', '-C', str(source), *args]).decode().strip()
+        git('init', '-q', '-b', 'dev')
+        (source / 'README.md').write_text('Brai fixture')
+        git('add', 'README.md')
+        git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'Fixture')
+        git('remote', 'add', 'origin', self.origin)
+        self.base = git('rev-parse', 'HEAD')
         admin = self.targets['admin']
         self.environment = {'id': admin.environment_id, 'projectId': admin.project_id, 'hostId': admin.host_id,
                             'path': str(admin.path), 'status': 'ready', 'branchName': 'main',
-                            'environmentProviderId': 'project-checkout'}
+                            'environmentProviderId': 'project-checkout', 'additionalPaths': []}
         self.write_fixture()
         self.cli.write_text(f'''#!{sys.executable}
 import json
@@ -67,19 +83,31 @@ fixture = json.loads(Path({str(self.fixture)!r}).read_text())
 spawned = Path({str(self.spawned)!r})
 if args[:2] == ['project', 'show']:
     print(json.dumps(fixture['projects'][args[2]]))
+elif args[:3] == ['project', 'folder', 'list']:
+    print(json.dumps(fixture.get('folders_after_launch', fixture.get('folders', []))
+                     if spawned.exists() else fixture.get('folders', [])))
 elif args[:2] == ['environment', 'show']:
-    print(json.dumps(fixture['environment']))
+    print(json.dumps(json.loads(spawned.with_suffix('.environment').read_text())
+                     if args[2] == 'env_fixture' else fixture['environment']))
 elif args[:2] == ['thread', 'spawn']:
     project = args[args.index('--project') + 1]
     title = args[args.index('--title') + 1]
     created = time.time_ns() // 1_000_000
     saved = []
+    if '--environment-inputs' in args:
+        workspace = Path(json.loads(args[args.index('--environment-inputs')+1])['path'])
+        branch = (workspace / '.git/HEAD').read_text().strip().removeprefix('ref: refs/heads/')
+        attached = {{'id':'env_fixture', 'projectId':project, 'hostId':'host_bbfixture', 'status':'ready',
+                     'path':str(workspace), 'branchName':branch, 'managed':False, 'isWorktree':False,
+                     'environmentProviderId':'project-checkout', 'workspaceProvisionType':'unmanaged',
+                     'additionalPaths':fixture.get('attached_paths', [])}}
+        spawned.with_suffix('.environment').write_text(json.dumps(attached))
+    else:
+        attached = fixture['environment']
     for candidate in fixture['recovery']:
         thread = {{'id': {THREAD!r}, 'projectId': project, 'title': title, 'providerId': 'codex',
                    'environmentId': 'env_fixture', 'createdAt': created, **candidate.get('thread', {{}})}}
-        environment = {{'id': 'env_fixture', 'projectId': project, 'hostId': 'host_bbfixture', 'status': 'ready',
-                        'managed': True, 'isWorktree': True, 'environmentProviderId': 'git-worktree',
-                        'workspaceProvisionType': 'managed-worktree', 'mergeBaseBranch': 'origin/dev'}}
+        environment = attached
         if '--environment' in args:
             environment = fixture['environment']
             thread['environmentId'] = environment['id']
@@ -203,7 +231,8 @@ else:
             self.assertEqual(argv[:13], ['thread', 'spawn', '--project', target.project_id, '--provider', 'codex',
                                          '--permission-mode', 'accept-edits', '--prompt-file', '-', '--json',
                                          '--title', f'🔧 Hermes {project} {request["requestId"][:16]}'])
-            expected = (['--machine', target.host_id, '--new-environment', 'worktree', '--base-branch', 'origin/dev']
+            expected = (['--machine', target.host_id, '--environment-provider', 'project-checkout',
+                         '--environment-inputs', json.dumps({'path': str(self.checkouts / request['requestId'])})]
                         if project == 'brai' else ['--environment', target.environment_id])
             self.assertEqual(argv[13:], expected)
             self.assertEqual(prompt, runner.CLAIM_PROMPT.format(claim_token=request['claimToken']))
@@ -214,6 +243,126 @@ else:
             self.assertNotIn(USER_TASK, prompt)
             self.assertNotIn(request['claimToken'], ' '.join(argv))
         self.assertEqual(len(self.launches()), 2)
+
+    async def test_two_requests_receive_independent_repositories_at_verified_dev(self):
+        source = self.targets['brai'].path
+        (source / 'unpublished.txt').write_text('Not part of the commit')
+        recheck = AsyncMock(return_value={'allowed':True})
+        for letter in ('a','b'):
+            request_id = letter * 64
+            self.assertEqual(await self.request(recheck, {**REQUEST, 'requestId':request_id}), STARTED)
+            checkout = self.checkouts / request_id
+            def git(*args):
+                return subprocess.check_output(['/usr/bin/git', '-C', str(checkout), *args]).decode().strip()
+            self.assertTrue((checkout / '.git').is_dir())
+            self.assertEqual(git('rev-parse', '--path-format=absolute', '--git-common-dir'), str(checkout / '.git'))
+            self.assertEqual(git('rev-parse', 'HEAD'), self.base)
+            self.assertEqual(git('remote', 'get-url', 'origin'), self.origin)
+            self.assertEqual(git('branch', '--show-current'), f'feature/creator-{request_id[:16]}-{self.base[:8]}')
+            self.assertFalse((checkout / 'unpublished.txt').exists())
+            self.assertFalse((checkout / '.git/objects/info/alternates').exists())
+            self.assertEqual(checkout.stat().st_mode & 0o777, 0o700)
+        (self.checkouts / ('a'*64) / 'README.md').write_text('Only the first task edits this document')
+        self.assertEqual((self.checkouts / ('b'*64) / 'README.md').read_text(), 'Brai fixture')
+        self.assertEqual((source / 'README.md').read_text(), 'Brai fixture')
+
+    async def test_extra_project_folders_require_operator_review_before_launch(self):
+        fixture = json.loads(self.fixture.read_text())
+        fixture['folders'] = [{'path':'/additional-source'}]
+        self.fixture.write_text(json.dumps(fixture))
+        with self.assertRaises(RpcError):
+            await self.request(AsyncMock(return_value={'allowed':True}))
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(list(self.checkouts.iterdir()), [])
+
+    async def test_folders_changed_during_prepare_prevent_submission(self):
+        prepare = runner.DevelopmentRunner._prepare_checkout
+
+        async def change_folders(service, target, request_id):
+            prepared = await prepare(service, target, request_id)
+            fixture = json.loads(self.fixture.read_text())
+            fixture['folders'] = [{'path': '/added-during-prepare'}]
+            self.fixture.write_text(json.dumps(fixture))
+            return prepared
+
+        with patch.object(runner.DevelopmentRunner, '_prepare_checkout', change_folders), self.assertRaises(RpcError):
+            await self.request(AsyncMock(return_value={'allowed': True}))
+        self.assertFalse(self.launches())
+        self.assertFalse((self.checkouts / REQUEST['requestId']).exists())
+
+    def test_interaction_sdk_uses_same_package_as_configured_cli(self):
+        package = self.root / 'node_modules/bb-app'
+        cli = package / 'host-daemon/dist/bb'
+        cli.parent.mkdir(parents=True)
+        cli.touch()
+        (package / 'package.json').write_text('{}')
+        runner_instance = runner.DevelopmentRunner(cli, None, {})
+        self.assertEqual(runner_instance._interactions().sdk_path, package / 'dist/index.js')
+
+    async def test_role_revoked_during_final_folder_read_prevents_launch(self):
+        verify = runner.DevelopmentRunner._verify_folders
+        checks = 0
+
+        async def folders(service, target):
+            nonlocal checks
+            await verify(service, target)
+            checks += 1
+
+        async def authorize(**_):
+            if checks >= 2:
+                raise PermissionError('Creator role revoked before dispatch')
+            return {'allowed': True}
+
+        with patch.object(runner.DevelopmentRunner, '_verify_folders', folders), self.assertRaises(RpcError):
+            await self.request(authorize)
+        self.assertEqual(checks, 2)
+        self.assertFalse(self.launches())
+        self.assertFalse((self.checkouts / REQUEST['requestId']).exists())
+
+    async def test_live_or_recovered_launch_requires_exclusive_environment(self):
+        for number, overrides in enumerate((
+            {'attached_paths': ['/extra']}, {'attached_paths': None},
+            {'folders_after_launch': [{'path': '/extra'}]},
+        )):
+            self.write_fixture(recovery=[{}])
+            fixture = json.loads(self.fixture.read_text())
+            self.fixture.write_text(json.dumps({**fixture, **overrides}))
+            # The fake BB has a single active receipt file per isolated scenario.
+            self.spawned.unlink(missing_ok=True)
+            request = {**REQUEST, 'requestId': f'{number:064x}'}
+            self.assertEqual(await self.request(AsyncMock(return_value={'allowed':True}), request), UNKNOWN)
+            self.assertEqual(len(self.launches()), number + 1)
+            self.assertTrue((self.checkouts / request['requestId']).is_dir())
+            self.assertEqual(await self.request(None, request, method='development.status'), UNKNOWN)
+
+    async def test_repository_hooks_are_preserved_without_shared_writable_files(self):
+        source = self.targets['brai'].path
+        hook = source / '.git/hooks/commit-msg'
+        hook.write_text('#!/bin/sh\nexit 0\n')
+        hook.chmod(0o755)
+        self.assertEqual(await self.request(AsyncMock(return_value={'allowed':True})), STARTED)
+        clone_hook = self.checkouts / REQUEST['requestId'] / '.git/hooks/commit-msg'
+        self.assertEqual(clone_hook.read_text(), hook.read_text())
+        self.assertTrue(os.access(clone_hook, os.X_OK))
+        self.assertFalse(os.path.samefile(clone_hook, hook))
+
+    async def test_existing_checkout_is_preserved_and_rejected(self):
+        checkout = self.checkouts / REQUEST['requestId']
+        checkout.mkdir(mode=0o700)
+        saved = checkout / 'important.txt'
+        saved.write_text('recover before retry')
+        with self.assertRaises(RpcError):
+            await self.request(AsyncMock(return_value={'allowed':True}))
+        self.assertEqual(saved.read_text(), 'recover before retry')
+        self.assertEqual(self.launches(), [])
+
+    async def test_prepare_failure_prevents_spawn_and_cleans_provisional_checkout(self):
+        recheck = AsyncMock(return_value={'allowed':True})
+        with patch.object(runner, 'PREPARE', '/usr/bin/false'), self.assertRaises(RpcError):
+            await self.request(recheck)
+        self.assertEqual(self.launches(), [])
+        self.assertFalse((self.checkouts / REQUEST['requestId']).exists())
+        self.assertEqual(await self.request(recheck), STARTED)
 
     def test_operator_config_validates_only_two_projects_and_fixed_paths(self):
         parsed = runner._parse_targets(json.dumps(self.configuration))
@@ -258,7 +407,7 @@ else:
         with self.assertRaises(RpcError) as error:
             await self.request(deny)
         self.assertEqual(error.exception.code, -32003)
-        self.assertEqual(call_order, [['project', 'show']])
+        self.assertEqual(call_order, [['project', 'show'], ['project', 'folder'], ['project', 'folder']])
         self.assertEqual(self.launches(), [])
 
         with self.assertRaises(RpcError) as error:
@@ -367,7 +516,9 @@ else:
             {'shown_thread': {'title': 'Заголовок изменился'}},
             {'environment': {'hostId': 'host_other'}},
             {'environment': {'status': 'creating'}},
-            {'environment': {'mergeBaseBranch': 'origin/main'}},
+            {'environment': {'additionalPaths': ['/extra']}},
+            {'environment': {'branchName': 'dev'}},
+            {'environment': {'path': str(self.targets['brai'].path)}},
         )
         for number, candidate in enumerate(cases):
             with self.subTest(candidate=candidate):
@@ -492,6 +643,32 @@ with receipts.lock_file(sys.argv[2], create=True) as fd:
                 self.assertEqual(await launch, STARTED)
         unused.assert_not_called()
         self.assertEqual(len(self.launches()), 1)
+
+    async def test_disconnected_broker_cancels_provisional_checkout_and_allows_retry(self):
+        preparing = asyncio.Event()
+        original = runner.DevelopmentRunner._command
+
+        async def hold_fetch(service, cwd, *args, **kwargs):
+            if args[:2] == ('/usr/bin/git', 'fetch'):
+                preparing.set()
+                await asyncio.Future()
+            return await original(service, cwd, *args, **kwargs)
+
+        recheck = AsyncMock(return_value={'allowed': True})
+        with patch.object(runner.DevelopmentRunner, '_command', hold_fetch):
+            async with self.connect(recheck) as (broker, server):
+                launch = asyncio.create_task(broker.call('development.start', REQUEST))
+                await preparing.wait()
+                checkout = self.checkouts / REQUEST['requestId']
+                self.assertTrue(checkout.is_dir())
+                broker.writer.close()
+                with self.assertRaises(ConnectionError):
+                    await launch
+                await asyncio.wait_for(server, timeout=5)
+                self.assertFalse(checkout.exists())
+        recheck.assert_not_awaited()
+        self.assertFalse(self.launches())
+        self.assertEqual(await self.request(recheck), STARTED)
 
     async def test_disconnected_broker_during_recheck_cannot_launch(self):
         checking = asyncio.Event()
