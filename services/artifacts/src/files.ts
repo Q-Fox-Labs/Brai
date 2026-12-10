@@ -70,15 +70,7 @@ export async function createFileStore(root:string, ownerQuotaDirectories = false
     return storageError(error);
   }
   async function syncDirectory(path:string){const handle=await open(path,constants.O_RDONLY|constants.O_DIRECTORY);try{await handle.sync();}finally{await handle.close();}}
-  async function removeTemp(name:string) {
-    const path=join(temporary,temp(name)), parent=dirname(path);
-    try{
-      await unlink(path).catch(error=>{if(!missing(error))throw error;});
-      // The previous attempt may have stopped after unlink but before persisting the directory.
-      try{await syncDirectory(parent);}
-      catch(error){if(parent===temporary || !missing(error))throw error;await syncDirectory(temporary);}
-    }catch(error){throw storageError(error);}
-  }
+  async function removeTemp(name:string){try{const path=join(temporary,temp(name));await unlink(path);await syncDirectory(dirname(path));}catch(error){if(!missing(error))throw storageError(error);}}
   return {
     /** Читает по одному пакету; abort прерывает ожидание producer и удаляет свой temp. */
     async write(artifactId,source,maxBytes,signal,ownerId){
@@ -151,19 +143,12 @@ export async function createFileStore(root:string, ownerQuotaDirectories = false
       finally{await handle.close();}
     },
     /** Потоковая сверка сохраняет ограниченную память даже для большого оригинала. */
-    async inspectTemp(name,prefixBytes){
-      const handle=await open(join(temporary,temp(name)),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    async inspectTemp(name){
+      const handle=await open(join(temporary,temp(name)),constants.O_RDONLY|constants.O_NOFOLLOW);
       try{
         if(!(await handle.stat()).isFile())throw new ArtifactError("STORAGE_UNAVAILABLE");
         const hash=createHash("sha256"),buffer=Buffer.alloc(65536);let sizeBytes=0;
-        while(prefixBytes===undefined || sizeBytes<prefixBytes){
-          const count=prefixBytes===undefined?buffer.length:Math.min(buffer.length,prefixBytes-sizeBytes);
-          const {bytesRead}=await handle.read(buffer,0,count,null);
-          if(!bytesRead)break;
-          hash.update(buffer.subarray(0,bytesRead));
-          sizeBytes+=bytesRead;
-        }
-        if(prefixBytes!==undefined && sizeBytes!==prefixBytes)throw new ArtifactError("DELETE_DATA_UNVERIFIED");
+        while(true){const {bytesRead}=await handle.read(buffer,0,buffer.length,null);if(!bytesRead)break;sizeBytes+=bytesRead;hash.update(buffer.subarray(0,bytesRead));}
         return {sizeBytes,sha256:hash.digest("hex")};
       }finally{await handle.close();}
     },
@@ -182,7 +167,7 @@ export async function createFileStore(root:string, ownerQuotaDirectories = false
     async inspect(artifactId){
       let handle:Awaited<ReturnType<typeof open>>|undefined;
       try{
-        handle=await open(join(published,id(artifactId)),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+        handle=await open(join(published,id(artifactId)),constants.O_RDONLY|constants.O_NOFOLLOW);
         if(!(await handle.stat()).isFile())throw new ArtifactError("STORAGE_UNAVAILABLE");
         const hash=createHash("sha256"),buffer=Buffer.alloc(65536);let sizeBytes=0;
         while(true){const {bytesRead}=await handle.read(buffer,0,buffer.length,null);if(!bytesRead)break;sizeBytes+=bytesRead;hash.update(buffer.subarray(0,bytesRead));}

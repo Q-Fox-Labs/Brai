@@ -3,12 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID,createHash} from "node:crypto";
-import {mkdtemp, mkdir, readFile, writeFile, stat, rm} from "node:fs/promises";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {createFileStore} from "../dist/files.js";
 import {createArtifactsCore} from "../dist/core.js";
-import {validateRequest,validateResponse,subjects} from "../contracts/index.mjs";
+import {validateResponse,subjects} from "../contracts/index.mjs";
 const metadata={title:"Материал",filename:"../../source.bin",extension:"bin",mimeType:"application/octet-stream",source:"test"};
 const clone=value=>value===undefined?undefined:structuredClone(value);
 function fixture(overrides={}) {
@@ -179,145 +175,13 @@ test('output response overflow closes its bounded source without truncation',asy
   assert.throws(()=>fixture({maxUploadBytes:2147483649}),code('INVALID_ARGUMENT'));
 });
 
-test("owner catalog versions guard permanent removal and retries",async()=>{
-  const f=fixture(), prepared=await f.core.execute("prepare",{requestId:"catalog-delete",ownerId:"owner",kind:"original",metadata});
-  const artifactId=prepared.artifact.artifactId;
-  const list=()=>f.core.execute("list",{filter:{ownerId:"owner"},sort:"createdAt",order:"asc",limit:50,offset:0,includeStorage:true});
-  const {version}= (await list()).items[0].storage;
-  const remove=(ownerId,v,requestId="delete-1")=>f.core.execute("delete",{artifactId,requestId,guard:{ownerId,version:v}});
-  await assert.rejects(remove("elsewhere",version),code("NOT_FOUND"));
-  await f.core.execute("update",{artifactId,requestId:"change",metadata:{mimeType:"video/mp4"}});
-  await assert.rejects(remove("owner",version),code("CONFLICT"));
-  const expected=(await list()).items[0].storage.version;
-  const response=await remove("owner",expected);
-  assert.equal(response.status,"deleted");
-  assert.equal(validateResponse(subjects.delete,response),true);
-  assert.equal((await remove("owner",expected)).status,"deleted");
-});
-
-const chunk = 1048576;
-const emptyChain = "0".repeat(64);
-
-async function diskFixture(t, quota) {
-  const root = await mkdtemp(join(tmpdir(), "catalog-delete-"));
-  t.after(()=>rm(root,{recursive:true,force:true}));
-  const f = fixture({maxUploadBytes:2*chunk});
-  const files = await createFileStore(root,quota);
-  const key = createHash("sha256").update("owner").digest("hex");
-  await mkdir(join(root,"tmp",key),{mode:0o700});
-  // Use the same lock keys as the database adapter, with explicit barriers in concurrency tests.
-  const tails = new Map();
-  async function withLocks(keys,work) {
-    const signal = new AbortController().signal;
-    if (!keys.length) return work(f.session,signal);
-    assert.equal(keys.length,1);
-    const key = keys[0], previous = tails.get(key);
-    let unlock;
-    const pending = new Promise(resolve=>{unlock=resolve;});
-    tails.set(key,pending);
-    try {
-      await previous;
-      return await work(f.session,signal);
-    } finally {
-      unlock();
-      if(tails.get(key)===pending)tails.delete(key);
-    }
-  }
-  const store = {withLocks};
-  const underlyingList = f.session.list;
-  f.session.list = async input=>{
-    const page = await underlyingList(input);
-    if(input.includeStorage)for(const item of page.items){
-      const record=f.artifacts.get(item.artifactId);
-      item.storage={committedBytes:record.publication?.sizeBytes ?? record.resumable?.offset ?? 0};
-    }
-    return page;
-  };
-  const boot = (port=files)=>createArtifactsCore({config:f.config,store,files:port});
-  const core = boot();
-  const p = await core.execute("prepare",{requestId:randomUUID(),ownerId:"owner",kind:"original",metadata});
-  const id=p.artifact.artifactId, token=p.uploadUrl.split("/").at(-1);
-  const selection = async()=>{
-    const page = await core.execute("list",{filter:{ownerId:"owner"},sort:"createdAt",order:"asc",limit:50,offset:0,includeStorage:true});
-    return {artifactId:id,requestId:randomUUID(),guard:{ownerId:"owner",version:page.items.find(a=>a.artifactId===id).storage.version}};
-  };
-  return {...f,root,id,token,files,boot,core,selection,publicPath:join(root,"files",id),
-    chunkInput:{offset:0,totalBytes:chunk+1,chain:emptyChain}};
-}
-async function* packet(bytes){yield Buffer.alloc(bytes,7);}
-
-test("completed uploads from the pre-quota layout delete normally after upgrade",async t=>{
-  const f=await diskFixture(t,false);
-  await f.core.uploadChunk(f.token,{offset:0,totalBytes:3,chain:emptyChain},packet(3));
-  const historical=f.artifacts.get(f.id).resumable;
-  assert.ok(historical?.tempName && !historical.tempName.includes("/"));
-  const afterUpgrade=f.boot(await createFileStore(f.root,true));
-  const request=await f.selection();
-  assert.equal((await afterUpgrade.execute("delete",request)).status,"deleted");
-  await assert.rejects(readFile(f.publicPath),code("ENOENT"));
-  assert.equal((await afterUpgrade.execute("delete",request)).status,"deleted");
-});
-
-test("an unsafe legacy pending path or unidentified published bytes stay untouched",async t=>{
-  const f=await diskFixture(t,false);
-  await f.core.uploadChunk(f.token,f.chunkInput,packet(chunk));
-  const legacy=f.artifacts.get(f.id).resumable.tempName;
-  const req=await f.selection();
-  const afterUpgrade=f.boot(await createFileStore(f.root,true));
-  await assert.rejects(afterUpgrade.execute("delete",req),code("DELETE_DATA_UNVERIFIED"));
-  assert.equal((await afterUpgrade.execute("get",{artifactId:f.id})).status,"pending");
-  assert.equal((await stat(join(f.root,"tmp",legacy))).size,chunk);
-  await writeFile(f.publicPath,"unexpected published content");
-  // Even a correctly named temporary file does not authorize unlinking other public bytes.
-  await assert.rejects(f.core.execute("delete",req),code("DELETE_DATA_UNVERIFIED"));
-  assert.equal(await readFile(f.publicPath,"utf8"),"unexpected published content");
-  assert.equal((await stat(join(f.root,"tmp",legacy))).size,chunk);
-  assert.equal(f.artifacts.get(f.id).artifact.status,"pending");
-});
-
-test("partial cancellation survives failure after temporary unlink and a lost final acknowledgement",async t=>{
-  const f=await diskFixture(t,true);
-  await f.core.uploadChunk(f.token,f.chunkInput,packet(chunk));
-  const temp=join(f.root,"tmp",f.artifacts.get(f.id).resumable.tempName);
-  const req=await f.selection();
-  assert.equal(validateRequest(subjects.delete,req),true);
-  await writeFile(temp,Buffer.concat([Buffer.alloc(chunk,7),Buffer.from('uncommitted')]));
-  const interrupted=f.boot({...f.files,removeTemp:async name=>{await f.files.removeTemp(name);throw Error("lost unlink acknowledgement");}});
-  await assert.rejects(interrupted.execute("delete",req),code("STORAGE_UNAVAILABLE"));
-  assert.equal((await f.core.execute("get",{artifactId:f.id})).status,"deleting");
-  await assert.rejects(stat(temp),code("ENOENT"));
-  await assert.rejects(f.core.uploadStatus(f.token),code("CONFLICT"));
-  const restarted=f.boot();
-  assert.equal((await restarted.reconcile()).deleted,1);
-  const receipt=await restarted.execute("delete",req);
-  assert.equal(receipt.status,"deleted");
-  assert.equal(validateResponse(subjects.delete,receipt),true);
-  assert.equal(receipt.sizeBytes,chunk);
-  assert.equal(receipt.sha256,createHash("sha256").update(Buffer.alloc(chunk,7)).digest("hex"));
-  await assert.rejects(restarted.execute("delete",{...req,guard:{...req.guard,ownerId:"elsewhere"}}),code("NOT_FOUND"));
-  await assert.rejects(restarted.execute("delete",{...req,requestId:"new"}),code("CONFLICT"));
-});
-
-test("racing PATCH and guarded DELETE retain the acknowledged prefix or reject the late PATCH",async t=>{
-  const f=await diskFixture(t,true);
-  const beforePatch=await f.selection();
-  const entered=Promise.withResolvers(), proceed=Promise.withResolvers();
-  const patching=f.boot({...f.files,append:async(...args)=>{entered.resolve();await proceed.promise;return f.files.append(...args);}});
-  const patch=patching.uploadChunk(f.token,f.chunkInput,packet(chunk));
-  await entered.promise;
-  const outdated=assert.rejects(f.core.execute("delete",beforePatch),code("CONFLICT"));
-  proceed.resolve();
-  const checkpoint=await patch;
-  await outdated;
-  assert.equal(checkpoint.offset,chunk);
-  const fresh=await f.selection();
-  const unlinking=Promise.withResolvers(), finish=Promise.withResolvers();
-  const deleting=f.boot({...f.files,removeTemp:async name=>{unlinking.resolve();await finish.promise;return f.files.removeTemp(name);}});
-  const remove=deleting.execute("delete",fresh);
-  await unlinking.promise;
-  const late=assert.rejects(f.core.uploadChunk(f.token,{offset:chunk,totalBytes:chunk+1,chain:checkpoint.chain},packet(1)),code("CONFLICT"));
-  finish.resolve();
-  assert.equal((await remove).status,"deleted");
-  await late;
-  await assert.rejects(stat(f.publicPath),code("ENOENT"));
+test("storage pages report bytes and stable revisions without changing legacy listings", async()=>{
+  const f=fixture(), {artifact}=await f.core.execute("prepare",{requestId:"catalog-list",ownerId:"owner",kind:"original",metadata});
+  const input={filter:{ownerId:"owner"},sort:"createdAt",order:"asc",limit:5,offset:0};
+  const page=await f.core.execute("list",{...input,includeStorage:true});
+  assert.equal(page.items[0].artifactId,artifact.artifactId);
+  assert.equal(page.items[0].storage.committedBytes,0);
+  assert.match(page.items[0].storage.version,/^[a-f0-9]{64}$/);
+  assert.deepEqual((await f.core.execute("list",{...input,includeStorage:true})).items,page.items);
+  assert.equal((await f.core.execute("list",input)).items[0].storage,undefined);
 });

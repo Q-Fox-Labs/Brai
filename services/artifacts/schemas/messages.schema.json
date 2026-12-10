@@ -787,25 +787,6 @@
         },
         "artifactId": {
           "$ref": "#/definitions/Uuid"
-        },
-        "guard": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "ownerId",
-            "version"
-          ],
-          "properties": {
-            "ownerId": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "version": {
-              "type": "string",
-              "pattern": "^[a-f0-9]{64}$"
-            }
-          }
         }
       }
     },
