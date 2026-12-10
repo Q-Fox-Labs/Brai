@@ -6,6 +6,95 @@
   },
   "methods": [
     {
+      "name": "watcher.call",
+      "summary": "Только первичное соединение ingress. Запустить личный обход или сверить передачу.",
+      "params": [
+        {
+          "name": "owner",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "request",
+          "required": true,
+          "schema": {
+            "type": "object",
+            "required": [
+              "operation"
+            ],
+            "properties": {
+              "operation": {
+                "enum": [
+                  "tick",
+                  "begin",
+                  "receipt"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object"
+        }
+      }
+    },
+    {
+      "name": "watcher.handoff",
+      "summary": "Принять находку либо сверить квитанцию личного Hermes. Для проверки передаётся query=true.",
+      "params": [
+        {
+          "name": "owner",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "ident",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        {
+          "name": "thread",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "finding",
+          "required": true,
+          "schema": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "query",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object"
+        }
+      }
+    },
+    {
       "name": "telegram_topic_rename",
       "summary": "Личный worker передаёт текущий ход. Адрес темы определяет общий ingress.",
       "params": [

@@ -995,6 +995,25 @@ class Broker:
                 raise PermissionError('Generation port unavailable')
             action = getattr(self.generated, method.split('.')[1].removesuffix('-named'))
             return await action(peer_uid,profile,params)
+        if method == 'watcher.timeline':
+            if (self.config.get('registryPath') != '/etc/brai-dev/identity/registry.json'
+                    or profile.get('role') not in ('user','creator','admin')
+                    or not self.config.get('timelineConfigPath')):
+                raise PermissionError('Personal Watcher Timeline unavailable')
+            if params['name'] not in ('timeline_turn', 'timeline_get'):
+                raise PermissionError('Watcher source is read-only')
+            from . import timeline as watcher_timeline
+            bound = watcher_timeline.binding(self.config, protected_json, profile)
+            if bound is None:
+                raise PermissionError('Personal Watcher Timeline unbound')
+            instance = str(uuid.UUID(params['instance']))
+            context = {'thread':'watcher-' + instance, 'turn':str(uuid.UUID(params['turn'])),
+                       'instance':instance, 'private':True}
+            result = await asyncio.to_thread(watcher_timeline.call, bound, params['name'], params['args'], context, MAX_FRAME)
+            current = await self.authorize(peer_uid)
+            if any(current[k] != profile[k] for k in ('userId','profileId','role','generation')):
+                raise PermissionError('Watcher profile changed')
+            return result
         if method == 'storage.files':
             return await self.control.call(method, {'uid': peer_uid, **params})
         if method == 'storage.usage' and not params:
@@ -1238,6 +1257,7 @@ PARAMETERS = {
     'browser.lifecycle': ({'action'}, set()),
     'authorize': ({'uid'}, set()),
     'dialogues.authorize': (set(), set()),
+    'watcher.timeline': ({'name','args','turn','instance'}, set()),
     'identity.resolve': ({'telegramId'}, set()),
     'ingress.resolve-known': ({'telegramId'}, set()),
     'ingress.topic-suggestion': ({'telegramId', 'profileId', 'input'}, set()),
