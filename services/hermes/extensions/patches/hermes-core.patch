@@ -42590,3 +42590,192 @@ index e8904057..1f8d8922 100644
    startup:
      handoff_thread_title: "Hermes——{title}"
      restarted: "♻ 网关已成功重启。你的会话继续有效。"
+diff --git a/agent/vault_store.py b/agent/vault_store.py
+--- a/agent/vault_store.py
++++ b/agent/vault_store.py
+@@ -171,6 +171,7 @@
+     # ``origin`` is the first/primary one). Fill matching stays exact-origin against
+     # this list — no wildcard or subdomain inference is ever derived from it.
+     allowed_origins: tuple = ()
++    login_steps: tuple[str, ...] = ()
+ 
+     def to_dict(self) -> dict[str, Any]:
+         out = {
+@@ -183,11 +184,33 @@
+         if self.identifier is not None:
+             out["identifier"] = self.identifier
+             out["identifier_type"] = self.identifier_type
++        if self.login_steps:
++            out["login_steps"] = list(self.login_steps)
+         if self.has_otp:
+             out["has_otp"] = True
+         if len(self.allowed_origins) > 1:
+             out["allowed_origins"] = list(self.allowed_origins)
+         return out
++
++
++def login_steps_for(methods, *, password, otp_seed):
++    """Keep legacy password records readable. Explicit steps must match saved credentials."""
++    if methods is None:
++        methods = ["password", "totp"] if otp_seed else ["password"]
++    if not isinstance(methods, (list, tuple)) or not all(isinstance(step, str) for step in methods):
++        raise VaultError("invalid login steps")
++    steps = tuple(methods)
++    owner_steps = ("email_code", "sms_code", "provider_approval", "passkey")
++    if steps not in (("password",), ("password", "totp")) and not (
++        len(steps) == 1 and steps[0] in owner_steps
++        or len(steps) == 2 and steps[0] == "password" and steps[1] in owner_steps
++    ):
++        raise VaultError("unsupported login steps")
++    if bool(password) != ("password" in steps):
++        raise VaultError("login steps and password do not match")
++    if bool(otp_seed) != ("totp" in steps):
++        raise VaultError("login steps and authenticator key do not match")
++    return steps
+ 
+ 
+ class VaultStore:
+@@ -307,11 +330,13 @@
+         label: str,
+         secret: dict[str, Any],
+         origin: Optional[str] = None,
++        *, login_steps: Optional[list[str]] = None,
+     ) -> VaultItemMeta:
+         """Add an item. ``secret`` is the sensitive payload (encrypted at rest).
+ 
+         For ``kind='login'``, ``origin`` is required and the payload must
+-        contain ``identifier_type``, ``identifier`` and ``password``. The
++        contain ``identifier_type`` and ``identifier``. Password-based methods
++        also require ``password``. The
+         identifier fields are NOT secret — they are moved into item metadata
+         (the agent may see and type the identifier itself); only
+         ``password`` stays in the encrypted secret payload. ``payment`` and
+@@ -326,6 +351,8 @@
+         identifier: Optional[str] = None
+         identifier_type: Optional[str] = None
+         secret = dict(secret)
++        if login_steps is not None and kind != "login":
++            raise VaultError("login steps require a login item")
+         if kind == "login":
+             if not origin:
+                 raise VaultError("origin is required for login items")
+@@ -336,13 +363,19 @@
+                     f"identifier_type must be one of {LOGIN_IDENTIFIER_TYPES}"
+                 )
+             identifier = str(secret.pop("identifier", "") or "").strip()
+-            if not identifier or not secret.get("password"):
+-                raise VaultError("login items require identifier and password")
++            if not identifier:
++                raise VaultError("login items require an identifier")
+             identifier_type = str(id_type)
+             # Login secret payload is password (+ optional TOTP seed); identifier lives in
+             # metadata and any stray origin echo is dropped.
+             otp_secret = normalize_otp_secret(str(secret.get("otp_secret") or ""))
+-            secret = {"password": secret["password"], **({"otp_secret": otp_secret} if otp_secret else {})}
++            password = secret.get("password")
++            steps = login_steps_for(login_steps, password=password, otp_seed=otp_secret)
++            secret = {}
++            if password:
++                secret["password"] = password
++            if otp_secret:
++                secret["otp_secret"] = otp_secret
+         else:
+             allowed = PAYMENT_FIELDS if kind == "payment" else ADDRESS_FIELDS
+             secret = {k: str(v) for k, v in secret.items() if k in allowed and str(v or "").strip()}
+@@ -363,11 +396,27 @@
+             "identifier": identifier,
+             "secret": dict(secret),
+         }
++        if kind == "login":
++            record["login_steps"] = list(steps)
+         with self._locked():
+             items = self._read_all()
+             items.append(record)
+             self._write_all(items)
+         return self._meta(record)
++
++    def update_login_steps(self, item_id: str, login_steps: list[str]) -> VaultItemMeta:
++        """Change the sign-in instructions on a local item without rebinding its origin or credentials."""
++        with self._locked():
++            items = self._read_all()
++            for record in items:
++                if record["id"] == item_id and record.get("kind") == "login":
++                    secret = record.get("secret") or {}
++                    steps = login_steps_for(login_steps, password=secret.get("password"), otp_seed=secret.get("otp_secret"))
++                    if list(steps) != record.get("login_steps"):
++                        record["login_steps"] = list(steps)
++                        self._write_all(items)
++                    return self._meta(record)
++        raise VaultError("login item unavailable")
+ 
+     def list_items(self) -> list[VaultItemMeta]:
+         """Metadata-only listing. Secret payloads are never included."""
+@@ -412,7 +461,12 @@
+     @staticmethod
+     def _meta(rec: dict[str, Any]) -> VaultItemMeta:
+         identifier = rec.get("identifier")
++        steps = ()
++        if rec.get("kind") == "login":
++            secret = rec.get("secret") or {}
++            steps = login_steps_for(rec.get("login_steps"), password=secret.get("password"), otp_seed=secret.get("otp_secret"))
+         return VaultItemMeta(
++            login_steps=steps,
+             id=str(rec.get("id", "")),
+             kind=str(rec.get("kind", "")),
+             label=str(rec.get("label", "")),
+diff --git a/tools/browser_vault_tool.py b/tools/browser_vault_tool.py
+--- a/tools/browser_vault_tool.py
++++ b/tools/browser_vault_tool.py
+@@ -242,6 +242,8 @@
+                      "origin": meta.origin, "available": meta.kind == "login" or bool(meta.origin)}
+             if len(meta.allowed_origins) > 1:
+                 entry["allowed_origins"] = list(meta.allowed_origins)
++            if meta.login_steps:
++                entry["login_steps"] = list(meta.login_steps)
+             if meta.has_otp or backend.needs_unlock:
+                 entry["two_factor"] = "automatic" if meta.has_otp else "automatic if the manager stores a TOTP seed, else the user is asked"
+             if meta.identifier:
+@@ -442,6 +444,10 @@
+                 ),
+             }
+         )
++    if meta.kind == "login" and meta.login_steps and "password" not in meta.login_steps:
++        return json.dumps({"success": False, "error_type": "passwordless_login",
++                           "login_steps": list(meta.login_steps),
++                           "next": "Continue with the site's stated sign-in method."})
+     if meta.kind != "login" and not meta.origin:
+         return json.dumps({"success": False, "error_type": "no_origin",
+                            "error": f"Vault item {handle!r} has no bound origin; {meta.kind} items are filled only on the site they were saved for."})
+diff --git a/tui_gateway/methods_vault.py b/tui_gateway/methods_vault.py
+--- a/tui_gateway/methods_vault.py
++++ b/tui_gateway/methods_vault.py
+@@ -156,6 +156,7 @@
+             label=str(params.get("label") or ""),
+             origin=(str(params.get("origin")) if params.get("origin") else None),
+             secret=secret,
++            login_steps=params.get("login_steps"),
+         )
+         return _ok(rid, {"id": meta.id})
+     except VaultError as e:
+@@ -165,6 +166,21 @@
+         return _err(rid, 5095, scrub_secret_from_text(str(e), secret))
+ 
+ 
++@method("vault.update_login_steps")
++@_profile_scoped
++def _(rid, params: dict) -> dict:
++    """Change non-secret sign-in steps, preserving the account and bound origin."""
++    from agent.vault_store import VaultError, get_vault_store
++
++    if not isinstance(params.get("login_steps"), list):
++        return _err(rid, 5095, "login steps must be a list")
++    try:
++        meta = get_vault_store().update_login_steps(params.get("id"), params["login_steps"])
++    except VaultError:
++        return _err(rid, 5095, "login item or steps unavailable")
++    return _ok(rid, meta.to_dict())
++
++
+ @method("vault.remove")
+ @_profile_scoped
+ def _(rid, params: dict) -> dict:
