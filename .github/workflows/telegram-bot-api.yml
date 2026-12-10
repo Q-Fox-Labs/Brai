@@ -1,0 +1,31 @@
+name: Telegram Bot API binary
+on:
+  pull_request:
+    paths:
+      - dependencies/telegram-bot-api/Dockerfile
+      - .github/workflows/telegram-bot-api.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile the pinned Telegram source
+        run: docker build --tag brai/telegram-bot-api:10.5 dependencies/telegram-bot-api
+      - name: Check CLI in an offline read-only container
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL brai/telegram-bot-api:10.5 --version 2>&1 | grep -F '10.5'
+          docker save brai/telegram-bot-api:10.5 | gzip > telegram-bot-api.tar.gz
+          sha256sum telegram-bot-api.tar.gz > telegram-bot-api.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: telegram-bot-api-linux-amd64
+          path: |
+            telegram-bot-api.tar.gz
+            telegram-bot-api.sha256
+          if-no-files-found: error
+          compression-level: 0
