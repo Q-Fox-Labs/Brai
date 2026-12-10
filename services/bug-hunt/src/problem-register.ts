@@ -1,0 +1,58 @@
+// ABOUTME: Строит реестр подтверждённых проблем из расследований текущих ревизий карточек.
+// ABOUTME: Привязки проверяющего и квитанции одного сценария отделены от предложений сходства.
+export const problemMembers = `, latest AS (
+ SELECT DISTINCT ON (owner_id,case_id,case_revision) *
+ FROM diagnostics ORDER BY owner_id,case_id,case_revision,created_at DESC,id DESC
+), cases AS (
+ SELECT c.id,c.owner_id,c.title,c.source,c.component_id,c.review_state,c.registered_at,
+        CASE WHEN d.state='completed' AND d.result IS NOT NULL THEN d.id END AS investigation_id,
+        d.result->>'verdict' AS verdict,d.result->'scope' AS scope,d.batch_id,d.current_check
+ FROM bug_case c LEFT JOIN latest d ON (d.owner_id,d.case_id,d.case_revision)=(c.owner_id,c.id,c.revision)
+ WHERE c.installation_id=$1
+), links AS (
+ SELECT c.owner_id,c.id,m.group_id AS link FROM cases c JOIN group_membership m
+ ON (m.installation_id,m.owner_id,m.case_id)=($1,c.owner_id,c.id) WHERE m.method='manual'
+ UNION ALL
+ SELECT c.owner_id,c.id,c.batch_id::uuid FROM cases c
+ WHERE c.current_check->>'representative' IS NOT NULL AND c.batch_id IS NOT NULL AND c.verdict='confirmed'
+ UNION ALL
+ SELECT c.owner_id,c.id,(v.result->>'problem_id')::uuid FROM cases c JOIN verification_mutation v
+ ON v.installation_id=$1 AND v.owner_id=c.owner_id AND v.request_id=c.investigation_id::text
+ AND v.operation='diagnostic-problem-link' WHERE c.verdict='confirmed'
+), adjacent AS (
+ SELECT DISTINCT x.owner_id,x.link AS a,y.link AS b FROM links x JOIN links y
+ ON x.owner_id=y.owner_id AND x.id=y.id AND x.link<>y.link
+), connected(owner_id,seed,link) AS (
+ SELECT DISTINCT owner_id,link,link FROM links
+ UNION SELECT n.owner_id,n.seed,a.b FROM connected n JOIN adjacent a ON a.owner_id=n.owner_id AND a.a=n.link
+), aliases AS (
+ SELECT owner_id,seed,min(link::text)::uuid AS problem_id FROM connected GROUP BY owner_id,seed
+), grouped AS (
+ SELECT DISTINCT l.owner_id,l.id,a.problem_id FROM links l JOIN aliases a ON a.owner_id=l.owner_id AND a.seed=l.link
+), members AS (
+ SELECT c.*,coalesce(g.problem_id,c.id) AS problem_id FROM cases c LEFT JOIN grouped g USING(owner_id,id)
+), problems AS (
+ SELECT owner_id,problem_id, count(*)::int AS member_count,
+   count(*) FILTER (WHERE verdict='confirmed' AND review_state<>'archived')::int AS confirmed_count,
+   (array_agg(title ORDER BY registered_at DESC,id DESC) FILTER (WHERE verdict='confirmed' AND review_state<>'archived'))[1] AS title,
+   date_trunc('milliseconds',max(registered_at)) AS updated_at
+ FROM members GROUP BY owner_id,problem_id
+ HAVING bool_or(verdict='confirmed' AND review_state<>'archived')
+)`;
+
+export const problemListQuery = `SELECT problem_id AS id,title,member_count,confirmed_count,updated_at
+ FROM problems WHERE ($3::timestamptz IS NULL OR (updated_at,problem_id)<($3::timestamptz,$4::uuid))
+ ORDER BY updated_at DESC,problem_id DESC LIMIT $5`;
+
+export const problemCasesQuery = `SELECT m.id,m.title,p.title AS problem_title,m.source,m.component_id,m.investigation_id,m.verdict,
+ m.scope,date_trunc('milliseconds',m.registered_at) AS updated_at,r.id AS report_id
+ FROM members m JOIN problems p USING (owner_id,problem_id)
+ JOIN LATERAL (SELECT id FROM report WHERE (installation_id,owner_id,case_id)=($1,m.owner_id,m.id) ORDER BY registered_at,id LIMIT 1) r ON true
+ WHERE (m.problem_id=$6::uuid OR EXISTS (SELECT FROM aliases a WHERE a.owner_id=m.owner_id AND a.seed=$6::uuid AND a.problem_id=m.problem_id)) AND ($3::timestamptz IS NULL OR
+ (date_trunc('milliseconds',m.registered_at),m.id)<($3::timestamptz,$4::uuid))
+ ORDER BY date_trunc('milliseconds',m.registered_at) DESC,m.id DESC LIMIT $5`;
+
+export const problemFindingQuery = `SELECT d.id,d.case_id,d.result FROM members m
+ JOIN problems p USING(owner_id,problem_id) JOIN latest d ON d.owner_id=m.owner_id AND d.id=m.investigation_id
+ WHERE d.id=$4::uuid AND (p.problem_id=$3::uuid OR EXISTS
+   (SELECT FROM aliases a WHERE a.owner_id=m.owner_id AND a.seed=$3::uuid AND a.problem_id=m.problem_id))`;

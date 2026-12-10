@@ -210,6 +210,44 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   const currentInstallation={environment:"DEV",components:{hermes:currentCommit}};
   assert.equal((await applyCurrentCheck(invokeCurrent,shared,currentInstallation)).completed,2);
   assert.equal((await applyCurrentCheck(invokeCurrent,shared,currentInstallation)).reused,2);
+  await assert.rejects(store.operatorProblems(principal,{action:'problems'}),{code:'FORBIDDEN'});
+  const problems=await store.operatorProblems(reviewer,{action:'problems',limit:100});
+  const problem=problems.items.find(item=>item.id===shared.check_id);
+  assert.ok(problem);
+  assert.equal(problem.member_count,2);
+  const firstMember=await store.operatorProblems(reviewer,{action:'problem-cases',problem_id:problem.id,limit:1});
+  const secondMember=await store.operatorProblems(reviewer,{action:'problem-cases',problem_id:problem.id,limit:1,cursor:firstMember.next_cursor});
+  assert.deepEqual(new Set([...firstMember.items,...secondMember.items].map(row=>row.id)),new Set(reviewCovered.map(row=>row.id)));
+  assert.ok(firstMember.items[0].report_id && firstMember.items[0].investigation_id);
+  assert.equal(secondMember.next_cursor,null);
+  const linkedFinding=await store.readProblemFinding(reviewer,{problem_id:problem.id,investigation_id:firstMember.items[0].investigation_id});
+  assert.equal(linkedFinding.case_id,firstMember.items[0].id);
+  assert.equal(linkedFinding.result.verdict,'confirmed');
+  await assert.rejects(store.readProblemFinding(reviewer,{problem_id:randomUUID(),investigation_id:linkedFinding.id}),{code:'NOT_FOUND'});
+  await assert.rejects(store.operatorProblems(reviewer,{action:'problems',cursor:firstMember.next_cursor}),{code:'INVALID_ARGUMENT'});
+  const functionalBatch=randomUUID();
+  const links=[];
+  for(const op of ['catalog reader A','catalog reader B']){
+   const obs=await store.report(principal,{request_id:randomUUID(),observation:{...input.observation,operation:op}},noEvidence);
+   const job=await store.claimInvestigation(service,{request_id:randomUUID(),case_id:obs.case_id,batch_id:functionalBatch});
+   const functionalResult={...result,evidence:[{...result.evidence[0],source:'functional-check:catalog-fixture'}]};
+   await store.finishInvestigation(service,'complete',{request_id:randomUUID(),investigation_id:job.investigation_id,result:functionalResult});
+   links.push({case_id:obs.case_id,investigation_id:job.investigation_id});
+  }
+  const linkInput={request_id:randomUUID(),representative:links[0].case_id,investigation_ids:links.map(row=>row.investigation_id),explanation:'Two reports of the same functional check.'};
+  assert.equal((await store.operatorProblems(reviewer,{action:'problem-cases',problem_id:links[0].case_id})).items.length,1);
+  await assert.rejects(store.linkInvestigations(principal,linkInput),{code:'FORBIDDEN'});
+  const linkedProblem=await store.linkInvestigations(service,linkInput);
+  assert.equal(linkedProblem.members,2);
+  assert.equal((await store.linkInvestigations(service,linkInput)).replayed,true);
+  assert.equal((await store.operatorProblems(reviewer,{action:'problem-cases',problem_id:linkedProblem.problem_id})).items.length,2);
+  await store.review(reviewer,{request_id:randomUUID(),case_id:links[0].case_id,expected_revision:1,review_state:'triaged',explanation:'New revision for an independent finding'});
+  const changedJob=await store.claimInvestigation(service,{request_id:randomUUID(),case_id:links[0].case_id,batch_id:randomUUID()});
+  await store.finishInvestigation(service,'complete',{request_id:randomUUID(),investigation_id:changedJob.investigation_id,result});
+  const oldProblem=await store.operatorProblems(reviewer,{action:'problem-cases',problem_id:linkedProblem.problem_id});
+  assert.deepEqual(oldProblem.items.map(row=>row.id),[links[1].case_id]);
+  const newProblem=await store.operatorProblems(reviewer,{action:'problem-cases',problem_id:links[0].case_id});
+  assert.deepEqual(newProblem.items.map(row=>row.investigation_id),[changedJob.investigation_id]);
   const reviewedTasks=[];
   for(const member of reviewCovered){
    const current=await store.readInvestigationCard(service,{case_id:member.id});

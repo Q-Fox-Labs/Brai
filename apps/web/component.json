@@ -301,6 +301,7 @@
       "apps/web/app/bug-hunt/operator.tsx",
       "services/bug-hunt/schemas/operator.schema.json",
       "apps/web/app/bug-hunt/repeats.tsx",
+      "apps/web/app/bug-hunt/problems.tsx",
       "apps/web/app/bug-hunt/screen.tsx",
       "apps/web/app/bug-hunt/styles.css",
       "apps/web/app/bug-hunt/systematization.tsx",

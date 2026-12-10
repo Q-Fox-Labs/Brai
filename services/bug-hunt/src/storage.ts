@@ -12,13 +12,15 @@ import {reportTarget} from "./current-review.js";
 import {exactSignature,prepareExternalProjection} from "./projection.js";
 import {requestWitnessSource,validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
 
+import {problemMembers,problemListQuery,problemCasesQuery,problemFindingQuery} from "./problem-register.js";
+
 interface Options {targetGeneration?:()=>string;installationId:string;cursorKey:string;maxReports:number;reportsPerMinute:number;deadlineAt?:number;maxDatabaseBytes?:number}
 interface Cursor {at:string;id:string;binding:string}
 const digest=(value:unknown)=>createHash("sha256").update(canonical(value)).digest("hex");
 const columns="id,owner_id,installation_id,title,component_id,source,review_state,verification_status,revision,registered_at,updated_at";
 // AIDEV-NOTE: Отдельные операции в существующем append-only журнале сохраняют
 // диагностику без DDL. Изменения сериализует тот же transaction lock, что и квитанции.
-const diagnosticRows=`WITH diagnostics AS (
+const diagnosticRows=`WITH RECURSIVE diagnostics AS (
  SELECT job.request_id::uuid AS id, job.actor_id, job.owner_id,
         (job.result->>'case_id')::uuid AS case_id,
         (job.result->>'case_revision')::int AS case_revision,job.result->'current_check' AS current_check,job.result->>'batch_id' AS batch_id,
@@ -273,6 +275,63 @@ export function createStore(pool:Pool,options:Options) {
  }
  return {...store,
 
+  /** Аттестация явно перечисленных заключений одного операторского функционального прогона. */
+  async linkInvestigations(p:Principal,request:unknown) {
+   if (!p.installationInvestigator) throw new Fault("FORBIDDEN");
+   validateInvestigation("link",request);
+   const input=request as {request_id:string;representative:string;investigation_ids:string[];explanation:string};
+   return mutation(p,"diagnostic-link",input,async db=>{
+    const found=await db.query(`${diagnosticRows} SELECT d.id,d.owner_id,d.case_id,d.batch_id,d.result,
+      EXISTS(SELECT FROM verification_mutation v WHERE v.installation_id=$1 AND v.owner_id=d.owner_id AND v.actor_id=d.actor_id
+       AND v.operation='diagnostic-dispatch' AND v.request_id=d.id::text) AS dispatched
+     FROM diagnostics d JOIN bug_case c ON c.installation_id=$1 AND c.owner_id=d.owner_id AND c.id=d.case_id AND c.revision=d.case_revision
+     WHERE d.id=ANY($3::uuid[]) AND c.review_state<>'archived' AND d.actor_id=$4 AND d.state='completed'
+       AND d.result->>'verdict'='confirmed' AND NOT EXISTS (SELECT FROM diagnostics newer WHERE newer.owner_id=d.owner_id
+        AND newer.case_id=d.case_id AND newer.case_revision=d.case_revision AND (newer.created_at,newer.id)>(d.created_at,d.id))
+     ORDER BY c.id FOR UPDATE OF c`,[installationId,null,input.investigation_ids,p.actorId]);
+    const first=found.rows[0];
+    if (!first || found.rows.length!==input.investigation_ids.length || !first.batch_id ||
+        !found.rows.some(row=>row.case_id===input.representative)) throw new Fault("REVISION_CONFLICT");
+    const sources=(result:DiagnosticResult)=>result.evidence.map(e=>e.source).filter(source=>source.startsWith("functional-check:"));
+    const shared=sources(first.result).filter(source=>found.rows.every(row=>sources(row.result).includes(source)));
+    if (!shared.length || found.rows.some(row=>row.dispatched || row.owner_id!==first.owner_id || row.batch_id!==first.batch_id ||
+        canonical(row.result.scope)!==canonical(first.result.scope))) throw new Fault("REVISION_CONFLICT");
+    const problemId=found.rows.find(row=>row.case_id===input.representative).id;
+    for (const row of found.rows) {
+     const record={problem_id:problemId,representative:input.representative,batch_id:row.batch_id,case_id:row.case_id,explanation:input.explanation};
+     const previous=await db.query("SELECT result FROM verification_mutation WHERE installation_id=$1 AND owner_id=$2 AND actor_id=$3 AND operation='diagnostic-problem-link' AND request_id=$4",
+      [installationId,row.owner_id,p.actorId,row.id]);
+     if (previous.rowCount) {
+      if(previous.rows[0].result.problem_id!==problemId)throw new Fault("REVISION_CONFLICT");
+     } else await appendRemediation(db,p,{owner_id:row.owner_id,id:row.id},"diagnostic-problem-link",record);
+    }
+    return {problem_id:problemId,representative:input.representative,members:found.rows.length};
+   });
+  },
+  async readProblemFinding(p:Principal,input:{problem_id:string;investigation_id:string}) {
+   if(!p.reviewer || p.source!=="web")throw new Fault("FORBIDDEN");
+   return transaction(async db=>{
+    const row=await db.query(diagnosticRows+problemMembers+problemFindingQuery,[installationId,null,input.problem_id,input.investigation_id]);
+    if(!row.rowCount)throw new Fault("NOT_FOUND");
+    return row.rows[0];
+   },true);
+  },
+  async operatorProblems(p:Principal,input:{action:"problems"|"problem-cases";problem_id?:string;cursor?:string;limit?:number}) {
+   if (!p.reviewer || p.source!=="web") throw new Fault("FORBIDDEN");
+   const binding=digest([installationId,p.ownerId,input.action,input.problem_id??null]);
+   const cursor=cursors.decode(input.cursor,binding);
+   const limit=input.limit??20;
+   return transaction(async db=>{
+    const params:unknown[]=[installationId,null,cursor?.at??null,cursor?.id??null,limit+1];
+    const details=input.action==="problem-cases";
+    if(details)params.push(input.problem_id);
+    const {rows}=await db.query(diagnosticRows+problemMembers+(details?problemCasesQuery:problemListQuery),params);
+    if(details&&!rows.length&&!cursor)throw new Fault("NOT_FOUND");
+    const items=rows.slice(0,limit).map(dates);
+    const last=items.at(-1);
+    return {items,next_cursor:rows.length>limit&&last?cursors.encode({at:last.updated_at,id:last.id,binding}):null};
+   },true);
+  },
   async operatorSummary(p:Principal) {
    if (!p.reviewer || p.source!=="web") throw new Fault("FORBIDDEN");
    return transaction(async db=>{

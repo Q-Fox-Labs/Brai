@@ -21,6 +21,7 @@ export const resultSchema = object({
 export const investigationSchemas = {
  list: schemas.list,
  card: object({case_id: uuid}),
+ link: object({request_id:uuid,representative:uuid,investigation_ids:{type:"array",minItems:2,uniqueItems:true,items:uuid},explanation:text}),
  recover: object({request_id: uuid}),
  dispatch: object({request_id: uuid, investigation_id: uuid}),
  claim: object({request_id: uuid, batch_id: uuid, current_check:object({representative:uuid,proof_hash:{type:"string",pattern:"^[a-f0-9]{64}$"},commit_sha:{type:"string",pattern:"^[a-f0-9]{40}$"}}), expected_case_revision:{type:"integer",minimum:1,maximum:2147483647}, previous_investigation_id: uuid, case_id: uuid, component: {enum:["agent","hermes"]}}, ["request_id"]),
@@ -46,6 +47,7 @@ addFormats.default(ajv);
 const validators = {
  list: ajv.compile(investigationSchemas.list),
  card: ajv.compile(investigationSchemas.card),
+ link: ajv.compile(investigationSchemas.link),
  recover: ajv.compile(investigationSchemas.recover),
  dispatch: ajv.compile(investigationSchemas.dispatch),
  claim: ajv.compile(investigationSchemas.claim),

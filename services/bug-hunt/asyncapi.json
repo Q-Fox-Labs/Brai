@@ -61,12 +61,21 @@
         "operator_list": {
           "name": "operator_list_response",
           "payload": {
-            "oneOf": [
+            "anyOf": [
               {
                 "$ref": "schemas/messages.schema.json#/definitions/list_response"
               },
               {
                 "$ref": "schemas/operator.schema.json#/definitions/summary-response"
+              },
+              {
+                "$ref": "schemas/operator.schema.json#/definitions/problems-response"
+              },
+              {
+                "$ref": "schemas/operator.schema.json#/definitions/problem-cases-response"
+              },
+              {
+                "$ref": "schemas/operator.schema.json#/definitions/problem-finding-response"
               }
             ]
           }
@@ -193,6 +202,66 @@
                     "oneOf": [
                       {
                         "$ref": "schemas/operator.schema.json#/definitions/summary"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "context",
+                  "input"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "context": {
+                    "$ref": "schemas/messages.schema.json#/definitions/context"
+                  },
+                  "input": {
+                    "oneOf": [
+                      {
+                        "$ref": "schemas/operator.schema.json#/definitions/problems"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "context",
+                  "input"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "context": {
+                    "$ref": "schemas/messages.schema.json#/definitions/context"
+                  },
+                  "input": {
+                    "oneOf": [
+                      {
+                        "$ref": "schemas/operator.schema.json#/definitions/problem-cases"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "context",
+                  "input"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "context": {
+                    "$ref": "schemas/messages.schema.json#/definitions/context"
+                  },
+                  "input": {
+                    "oneOf": [
+                      {
+                        "$ref": "schemas/operator.schema.json#/definitions/problem-finding"
                       }
                     ]
                   }

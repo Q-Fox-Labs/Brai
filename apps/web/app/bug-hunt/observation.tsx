@@ -14,7 +14,7 @@ const diagnosticStates: Record<string, string> = {
   pending: "Расследование ещё не началось", running: "Расследование идёт", failed: "Технический сбой расследования. Карточка в очереди на повтор",
   outcome_unknown: "Итог расследования пока неизвестен", unavailable: "Результат расследования недоступен",
 };
-const verdicts: Record<string, string> = {
+export const verdicts: Record<string, string> = {
   confirmed: "Дефект подтверждён", expected_behavior: "Ожидаемое поведение",
   fixed: "Исправлено в проверенной версии", insufficient_evidence: "Исход пока не установлен",
 };
