@@ -9,14 +9,14 @@ import tools from '../contracts/tools.json' with {type:'json'};
 import {Fault,requireField} from './time.mjs';
 function send(res,status,value){res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(value));}
 const hash=s=>createHash('sha256').update(s).digest();
-export function timelineServer(cfg,{active,invoke,health}){
+export function timelineServer(cfg,{active,invoke,health,profiles=async()=>cfg}){
   return createServer(async(req,res)=>{
     try{
       if(!cfg.allowedHosts.includes(req.headers.host)||req.headers.origin&&!cfg.origins?.includes(req.headers.origin))return send(res,403,{code:'ACCESS_DENIED'});
       if(req.url==='/health'&&req.method==='GET'){await health();return send(res,200,{status:'ready'});}
       if(req.url!=='/mcp'||req.method!=='POST')return send(res,404,{code:'NOT_FOUND'});
       const supplied=hash(req.headers.authorization??'');
-      const binding=cfg.bindings.find(b=>timingSafeEqual(supplied,hash('Bearer '+b.token)));
+      const binding=(await profiles()).bindings.find(b=>timingSafeEqual(supplied,hash('Bearer '+b.token)));
       if(!binding)return send(res,401,{code:'UNAUTHORIZED'});
       const user=await active(binding);
       const mcp=new Server({name:'brai-timeline',version:'1.0.0'},{capabilities:{tools:{}}});

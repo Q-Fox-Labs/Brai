@@ -554,6 +554,15 @@
         "services/bug-hunt/schemas",
         "services/bug-hunt/contracts"
       ]
+    },
+    {
+      "id": "timeline",
+      "inputs": [
+        "services/timeline/contracts/tools.json"
+      ],
+      "delivery": [
+        "services/timeline/contracts/tools.json"
+      ]
     }
   ],
   "commands": {
@@ -991,6 +1000,7 @@
       "services/hermes/identity/README.md",
       "services/hermes/identity/worker.openrpc.json",
       "services/hermes/identity/tool_client.py",
+      "services/hermes/identity/timeline.py",
       "services/hermes/identity/transcribe.py",
       "services/hermes/identity/audio_parts.py",
       "services/hermes/identity/skills.py",

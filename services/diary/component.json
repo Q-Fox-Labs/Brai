@@ -45,7 +45,8 @@
       "services/diary/tests/retry-http.test.mjs",
       "services/diary/tests/transcription-contract.test.mjs",
       "services/diary/tests/terra-live.mjs",
-      "services/diary/tests/timeline-recovery.test.mjs"
+      "services/diary/tests/timeline-recovery.test.mjs",
+      "services/diary/tests/editor.test.mjs"
     ]
   },
   "dependencies": [

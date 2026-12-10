@@ -41,6 +41,14 @@ test('PostgreSQL: idempotent mutations, stable views, search and independent rec
     await call('record',{op:'withdraw',request_id:'withdraw',event_id:one.event_id,expected_revision:1});
     const removed=await call('turn',{receipt:moved.delivery_id},{turn:'4'});
     assert.ok(removed.changes.some(c=>c.op==='remove'&&c.id===one.event_id));
+    const revised=await call('record',{op:'update',request_id:'adjust',event_id:week.event_id,expected_revision:1,title:'Уточнённая встреча'});
+    assert.equal(revised.revision,2);
+    await assert.rejects(call('record',{op:'update',request_id:'stale',event_id:week.event_id,expected_revision:1,title:'Другая встреча'}),/REVISION_CONFLICT/);
+    const historicalRef=randomUUID();
+    await call('record',create(6,{kind:'date',date:'2000-01-01'},{source_id:2,ref:historicalRef}));
+    const restricted=createTimeline(app,{sourceAccess:async(_,s)=>{if(s===2)throw Error('SOURCE_UNAVAILABLE');return true;},clock:()=>now,cursorKey:'synthetic'});
+    assert.ok((await restricted(p,'timeline_search',{source_id:1,ref:'D1'})).items.length);
+    assert.equal((await restricted({...p,thread:'fresh'},'timeline_turn',{})).mode,'snapshot');
     denied.add('D1');
     const replay=await call('turn',{});assert.equal(replay.mode,'snapshot');assert.deepEqual(replay.layers.near,[]);
     await assert.rejects(call('record',near),/NOT_FOUND/);

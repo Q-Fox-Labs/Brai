@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {digest,DiaryFault,parseCreate} from './domain.mjs';
 import {retryTranscription} from './recovery.mjs';
 /** Создаёт порты хранения; транзакционная RLS действует также при забытом SQL-фильтре. */
-export function createStore(app,worker){
+export function createStore(app,worker,{timelineEnabled=true}={}){
  async function scoped(owner,fn){const c=await app.connect();try{await c.query('BEGIN');await c.query("SELECT set_config('diary.owner_id',$1,true)",[owner]);const result=await fn(c);await c.query('COMMIT');return result;}catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}}
  const publicEntry=document=>{const {audioProcessing,editor,timelineLinks,...entry}=document;return entry;};
  const get=async(owner,key,profileId)=>scoped(owner,async c=>{const r=await c.query('SELECT document FROM diary.entries WHERE id=$1 AND owner_id=$2',[key,owner]);if(!r.rows[0]||profileId!==undefined&&r.rows[0].document.profileId!==profileId)throw new DiaryFault('NOT_FOUND',404);return publicEntry(r.rows[0].document);});
@@ -13,7 +13,7 @@ export function createStore(app,worker){
   return scoped(owner,async c=>{
    const prior=await c.query('SELECT input_hash,document FROM diary.entries WHERE owner_id=$1 AND request_id=$2',[owner,input.requestId]);
    if(prior.rows[0]){if(prior.rows[0].document.profileId!==profileId)throw new DiaryFault('NOT_FOUND',404);if(prior.rows[0].input_hash!==hash)throw new DiaryFault('IDEMPOTENCY_CONFLICT',409);return publicEntry(prior.rows[0].document);}
-   const entry={id:randomUUID(),ownerId:owner,profileId,requestId:input.requestId,source:audio?'audio':'text',createdAt:new Date().toISOString(),state:audio?'awaiting_upload':'ready',title:audio?input.filename:input.title,eventDate:audio?null:input.eventDate,dateStatus:audio||!input.eventDate?'needs_clarification':'provided',dateEvidence:'',rawText:audio?null:input.text,correctedText:audio?null:input.text,correction:null,transcription:null,audioArtifactId:null,errorCode:null,processingVersion:3,...(audio?{audioInput:input}:{editor:{version:1,state:'queued'},timelineStatus:{state:'analyzing'},...(input.timelineLinks?{timelineLinks:input.timelineLinks}:{})})};
+   const entry={id:randomUUID(),ownerId:owner,profileId,requestId:input.requestId,source:audio?'audio':'text',createdAt:new Date().toISOString(),state:audio?'awaiting_upload':'ready',title:audio?input.filename:input.title,eventDate:audio?null:input.eventDate,dateStatus:audio||!input.eventDate?'needs_clarification':'provided',dateEvidence:'',rawText:audio?null:input.text,correctedText:audio?null:input.text,correction:null,transcription:null,audioArtifactId:null,errorCode:null,...(audio?{audioInput:input,processingVersion:timelineEnabled?3:2}:timelineEnabled?{processingVersion:3,editor:{version:1,state:'queued'},timelineStatus:{state:'analyzing'},...(input.timelineLinks?{timelineLinks:input.timelineLinks}:{})}:{})};
    const inserted=await c.query('INSERT INTO diary.entries(id,owner_id,request_id,input_hash,state,document) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(owner_id,request_id) DO NOTHING RETURNING document',[entry.id,owner,input.requestId,hash,entry.state,entry]);
    if(inserted.rows[0])return publicEntry(inserted.rows[0].document);
    const raced=await c.query('SELECT input_hash,document FROM diary.entries WHERE owner_id=$1 AND request_id=$2',[owner,input.requestId]);

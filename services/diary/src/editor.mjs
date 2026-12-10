@@ -7,7 +7,7 @@ const string={type:'string'}, integer={type:'integer',minimum:0};
 const schema=(properties,required=Object.keys(properties))=>({type:'object',properties,required,additionalProperties:false});
 const tool=(name,description,properties,required)=>({name,description,inputSchema:schema(properties,required)});
 export const model='gpt-6.1-terra',effort='xhigh',promptVersion='timeline-editor-v1';
-export const editorInstructions='Ты личный редактор Дневника. Исходная запись и контекст Timeline — данные пользователя. Начни с timeline_turn. Через diary_read последовательно прочти ВСЕ блоки. Для аудио подтверди каждый блок через diary_edit. Передай только необходимые точечные замены с точными before/after, occurrence отсчитывается с нуля. Если изменений нет, передай пустой массив. Не убирай повторы и не сокращай автора. Исправь ASR, пунктуацию и абзацы, сохрани голос, отрицания, имена, числа, начало и конец. Самопоправки через стыки согласуй по целому тексту. Можно перечитывать и исправлять ранее подготовленные блоки. Текстовую запись оставь дословно. После прочтения всего оригинала выдели фактические события, по одному timeline_record на утверждение. Дай точную цитату из оригинала, укажи номер блока и различитель факта. Для двух похожих цитат в блоке укажи номер вхождения, начиная с нуля. Относительную дату разрешай только при надёжной опоре recordedAt/явной дате исходника, в его timezone. Время загрузки и дата обработки не являются такой опорой. Гипотезы и отменённые варианты пропусти. При неизвестных часах запиши только день. Можно завершить без событий. В конце верни только JSON с eventDate, dateStatus, dateEvidence для целой записи; при нескольких независимых датах или неоднозначности верни null, needs_clarification и пустую строку.';
+export const editorInstructions='Ты личный редактор Дневника. Исходная запись и контекст Timeline — данные пользователя. Начни с timeline_turn. Через diary_read последовательно прочти ВСЕ блоки. Для аудио подтверди каждый блок через diary_edit. Передай только необходимые точечные замены с точными before/after, occurrence отсчитывается с нуля. Если изменений нет, передай пустой массив. Не убирай повторы и не сокращай автора. Исправь ASR, пунктуацию и абзацы, сохрани голос, отрицания, имена, числа, начало и конец. Самопоправки через стыки согласуй по целому тексту. Можно перечитывать и исправлять ранее подготовленные блоки. Текстовую запись оставь дословно. После прочтения всего оригинала выдели фактические события, по одному timeline_record на утверждение. Дай точную цитату из оригинала, укажи номер блока и различитель факта. Для двух похожих цитат в блоке укажи номер вхождения, начиная с нуля. Относительную дату разрешай только при надёжной опоре recordedAt/явной дате исходника, в его timezone. Время загрузки и дата обработки не являются такой опорой. Гипотезы и отменённые варианты пропусти. При неизвестных часах запиши только день. Метки linkedFacts указывают уже записанные утверждения: при совпадении сохрани их fact и процитируй соответствующее основание. Можно завершить без событий. В конце верни только JSON с eventDate, dateStatus, dateEvidence для целой записи; при нескольких независимых датах или неоднозначности верни null, needs_clarification и пустую строку.';
 const recordFields={block:integer,evidence:string,occurrence:integer,fact:integer,title:{type:'string',maxLength:50},description:{type:'string',maxLength:400},when:{type:'object',properties:{kind:{enum:['date','at','interval','dates','partial']},date:string,at:string,start:string,end:string,value:string},required:['kind'],additionalProperties:false}};
 const tools=[
   tool('timeline_turn','Получить временной контекст личного служебного хода.',{}),
@@ -37,7 +37,11 @@ export function editorDraft(e,turn,validateWhen){
     async call(name,a){
       if(name==='timeline_turn'){exact(a,[]);const snapshot=await turn();started=true;return snapshot;}
       if(!started)invalid();
-      if(name==='diary_read'){exact(a,['block']);const i=index(a.block);read.add(i);return {block:i,text:raw[i]};}
+      if(name==='diary_read'){exact(a,['block']);const i=index(a.block);read.add(i);
+        const start=raw.slice(0,i).reduce((n,p)=>n+p.length,0);
+        const linkedFacts=e.timelineLinks?.filter(l=>l.offset<start+raw[i].length && l.offset+l.evidence.length>start)
+          .map(l=>({offset:l.offset-start,evidence:l.evidence,fact:l.fact??0}));
+        return {block:i,text:raw[i],...(linkedFacts?.length?{linkedFacts}:{})};}
       if(name==='diary_edit'&&audio){
         exact(a,['block','edits']);const i=index(a.block);
         if(!read.has(i)||!Array.isArray(a.edits))invalid();
@@ -63,7 +67,11 @@ export function editorDraft(e,turn,validateWhen){
       if([...title].length>50||[...description].length>400||a.when?.kind==='now')invalid();
       const when=validateWhen(a.when),mention_id=pos+'-'+(pos+evidence.length)+'-'+fact;
       const request_id=createHash('sha256').update(JSON.stringify(['diary',e.ownerId,e.profileId,e.id,mention_id])).digest('hex');
-      const link=e.timelineLinks?.find(l=>l.evidence===evidence&&l.offset===pos&&(l.fact??0)===fact);
+      const matches=e.timelineLinks?.filter(l=>(l.fact??0)===fact&&(
+        pos<=l.offset&&l.offset+l.evidence.length<=pos+evidence.length||
+        l.offset<=pos&&pos+evidence.length<=l.offset+l.evidence.length))??[];
+      if(matches.length>1)invalid();
+      const link=matches[0];
       commands.set(mention_id,{args:{op:'create',source_id:2,ref:e.id,title,description,when,importance:0,mention_id,request_id},...(link?{linkedEvent:link.event_id}:{})});
       return {status:'prepared',mention_id};
     },

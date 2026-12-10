@@ -24,8 +24,14 @@ async function active(b){
   if(!u||u.id!==b.owner||u.profileId!==b.profile||u.status!=='active'||!['user','admin','creator'].includes(u.role))throw new Fault('ACCESS_DENIED');
   return u;
 }
+async function profiles(){
+  if(!cfg.profilesPath)return cfg;
+  const meta=await lstat(cfg.profilesPath);
+  if(!meta.isFile()||meta.uid!==0||meta.nlink!==1||(meta.mode&0o027))throw Error('UNSAFE_PROFILE_BINDINGS');
+  return JSON.parse(await readFile(cfg.profilesPath,'utf8'));
+}
 async function sourceAccess(p,id,ref){
-  const b=cfg.sources.find(b=>b.owner===p.owner&&b.profile===p.profile&&b.source_id===id);
+  const b=(await profiles()).sources.find(b=>b.owner===p.owner&&b.profile===p.profile&&b.source_id===id);
   if(!b)throw new Fault('SOURCE_UNAVAILABLE');
   const url=new URL('/internal/timeline-ref/'+encodeURIComponent(ref),b.origin);
   const headers={...(b.hostHeader?{host:b.hostHeader}:{}),authorization:'Bearer '+b.token,'x-brai-user-id':p.owner,'x-brai-profile-id':p.profile};
@@ -45,6 +51,6 @@ async function sourceAccess(p,id,ref){
 }
 const health=()=>pool.query('SELECT id FROM timeline.sys_sources WHERE id IN (1,2)');
 await health();
-const server=timelineServer(cfg,{active,health,invoke:createTimeline(pool,{sourceAccess,cursorKey:cfg.cursorKey})});
+const server=timelineServer(cfg,{active,health,profiles,invoke:createTimeline(pool,{sourceAccess,cursorKey:cfg.cursorKey})});
 server.listen(cfg.port,cfg.host);
 for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>server.close(async()=>{await pool.end();await nc.drain();}));

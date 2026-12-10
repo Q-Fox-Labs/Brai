@@ -273,9 +273,14 @@ def handle(method, params):
             content = result.get('structuredContent', {})
             if name == 'timeline_turn' and not result.get('isError'):
                 version = int(content['version'])
-                applied = TIMELINE_RECEIPTS.get(key, (0, None))[0]
-                if version < applied or (content.get('mode') != 'snapshot' and version != applied and int(content.get('base_version') or 0) != applied):
+                current = TIMELINE_RECEIPTS.get(key)
+                pending = TIMELINE_PENDING.get(key)
+                duplicate = current == (version,content['delivery_id'])
+                if not duplicate and (pending != (scope['turn'],receipt) or current != receipt):
                     raise ValueError('TIMELINE_STALE_DELIVERY')
+                if content.get('mode') != 'snapshot' and not duplicate:
+                    if not current or content.get('base_id') != current[1] or int(content.get('base_version') or 0) != current[0]:
+                        raise ValueError('TIMELINE_STALE_DELIVERY')
                 if not content.get('next_cursor'):
                     TIMELINE_RECEIPTS[key] = (version,content['delivery_id'])
             return result

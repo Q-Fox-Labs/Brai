@@ -2,10 +2,11 @@
 // ABOUTME: Использует отдельный временный кластер PostgreSQL и вымышленную запись.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import pg from 'pg';
 import {createTimeline} from '../../timeline/src/store.mjs';
@@ -38,12 +39,22 @@ test('actual MCP, two databases, snapshot after commit before receipt and indepe
   const pgdir=await mkdtemp(join(tmpdir(),'brai-timeline-archives-'));t.after(()=>rm(pgdir,{recursive:true,force:true}));
   const auth={id:p.owner,profileId:p.profile,role:'user'};let active=true,edits=0,lose=true;
   const raw='12 декабря 2026 встречаемся в 16:00. 14 декабря 2026 выставка.';
+  const audioDir=process.env.TIMELINE_FIXTURE_ASR_DIR;
+  if(audioDir)assert.match(audioDir,/^\/tmp\/brai-timeline-audio-[a-z0-9-]+$/);
   const start=async(suffix)=>{
     const app=db('diary_app',prefix+'diary'+suffix),worker=db('diary_worker',prefix+'diary'+suffix),registry=db('timeline_app',prefix+'timeline'+suffix);
     const diary=createStore(app,worker);
     const serve=async server=>{await new Promise(ok=>server.listen(0,'127.0.0.1',ok));return 'http://127.0.0.1:'+server.address().port;};
-    const dcfg={allowedHosts:[]},tcfg={allowedHosts:[],bindings:[{client:'diary',owner:p.owner,profile:p.profile,timezone:p.zone,token:'synthetic'}]};
-    const ds=createDiaryServer(dcfg,diary,{authenticate:async req=>{assert.equal(req.headers.authorization,'Bearer synthetic');return auth;}});
+    const dcfg={allowedHosts:[],maxAudioBytes:8*1024*1024},tcfg={allowedHosts:[],bindings:[{client:'diary',owner:p.owner,profile:p.profile,timezone:p.zone,token:'synthetic'}]};
+    let uploaded;
+    const as=createServer(async(req,res)=>{
+      const pieces=[];for await(const chunk of req)pieces.push(chunk);
+      uploaded=Buffer.concat(pieces);res.writeHead(201).end();
+    });
+    const aurl=await serve(as),artifactId=randomUUID();
+    const prepared=async e=>({uploadUrl:aurl+'/upload',artifact:{status:uploaded?'ready':'awaiting_upload',kind:'original',source:'diary',ownerId:e.ownerId,artifactId,
+      sha256:uploaded&&createHash('sha256').update(uploaded).digest('hex'),sizeBytes:uploaded?.length}});
+    const ds=createDiaryServer(dcfg,diary,{prepared,authenticate:async req=>{assert.equal(req.headers.authorization,'Bearer synthetic');return auth;}});
     const durl=await serve(ds);dcfg.allowedHosts.push(new URL(durl).host);
     const invoke=createTimeline(registry,{sourceAccess:async(_,s,r)=>{
       const res=await fetch(durl+'/internal/timeline-ref/'+r,{method:'HEAD',headers:{authorization:'Bearer synthetic','x-brai-user-id':p.owner,'x-brai-profile-id':p.profile}});
@@ -51,11 +62,11 @@ test('actual MCP, two databases, snapshot after commit before receipt and indepe
     },clock:()=>Date.parse('2026-12-11T15:00:00+03:00'),cursorKey:'synthetic'});
     const ts=timelineServer(tcfg,{invoke,health:async()=>{},active:async()=>{if(!active)throw Error('revoked');return auth;}}),turl=await serve(ts);tcfg.allowedHosts.push(new URL(turl).host);
     const client=timelineClient({url:turl+'/mcp',bindings:[{owner:p.owner,profile:p.profile,token:'synthetic'}]});
-    const chunks=['В начале записи была синяя тетрадь. На 12 декабря 2026 назначили встречу в три.', 'Поправка, в 16:00 по Москве. 14 декабря 2026 выставка, часы не указаны. Конец записи — медная закладка.'];
+    const chunks=audioDir?await Promise.all(['first','second'].map(async name=>JSON.parse(await readFile(join(audioDir,name+'.json'),'utf8')).text)):['В начале записи была синяя тетрадь. На 12 декабря 2026 назначили встречу в три.', 'Поправка, в 16:00 по Москве. 14 декабря 2026 выставка, часы не указаны. Конец записи — медная закладка.'];
     const ports={
-      artifact:async e=>({status:'ready',kind:'original',source:'diary',ownerId:e.ownerId,artifactId:randomUUID(),sha256:'a'.repeat(64),sizeBytes:64044}),
+      artifact:async e=>audioDir?(await prepared(e)).artifact:({status:'ready',kind:'original',source:'diary',ownerId:e.ownerId,artifactId,sha256:'a'.repeat(64),sizeBytes:64044}),
       prepareAudio:async()=>({version:1,sampleRate:16000,totalFrames:32000,parts:chunks.map((_,i)=>({index:i,startFrame:i*16000,frames:16000,artifactId:randomUUID(),sha256:'a'.repeat(64),sizeBytes:32044}))}),
-      transcribePart:async(_,part)=>({text:chunks[part.index],provenance:{requestId:randomUUID(),actualModel:{kind:'fixture'}}}),
+      transcribePart:async(_,part)=>({text:chunks[part.index],provenance:{requestId:randomUUID(),actualModel:{kind:audioDir?'bb-voice-test':'fixture'}}}),
       active:async()=>{assert.ok(active);},editorReady:async()=>{},async edit(e){
       edits++;const draft=editorDraft(e,()=>client(e,'timeline_turn',{}),w=>normalizeWhen(w,Date.now()));
       if(e.source==='audio')return runTerra({socketUrl:process.env.DIARY_TERRA_TEST_SOCKET,cwd:'/tmp'},draft,async()=>{assert.ok(active);});
@@ -67,7 +78,7 @@ test('actual MCP, two databases, snapshot after commit before receipt and indepe
       const reply=await client(e,name,a);if(lose){lose=false;throw Error('synthetic response loss');}return reply;
     }};
     const tick=async id=>{await worker.query("UPDATE diary.entries SET available_at=now() WHERE id=$1",[id]);await diary.next((e,save)=>advance(e,ports,save));};
-    return {diary,invoke,client,tick, durl, async close(){for(const s of [ds,ts]){s.closeAllConnections();await new Promise(ok=>s.close(ok));}await Promise.all([app.end(),worker.end(),registry.end()]);}};
+    return {diary,invoke,client,tick, durl, async close(){for(const s of [ds,ts,as]){s.closeAllConnections();await new Promise(ok=>s.close(ok));}await Promise.all([app.end(),worker.end(),registry.end()]);}};
   };
   let fixture=await start('');
   try{
@@ -93,12 +104,17 @@ test('actual MCP, two databases, snapshot after commit before receipt and indepe
     const res=await fetch(fixture.durl+'/v1/entry/'+entry.id,{headers:{authorization:'Bearer synthetic'}});assert.equal((await res.json()).entry.rawText,raw);
     if(process.env.DIARY_TERRA_TEST_SOCKET){
       const audio=await fixture.diary.create(p.owner,p.profile,{requestId:randomUUID(),filename:'fixture.wav',mimeType:'audio/wav',timezone:p.zone},true);
+      if(audioDir){
+        const wave=await readFile(join(audioDir,'combined.wav'));
+        const result=await fetch(fixture.durl+'/v1/upload/'+audio.id,{method:'PUT',headers:{authorization:'Bearer synthetic','x-content-size':String(wave.length)},body:wave});
+        assert.equal(result.status,202,await result.text());
+      }
       for(let step=0;step<6;step++)await fixture.tick(audio.id);
       const complete=await fixture.diary.get(p.owner,audio.id,p.profile);
       assert.equal(complete.timelineStatus.state,'delivered',complete.errorCode);
       assert.equal(complete.timelineStatus.delivered,2);
-      assert.match(complete.rawText,/в три/);assert.match(complete.correctedText,/синяя тетрадь/i);
-      assert.match(complete.correctedText,/медная закладка/i);
+      assert.match(complete.rawText,/в три|at 3/i);assert.match(complete.correctedText,/синяя тетрадь|blue notebook/i);
+      assert.match(complete.correctedText,/медная закладка|copper bookmark/i);
       const rows=(await fixture.invoke(p,'timeline_search',{source_id:2,ref:audio.id})).items;
       assert.equal(rows.length,2);assert.ok(rows.some(x=>Date.parse(x.when.at)===Date.parse('2026-12-12T16:00:00+03:00')));
       assert.ok(rows.some(x=>x.when.date==='2026-12-14'));

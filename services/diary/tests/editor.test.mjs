@@ -1,0 +1,21 @@
+// ABOUTME: Проверяет привязку цитат, исходный текст и персональные токены Дневника.
+// ABOUTME: Основание одного факта сохраняет его ID при разной длине точной цитаты.
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {editorDraft} from '../src/editor.mjs';
+import {profileToken,personalBinding} from '../src/timeline.mjs';
+test('более длинная подтверждённая цитата использует присланную связь из Диалогов',async()=>{
+  const rawText='5 декабря 2026 года я закончил курс.',part='я закончил курс',event_id='77777777-7777-4777-8777-777777777777';
+  const e={ownerId:'a',profileId:'b',id:'c',source:'text',rawText,timelineLinks:[{event_id,evidence:part,offset:rawText.indexOf(part),fact:0}]};
+  const d=editorDraft(e,async()=>({mode:'snapshot'}),x=>x);
+  await d.call('timeline_turn',{});
+  assert.equal((await d.call('diary_read',{block:0})).linkedFacts[0].evidence,part);
+  await d.call('timeline_record',{block:0,evidence:rawText,when:{kind:'date',date:'2026-12-05'},title:'Курс',description:'Окончание'});
+  const result=d.finish({eventDate:null,dateStatus:'needs_clarification',dateEvidence:''});
+  assert.equal(result.correctedText,rawText);assert.equal(result.commands[0].linkedEvent,event_id);
+});
+test('служебные каналы не принимают токены друг друга',()=>{
+  const token=profileToken('read','пользователь','профиль');
+  assert.deepEqual(personalBinding('read',token),{userId:'пользователь',profileId:'профиль'});
+  assert.equal(personalBinding('writer',token),null);
+});

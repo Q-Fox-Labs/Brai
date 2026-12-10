@@ -64,3 +64,13 @@ test("a new ASR failure offers explicit retry even after a previous retry", () =
  const html=renderToStaticMarkup(createElement(mod.exports.DiaryRecord,{entry:{...base,state:"transcribing",rawText:null,correctedText:null},userId:"owner-a",onRetry:()=>{clicks++;}}));
  assert.ok(!html.includes("Повторить расшифровку"));
 });
+
+test("готовая редакция остаётся доступной при частичной доставке и явном возобновлении", () => {
+  const pending=render({...base,timelineStatus:{state:"pending",total:2,delivered:1}});
+  assert.match(pending,/В таймлайн передано 1 из 2 событий/);
+  assert.match(pending,/Исправленный текст/);
+  const attention=renderToStaticMarkup(createElement(mod.exports.DiaryRecord,{
+    entry:{...base,timelineStatus:{state:"needs_attention",total:2,delivered:1}},userId:"owner-a",onRetry:()=>{}
+  }));
+  assert.match(attention,/Продолжить обработку/);
+});

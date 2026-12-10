@@ -50,7 +50,7 @@ test('actual PG/RLS, HTTP upload/disconnect/replay and MCP owner isolation',{ski
    return {data:Buffer.from(JSON.stringify(result))};
   }};
   const cfg={origin:'http://fixture.example',allowedHosts:[],maxAudioBytes:1024*1024,artifactsUploadOrigin:assetOrigin,artifactsInternalOrigin:assetOrigin,mcpBindings:[{token:'fixture-a',userId:owners.a.id,profileId:owners.a.profileId},{token:'fixture-b',userId:owners.b.id,profileId:owners.b.profileId}]};
-  const ports=createAdapters(cfg,nc),store=createStore(app,worker);
+  const ports=createAdapters(cfg,nc),store=createStore(app,worker,{timelineEnabled:false});
   service=createDiaryServer(cfg,store,ports);await new Promise(r=>service.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+service.address().port;cfg.allowedHosts.push(new URL(base).host);
   const api=async(path,who='a',method='GET',data)=>{const response=await fetch(base+path,{method,headers:{cookie:who,'x-brai-user':owners[who].id,origin:cfg.origin,'content-type':'application/json'},...(data?{body:JSON.stringify(data)}:{})});return {status:response.status,body:await response.json()};};
   const create={requestId:randomUUID(),text:'Точная запись  первого ноября.\nНовая строка.',eventDate:'2026-11-01'};
@@ -75,14 +75,19 @@ test('actual PG/RLS, HTTP upload/disconnect/replay and MCP owner isolation',{ski
   await new Promise(resolve=>{const req=httpRequest(base+'/v1/upload/'+incomplete.body.entry.id,{method:'PUT',headers:{cookie:'a','x-brai-user':owners.a.id,origin:cfg.origin,'x-content-size':'1000'}});req.on('error',()=>{});req.write('PARTIAL');setTimeout(()=>{req.destroy();resolve();},30);});
   await new Promise(r=>setTimeout(r,50));assert.equal((await ports.prepared(incomplete.body.entry)).artifact.status,'pending');
   const recovered=await fetch(base+'/v1/upload/'+incomplete.body.entry.id,{method:'PUT',headers:{cookie:'a','x-brai-user':owners.a.id,origin:cfg.origin,'x-content-size':String(bytes.length)},body:bytes});assert.equal(recovered.status,202);await recovered.body?.cancel();
+  // Эти две записи воспроизводят историческую версию 1 до перехода на обработку по частям.
+  async function legacyTick(id,dependencies){
+   await worker.query("UPDATE diary.entries SET available_at=CASE WHEN id=$1 THEN now() ELSE now()+interval '1 minute' END,document=CASE WHEN id=$1 THEN document-'processingVersion' ELSE document END",[id]);
+   await store.next((entry,save)=>advance(entry,dependencies,save));
+  }
   let modelCalls=0;
   const pipeline={...ports,async transcribe(){return {text:'Первого ноября 2026 года был тест.',provenance:{requestId:randomUUID(),actualModel:{modelId:'synthetic'}}};},async correct(e){modelCalls++;return JSON.stringify({correctedText:e.rawText,eventDate:'2026-11-01',dateStatus:'identified',dateEvidence:'Первого ноября 2026 года'});}};
-  await store.next((e,save)=>advance(e,pipeline,save));await store.next((e,save)=>advance(e,pipeline,save));await store.next((e,save)=>advance(e,pipeline,save));
+  await legacyTick(acceptedB.body.entry.id,pipeline);
   const ready=await store.get(owners.a.id,acceptedB.body.entry.id);assert.equal(ready.state,'ready');assert.equal(ready.eventDate,'2026-11-01');
   assert.equal((await store.get(owners.a.id,pendingA.body.entry.id)).state,'awaiting_upload');
   const replay=await api('/v1/audio','a','POST',{...audioInput,requestId:acceptedB.body.entry.requestId,filename:'synthetic-b.wav'});assert.equal(replay.body.entry.id,ready.id);assert.equal(replay.body.ready,true);
   const unknown=await store.create(owners.a.id,owners.a.profileId,{...audioInput,requestId:randomUUID(),filename:'unknown.wav'},true);const original=await ports.prepared(unknown);Object.assign(assets.get(original.artifact.artifactId),{status:'ready',sha256:'b'.repeat(64),sizeBytes:1});
-  await store.next((e,save)=>advance(e,{...pipeline,async correct(){modelCalls++;throw new DiaryFault('LUNA_OUTCOME_UNKNOWN',409);}},save));
+  await legacyTick(unknown.id,{...pipeline,async correct(){modelCalls++;throw new DiaryFault('LUNA_OUTCOME_UNKNOWN',409);}});
   assert.equal((await store.get(owners.a.id,unknown.id)).state,'needs_attention');
   const calls=modelCalls;for(let i=0;i<3;i++)await store.next((e,save)=>advance(e,pipeline,save));assert.equal(modelCalls,calls);
   const raw=await app.connect();try{await raw.query('BEGIN');await raw.query("SELECT set_config('diary.owner_id',$1,true)",[owners.b.id]);assert.equal((await raw.query('SELECT count(*)::int AS count FROM diary.entries')).rows[0].count,0);await raw.query('ROLLBACK');}finally{raw.release();}

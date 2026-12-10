@@ -1,8 +1,21 @@
 // ABOUTME: Обрабатывает версионированную редакцию и подтверждает каждую сохранённую команду отдельно.
 // ABOUTME: Обновление одного документа PostgreSQL атомарно публикует текст и фиксирует весь набор команд.
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHmac,timingSafeEqual} from 'node:crypto';
 import {DiaryFault} from './domain.mjs';
 import {model,effort,promptVersion} from './editor.mjs';
+// Служебный ключ привязывает новый профиль к каналу до следующего перезапуска Дневника.
+export function profileToken(key,owner,profile){
+  const body=Buffer.from(JSON.stringify([owner,profile])).toString('base64url');
+  return 'tl1.'+body+'.'+createHmac('sha256',key).update(body).digest('hex');
+}
+export function personalBinding(key,token){
+  if(!key||typeof token!=='string')return null;
+  const m=/^tl1\.([A-Za-z0-9_-]+)\.([a-f0-9]{64})$/.exec(token);
+  if(!m||!timingSafeEqual(Buffer.from(m[2],'hex'),createHmac('sha256',key).update(m[1]).digest()))return null;
+  const pair=JSON.parse(Buffer.from(m[1],'base64url'));
+  if(!Array.isArray(pair)||pair.length!==2||!pair.every(x=>typeof x==='string'&&x.length))return null;
+  return {userId:pair[0],profileId:pair[1]};
+}
 /** Доставляет подтверждённый набор без повторного вызова редактора, по одному событию за шаг. */
 export async function advanceEditor(entry,ports,save){
   const e=structuredClone(entry);const job=e.editor;
@@ -47,10 +60,11 @@ export async function advanceEditor(entry,ports,save){
 export function timelineClient(cfg){
   return async(e,name,args)=>{
     const binding=cfg?.bindings?.find(b=>b.owner===e.ownerId&&b.profile===e.profileId);
-    if(!binding)throw new DiaryFault('TIMELINE_NOT_CONFIGURED',503);
+    const token=binding?.token??(cfg?.writerKey&&profileToken(cfg.writerKey,e.ownerId,e.profileId));
+    if(!token)throw new DiaryFault('TIMELINE_NOT_CONFIGURED',503);
     const url=new URL(cfg.url);if(!['http:','https:'].includes(url.protocol)||url.pathname!=='/mcp'||url.username||url.password)throw new DiaryFault('TIMELINE_NOT_CONFIGURED',503);
     const context={private:true,thread:'diary/'+e.id,instance:e.editor.attemptId??e.id,turn:e.editor.attemptId??e.requestId,diary_ref:e.id};
-    const response=await fetch(url,{method:'POST',redirect:'error',headers:{authorization:'Bearer '+binding.token,'content-type':'application/json',accept:'application/json, text/event-stream'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args,_meta:{brai_timeline:context}}})});
+    const response=await fetch(url,{method:'POST',redirect:'error',headers:{authorization:'Bearer '+token,'content-type':'application/json',accept:'application/json, text/event-stream'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args,_meta:{brai_timeline:context}}})});
     if(!response.ok){await response.body?.cancel();throw new DiaryFault(response.status===403?'USER_REVOKED':'TIMELINE_UNAVAILABLE',response.status);}
     const msg=await response.json();
     if(msg.result?.isError){let code;try{code=JSON.parse(msg.result.content[0].text).code;}catch{}throw new DiaryFault(code==='ACCESS_DENIED'?'USER_REVOKED':'TIMELINE_'+(code??'UNAVAILABLE'),code==='ACCESS_DENIED'?403:503);}

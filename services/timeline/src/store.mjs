@@ -67,11 +67,14 @@ export function createTimeline(pool,{sourceAccess,cursorKey,clock=Date.now,pageS
       }
       await q('INSERT INTO timeline.commands VALUES($1,$2,$3,$4)',[owner,commandKey,hash,receipt]);return receipt;
     }
-    async function visible(query){
+    async function candidates(query){
       const sql="SELECT * FROM timeline.events WHERE owner=$1 AND NOT withdrawn"+(query?" AND NOT EXISTS (SELECT 1 FROM unnest(tsvector_to_array(to_tsvector('simple',$2))) word WHERE NOT (CASE WHEN numnode(plainto_tsquery('russian',word))>0 THEN to_tsvector('russian',(document->>'title')||' '||(document->>'description')) @@ plainto_tsquery('russian',word) ELSE to_tsvector('simple',(document->>'title')||' '||(document->>'description')) @@ plainto_tsquery('simple',word) END))":"");
-      const rows=(await q(sql,query?[owner,query]:[owner])).rows,items=[];
-      for(const row of rows)if(await access(row.source_id,row.ref))items.push(card(row));
-      return items;
+      return (await q(sql,query?[owner,query]:[owner])).rows.map(card);
+    }
+    async function visible(items){
+      const result=[];
+      for(const e of items)if(await access(e.source_id,e.ref))result.push(e);
+      return result;
     }
     async function search(byTime){
       keys(a,['query','source_id','ref','min_importance','max_importance','order','cursor','timezone',...(byTime?['time']:[])]);
@@ -83,8 +86,9 @@ export function createTimeline(pool,{sourceAccess,cursorKey,clock=Date.now,pageS
       requireField(byTime||a.query||a.source_id||a.min_importance!==undefined||a.max_importance!==undefined,'query');
       requireField(a.order===undefined||['asc','desc'].includes(a.order),'order');
       const zone=a.timezone??p.zone,cal=calendar(zone),matches=byTime?timeFilter(a.time,cal):()=>true;
-      const items=(await visible(a.query)).filter(e=>(!a.source_id||a.source_id===e.source_id)&&(!a.ref||a.ref===e.ref)&&
-        e.importance>=min&&e.importance<=max&&matches(e.when)).map(e=>{const {description,...item}=e;return item;});
+      const filtered=(await candidates(a.query)).filter(e=>(!a.source_id||a.source_id===e.source_id)&&(!a.ref||a.ref===e.ref)&&
+        e.importance>=min&&e.importance<=max&&matches(e.when));
+      const items=(await visible(filtered)).map(e=>{const {description,...item}=e;return item;});
       items.sort((x,y)=>{const l=chronological(x.when,cal),r=chronological(y.when,cal);if((l===null)!==(r===null))return l===null?1:-1;return ((l??0)-(r??0)||x.event_id.localeCompare(y.event_id))*(a.order==='desc'?-1:1);});
       const {cursor,...args}=a, stamp=digest([owner,name,zone,args,items.map(e=>[e.event_id,e.revision])]);
       let offset=0;if(cursor){const c=decode(cursorKey,cursor);if(c.stamp!==stamp)throw new Fault('RESTART_SEARCH');offset=c.offset;}
@@ -110,7 +114,9 @@ export function createTimeline(pool,{sourceAccess,cursorKey,clock=Date.now,pageS
         for(const rows of Object.values(saved.snapshot))for(const e of rows)if(!await access(e.source_id,e.ref))reply=undefined;
       }
       if(!reply){
-        const snapshot=layers(await visible(),now,calendar(p.zone)),delta=previous&&!saved&&previous.reply.timezone===p.zone?changes(previous.snapshot,snapshot):null;
+        const snapshot=layers(await candidates(),now,calendar(p.zone));
+        for(const [key,rows] of Object.entries(snapshot))snapshot[key]=await visible(rows);
+        const delta=previous&&!saved&&previous.reply.timezone===p.zone?changes(previous.snapshot,snapshot):null;
         reply={requestHash,mode:delta===null?'snapshot':delta.length?'delta':'unchanged',as_of:new Date(now).toISOString(),timezone:p.zone,usage,delivery_id:randomUUID(),base_id:delta===null?null:previous.delivery_id,base_version:delta===null?null:previous.seq,...(delta===null?{layers:snapshot}:delta.length?{changes:delta}:{})};
         if(saved)await q('DELETE FROM timeline.deliveries WHERE '+scopeSQL+' AND request_id=$4',[...scope,request]);
         version=(await q('INSERT INTO timeline.deliveries(owner,thread,instance,turn_id,request_id,delivery_id,snapshot,reply) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING seq',[...scope,p.turn,request,reply.delivery_id,snapshot,reply])).rows[0].seq;
