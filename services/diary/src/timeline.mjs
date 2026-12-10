@@ -1,5 +1,6 @@
 // ABOUTME: Обрабатывает версионированную редакцию и подтверждает каждую сохранённую команду отдельно.
 // ABOUTME: Обновление одного документа PostgreSQL атомарно публикует текст и фиксирует весь набор команд.
+import {randomUUID} from 'node:crypto';
 import {DiaryFault} from './domain.mjs';
 import {model,effort,promptVersion} from './editor.mjs';
 /** Доставляет подтверждённый набор без повторного вызова редактора, по одному событию за шаг. */
@@ -9,7 +10,7 @@ export async function advanceEditor(entry,ports,save){
   if(job.state==='running')throw new DiaryFault('TERRA_OUTCOME_UNKNOWN',409);
   if(job.state==='queued'){
     await ports.editorReady(e);
-    job.state='running';job.startedAt=new Date().toISOString();await save(e);
+    job.state='running';job.attemptId=randomUUID();job.startedAt=new Date().toISOString();await save(e);
     const value=await ports.edit(e);
     await ports.active(e.ownerId,e.profileId);
     const {commands,correctedText}=value;
@@ -48,7 +49,7 @@ export function timelineClient(cfg){
     const binding=cfg?.bindings?.find(b=>b.owner===e.ownerId&&b.profile===e.profileId);
     if(!binding)throw new DiaryFault('TIMELINE_NOT_CONFIGURED',503);
     const url=new URL(cfg.url);if(!['http:','https:'].includes(url.protocol)||url.pathname!=='/mcp'||url.username||url.password)throw new DiaryFault('TIMELINE_NOT_CONFIGURED',503);
-    const context={private:true,thread:'diary/'+e.id,instance:e.id,turn:e.editor.startedAt??e.requestId,diary_ref:e.id};
+    const context={private:true,thread:'diary/'+e.id,instance:e.editor.attemptId??e.id,turn:e.editor.attemptId??e.requestId,diary_ref:e.id};
     const response=await fetch(url,{method:'POST',redirect:'error',headers:{authorization:'Bearer '+binding.token,'content-type':'application/json',accept:'application/json, text/event-stream'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args,_meta:{brai_timeline:context}}})});
     if(!response.ok){await response.body?.cancel();throw new DiaryFault(response.status===403?'USER_REVOKED':'TIMELINE_UNAVAILABLE',response.status);}
     const msg=await response.json();

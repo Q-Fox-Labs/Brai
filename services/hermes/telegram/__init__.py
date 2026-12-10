@@ -1034,6 +1034,10 @@ class TelegramPlugin:
 
     def authorize_topic_rename(self, tool_name='', args=None, session_id='', tool_call_id='', **kwargs):
         """Привязать MCP-вызов к текущему trusted turn до выхода из процесса Hermes."""
+        if tool_name.startswith('mcp__brai__timeline_'):
+            if not session_id:
+                return {'action':'block','message':'Нет удостоверенного контекста Timeline.'}
+            return {'action':'modify','args':{'_timelineSession':session_id}}
         if tool_name != RENAME_TOOL:
             return None
         try:

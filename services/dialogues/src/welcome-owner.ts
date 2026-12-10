@@ -104,9 +104,10 @@ export function welcomeOwner(dependency:Dependency) {
     res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify({...value,url,token:endpoint.token}));
     return;
    }
-   const userId=req.url?.startsWith('/mcp/')?req.url.slice(5):'';
+   const ref=req.method==='HEAD'&&/^\/internal\/timeline-ref\/(D[1-9]\d{0,17})$/.exec(req.url??'');
+   const userId=ref?req.headers['x-brai-user-id']:req.url?.startsWith('/mcp/')?req.url.slice(5):'';
    const profileId=req.headers['x-brai-profile-id'];
-   if(!uuid.test(userId)||req.headers['x-brai-user-id']!==userId||typeof profileId!=='string'||!uuid.test(profileId)){
+   if(typeof userId!=='string'||!uuid.test(userId)||req.headers['x-brai-user-id']!==userId||typeof profileId!=='string'||!uuid.test(profileId)){
     res.writeHead(404).end();return;
    }
    const binding={userId,profileId};
@@ -120,7 +121,7 @@ export function welcomeOwner(dependency:Dependency) {
    res.once('close',()=>signal.abort());
    const init:RequestInit&{duplex?:'half'}={method:req.method,headers,signal:signal.signal};
    if(req.method==='POST'){init.body=Readable.toWeb(req) as ReadableStream;init.duplex='half';}
-   const reply=await fetch(endpoint.url,init);
+   const reply=await fetch(ref?new URL('/internal/timeline-ref/'+ref[1],endpoint.url):endpoint.url,init);
    res.writeHead(reply.status,Object.fromEntries([...reply.headers].filter(([name])=>name!=='transfer-encoding')));
    if(reply.body)Readable.fromWeb(reply.body as import('node:stream/web').ReadableStream).on('error',()=>res.destroy()).pipe(res);
    else res.end();

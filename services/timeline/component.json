@@ -24,7 +24,8 @@
       "services/timeline/CONTRACT.md"
     ],
     "checks": [
-      "services/timeline/tests/postgres.test.mjs"
+      "services/timeline/tests/postgres.test.mjs",
+      "services/timeline/tests/time.test.mjs"
     ]
   },
   "dependencies": [

@@ -783,7 +783,7 @@ class Broker:
             result = await self.control.call(method, {'uid': peer_uid})
             if not isinstance(result, dict):
                 raise ValueError('Tool catalog unavailable')
-            if self.config.get('timelineConfigPath') and result.get('role') in ('user','admin','creator'):
+            if self.config.get('timelineConfigPath') and (not request_turn or request_turn.get('privateChat')) and result.get('role') in ('user','admin','creator'):
                 profile = await self.authorize(peer_uid)
                 b = timeline.binding(self.config, protected_json, profile)
                 if b:
@@ -805,7 +805,7 @@ class Broker:
                     short in TOOL_POLICY['guestClient'] if state['role'] == 'guest' else short in (
                     'create_text_file','create_document_file','create_spreadsheet_file','read_text_file','fetch_file','publish_file','brai_login','brai_telegram_accounts','brai_telegram_link_account','brai_telegram_unlink_account','telegram_rename_current_topic'))
             if name.removeprefix('mcp__brai__') in timeline.PERSONAL and self.config.get('timelineConfigPath'):
-                allowed = bool(timeline.binding(self.config, protected_json, await self.authorize(peer_uid)))
+                allowed = (not request_turn or request_turn.get('privateChat') is True) and bool(timeline.binding(self.config, protected_json, await self.authorize(peer_uid)))
             if name == 'mcp__brai__brai_telegram_access':
                 allowed = state['role'] in ('creator', 'admin')
             if name in ('mcp__brai__storage_usage','mcp__brai__storage_files'):
@@ -863,7 +863,7 @@ class Broker:
                     short in TOOL_POLICY['guestClient'] if profile['role'] == 'guest' else short in (
                     'create_text_file','create_document_file','create_spreadsheet_file','read_text_file','fetch_file','publish_file','brai_login','brai_telegram_accounts','brai_telegram_link_account','brai_telegram_unlink_account','telegram_rename_current_topic'))
             if name.removeprefix('mcp__brai__') in timeline.PERSONAL and self.config.get('timelineConfigPath'):
-                allowed = bool(timeline.binding(self.config, protected_json, await self.authorize(peer_uid)))
+                allowed = (not request_turn or request_turn.get('privateChat') is True) and bool(timeline.binding(self.config, protected_json, await self.authorize(peer_uid)))
             if name == 'mcp__brai__brai_telegram_access':
                 allowed = profile['role'] in ('creator', 'admin')
             if name in ('mcp__brai__storage_usage','mcp__brai__storage_files'):

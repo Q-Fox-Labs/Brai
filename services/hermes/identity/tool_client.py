@@ -255,7 +255,9 @@ def handle(method, params):
             raise ValueError('Invalid tool call')
         if name in TIMELINE_NAMES:
             scope = broker_call('timeline.scope', {})
-            key = scope['thread']
+            session = arguments.pop('_timelineSession', None)
+            instance = str(uuid.uuid5(uuid.UUID(TIMELINE_INSTANCE),session)) if isinstance(session,str) and session else TIMELINE_INSTANCE
+            key = (scope['thread'],instance)
             if name == 'timeline_turn':
                 # Зафиксировать базу при первом запросе данного хода, включая все страницы и повторы.
                 previous = TIMELINE_PENDING.get(key)
@@ -267,11 +269,14 @@ def handle(method, params):
                     arguments['receipt'] = receipt[1]
                 else:
                     arguments.pop('receipt', None)
-            result = broker_call('timeline.call', {'name':name, 'turnId':scope['turn'], 'instance':TIMELINE_INSTANCE, 'args':arguments})
+            result = broker_call('timeline.call', {'name':name, 'turnId':scope['turn'], 'instance':instance, 'args':arguments})
             content = result.get('structuredContent', {})
-            if name == 'timeline_turn' and not result.get('isError') and not content.get('next_cursor'):
+            if name == 'timeline_turn' and not result.get('isError'):
                 version = int(content['version'])
-                if version >= TIMELINE_RECEIPTS.get(key, (0, None))[0]:
+                applied = TIMELINE_RECEIPTS.get(key, (0, None))[0]
+                if version < applied or (content.get('mode') != 'snapshot' and version != applied and int(content.get('base_version') or 0) != applied):
+                    raise ValueError('TIMELINE_STALE_DELIVERY')
+                if not content.get('next_cursor'):
                     TIMELINE_RECEIPTS[key] = (version,content['delivery_id'])
             return result
         if name == 'storage_files':

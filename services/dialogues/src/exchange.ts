@@ -52,8 +52,9 @@ export async function exchange(store:Store,owner:string,raw:unknown,afterRespons
    if(!input)await store.logExchange(owner,args.request_id,'poll',dialogue,null);
    const request_id=contextId(args.request_id,dialogue,'server');
    const inputs=input?args.messages.map((message:{id:string})=>message.id):[];
+   const source_ref=input?await store.timelineRef(owner,dialogue).catch(()=>undefined):undefined;
    try{
-    return {...receipt,...(input?{source_ref:await store.timelineRef(owner,dialogue)}:{}),context:await store.pullThread(owner,dialogue,request_id,inputs,afterResponse,context?.reset===true)};
+    return {...receipt,...(source_ref?{source_ref}:{}),context:await store.pullThread(owner,dialogue,request_id,inputs,afterResponse,context?.reset===true)};
    }catch(error){
     return {...receipt,context_error:{code:error instanceof DialoguesFault?error.code:'CONTEXT_UNAVAILABLE'}};
    }

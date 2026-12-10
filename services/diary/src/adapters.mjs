@@ -123,11 +123,11 @@ export function createAdapters(cfg,nc){
   async edit(e){
    const turn=async()=>{
     const pages=[];let cursor;
-    do{const page=await timeline(e,'timeline_turn',{request_id:e.requestId,...(cursor?{cursor}:{})});pages.push(page);cursor=page.next_cursor;}while(cursor);
+    do{const page=await timeline(e,'timeline_turn',{request_id:e.editor.attemptId??e.requestId,...(cursor?{cursor}:{})});pages.push(page);cursor=page.next_cursor;}while(cursor);
     return pages.length===1?pages[0]:pages;
    };
    const draft=editorDraft(e,turn,w=>{try{return normalizeWhen(w,Date.now());}catch{throw new DiaryFault('INVALID_ARGUMENT');}});
-   return runTerra(cfg.terra??{socketUrl:'ws+unix:/run/diary-codex/control.sock:/',cwd:'/tmp'},draft,()=>editorReady(e));
+   return runTerra(cfg.terra??{socketUrl:cfg.luna?.socketUrl,cwd:cfg.luna?.cwd},draft,()=>editorReady(e));
   },
   async transcriptionStatus(e){
    const part=e.audioProcessing?.parts.find(p=>typeof p.rawText!=='string');

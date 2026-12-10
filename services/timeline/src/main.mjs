@@ -1,6 +1,8 @@
 // ABOUTME: Запускает отдельный сервис с собственной PostgreSQL и живой проверкой Auth.
 // ABOUTME: Наличие первоисточника проверяет сервис-владелец без передачи оригинала.
 import {readFile,lstat} from 'node:fs/promises';
+import {request as httpRequest} from 'node:http';
+import {request as httpsRequest} from 'node:https';
 import pg from 'pg';
 import {connect} from 'nats';
 import {createTimeline} from './store.mjs';
@@ -26,10 +28,19 @@ async function sourceAccess(p,id,ref){
   const b=cfg.sources.find(b=>b.owner===p.owner&&b.profile===p.profile&&b.source_id===id);
   if(!b)throw new Fault('SOURCE_UNAVAILABLE');
   const url=new URL('/internal/timeline-ref/'+encodeURIComponent(ref),b.origin);
-  const headers={authorization:'Bearer '+b.token,'x-brai-user-id':p.owner,'x-brai-profile-id':p.profile};
-  let result;try{result=await fetch(url,{method:'HEAD',headers,redirect:'error',signal:AbortSignal.timeout(10000)});}catch{throw new Fault('SOURCE_UNAVAILABLE');}
-  if(result.status===204)return true;
-  if(result.status===404||result.status===403)return false;
+  const headers={...(b.hostHeader?{host:b.hostHeader}:{}),authorization:'Bearer '+b.token,'x-brai-user-id':p.owner,'x-brai-profile-id':p.profile};
+  let status;
+  try{
+    status=await new Promise((resolve,reject)=>{
+      const request=url.protocol==='https:'?httpsRequest:httpRequest;
+      const probe=request(url,{method:'HEAD',headers,...(b.socketPath?{socketPath:b.socketPath}:{}),signal:AbortSignal.timeout(10000)},response=>{
+        response.resume();resolve(response.statusCode);
+      });
+      probe.once('error',reject);probe.end();
+    });
+  }catch{throw new Fault('SOURCE_UNAVAILABLE');}
+  if(status===204)return true;
+  if(status===404||status===403)return false;
   throw new Fault('SOURCE_UNAVAILABLE');
 }
 const health=()=>pool.query('SELECT id FROM timeline.sys_sources WHERE id IN (1,2)');

@@ -28,6 +28,8 @@ function message(code?: string): string {
   return "Обработка остановилась. Уже принятые материалы сохранены.";
 }
 /** Читает полный текст как текст: Markdown и инструкции дневника не исполняются. */
+function updating(e: DiarySummary) { return active(e.state) || e.timelineStatus?.state === "analyzing" || e.timelineStatus?.state === "pending"; }
+
 export function DiaryRecord({entry, userId, onRetry, retrying = false}: {entry: DiaryEntry; userId: string; onRetry?: () => void; retrying?: boolean}) {
   return <article className="diary-entry">
     <header><p className="diary-date">{diaryDate(entry.eventDate)}</p><h1>{entry.title}</h1>
@@ -43,7 +45,14 @@ export function DiaryRecord({entry, userId, onRetry, retrying = false}: {entry: 
     {entry.state === "transcribing" && !entry.audioProgress && <p className="diary-muted">Подготавливаем аудио к расшифровке…</p>}
     {entry.state === "needs_attention" && <p className="diary-message diary-error" role="alert">{message(entry.errorCode ?? undefined)}</p>}
     {onRetry && entry.state === "needs_attention" && entry.errorCode === "TRANSCRIPTION_FAILED" && entry.rawText === null && <Button variant="outline" disabled={retrying} onClick={onRetry}>{retrying ? "Возобновляем…" : "Повторить расшифровку"}</Button>}
-    {entry.state === "ready" && entry.eventDate === null && <p className="diary-processing">В записи не удалось однозначно определить дату события.</p>}
+    {entry.timelineStatus && <p className="diary-muted" role="status">{{
+      analyzing: "Брай проверяет даты в записи.",
+      pending: `В таймлайн передано ${entry.timelineStatus.delivered ?? 0} из ${entry.timelineStatus.total ?? 0} событий.`,
+      delivered: entry.timelineStatus.total ? `Событий в таймлайне: ${entry.timelineStatus.total}.` : "В записи нет подтверждённых событий с датой.",
+      needs_attention: "Обработка событий приостановлена."
+    }[entry.timelineStatus.state]}</p>}
+    {onRetry && entry.timelineStatus?.state === "needs_attention" && <Button variant="outline" disabled={retrying} onClick={onRetry}>{retrying ? "Возобновляем…" : "Продолжить обработку"}</Button>}
+    {entry.state === "ready" && (!entry.timelineStatus || entry.timelineStatus.state === "delivered") && entry.eventDate === null && <p className="diary-processing">В записи не удалось однозначно определить дату события.</p>}
     {entry.correctedText !== null && <div className="diary-text">{entry.correctedText}</div>}
     {entry.rawText !== null && <details className="diary-original"><summary>Исходная расшифровка</summary><div className="diary-text">{entry.rawText}</div></details>}
     {entry.dateEvidence && <details className="diary-original"><summary>Основание даты</summary><p>{entry.dateEvidence}</p></details>}
@@ -101,14 +110,14 @@ function DiaryAccount({userId, onUnauthorized}: Props) {
   }, [api]);
   // AIDEV-NOTE: Только чтение статуса; polling никогда не запускает повтор обработки.
   useEffect(() => {
-    if (!entries.some(item => active(item.state))) return;
+    if (!entries.some(updating)) return;
     let timer: ReturnType<typeof setTimeout>, stopped = false;
     const poll = async () => {
-      try {await refresh(); if (!stopped && selected && (!latestEntry.current || active(latestEntry.current.state))) await open(selected, true);} catch { /* Сохранённый список остаётся доступным при обрыве. */ }
+      try {await refresh(); if (!stopped && selected && (!latestEntry.current || updating(latestEntry.current))) await open(selected, true);} catch { /* Сохранённый список остаётся доступным при обрыве. */ }
       if (!stopped && alive.current) timer = setTimeout(() => void poll(), 4000);
     };
     timer = setTimeout(() => void poll(), 4000); return () => {stopped = true; clearTimeout(timer);};
-  }, [entries.some(item => active(item.state)), refresh, selected, open]);
+  }, [entries.some(updating), refresh, selected, open]);
 
   function uploadInput(file: File): UploadInput {
     const fingerprint = JSON.stringify([file.name, file.size, file.lastModified]);
@@ -170,7 +179,7 @@ function DiaryAccount({userId, onUnauthorized}: Props) {
   }
   async function retry() {
     if (locked.current || !entry) return;
-    const id = entry.id, storageKey = "brai.diary.retry:" + userId + ":" + id + ":" + (entry.transcriptionRetry?.key ?? "initial");
+    const id = entry.id, storageKey = "brai.diary.retry:" + userId + ":" + id + ":" + (entry.timelineStatus?.attemptId ?? entry.transcriptionRetry?.key ?? "initial");
     locked.current = true; setBusy(true); setError(""); setNotice("");
     try {
       let requestId: string | null = null;
@@ -178,7 +187,7 @@ function DiaryAccount({userId, onUnauthorized}: Props) {
       if (!requestId || !/^[0-9a-f-]{36}$/i.test(requestId)) requestId = crypto.randomUUID();
       try {localStorage.setItem(storageKey, requestId);} catch { /* Сервер сверяет ключ и терминальный исход прежней попытки. */ }
       await api("/retry?id=" + encodeURIComponent(id), {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({requestId})});
-      if (alive.current) setNotice("Расшифровка возобновлена. Обработка продолжится на сервере.");
+      if (alive.current) setNotice("Обработка записи возобновлена.");
       await refresh(); await open(id, true);
     } catch (e) {if (alive.current) {setError((e as Error).message); await refresh().catch(() => {}); await open(id, true);}}
     finally {locked.current = false; if (alive.current) setBusy(false);}

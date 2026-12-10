@@ -15,7 +15,11 @@ export function parseCreate(value,audio=false){
  const requestId=id(p.requestId);
  if(!audio){
   const raw=text(p.text);
-  const links=p.timelineLinks?.map(l=>{exact(l,['event_id','evidence']);if(!raw.includes(text(l.evidence)))throw new DiaryFault('INVALID_ARGUMENT');return {event_id:id(l.event_id),evidence:l.evidence};});
+  if(p.timelineLinks!==undefined&&!Array.isArray(p.timelineLinks))throw new DiaryFault('INVALID_ARGUMENT');
+  const links=p.timelineLinks?.map(l=>{exact(l,['event_id','evidence','offset','fact']);const evidence=text(l.evidence);
+   const offset=l.offset??raw.indexOf(evidence),fact=l.fact??0;
+   if(!Number.isSafeInteger(offset)||offset<0||!raw.startsWith(evidence,offset)||!Number.isSafeInteger(fact)||fact<0||l.offset===undefined&&raw.indexOf(evidence,offset+1)!==-1)throw new DiaryFault('INVALID_ARGUMENT');
+   return {event_id:id(l.event_id),evidence,offset,fact};});
   return {requestId,text:raw,eventDate:date(p.eventDate??null),title:text(p.title??'Запись дневника',512),...(links?.length?{timelineLinks:links}:{})};
  }
  const filename=text(p.filename,1024),mimeType=text(p.mimeType,255),recordedAt=p.recordedAt??null,timezone=p.timezone??'UTC';

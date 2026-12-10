@@ -18,9 +18,13 @@ export async function runTerra(cfg,draft,authorized){
     if(!thread||m.params?.threadId!==thread)return;
     if(!turn){waiting.push(m);return;}
     if(m.params.turnId!==turn&&m.params.turn?.id!==turn)return;
-    if(m.params.item&&!allowed.has(m.params.item.type))throw failure('TERRA_ISOLATION_VIOLATION');
+    if(m.params.item&&!allowed.has(m.params.item.type)){
+      throw failure('TERRA_ISOLATION_VIOLATION');
+    }
     if(m.id!==undefined){
-      if(m.method!=='item/tool/call'||!draft.tools.some(t=>t.name===m.params.tool))throw failure('TERRA_ISOLATION_VIOLATION');
+      if(m.method!=='item/tool/call'||!draft.tools.some(t=>t.name===m.params.tool)){
+        throw failure('TERRA_ISOLATION_VIOLATION');
+      }
       await authorized();
       const key=m.params.callId??m.params.itemId;
       if(typeof key!=='string'||!key)throw failure('TERRA_PROTOCOL');
@@ -56,9 +60,15 @@ export async function runTerra(cfg,draft,authorized){
     const closed={project_doc_max_bytes:0,web_search:'disabled',skills:{include_instructions:false,bundled:{enabled:false}},agents:{enabled:false},apps:{_default:{enabled:false}},plugins:{_default:{enabled:false}},tools:{update_plan:{enabled:false},experimental_request_user_input:{enabled:false}},features:{shell_tool:false,code_mode:false,code_mode_host:false,multi_agent:false,multi_agent_v2:false,apps:false,memories:false,view_image:false,image_generation:false,browser_use:false,computer_use:false,skill_search:false,tool_suggest:false,goals:false,sleep_tool:false}};
     for(const k of Object.keys(config.mcp_servers??{}))closed['mcp_servers.'+k+'.enabled']=false;
     for(const k of Object.keys(config.plugins??{}))if(k!=='_default')closed['plugins.'+k+'.enabled']=false;
-    const started=await rpc('thread/start',{model,allowProviderModelFallback:false,cwd:cfg.cwd,ephemeral:true,approvalPolicy:'never',sandbox:'read-only',selectedCapabilityRoots:[],environments:[],dynamicTools:draft.tools,baseInstructions:editorInstructions,developerInstructions:'Вызовы редактора ограничены материалом текущей записи. Сверь весь оригинал перед завершением.',config:closed});
+    const started=await rpc('thread/start',{model,allowProviderModelFallback:false,cwd:cfg.cwd,ephemeral:true,historyMode:'legacy',threadSource:'dialogues_summary',serviceName:'brai_diary',approvalPolicy:'never',sandbox:'read-only',selectedCapabilityRoots:[],environments:[],dynamicTools:draft.tools,baseInstructions:editorInstructions,developerInstructions:'Вызовы редактора ограничены материалом текущей записи. Сверь весь оригинал перед завершением.',config:closed});
     thread=started.thread.id;
     if(started.model!==model||started.thread.ephemeral!==true)throw failure('TERRA_ISOLATION_VIOLATION');
+    let cursor;
+    do{
+      const status=await rpc('mcpServerStatus/list',{threadId:thread,...(cursor?{cursor}:{})});
+      if(status.data.some(server=>Object.keys(server.tools??{}).length))throw failure('TERRA_ISOLATION_VIOLATION');
+      cursor=status.nextCursor;
+    }while(cursor);
     const launched=await rpc('turn/start',{threadId:thread,model,effort,environments:[],clientUserMessageId:randomUUID(),input:[{type:'text',text:JSON.stringify(draft.input)}]});
     turn=launched.turn.id;for(const m of waiting.splice(0))enqueue(m);
     const output=await done;await authorized();
