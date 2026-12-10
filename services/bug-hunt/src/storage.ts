@@ -9,7 +9,7 @@ import {enqueueProcessing} from "./processing-store.js";
 import {assertReviewTransition,type Store} from "./domain.js";
 import {currentCheckSource} from "./apply-current-check.js";
 import {reportTarget} from "./current-review.js";
-import {exactSignature,prepareExternalProjection} from "./projection.js";
+import {exactSignature,observedTargetHint,prepareExternalProjection} from "./projection.js";
 import {requestWitnessSource,validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
 
 import {matchingCorrections} from "./source-corrections.js";
@@ -556,7 +556,7 @@ export function createStore(pool:Pool,options:Options) {
     const group=grouping.rows[0],labels={...group.labels,...group.override};
     const review={owner_scope:createHmac("sha256",cursorKey).update(canonical(["current-review",installationId,row.owner_id])).digest("hex"),
      binding:createHmac("sha256",cursorKey).update(canonical(["review-report",installationId,row.owner_id,id,revision,observation])).digest("hex"),
-     target:reportTarget(observation),source:row.source,group_id:group.group_id,excluded:group.excluded,related:group.related,
+     target:reportTarget(observation),observed_target_hint:observedTargetHint(observation),source:row.source,group_id:group.group_id,excluded:group.excluded,related:group.related,
      suspected_type:labels.suspected_type??null,suspected_impact:labels.suspected_impact??null};
     return {case:{id,component_id,review_state,revision},hints:{review,...(group.has_correction?{has_correction:true}:{}),
      ...(reference?{contract_ref:reference}:{}),

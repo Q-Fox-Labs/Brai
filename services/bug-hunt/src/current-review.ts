@@ -8,6 +8,7 @@ export interface InstalledVersions {environment:string;components:Record<string,
 export interface ReviewHints {
  owner_scope:string;
  binding:string;
+ observed_target_hint?:"DEV"|"RELEASE"|"PROD";
  target:ReportTarget;
  source:string;
  group_id:string|null;
@@ -28,7 +29,7 @@ export interface ReviewSet {
  representative:string;
  current_commit?:string;
  target:ReportTarget;
- members:{id:string;revision:number;previous_investigation_id?:string;binding:string;source:string;group_id:string|null;suspected_type:string|null}[];
+ members:{id:string;revision:number;previous_investigation_id?:string;binding:string;source:string;observed_target_hint?:ReviewHints["observed_target_hint"];group_id:string|null;suspected_type:string|null}[];
  component:string;
 }
 
@@ -75,7 +76,7 @@ export function currentReviewSets(cases:ReviewCase[],installed?:InstalledVersion
   const version=installed?.environment===first.target?installed.components[first.component]:undefined;
   sets.push({representative:first.id,target:first.target,component:first.component,
    ...(version&&/^[0-9a-f]{40}$/.test(version)?{current_commit:version}:{}),
-   members:members.sort(rank).map(({id,revision,binding,source,group_id,suspected_type,previous_investigation_id})=>({id,revision,binding,source,group_id,suspected_type,...(previous_investigation_id?{previous_investigation_id}:{})}))});
+   members:members.sort(rank).map(({id,revision,binding,source,group_id,suspected_type,previous_investigation_id,observed_target_hint})=>({id,revision,binding,source,group_id,suspected_type,...(observed_target_hint?{observed_target_hint}:{}),...(previous_investigation_id?{previous_investigation_id}:{})}))});
  }
  return sets;
 }
