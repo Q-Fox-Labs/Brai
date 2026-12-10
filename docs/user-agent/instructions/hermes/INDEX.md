@@ -8,7 +8,7 @@
 
 | Читать перед действием | Документ |
 | --- | --- |
-| Создание или перенос файлов, проекта, базы, бэкап | [DATA_STORAGE.md](policies/DATA_STORAGE.md) |
+| Работа с файлами и материалами проектов, создание или перенос баз данных, резервное копирование | [DATA_STORAGE.md](policies/DATA_STORAGE.md) |
 | Изменение инструкций, промпта, навыка или персональной замены | [INSTRUCTION_CHANGES.md](policies/INSTRUCTION_CHANGES.md) |
 | Установка ПО, настройка системы и служб | [SYSTEM_OPERATIONS.md](policies/SYSTEM_OPERATIONS.md) |
 | Использование имени или представление от лица владельца | [OWNER_IDENTITY.md](policies/OWNER_IDENTITY.md) |
