@@ -9,6 +9,11 @@ export const problemMembers = `, latest AS (
         d.result->>'verdict' AS verdict,d.result->'scope' AS scope,d.batch_id,d.current_check
  FROM bug_case c LEFT JOIN latest d ON (d.owner_id,d.case_id,d.case_revision)=(c.owner_id,c.id,c.revision)
  WHERE c.installation_id=$1
+), replaced AS (
+ SELECT c.owner_id,c.id,(v.result->>'successor')::uuid AS successor
+ FROM cases c JOIN verification_mutation v ON v.installation_id=$1 AND v.owner_id=c.owner_id
+ AND v.request_id=c.investigation_id::text AND v.operation='diagnostic-result'
+ WHERE c.verdict='superseded' AND v.result->>'successor' IS NOT NULL
 ), links AS (
  SELECT c.owner_id,c.id,m.group_id AS link FROM cases c JOIN group_membership m
  ON (m.installation_id,m.owner_id,m.case_id)=($1,c.owner_id,c.id) WHERE m.method='manual'
@@ -29,8 +34,16 @@ export const problemMembers = `, latest AS (
  SELECT owner_id,seed,min(link::text)::uuid AS problem_id FROM connected GROUP BY owner_id,seed
 ), grouped AS (
  SELECT DISTINCT l.owner_id,l.id,a.problem_id FROM links l JOIN aliases a ON a.owner_id=l.owner_id AND a.seed=l.link
-), members AS (
+), primary_members AS (
  SELECT c.*,coalesce(g.problem_id,c.id) AS problem_id FROM cases c LEFT JOIN grouped g USING(owner_id,id)
+), original_sources(owner_id,id,problem_id) AS (
+ SELECT r.owner_id,r.id,successor.problem_id FROM replaced r JOIN primary_members successor
+   ON successor.owner_id=r.owner_id AND successor.id=r.successor AND successor.verdict='confirmed' AND successor.review_state<>'archived'
+ UNION
+ SELECT r.owner_id,r.id,s.problem_id FROM replaced r JOIN original_sources s ON s.owner_id=r.owner_id AND s.id=r.successor
+), members AS (
+ SELECT * FROM primary_members UNION
+ SELECT c.*,s.problem_id FROM original_sources s JOIN cases c ON c.owner_id=s.owner_id AND c.id=s.id
 ), problems AS (
  SELECT owner_id,problem_id, count(*)::int AS member_count,
    count(*) FILTER (WHERE verdict='confirmed' AND review_state<>'archived')::int AS confirmed_count,

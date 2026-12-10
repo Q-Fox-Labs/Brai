@@ -12,7 +12,7 @@ type Card = {id:string; owner_id:string; installation_id:string; component_id:st
 type Investigation = {id?:string;state:string; applicability:string; result?:DiagnosticResult};
 type CardDetail = {case:Card; investigation:Investigation} & (
  {report:{observation:Observation}} |
- {hints:{review?:ReviewHints;has_projection:boolean;signature:string|null;client_occurred_at:string|null;error_code?:string;correlation_id?:string;contract_ref?:string;reported_commit?:string}}
+ {hints:{review?:ReviewHints;has_correction?:boolean;has_projection:boolean;signature:string|null;client_occurred_at:string|null;error_code?:string;correlation_id?:string;contract_ref?:string;reported_commit?:string}}
 );
 type Job = {state:string; replayed:boolean; investigation_id:string; case_id:string; case_revision:number; component:string|null; projection:unknown};
 type Window = {component:string; since:string; until:string; error_code?:string; correlation_id?:string;contract_ref?:string;reported_commit?:string};
@@ -20,7 +20,7 @@ type Facts = Window & {current_scope:DiagnosticResult["scope"]; observed_at:stri
 export type DiagnosticInput = Facts | (Window & {unavailable:"no_reader"|"read_failed"|"not_collected"});
 type DiagnosticBatch = {diagnostics:Record<string,Facts>; failed_components:string[]; components_without_reader:string[]};
 type Candidate = Window & {id:string; revision:number; signature:string|null; known:boolean};
-type Snapshot = {as_of:string; examined:number; outcome_unknown?:number; review_sets?:ReviewSet[]; candidates:Candidate[]};
+type Snapshot = {as_of:string; examined:number; outcome_unknown?:number; review_sets?:ReviewSet[]; correction_candidates?:string[]; candidates:Candidate[]};
 type Resolve = (job:Job,diagnostics:DiagnosticInput,onDispatch:()=>void)=>Promise<string>;
 const second = (date:Date)=>date.toISOString().slice(0,19)+"Z";
 
@@ -92,6 +92,7 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
  const selectedIds=selected && new Set(selected);
  const candidates:Candidate[]=[];
  const reviewCases:ReviewCase[]=[];
+ const corrected:string[]=[];
  let examined=0;
  let unknown=0;
  for (const card of cards) {
@@ -109,8 +110,9 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   const current=installed?.components[card.component_id];
   const stale=installed && current && (target===installed.environment || (target==="unspecified"&&priorEnvironment===installed.environment)) &&
    detail.investigation.state==="processed" && detail.investigation.applicability==="investigated" &&
-   previous?.verdict!=="insufficient_evidence" && previous?.scope.commit_sha!==current;
+   previous?.verdict!=="insufficient_evidence" && previous?.verdict!=="superseded" && previous?.scope.commit_sha!==current;
   if (!waiting(detail) && !stale) continue;
+  if ("hints" in detail && detail.hints.has_correction)corrected.push(card.id);
   if ("hints" in detail && detail.hints.review) {
    reviewCases.push({...detail.hints.review,previous_investigation_id:stale?detail.investigation.id:provisionalId(detail),id:card.id,revision:detail.case.revision,component:card.component_id});
   }
@@ -139,7 +141,8 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
    known:detail.investigation.applicability==="exact" && !!detail.investigation.result &&
     (!installed || (target===installed.environment && !!current && detail.investigation.result.scope.commit_sha===current))});
  }
- return {as_of,examined,outcome_unknown:unknown,candidates,review_sets:currentReviewSets(reviewCases,installed)};
+ return {as_of,examined,outcome_unknown:unknown,candidates,review_sets:currentReviewSets(reviewCases,installed),
+  ...(corrected.length?{correction_candidates:corrected}:{})};
 }
 
 /** Подтверждает только конкретный контракт регистрации по факту от установленного владельца. */

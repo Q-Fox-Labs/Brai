@@ -32,6 +32,7 @@ export const systemToolDefinitions=[
 type SystemExecute=(op:SystemOperation,p:Principal,input:unknown,ctx:WorkContext)=>Promise<unknown>;
 type Investigate = (op: keyof typeof investigationSchemas,p:Principal,input:unknown,ctx:WorkContext)=>Promise<unknown>;
 const installationInvestigationTools = [
+ {name:"bug_hunt_investigation_corrections",operation:"corrections",description:"Зафиксировать явные уточнения первоначальных заявок от того же источника."},
  {name:"bug_hunt_investigation_link",operation:"link",description:"Связать перечисленные подтверждённые заключения одной проверенной причины."},
  {name:"bug_hunt_investigation_dispatch",operation:"dispatch",description:"Записать начало внешней операции расследования."},
  {name:"bug_hunt_investigation_recover",operation:"recover",description:"Закрыть незавершённые попытки прежнего цикла под блокировкой обработчика."},

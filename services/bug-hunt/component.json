@@ -36,6 +36,7 @@
       "services/bug-hunt/src/storage.ts",
       "services/bug-hunt/src/operator.ts",
       "services/bug-hunt/src/problem-register.ts",
+      "services/bug-hunt/src/source-corrections.ts",
       "services/bug-hunt/schemas/operator.schema.json",
       "services/bug-hunt/src/transaction.ts",
       "services/bug-hunt/package.json",

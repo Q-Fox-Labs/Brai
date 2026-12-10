@@ -7,7 +7,7 @@ import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/st
 import {currentAuthority} from "./current-authority.js";
 import {applyCurrentCheck} from "./apply-current-check.js";
 import {readPrivate} from "./config.js";
-import {canonical} from "./contracts.js";
+import {canonical,limits} from "./contracts.js";
 import {resultSchema,validateInvestigation} from "./investigation-contract.js";
 import {codexExecutor,type NativeProfile} from "./verification-models.js";
 import {diagnosticWindows,runBatch,snapshotQueue,eventCommit,type DiagnosticInput} from "./investigation-batch.js";
@@ -97,6 +97,14 @@ async function main() {
   if (action==="batch") {
    const authority=config.installation_queue===true?currentAuthority():null;
    const planned=new Set<string>((input.snapshot.review_sets??[]).flatMap((set:{members:{id:string}[]})=>set.members.map(member=>member.id)));
+   let superseded=0;
+   if(config.installation_queue===true){
+    const ids=(input.snapshot.correction_candidates??[]).filter((id:string)=>planned.has(id)) as string[];
+    for(let start=0;start<ids.length;start+=limits.maxPage){
+     const updated=await call("investigation_corrections",{request_id:randomUUID(),case_ids:ids.slice(start,start+limits.maxPage)});
+     superseded+=Number(updated.completed);
+    }
+   }
    const currentChecks={checked:0,completed:0,reused:0,unavailable:0,failed:0};
    for(const check of authority?.checks??[]){
     if(authority!.installation.components[check.component]!==check.commit_sha||!check.covered.some(item=>planned.has(item.id)))continue;
@@ -124,7 +132,7 @@ async function main() {
      await rm(isolated.stateRoot,{recursive:true,force:true});
     }
    },config.installation_queue===true?randomUUID():undefined,authority?.installation);
-   console.log(JSON.stringify({...outcome,current_checks:currentChecks}));
+   console.log(JSON.stringify({...outcome,superseded,current_checks:currentChecks}));
    return;
   }
   const job=input.job;

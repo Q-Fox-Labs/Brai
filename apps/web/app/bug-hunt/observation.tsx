@@ -16,6 +16,7 @@ const diagnosticStates: Record<string, string> = {
 };
 export const verdicts: Record<string, string> = {
   confirmed: "Дефект подтверждён", expected_behavior: "Ожидаемое поведение",
+  superseded: "Заменено уточнением источника", obsolete: "Неактуально для проверенной установки",
   fixed: "Исправлено в проверенной версии", insufficient_evidence: "Исход пока не установлен",
 };
 const adviceLabels: Record<string, string> = { correct_path: "Как выполнить действие", workaround: "Обходной путь", stop: "Когда стоит остановиться" };
@@ -33,6 +34,18 @@ function followUp(detail:Detail) {
  if (versioned && component) return "Для поиска в журнале не хватает кода ошибки или ID операции. Bug Hunt подхватит доказанный вывод по точному повтору в этой версии.";
  return "По сохранённым сведениям связать этот случай с проверенным событием нельзя. " +
   (!component ? "В карточке не указан компонент." : "Для сопоставления не хватает версии и привязки к записи журнала.");
+}
+
+export function investigationFact(item:{source:string;fact:string}) {
+  if (item.source === "operator:retirement-attestation:v1") return "Оператор установки подтвердил это заключение.";
+  if (item.source === "operator:installed-component-inventory") {
+    try {
+      const receipt=JSON.parse(item.fact);
+      if (receipt.component_installed === false && typeof receipt.component === "string" && typeof receipt.source_sha === "string")
+        return `Компонент ${receipt.component} отсутствует в составе ${receipt.environment} на версии ${receipt.source_sha}.`;
+    } catch { /* Preserve the original evidence text. */ }
+  }
+  return item.fact;
 }
 
 export function Diagnosis({ detail, onSelect }: { detail: Detail; onSelect: (id: string) => void }) {
@@ -58,6 +71,8 @@ export function Diagnosis({ detail, onSelect }: { detail: Detail; onSelect: (id:
       <h4>{verdicts[result.verdict] ?? result.verdict}</h4>
       {diagnosis?.applicability === "exact" && <p className="bh-muted">Вывод для совпадающего наблюдения</p>}
       <p className="bh-text">{result.description}</p>
+      {result.verdict==="superseded" && result.evidence.map(e=>/^bug-hunt:successor:([0-9a-f-]{36})$/.exec(e.source)?.[1]).filter(Boolean).map(id=>
+        <Button key={id} variant="outline" onClick={()=>onSelect(id!)}>Открыть уточнённую заявку</Button>)}
       {result.verdict === "insufficient_evidence" && detail.case.review_state !== "archived" &&
         <p className="bh-muted">{followUp(detail)}</p>}
       {result.advice && <><h4>{adviceLabels[result.advice.kind] ?? "Рекомендация"}</h4><p className="bh-text">{result.advice.text}</p></>}
@@ -67,7 +82,7 @@ export function Diagnosis({ detail, onSelect }: { detail: Detail; onSelect: (id:
           {metadata.map(([key, label]) => result.scope[key] && <div key={key}><dt>{label}</dt><dd><code>{result.scope[key]}</code></dd></div>)}
         </dl>
         <ul className="bh-bullets">{result.evidence.map((item, index) => <li key={index}>
-          <p className="bh-text">{item.fact}</p><small>{item.source} · {formatDate(item.observed_at)}</small>
+          <p className="bh-text">{investigationFact(item)}</p><small>{item.source} · {formatDate(item.observed_at)}</small>
         </li>)}</ul>
       </details>
     </div> : <p className="bh-muted">{status}</p>}

@@ -27,7 +27,7 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
  if(!check||!uuid.test(check.check_id)||!Array.isArray(check.covered)||!check.covered.length||
   !["DEV","RELEASE","PROD"].includes(check.environment)||installation.environment!==check.environment||
   !/^[a-f0-9]{40}$/.test(check.commit_sha)||installation.components[check.component]!==check.commit_sha||
-  !check.result||check.result.scope?.commit_sha!==check.commit_sha||check.result.verdict==="insufficient_evidence"||
+  !check.result||check.result.scope?.commit_sha!==check.commit_sha||!["confirmed","fixed","expected_behavior"].includes(check.result.verdict)||
   !Array.isArray(check.result.evidence)||!check.result.evidence.length||
   check.result.evidence.some(entry=>entry.source===currentCheckSource))throw Error("CURRENT_CHECK_INVALID");
  const ids=new Set<string>();

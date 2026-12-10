@@ -4,7 +4,7 @@ import { ArrowLeft, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { BugHuntRequest } from "./api";
 import { formatDate, mergePage, sources, type Detail, type Page } from "./model";
-import { verdicts } from "./observation";
+import { investigationFact, verdicts } from "./observation";
 import { observationCount } from "./group-list";
 
 type Problem = { id: string; title: string; member_count: number; confirmed_count: number; updated_at: string };
@@ -104,21 +104,25 @@ function Finding({member,problemId,request}: {member: Member;problemId: string;r
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     const controller = new AbortController(); setError(""); setValue(null);
-    void request<{id:string;case_id:string;result:FindingResult}>("operator-problem-finding", {
+    const sourceDisposition=member.verdict==="superseded" || member.verdict==="obsolete";
+    const selected=sourceDisposition ? request<Detail>("get",{case_id:member.id,limit:1},controller.signal).then(card=>({
+      id:card.investigation?.id,case_id:card.case.id,result:card.investigation?.result
+    })) : request<{id:string;case_id:string;result:FindingResult}>("operator-problem-finding", {
       problem_id:problemId,investigation_id:member.investigation_id
-    }, controller.signal).then(detail => {
+    }, controller.signal);
+    void selected.then(detail => {
       if (controller.signal.aborted) return;
-      if (detail.id !== member.investigation_id || detail.case_id !== member.id) throw Error("Обновите карточку проблемы.");
+      if (!detail.result || detail.id !== member.investigation_id || detail.case_id !== member.id) throw Error("Обновите карточку проблемы.");
       setValue(detail.result);
     }).catch((failure: Error) => { if (!controller.signal.aborted) setError(failure.message); });
     return () => controller.abort();
-  }, [problemId, member.id, member.investigation_id, request, retry]);
+  }, [problemId, member.id, member.investigation_id, member.verdict, request, retry]);
   if (error) return <div><p role="alert">{error}</p><Button variant="outline" onClick={() => setRetry(n => n+1)}>Повторить</Button></div>;
   if (!value) return <p role="status">Загружаем заключение…</p>;
   return <section className="bh-card-section"><h4>{verdicts[value.verdict] ?? value.verdict}</h4>
     <p className="bh-text">{value.description}</p>
     {Object.values(value.scope).length > 0 && <p>Проверенная версия · {Object.values(value.scope).join(" · ")}</p>}
-    <ul className="bh-bullets">{value.evidence.map((e,i) => <li key={i}><p className="bh-text">{e.fact}</p><small>{e.source} · {formatDate(e.observed_at)}</small></li>)}</ul>
+    <ul className="bh-bullets">{value.evidence.map((e,i) => <li key={i}><p className="bh-text">{investigationFact(e)}</p><small>{e.source} · {formatDate(e.observed_at)}</small></li>)}</ul>
     {value.advice && <p className="bh-text">{value.advice.text}</p>}
     <small>ID расследования · {member.investigation_id}</small>
   </section>;

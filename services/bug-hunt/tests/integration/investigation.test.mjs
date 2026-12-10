@@ -2,11 +2,11 @@
 // ABOUTME: Работает только с выделенным локальным PostgreSQL и синтетическими данными.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash,createHmac} from 'node:crypto';
 import {Pool} from 'pg';
 import {migrate} from '../../dist/migrate.js';
 import {createStore} from '../../dist/storage.js';
-import {RequestContentConflict} from '../../dist/contracts.js';
+import {canonical,RequestContentConflict} from '../../dist/contracts.js';
 import {validateOperator} from '../../dist/operator.js';
 import {applyCurrentCheck} from '../../dist/apply-current-check.js';
 import {requestWitnessSource} from '../../dist/investigation-contract.js';
@@ -333,5 +333,69 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   const retry = await automatic();
   assert.equal(retry.case_id,second.case_id);
   assert.notEqual(retry.investigation_id,failedWork.investigation_id);
+  const observationFor=(actor,name,replaces)=>store.report(actor,{request_id:randomUUID(),observation:{...input.observation,
+   operation:name,...(replaces?{supersedes_report_id:replaces.report_id}:{})}},noEvidence);
+  const before=await observationFor(principal,'original observation');
+  const after=await observationFor(principal,'corrected observation',{report_id:before.report_id.toUpperCase()});
+  const ambiguous=await observationFor(principal,'two distinct corrections');
+  await observationFor(principal,'first correction',ambiguous);await observationFor(principal,'second correction',ambiguous);
+  const foreignOriginal=await observationFor(principal,'different source actor');
+  await observationFor({...principal,actorId:'codex:second-actor'},'unrelated correction',foreignOriginal);
+  const corrections={request_id:randomUUID(),case_ids:[before.case_id,ambiguous.case_id,foreignOriginal.case_id]};
+  await assert.rejects(store.settleSourceCorrections(principal,corrections),{code:'FORBIDDEN'});
+  assert.equal((await store.settleSourceCorrections(service,corrections)).completed,1);
+  assert.equal((await store.settleSourceCorrections(service,corrections)).replayed,true);
+  assert.equal((await store.settleSourceCorrections(service,{...corrections,request_id:randomUUID()})).completed,0);
+  const updated=await store.getWithInvestigation(principal,{case_id:before.case_id});
+  assert.equal(updated.investigation.result.verdict,'superseded');
+  assert.equal(updated.investigation.result.evidence[0].source,'bug-hunt:successor:'+after.case_id);
+  assert.equal((await store.readInvestigationCard(service,{case_id:before.case_id})).hints.has_correction,true);
+  await store.review({...principal,reviewer:true},{request_id:randomUUID(),case_id:after.case_id,expected_revision:1,review_state:'archived',explanation:'Withdraw fixture correction'});
+  assert.equal((await store.getWithInvestigation(principal,{case_id:before.case_id})).investigation.state,'failed');
+  const late=await observationFor(principal,'late second correction source');
+  await observationFor(principal,'first accepted correction',late);
+  const completeLate=()=>store.settleSourceCorrections(service,{request_id:randomUUID(),case_ids:[late.case_id]});
+  assert.equal((await completeLate()).completed,1);
+  await observationFor(principal,'independent later correction',late);
+  assert.equal((await store.getWithInvestigation(principal,{case_id:late.case_id})).investigation.state,'failed');
+  assert.equal((await completeLate()).completed,0);
+  const markers=[];
+  for(const label of ['group-one','group-two']){
+   const confirmed=await observationFor(principal,label);
+   const claim=await store.claimInvestigation(service,{request_id:randomUUID(),case_id:confirmed.case_id});
+   await store.finishInvestigation(service,'complete',{request_id:randomUUID(),investigation_id:claim.investigation_id,result});
+   markers.push(confirmed.case_id);
+  }
+  const groupedOld=await observationFor(principal,'withdrawn source in first group');
+  const groupedNew=await observationFor(principal,'successor in second group',groupedOld);
+  const groups=[randomUUID(),randomUUID()];
+  for(const [i,member] of [groupedOld,groupedNew].entries()){
+   await owner.query('INSERT INTO observation_group(id,installation_id,owner_id) VALUES($1,$2,$3)',[groups[i],installationId,principal.ownerId]);
+   for(const id of [markers[i],member.case_id])await owner.query("INSERT INTO group_membership(installation_id,owner_id,case_id,group_id,method) VALUES($1,$2,$3,$4,'manual')",[installationId,principal.ownerId,id,groups[i]]);
+  }
+  assert.equal((await store.settleSourceCorrections(service,{request_id:randomUUID(),case_ids:[groupedOld.case_id]})).completed,1);
+  const membersOf=async group=>(await store.operatorProblems(reviewer,{action:'problem-cases',problem_id:group})).items.map(c=>c.id);
+  assert.deepEqual((await membersOf(groups[0])).sort(),[markers[0],groupedOld.case_id].sort());
+  assert.deepEqual((await membersOf(groups[1])).sort(),[markers[1],groupedNew.case_id].sort());
+  const nextCheck=await store.claimInvestigation(service,{request_id:randomUUID(),case_id:groupedNew.case_id});
+  await store.finishInvestigation(service,'complete',{request_id:randomUUID(),investigation_id:nextCheck.investigation_id,result});
+  assert.deepEqual((await membersOf(groups[1])).sort(),[markers[1],groupedNew.case_id,groupedOld.case_id].sort());
+  assert.deepEqual((await membersOf(groups[0])).sort(),[markers[0],groupedOld.case_id].sort());
+  const retired=await observationFor(principal,'removed fixture component');
+  const retirementJob=await store.claimInvestigation(service,{request_id:randomUUID(),batch_id:randomUUID(),case_id:retired.case_id});
+  const retirement={verdict:'obsolete',description:'The fixture component was withdrawn.',scope:{commit_sha:'b'.repeat(40),deployment_revision:'DEV@'+'b'.repeat(40)},
+   evidence:['operator:installed-component-inventory','git:retirement:'+'b'.repeat(40)].map(source=>({source,fact:'The fixture operation was removed.',observed_at:'2026-11-18T00:00:00Z'}))};
+  retirement.evidence[0].fact=JSON.stringify({case_id:retired.case_id,revision:1,installation_id:installationId,component:'hermes',environment:'DEV',
+   source_sha:'b'.repeat(40),removal_sha:'b'.repeat(40),component_installed:false,operation_hash:createHash('sha256').update(JSON.stringify('removed fixture component')).digest('hex')});
+  const completeRetirement=result=>store.finishInvestigation(service,'complete',{request_id:randomUUID(),investigation_id:retirementJob.investigation_id,result});
+  await assert.rejects(completeRetirement({...retirement,verdict:'superseded'}),{code:'INVALID_ARGUMENT'});
+  await assert.rejects(completeRetirement({...retirement,evidence:retirement.evidence.slice(0,1)}),{code:'INVALID_ARGUMENT'});
+  await assert.rejects(completeRetirement({...retirement,evidence:[{...retirement.evidence[0],fact:retirement.evidence[0].fact.replace(retired.case_id,randomUUID())},retirement.evidence[1]]}),{code:'INVALID_ARGUMENT'});
+  await assert.rejects(completeRetirement(retirement),{code:'INVALID_ARGUMENT'});
+  const sealSource='operator:retirement-attestation:v1';
+  const seal=createHmac('sha256',options.cursorKey).update(canonical([sealSource,installationId,retired.case_id,1,retirement])).digest('hex');
+  retirement.evidence.push({source:sealSource,fact:seal,observed_at:retirement.evidence[0].observed_at});
+  await assert.rejects(completeRetirement({...retirement,description:'Altered statement'}),{code:'INVALID_ARGUMENT'});
+  assert.equal((await completeRetirement(retirement)).state,'completed');
  } finally {await Promise.all([owner.end(),app.end()]);}
 });
