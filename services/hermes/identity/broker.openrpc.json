@@ -7,6 +7,51 @@
   },
   "methods": [
     {
+      "name": "watcher.timeline",
+      "summary": "Личный UID DEV. Чтение по действующей привязке Auth и защищённому маршруту Timeline.",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "enum": [
+              "timeline_turn",
+              "timeline_get"
+            ]
+          }
+        },
+        {
+          "name": "args",
+          "required": true,
+          "schema": {
+            "type": "object"
+          }
+        },
+        {
+          "name": "instance",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "turn",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object"
+        }
+      }
+    },
+    {
       "name": "projects.execute",
       "description": "Создать личный проект, перечислить проекты или запустить программу внутри выбранного проекта. Для run передайте argv и requestId. При неизвестном результате сохраните этот requestId. Доступ только у активного владельца через его профиль DEV.",
       "paramStructure": "by-name",

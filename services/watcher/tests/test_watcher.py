@@ -1,0 +1,161 @@
+# ABOUTME: Проверяет расписание профилей, единственный обход и восстановление после передачи.
+# ABOUTME: Синтетические данные не требуют Telegram, подписки или пользовательских записей.
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from services.watcher.context import analysis_reserve, build_context, INSTRUCTIONS
+from services.watcher.observe import observe, reference
+from services.watcher.schedule import slot_start, wake_reasons
+from services.watcher.store import Store
+
+
+class Ports:
+    reserve = 8
+    def __init__(self):
+        self.calls = []
+        self.batches = {}
+        self.answers = []
+    def sources(self):
+        return [{"id": source} for source in self.batches]
+    def read(self, source, pos):
+        self.calls.append((source["id"], pos))
+        result = self.batches[source["id"]]
+        if isinstance(result, Exception):
+            raise result
+        return result if pos is None else {"position": pos, "entries": []}
+    count = staticmethod(lambda msgs: sum(len(m["content"]) for m in msgs))
+    summarize = staticmethod(lambda msgs: "Сводка")
+    state_fits = staticmethod(lambda text: True)
+    def analyze(self, messages):
+        self.answers.append(messages)
+        find = []
+        for m in messages[1:]:
+            if m["content"].startswith('{"data"'):
+                datum = json.loads(m["content"])
+                find.append({"text":"Изменился срок", "refs":[datum["key"]], "related":None})
+        return json.dumps({"state":"Жду решения", "findings":find, "next_check":None})
+
+
+class WatcherTest(unittest.TestCase):
+    def test_profile_slots(self):
+        self.assertEqual([slot_start(1501, i, 10) for i in range(3)], [1500,1650,1800])
+        self.assertEqual(slot_start(27, 24, 25), 1440)
+        self.assertNotIn("active", wake_reasons(10800,0,None,"w","UTC",False))
+
+    def test_checkpoint_ingest_and_outbox(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Store(tmp)
+            ports = Ports()
+            ports.batches["dialogues"] = {"position":"one","entries":[{"ref":"T1","version":"v1","text":"дата"}]}
+            result = observe(state, ports, 3600, 3600, "UTC", 3520)
+            self.assertEqual(result["findings"], 1)
+            self.assertEqual(len(ports.calls), 1)
+            self.assertEqual(state.checkpoint(), "Жду решения")
+            finding, = state.ready()
+            self.assertTrue(state.begin_delivery(finding["id"]))
+            self.assertFalse(state.begin_delivery(finding["id"]))
+            state.db.close()
+            Path(tmp, "WATCHER_STATE.md").write_text("старый файл")
+            restored = Store(tmp)
+            self.assertEqual(restored.checkpoint(), "Жду решения")
+            self.assertEqual(restored.ready(), [])
+            self.assertEqual(observe(restored, ports, 3660, 3600, "UTC", 3520)["status"], "waiting")
+            restored.receipt(finding["id"], {"accepted": True})
+            self.assertEqual(restored.ready(), [])
+
+    def test_context_does_not_change_prefix(self):
+        count = lambda msg: sum(len(m["content"]) for m in msg)
+        messages, history, used = build_context(["д"*200000], ["x"*150000], "актуальный файл",
+                                                count, 8, lambda msg: "Сводка")
+        self.assertEqual(messages[0]["content"], INSTRUCTIONS)
+        self.assertEqual(messages[-1]["content"], "Текущий рабочий файл:\nактуальный файл")
+        self.assertEqual(history[0], "Сводка")
+        self.assertEqual(used, 1)
+        self.assertLess(count(messages), 300000)
+
+    def test_source_failure_keeps_other_cursor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Store(tmp)
+            ports = Ports()
+            ports.batches = {"timeline":ConnectionError(), "dialogues":{"position":"d","entries":[]}}
+            result = observe(state, ports, 0, 0, "UTC", None)
+            self.assertFalse(result["complete"])
+            self.assertIsNone(state.position("timeline"))
+            self.assertEqual(state.position("dialogues"), "d")
+            self.assertIsNone(state.state()["window"])
+
+
+class RecoveryTest(unittest.TestCase):
+    def test_checkpoint_cannot_exhaust_the_next_output_reserve(self):
+        from services.watcher.model import Model
+        model = Model("watcher-test", 1)
+        model.encoding = None
+        self.assertFalse(model.state_fits("a"*170000))
+        self.assertFalse(model.state_fits("a"*149045))
+        self.assertTrue(model.state_fits("a"*10000))
+        state = "a"*149003
+        key = json.dumps(["timeline","0"*36,"a"*64])
+        messages, _, used = build_context([], [{"key": key,"data":"событие"*120}], state,
+                    model.count,model.state_reserve(state),lambda msgs:"x")
+        self.assertEqual(used,1)
+        self.assertIn(key,json.loads(messages[-2]["content"])["key"])
+        self.assertEqual(messages[-1]["content"],"Текущий рабочий файл:\n"+state)
+        reserve = analysis_reserve(messages[-1], model.count, model.state_reserve(state), model.limit)
+        self.assertLessEqual(model.count(messages)+reserve,model.limit)
+
+
+    def test_sqlite_backup_recovers_checkpoint_position_and_transfer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            live = Store(Path(tmp) / "alice")
+            other = Store(Path(tmp) / "bob")
+            ports = Ports()
+            ports.batches["dialogues"] = {"position":"page","entries":[{"ref":"M2","version":"v1","text":"срок"}]}
+            observe(live, ports, 3600, 3600, "UTC", None)
+            finding, = live.ready()
+            self.assertTrue(live.begin_delivery(finding["id"]))
+            target = Path(tmp) / "restored"
+            target.mkdir()
+            copy = sqlite3.connect(target / "watcher.sqlite")
+            live.db.backup(copy)
+            copy.close()
+            live.db.close()
+            restored = Store(target)
+            self.assertEqual(restored.state()["history"], json.dumps(
+                [m["content"] for m in ports.answers[0][1:-1]], ensure_ascii=False, separators=(",", ":")))
+            self.assertEqual(restored.instance, live.instance)
+            self.assertEqual(restored.position("dialogues"), "page")
+            self.assertEqual(restored.checkpoint(), "Жду решения")
+            self.assertNotEqual(restored.instance, other.instance)
+            self.assertIsNone(other.position("dialogues"))
+            self.assertEqual(other.checkpoint(), "")
+            self.assertFalse(restored.ready())
+            restored.receipt(finding["id"], {"accepted":True})
+            self.assertFalse(restored.ready())
+            restored.db.close()
+            other.db.close()
+
+    def test_baseline_and_disconnection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            st = Store(tmp)
+            ports = Ports()
+            ports.batches["mail"] = {"position":"first","entries":[{"ref":"letter","version":"1","baseline":True}]}
+            self.assertEqual(observe(st, ports, 0, 0, "UTC", None)["findings"], 0)
+            self.assertEqual(st.ready(), [])
+            st.restrict_sources({"dialogues"})
+            self.assertEqual(st.checkpoint(), "")
+            self.assertIsNone(st.position("mail"))
+            self.assertFalse(st.current_ref('["mail","letter","1"]'))
+            st.db.close()
+
+    def test_sleep_still_reviews_both_local_half_days(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            st = Store(tmp)
+            ports = Ports()
+            ports.batches["timeline"] = {"position":{"timezone":"Europe/Moscow"},"entries":[]}
+            for when,status in [(0,"analyzed"), (1500,"quiet"), (32400,"analyzed"), (33900,"quiet")]:
+                self.assertEqual(observe(st, ports, when, when, "UTC", None)["status"], status)
+            self.assertEqual(len(ports.answers), 2)
+            st.db.close()
