@@ -42,6 +42,25 @@ class Ports:
 
 
 class WatcherTest(unittest.TestCase):
+    def test_malformed_model_answer_is_retried_before_committing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            ports = Ports()
+            ports.batches = {"timeline":{"position":"t","entries":[]}}
+            decision = json.dumps({"state":"Актуально","next_check":None,"findings":[]})
+            replies = iter(("проверка завершена", "```json\n" + decision + "\n```"))
+            calls = []
+            def answer(messages):
+                calls.append(messages)
+                return next(replies)
+            ports.analyze = answer
+            result = observe(store, ports, 100, 100, "UTC", None)
+            self.assertEqual(result["status"], "analyzed")
+            self.assertEqual(store.checkpoint(), "Актуально")
+            self.assertEqual(calls[0][:-1], calls[1][:-2])
+            self.assertEqual(calls[0][-1], calls[1][-1])
+            self.assertEqual(json.loads(calls[0][1]["content"])["now"],"1970-01-01T00:01:40+00:00")
+
     def test_profile_slots(self):
         self.assertEqual([slot_start(1501, i, 10) for i in range(3)], [1500,1650,1800])
         self.assertEqual(slot_start(27, 24, 25), 1440)
