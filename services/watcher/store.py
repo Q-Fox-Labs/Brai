@@ -1,0 +1,140 @@
+# ABOUTME: Хранит состояние одного владельца, порции наблюдений и квитанции передачи.
+# ABOUTME: Файл для восстановления строится из того же зафиксированного хода, что и очередь.
+"""Приватное состояние экземпляра Watcher."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import uuid
+from tempfile import NamedTemporaryFile
+
+from .context import encoded
+
+
+class Store:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.db = sqlite3.connect(self.root / "watcher.sqlite")
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS sources (
+              source TEXT PRIMARY KEY, position TEXT, error TEXT, urgent INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS observations (
+              seq INTEGER PRIMARY KEY, source TEXT NOT NULL, ref TEXT NOT NULL, version TEXT NOT NULL,
+              entry TEXT NOT NULL, processed INTEGER NOT NULL DEFAULT 0, UNIQUE(source, ref, version));
+            CREATE TABLE IF NOT EXISTS retained_refs (ref TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS state (
+              singleton INTEGER PRIMARY KEY CHECK(singleton=1), checkpoint TEXT NOT NULL,
+              history TEXT NOT NULL, next_check REAL, window TEXT, last_slot REAL);
+            INSERT OR IGNORE INTO state VALUES(1,'','[]',NULL,NULL,NULL);
+            CREATE TABLE IF NOT EXISTS findings (
+              id TEXT PRIMARY KEY, payload TEXT NOT NULL, status TEXT NOT NULL, receipt TEXT);
+        """)
+        # У каждой личной БД неизменный получатель выдачи Диалогов и Timeline.
+        self.db.execute("CREATE TABLE IF NOT EXISTS identity (id INTEGER PRIMARY KEY CHECK(id=1), instance TEXT NOT NULL)")
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO identity VALUES(1,?)", (str(uuid.uuid4()),))
+        self.instance = self.db.execute("SELECT instance FROM identity").fetchone()[0]
+        self.sync_file()
+
+    def state(self):
+        return self.db.execute("SELECT * FROM state WHERE singleton=1").fetchone()
+
+    def position(self, source):
+        row = self.db.execute("SELECT position FROM sources WHERE source=?", (source,)).fetchone()
+        return json.loads(row[0]) if row and row[0] is not None else None
+
+    def ingest(self, source, previous, batch):
+        """Сверить курсор, затем сохранить все записи и следующую позицию одной транзакцией."""
+        if "position" not in batch or not isinstance(batch["entries"], list):
+            raise ValueError("invalid source batch")
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO sources(source) VALUES(?)", (source,))
+            if self.position(source) != previous:
+                raise ValueError("source position changed")
+            invalid = set()
+            if batch.get("reset"):
+                visible = {e["ref"] for e in batch["entries"]}
+                existing = self.db.execute("SELECT DISTINCT ref FROM observations WHERE source=?", (source,))
+                invalid.update(row[0] for row in existing if row[0] not in visible)
+            invalid.update(e["ref"] for e in batch["entries"] if e.get("removed") or e.get("change", {}).get("op") == "remove")
+            if invalid:
+                # Сводка свободной формы может цитировать отозванную запись. Новый
+                # контекст собирается из остающихся разрешённых оригиналов.
+                self.db.execute("UPDATE state SET history='[]',checkpoint='',next_check=NULL")
+                self.db.executemany("DELETE FROM observations WHERE source=? AND ref=?", ((source,r) for r in invalid))
+                self.db.execute("DELETE FROM retained_refs")
+                self.db.execute("UPDATE observations SET processed=0 WHERE source!='watcher'")
+                self.db.execute("UPDATE findings SET status='withdrawn' WHERE status='pending'")
+            for item in batch["entries"]:
+                if not all(isinstance(item.get(k), str) and item[k] for k in ("ref", "version")):
+                    raise ValueError("invalid source identity")
+                body = encoded({**item, "source": source})
+                self.db.execute("""INSERT INTO observations(source,ref,version,entry)
+                    VALUES (?,?,?,?) ON CONFLICT(source,ref,version) DO NOTHING""",
+                    (source, item["ref"], item["version"], body))
+            self.db.execute("UPDATE sources SET position=?,error=NULL,urgent=MAX(urgent,?) WHERE source=?",
+                            (encoded(batch["position"]), int(bool(batch.get("urgent"))), source))
+
+    def failed(self, source, code):
+        with self.db:
+            self.db.execute("""INSERT INTO sources(source,error) VALUES(?,?)
+                ON CONFLICT(source) DO UPDATE SET error=excluded.error""", (source, code))
+
+    def pending(self):
+        return self.db.execute("SELECT seq,entry FROM observations WHERE processed=0 ORDER BY seq")
+
+    def checkpoint(self):
+        return (self.root / "WATCHER_STATE.md").read_text(encoding="utf-8")
+
+    def sync_file(self):
+        """После остановки между commit и rename достроить файл по зафиксированному состоянию."""
+        path = self.root / "WATCHER_STATE.md"
+        content = self.state()["checkpoint"]
+        if path.is_file() and path.read_text(encoding="utf-8") == content:
+            return
+        with NamedTemporaryFile("w", encoding="utf-8", dir=self.root, delete=False) as temp:
+            temp.write(content)
+            temp.flush()
+            os.fsync(temp.fileno())
+        os.replace(temp.name, path)
+
+    def complete(self, processed, history, checkpoint, next_check, findings, window, slot):
+        with self.db:
+            for seq in processed:
+                row = self.db.execute("SELECT source,ref,version FROM observations WHERE seq=?", (seq,)).fetchone()
+                self.db.execute("INSERT OR IGNORE INTO retained_refs VALUES(?)", (encoded(list(row)),))
+            self.db.executemany("UPDATE observations SET processed=1 WHERE seq=?", ((seq,) for seq in processed))
+            for item in findings:
+                ident = hashlib.sha256(encoded([self.instance, sorted(item["refs"]), item["text"]]).encode()).hexdigest()
+                self.db.execute("INSERT OR IGNORE INTO findings VALUES(?,?, 'pending',NULL)",
+                                (ident, encoded(item)))
+            self.db.execute("""UPDATE state SET checkpoint=?,history=?,next_check=?,
+                              window=COALESCE(?,window),last_slot=? WHERE singleton=1""",
+                            (checkpoint, encoded(history), next_check, window, slot))
+            self.db.execute("""UPDATE sources SET urgent=0 WHERE NOT EXISTS
+                (SELECT 1 FROM observations WHERE processed=0 AND source=sources.source)""")
+        self.sync_file()
+
+    def ready(self):
+        return [dict(row) for row in self.db.execute(
+            "SELECT id,payload FROM findings WHERE status='pending' ORDER BY rowid")]
+
+    def begin_delivery(self, ident):
+        with self.db:
+            return self.db.execute("UPDATE findings SET status='transferring' WHERE id=? AND status='pending'",
+                                   (ident,)).rowcount == 1
+
+    def receipt(self, ident, receipt):
+        """Неизвестная попытка сохраняет состояние до сверки. Только явный отказ разрешает повтор."""
+        with self.db:
+            status = "accepted" if receipt["accepted"] else "pending"
+            changed = self.db.execute("UPDATE findings SET status=?,receipt=? WHERE id=? AND status='transferring'",
+                                      (status, encoded(receipt), ident)).rowcount
+            if changed and receipt["accepted"]:
+                entry = {"source":"watcher","ref":ident,"version":"accepted",
+                         "summary":"Находка принята личной темой Брая","finding_id":ident}
+                self.db.execute("INSERT OR IGNORE INTO observations(source,ref,version,entry) VALUES(?,?,?,?)",
+                                ("watcher",ident,"accepted",encoded(entry)))

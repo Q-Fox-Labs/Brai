@@ -297,7 +297,9 @@
       "services/hermes/identity/release-contract.json",
       "services/hermes/identity/delivery_journal.py",
       "services/hermes/identity/durable_inputs.py",
-      "services/hermes/identity/reply_outbox.py"
+      "services/hermes/identity/reply_outbox.py",
+      "services/hermes/identity/watcher_runtime.py",
+      "services/hermes/identity/watcher_schedule.py"
     ],
     "checks": [
       "services/hermes/capabilities/*.mjs",
@@ -552,6 +554,27 @@
       "delivery": [
         "services/bug-hunt/schemas",
         "services/bug-hunt/contracts"
+      ]
+    },
+    {
+      "id": "watcher",
+      "inputs": [
+        "services/watcher/context.py",
+        "services/watcher/model.py",
+        "services/watcher/observe.py",
+        "services/watcher/runner.py",
+        "services/watcher/schedule.py",
+        "services/watcher/sources.py",
+        "services/watcher/store.py"
+      ],
+      "delivery": [
+        "services/watcher/context.py",
+        "services/watcher/model.py",
+        "services/watcher/observe.py",
+        "services/watcher/runner.py",
+        "services/watcher/schedule.py",
+        "services/watcher/sources.py",
+        "services/watcher/store.py"
       ]
     }
   ],
@@ -1063,7 +1086,9 @@
       "services/hermes/identity/reply_outbox.py",
       "services/hermes/identity/operator_assignment_control.py",
       "services/hermes/identity/operator_assignments.py",
-      "services/hermes/identity/operator_assignment_cli.py"
+      "services/hermes/identity/operator_assignment_cli.py",
+      "services/hermes/identity/watcher_runtime.py",
+      "services/hermes/identity/watcher_schedule.py"
     ],
     "entrypoints": [
       "services/hermes/tools.mjs",

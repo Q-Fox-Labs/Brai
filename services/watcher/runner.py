@@ -1,0 +1,90 @@
+# ABOUTME: Исполняет отдельный процесс Наблюдателя внутри личного пространства пользователя.
+# ABOUTME: API источников и модель используют действующие персональные шлюзы Brai.
+"""Один вызов процесса обрабатывает один идемпотентный сигнал планировщика."""
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import sys
+
+# Независимый entrypoint из неизменяемой поставки. Из cwd и пользовательского site код не загружаем.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from watcher.context import CONTEXT_LIMIT
+from watcher.model import Model
+from watcher.observe import observe
+from watcher.sources import Sources
+from watcher.store import Store
+
+
+class Ports:
+    def __init__(self, catalog, transport, model):
+        self.catalog = catalog
+        self.read = transport.read
+        self.detail = transport.detail
+        self.count = model.count
+        self.reserve = model.reserve
+        self.limit = model.limit
+        self.analyze = self.summarize = model.request
+        self.state_fits = model.state_fits
+
+    def sources(self):
+        return self.catalog
+
+
+def main():
+    from identity.tool_client import broker_call
+    request = json.load(sys.stdin)
+    root = Path(os.environ["HERMES_HOME"]) / "watcher"
+    os.umask(0o077)
+    store = Store(root)
+    if request["operation"] == "receipt":
+        store.receipt(request["id"], request["receipt"])
+        return {"status":"recorded"}
+    if request["operation"] == "begin":
+        row = store.db.execute("SELECT payload,status FROM findings WHERE id=?", (request["id"],)).fetchone()
+        if not row or row["status"] != "pending":
+            return {"reserved":False}
+        lookup = {item["id"]:item for item in request["catalog"]}
+        transport = Sources(broker_call, store.instance, request["id"])
+        for key in json.loads(row["payload"])["refs"]:
+            source, ref, version = json.loads(key)
+            latest = store.db.execute("SELECT version FROM observations WHERE source=? AND ref=? ORDER BY seq DESC LIMIT 1",
+                                      (source,ref)).fetchone()
+            if source not in lookup or not latest or latest[0] != version:
+                with store.db:
+                    store.db.execute("UPDATE findings SET status='withdrawn' WHERE id=? AND status='pending'", (request["id"],))
+                return {"reserved":False}
+            transport.detail(lookup[source], ref)
+        return {"reserved":store.begin_delivery(request["id"])}
+    if request["operation"] != "tick":
+        raise ValueError("invalid operation")
+    catalog = request["catalog"]
+    if not {"dialogues","timeline"} <= {s["id"] for s in catalog}:
+        raise ValueError("mandatory source not connected")
+    # Выбранная оператором модель и контекст берутся из текущей конфигурации профиля.
+    from hermes_cli.config import load_config
+    cfg = load_config()
+    name = cfg["model"]["default"]
+    from agent.model_metadata import get_model_context_length
+    window = min(CONTEXT_LIMIT, get_model_context_length(name, base_url="http://127.0.0.1:18080/model/v1"))
+    model = Model(name, 1, window)
+    # Резерв масштабируется по фактическому полному файлу, который надо вернуть в JSON.
+    model.reserve = model.count([{"role":"assistant","content":json.dumps(
+        {"state":store.checkpoint(), "next_check":None, "findings":[]}, ensure_ascii=False)}])
+    now = dt.datetime.now(dt.timezone.utc).timestamp()
+    transport = Sources(broker_call, store.instance, request["slot"])
+    ports = Ports(catalog, transport, model)
+    result = observe(store, ports, now, request["slot"], request["timezone"], request["last_human"])
+    if result["status"] not in ("source_unavailable", "busy"):
+        result["outgoing"] = store.ready()
+        result["uncertain"] = [r[0] for r in store.db.execute("SELECT id FROM findings WHERE status='transferring'")]
+    return result
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main(), ensure_ascii=False))
+    except Exception as error:
+        # Модель, ссылки, данные и параметры подключения не попадают в журнал процесса.
+        print(json.dumps({"status":"failed","error":type(error).__name__}))
+        sys.exit(1)

@@ -28,6 +28,6 @@ def wake_reasons(now, last_human, next_check, completed_window, timezone, has_it
         reasons.append("due")
     if urgent:
         reasons.append("change")
-    if completed_window != review_window(now, timezone) and has_items:
+    if completed_window != review_window(now, timezone):
         reasons.append("review")
     return reasons

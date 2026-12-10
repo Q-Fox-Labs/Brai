@@ -1,0 +1,64 @@
+{
+  "formatVersion": 1,
+  "id": "watcher",
+  "type": "program",
+  "status": "active",
+  "environments": [],
+  "executableSources": [
+    "services/watcher/runner.py"
+  ],
+  "inputs": {
+    "build": [],
+    "runtime": [
+      "services/watcher/context.py",
+      "services/watcher/model.py",
+      "services/watcher/observe.py",
+      "services/watcher/runner.py",
+      "services/watcher/schedule.py",
+      "services/watcher/sources.py",
+      "services/watcher/store.py"
+    ],
+    "checks": [
+      "services/watcher/tests/*.py"
+    ]
+  },
+  "dependencies": [],
+  "commands": {
+    "build": null,
+    "check": "cd ../.. && python3 -B -m unittest discover -s services/watcher/tests"
+  },
+  "delivery": {
+    "kind": "ready-files",
+    "files": [
+      "services/watcher/context.py",
+      "services/watcher/model.py",
+      "services/watcher/observe.py",
+      "services/watcher/runner.py",
+      "services/watcher/schedule.py",
+      "services/watcher/sources.py",
+      "services/watcher/store.py"
+    ],
+    "entrypoints": [
+      "services/watcher/runner.py"
+    ],
+    "smokeImports": [],
+    "systemRequirements": [
+      "python3"
+    ],
+    "command": [
+      "python3",
+      "-s",
+      "-P",
+      "-B",
+      "services/watcher/runner.py"
+    ]
+  },
+  "deploy": {
+    "units": [],
+    "migrations": [],
+    "health": null
+  },
+  "npm": {
+    "workspaces": []
+  }
+}
