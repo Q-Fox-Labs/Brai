@@ -7,7 +7,7 @@ const goodItem = item => item && Object.keys(item).sort().join(',') === 'area,id
 
 export function removeProject(input) {
   return new Promise((resolve,reject) => {
-    const proc = execFile('/usr/bin/python3',['-I','-B','/opt/brai-identity/dev/operator/owner_catalog.py','remove'],
+    const proc = execFile('/usr/bin/python3',['-I','-B','/opt/brai-identity/dev/operator/owner_catalog.py',input.role === 'guest' ? 'remove-retained' : 'remove'],
       (error,stdout) => {
         try {
           if (error) throw error;
@@ -24,9 +24,8 @@ export function removeProject(input) {
 export async function storageDelete(params, control, authorize) {
   if (!Number.isSafeInteger(params.uid) || params.uid < 1 || !control.deleteArtifact) throw new Error('FORBIDDEN');
   const profile = await authorize();
-  const allowed = item => goodItem(item) && (item.area === 'artifact' ||
-    item.area === 'docker' && ['admin','creator'].includes(profile.role) ||
-    ['project','publication'].includes(item.area) && profile.role !== 'guest');
+  const allowed = item => goodItem(item) && (item.area !== 'docker' || ['admin','creator'].includes(profile.role) ||
+    item.id === 'retained-engine' && ['user','guest'].includes(profile.role));
   if (params.op === 'select' && Array.isArray(params.items) && params.items.length >= 1 &&
       params.items.every(allowed) && typeof params.text === 'string' && params.text.length <= 8192) {
     if (!control.storageSelect) return {status:'refresh_catalog'};

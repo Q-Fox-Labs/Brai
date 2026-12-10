@@ -25,8 +25,6 @@ def publication_rows(owner, role, settings):
         execution._protected_directory(directory)
     except FileNotFoundError:
         return
-    total = 0
-    latest = None
     for project in directory.iterdir():
         if not publication.PROJECT_NAME.fullmatch(project.name):
             continue
@@ -48,14 +46,11 @@ def publication_rows(owner, role, settings):
             size = metadata['bytes']
             if type(size) is not int or size < 0:
                 raise ValueError('Invalid publication size')
-            total += size
-            latest = max(latest,modified) if latest else modified
-            if role != 'guest':
-                item = row('publication','Версия сайта '+project.name,project.name+'/'+revision.name,size,
-                           'Размер опубликованного сайта. Удаление возможно для неактивной версии.',project.name,modified)
-                yield {**item,'version':revision.name}
-    if role == 'guest' and total:
-        yield row('publication','Сохранённые версии сайтов','sites',total,'Общий размер ранее опубликованных версий.',modified=latest)
+            retained = role == 'guest'
+            desc = ('Сохранённая версия прежнего сайта. Доступна очистка неактивной версии.' if retained else
+                    'Размер опубликованного сайта. Удаление возможно для неактивной версии.')
+            item = row('publication','Версия сайта '+project.name,project.name+'/'+revision.name,size,desc,project.name,modified)
+            yield {**item,'version':revision.name,'status':'retained' if retained else 'managed'}
 
 
 async def docker_objects(profile,settings):
@@ -82,10 +77,21 @@ async def docker_objects(profile,settings):
 async def inventory(profile):
     settings = execution.load_settings({'registryPath':'/etc/brai-dev/identity/registry.json'})
     try:
-        for version in publication_rows(profile['userId'],'admin' if profile.get('admin') is True else profile['role'],settings):
+        for version in publication_rows(profile['userId'],profile['role'],settings):
             print(json.dumps(version))
     except (OSError,ValueError,RuntimeError,KeyError,subprocess.SubprocessError):
         print(json.dumps({'incomplete':'publication'}))
+    if profile['role'] in ('guest','user'):
+        from .project_compose_archive import inspect
+        try:
+            retained = await inspect(profile,settings)
+            if retained is not None:
+                item = row('docker','Сохранённый Docker целиком',retained['id'],retained['sizeBytes'],
+                           'Все образы, контейнеры, тома с данными и кэш прежнего Docker. Доступно только удаление всего сохранённого набора.')
+                print(json.dumps({**item,'version':retained['version'],'status':'retained'}))
+        except (OSError,ValueError,RuntimeError,KeyError,subprocess.SubprocessError):
+            print(json.dumps({'incomplete':'docker'}))
+        return
     try:
         size = await owner_docker_usage(profile,settings)
     except (OSError,ValueError,RuntimeError,KeyError,TimeoutError):

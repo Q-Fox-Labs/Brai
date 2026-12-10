@@ -86,8 +86,8 @@ test('login sends only to bound private owner and returns no secret', async () =
   assert.match(calls[2].message, /123456789ABC/);
 });
 
-test('login refuses all non-creator roles without issuing or sending a code', async () => {
-  for (const role of ['admin', 'user', 'guest']) {
+test('login refuses users and guests without issuing or sending a code', async () => {
+  for (const role of ['user', 'guest']) {
     const calls = [];
     const { control } = setup({authCall: async op => {
       calls.push(op);
@@ -97,6 +97,20 @@ test('login refuses all non-creator roles without issuing or sending a code', as
       {status:'denied'});
     assert.deepEqual(calls, ['telegram-resolve']);
   }
+});
+
+test('admin login serves the storage route and checks the generation before sending', async () => {
+  const {control, calls} = setup({}, 'admin');
+  assert.deepEqual(await control.sendLogin({uid:1001,telegramId:'42',privateChat:true,requestId:'r'}), {status:'sent'});
+  assert.deepEqual(calls.slice(0,3), ['telegram-resolve','telegram-code-issue','telegram-resolve']);
+  assert.match(calls[3].message, /https:\/\/brai\.example\/admin/);
+  let resolved = 0;
+  const revoked = setup({authCall: async op => {
+    if (op === 'telegram-code-issue') return {code:'123456789ABC',origin:headers.origin,expiresAt:'later'};
+    return {user: {id:'u1',profileId:'p1',telegramId:'42',status:'active',generation:0,role:resolved++ ? 'user' : 'admin'}};
+  }}, 'admin');
+  assert.deepEqual(await revoked.control.sendLogin({uid:1001,telegramId:'42',privateChat:true,requestId:'r'}), {status:'denied'});
+  assert.deepEqual(revoked.calls, []);
 });
 
 test('linked account receives its own login code after Auth confirms canonical owner', async () => {

@@ -50,6 +50,43 @@ test("scoped admin can only list users and read storage across owners", async ()
  }
  assert.equal(sent, 3);
 });
+
+test("scoped Web session reaches usage and catalog through the real Control boundary", async () => {
+ const cookie = "session=storage-admin";
+ const authCalls: unknown[] = [];
+ let active = true;
+ const port = new Control({ origin: "https://brai.test", cursorKey: "x".repeat(32),
+  registry: async () => ({version:1, profiles:{1001:{userId:"unlimited-creator",profileId:"p1",role:"creator",status:"active"}}}),
+  authCall: async (operation: string, input: {headers: {cookie: string}; body: {scope?:string; action?:string; userId?:string}}) => {
+   assert.equal(input.headers.cookie, cookie);
+   authCalls.push([operation, input.body]);
+   if (operation === "session") return {status:200,body:active && input.body.scope === "admin-storage" ?
+    {user:{id:"actor",role:"admin",status:"active"},session:{id:"storage-session"}} : null};
+   assert.equal(operation,"admin-audit");
+   assert.deepEqual(input.body,{userId:"unlimited-creator",action:"storage.read"});
+   return {status:200};
+  },
+  chatRead:undefined,memoryRead:undefined,artifactsCall:undefined,telegramSend:undefined,telegramInfo:undefined,
+  toolCatalog:undefined,perUserRuntime:undefined,historyCall:undefined,quarantineProfile:undefined,quarantineArtifactsOwnerId:undefined });
+ Object.assign(port, {
+  usageRead: async () => ({usedBytes:23,limitBytes:null}),
+  storageFiles: async () => ({status:"ready",items:[{id:"fixture-file",name:"Отчёт.pdf"}],nextCursor:null}),
+ });
+ ownerControl = port; role = "admin";
+ const read = (operation: string) => mod.exports.GET(new Request(`https://brai.test/api/admin?operation=${operation}&userId=unlimited-creator`,{headers:{cookie}}));
+ try {
+  const usage = await read("admin-storage-usage");
+  assert.equal(usage.status,200);
+  assert.deepEqual(await usage.json(),{usedBytes:23,limitBytes:null});
+  const catalog = await read("admin-storage-files");
+  assert.equal(catalog.status,200);
+  assert.equal((await catalog.json()).items[0].name,"Отчёт.pdf");
+  assert.deepEqual(authCalls.slice(0,4), [["session",{}],["session",{scope:"admin-storage"}],
+   ["admin-audit",{userId:"unlimited-creator",action:"storage.read"}],["session",{scope:"admin-storage"}]]);
+  active = false;
+  assert.equal((await read("admin-storage-files")).status,403);
+ } finally { ownerControl = null; }
+});
 test("access operations preserve request IDs and require an active administrator and origin", async () => {
  role = "creator"; sent = 0;
  for (const [operation, input] of [["users-add", { telegramId: "123" }], ["users-revoke", { userId: "target" }]] as const) {

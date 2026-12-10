@@ -35,10 +35,13 @@ async def terminate(child):
         await child.wait()
 
 
+LIFECYCLE_POLL_SECONDS = 2
+
+
 class LifecycleRunner:
     """Получать только доверенные Auth-задания, не параметры личного worker."""
 
-    def __init__(self, control, command, *, interval=2, renew_interval=10, project_wake=None):
+    def __init__(self, control, command, *, interval=LIFECYCLE_POLL_SECONDS, renew_interval=10, project_wake=None):
         if (not isinstance(command, list) or not command
                 or not all(isinstance(value, str) and value for value in command)
                 or not Path(command[0]).is_absolute()):

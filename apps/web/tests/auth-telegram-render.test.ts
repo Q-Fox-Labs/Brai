@@ -1,4 +1,4 @@
-// ABOUTME: Проверяет уведомление о доступе администраторов на форме входа Telegram.
+// ABOUTME: Проверяет уведомление о доступе создателя на форме входа Telegram.
 // ABOUTME: Серверный рендер использует синтетические обработчики и подменяет оформление.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -17,7 +17,7 @@ new Function("require", "module", "exports", output)((name: string) => {
  if (name.startsWith("@/components/ui/") || name === "lucide-react" || name === "../shell/login-galaxy") return new Proxy({}, { get: () => wrapper });
  return require(name);
 }, module, module.exports);
-test("Telegram login informs users of administrator access before sign-in", () => {
+test("Telegram login informs users of Creator access before sign-in", () => {
  const html = renderToStaticMarkup(createElement(module.exports.AuthScreen, { telegramIdentity: true, busy: false, onRequestOtp: async () => ({}), onVerifyOtp: async () => {} }));
- assert.match(html, /Администраторы этой установки могут просматривать ваши чаты, память и файлы\./);
+ assert.match(html, /Создатель этой установки может просматривать ваши чаты, память и файлы\./);
 });

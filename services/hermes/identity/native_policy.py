@@ -618,8 +618,15 @@ def install(*, cold_start=False):
             rows = deepcopy(rows)
             for row in rows:
                 definition = row.get('function', row) if isinstance(row, dict) else {}
-                if definition.get('name') == 'terminal':
+                name = definition.get('name')
+                parameters = definition.get('parameters', {})
+                if name == 'terminal':
                     definition['description'] = HINT
+                    parameters['properties'] = {key:value for key,value in parameters.get('properties', {}).items()
+                                                if key in ('command','timeout','workdir','background','notify_on_complete')}
+                elif name == 'process_manage':
+                    action = parameters.get('properties', {}).get('action', {})
+                    action['enum'] = ['list','poll','log','wait','kill']
         return rows
     def guarded_dispatch(self, name, args, **kwargs):
         grant = broker_call('native.authorize', native_params(name))

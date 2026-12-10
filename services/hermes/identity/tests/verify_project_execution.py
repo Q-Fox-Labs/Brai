@@ -28,7 +28,7 @@ def run(project, argv, request_id):
     args = {'action':'run','project':project,'argv':argv,'requestId':str(request_id)}
     result = call('personal_project', **args)
     if result.get('state') != 'finished' or result.get('exitCode') != 0 or result.get('truncated'):
-        raise RuntimeError('Fixture program failed to finish')
+        raise RuntimeError('Synthetic fixture program failed: ' + str(result.get('stderr', ''))[:2048])
     prior = call('personal_project', **args)
     if prior != {'state':'already_finished','requestId':str(request_id),'exitCode':0}:
         raise RuntimeError('A replay did not return the same receipt')
@@ -64,6 +64,11 @@ import json, os, sys
 from subprocess import run
 assert {line.split(':', 1)[0].strip() for line in Path('/proc/self/net/dev').read_text().splitlines() if ':' in line} == {'lo'}
 assert os.getuid() == int(sys.argv[1])
+# Host initial user namespace has a single full-range row. Our UID remains mapped to itself.
+for mapping, identity in [('uid_map',os.getuid()),('gid_map',os.getgid())]:
+    rows = [list(map(int,line.split())) for line in (Path('/proc/self')/mapping).read_text().splitlines()]
+    assert rows != [[0,0,4294967295]]
+    assert any(start <= identity < start + length and start == outside for start,outside,length in rows)
 assert not any(k.startswith(('BRAI_IDENTITY_', 'HERMES_')) for k in os.environ)
 assert Path.home().is_relative_to(Path.cwd()) and Path(os.environ['TMPDIR']).is_relative_to(Path.cwd())
 Path('hello.c').write_text('int main(void) { return 0; }')

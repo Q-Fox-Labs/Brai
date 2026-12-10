@@ -165,6 +165,12 @@ export class Control {
         ? await this.memoryDetail({ port, selected, input, binding, cursor })
         : await port({ operation, profile: selected, ...(fileListing ? {fileQuery, reuse:input.reuse === true, includeManaged:input.includeManaged === true} : {}), id: idKey ? input[idKey] : undefined, query: input.query, cursor, limit: input.limit ?? 50, order: input.order ?? (input.source === 'telegram' ? 'desc' : 'asc'), source: input.source ?? 'native' });
       if (!object(result)) return error(503, 'SOURCE_UNAVAILABLE');
+      if (storageRead && session.body.user.role === 'admin') {
+        const fresh = await this.authCall('session', {headers:input.headers,body:{scope:'admin-storage'}});
+        if (!text(session.body.user.id) || !text(session.body.session.id) || fresh?.status !== 200 ||
+            fresh.body?.user?.id !== session.body.user.id || fresh.body.user.role !== 'admin' ||
+            fresh.body.user.status !== 'active' || fresh.body?.session?.id !== session.body.session.id) return error(403,'FORBIDDEN');
+      }
       const body = { ...result };
       if (operation === 'admin-chats-get' && input.source === 'telegram' && typeof this.chatControl === 'function') {
         body.control = await this.chatControl({ operation: 'state', profile: selected, id: input.chatId });

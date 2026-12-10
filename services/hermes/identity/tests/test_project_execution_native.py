@@ -77,6 +77,16 @@ class ProductHelperTest(unittest.TestCase):
             with zipfile.ZipFile(workspace/'sheet.xlsx') as workbook:
                 self.assertIn('xl/workbook.xml', workbook.namelist())
 
+    def test_trusted_skill_uses_existing_foreground_policy_for_long_jobs(self):
+        cmd = 'python ${HERMESCUSTOM_ROOT}/skill-scripts/media/youtube-content/scripts/video_workflow.py info fixture'
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {'HERMES_HOME':home}), \
+                patch.object(product, 'terminal_settings', return_value=(180, 600)), \
+                patch.object(product, '_background', return_value={'status':'running','session_id':'prod'}) as bg:
+            (Path(home)/'workspace').mkdir()
+            result = json.loads(product.execute({'command':cmd, 'timeout':1900}, 'fixture'))
+            self.assertEqual(result['session_id'], 'prod')
+            self.assertEqual(bg.call_args.args[2:], ('fixture', True))
+
     def test_project_dispatch_never_calls_native_shell_and_cron_prompt_remains_available(self):
         raw = Mock()
         with patch.object(native_policy, '_startup_state', {'isolatedProjectExecution':True}):

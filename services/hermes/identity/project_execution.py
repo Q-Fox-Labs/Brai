@@ -50,7 +50,7 @@ def load_settings(config):
 
 
 def verify_node(value):
-    if not isinstance(value, str) or not re.fullmatch(r'/opt/node-v[0-9]+[.][0-9]+[.][0-9]+-linux-(?:x64|arm64)', value):
+    if not isinstance(value, str) or not re.fullmatch(r'/opt/(?:brai-dev-project-node/)?node-v[0-9]+[.][0-9]+[.][0-9]+-linux-(?:x64|arm64)', value):
         raise ValueError('Invalid installed Node distribution')
     root = Path(value)
     _protected_directory(root / 'bin')
@@ -130,11 +130,11 @@ def unit_properties(profile, settings):
     return [
         'User=' + account, 'Group=' + str(owner.pw_gid), 'Slice=' + slice_name,
         'RootDirectory=' + str(SANDBOX), 'WorkingDirectory=/projects',
-        'BindReadOnlyPaths=/usr/bin /usr/lib /usr/lib64 /usr/share /usr/include ' + str(command) + ':/project_command.py',
+        'BindReadOnlyPaths=/usr/bin /usr/lib /usr/lib64 /usr/share /usr/include /usr/libexec/gcc ' + str(command) + ':/project_command.py',
         *(['BindReadOnlyPaths=' + settings['nodeRoot'] + ':/opt/project-node'] if 'nodeRoot' in settings else []),
         'BindPaths=' + str(directory) + ':/projects', 'ReadWritePaths=/projects',
         'MountAPIVFS=yes', 'ProtectSystem=strict', 'PrivateNetwork=yes', 'PrivateDevices=yes',
-        'PrivateIPC=yes', 'ProtectProc=invisible', 'ProcSubset=pid', 'ProtectControlGroups=yes',
+        'PrivateUsers=yes', 'PrivateIPC=yes', 'ProtectProc=invisible', 'ProcSubset=pid', 'ProtectControlGroups=yes',
         'ProtectKernelTunables=yes', 'ProtectKernelModules=yes', 'ProtectKernelLogs=yes',
         'InaccessiblePaths=-/dev/shm -/dev/mqueue -/dev/log -/run/systemd -/run/dbus',
         'NoNewPrivileges=yes', 'CapabilityBoundingSet=', 'RestrictSUIDSGID=yes',

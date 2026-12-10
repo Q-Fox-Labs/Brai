@@ -470,11 +470,55 @@ def _apply(store, owner, project, project_dir, host, profile, revision, action, 
         return store.status(selections, project_dir, host)
 
 
+def _retained_storage(broker, profile, uid):
+    """A former project owner has an XFS archive and UID binding even without an execution account."""
+    owner_key = key(profile['userId'])
+    settings = execution.load_settings(broker.config)
+    execution.verify_volume(STORAGE, settings['volumeUuid'])
+    archive = STORAGE / 'publications' / owner_key
+    registry = STORAGE / 'owners'
+    execution._protected_directory(archive)
+    execution._protected_directory(registry)
+    device = STORAGE.stat().st_dev
+    if archive.stat().st_dev != device or registry.stat().st_dev != device:
+        raise PermissionError('Publication archive is outside the quota filesystem')
+    for name, value in ((owner_key, str(uid)), (str(uid), owner_key)):
+        fd = os.open(registry / name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077
+                    or info.st_nlink != 1 or info.st_dev != device or os.read(fd, 128) != (value + '\n').encode()):
+                raise PermissionError('Retained publication owner changed')
+        finally:
+            os.close(fd)
+    project_root = STORAGE / 'projects' / owner_key
+    # On downgrade ownership of this root returns to the operator; its original quota number survives.
+    execution._protected_directory(project_root)
+    if project_root.stat().st_dev != device or project_number(project_root) != project_number(archive):
+        raise PermissionError('Retained publication quota owner changed')
+
+
+async def remove_retained_revision(broker, uid, profile, project, revision, current):
+    if profile.get('role') != 'guest' or not execution.enabled(broker.config):
+        raise PermissionError('Retained publication cleanup unavailable')
+    return await _remove_confirmed(broker, uid, profile, project, revision, current, retained=True)
+
+
 async def remove_revision(broker, uid, profile, project, revision, current):
-    """Only storage_cleanup calls this after reconciling the exact version with the owner's turn."""
-    validate({'action':'purge', 'project':project, 'revision':revision})
     if not enabled(broker.config) or profile.get('role') not in ('user', 'admin', 'creator'):
         raise PermissionError('Publication cleanup unavailable')
+    return await _remove_confirmed(broker, uid, profile, project, revision, current, retained=False)
+
+
+async def _remove_confirmed(broker, uid, profile, project, revision, current, *, retained):
+    """Only storage_cleanup calls this after reconciling an immutable revision with the owner's turn."""
+    validate({'action':'purge', 'project':project, 'revision':revision})
+    async def check_turn():
+        await current()
+        checked = await broker.authorize(uid, require_generation=True)
+        if any(checked.get(field) != profile.get(field) for field in execution.BINDING):
+            raise PermissionError('Owner or profile generation changed')
+    await check_turn()
     owner = profile['userId']
     store = Store(STORAGE, ACTIVE)
     project_dir = store.storage / 'publications' / key(owner) / project
@@ -482,7 +526,10 @@ async def remove_revision(broker, uid, profile, project, revision, current):
     loop = asyncio.get_running_loop()
 
     def remove():
-        _check_storage(broker, profile, uid)
+        if retained:
+            _retained_storage(broker, profile, uid)
+        else:
+            _check_storage(broker, profile, uid)
         if not project_dir.exists():
             return {'status':'absent'}
         execution._protected_directory(project_dir)
@@ -497,9 +544,11 @@ async def remove_revision(broker, uid, profile, project, revision, current):
             if not candidate.exists() and not tombstone.exists():
                 return {'status':'absent'}
             if candidate.exists():
-                store.info(project_dir, revision)
+                info = store.info(project_dir, revision)
+                if retained and info['kind'] != 'static':
+                    return {'status':'changed'}
             # The event loop remains available to the broker while this thread holds both locks.
-            asyncio.run_coroutine_threadsafe(current(), loop).result()
+            asyncio.run_coroutine_threadsafe(check_turn(), loop).result()
             if tombstone.exists():
                 shutil.rmtree(tombstone)
             if candidate.exists():
@@ -509,6 +558,8 @@ async def remove_revision(broker, uid, profile, project, revision, current):
             sync_dir(versions)
         return {'status':'deleted'}
 
+    if retained:
+        return await asyncio.to_thread(remove)
     return await asyncio.to_thread(_under_admission, profile, remove)
 
 

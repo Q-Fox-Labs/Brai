@@ -86,7 +86,7 @@ class PublicationTest(unittest.IsolatedAsyncioTestCase):
                 'area':'publication', 'id':self.project + '/' + second, 'version':second}]})
         self.assertEqual(len((await self.call('status'))['versions']), 2)
         self.assertEqual(await remove(first), {'status':'active'})
-        current.assert_not_awaited()
+        current.assert_awaited_once()
         current.side_effect = PermissionError('Grant revoked')
         with self.assertRaises(PermissionError):
             await remove(second)
@@ -100,6 +100,45 @@ class PublicationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call('status'))['versions'], [])
         await publication.reconcile(self.broker)
         self.assertFalse(self.link.exists())
+
+    def test_guest_archive_requires_both_uid_markers_and_matching_quota(self):
+        owner_key = publication.key(self.owner)
+        registry = self.root / 'owners'
+        registry.mkdir()
+        for filename, value in ((owner_key, '17'), ('17', owner_key)):
+            marker = registry / filename
+            marker.write_text(value + '\n')
+            marker.chmod(0o600)
+        original_stat = os.fstat
+        def operator_file(fd):
+            info = original_stat(fd)
+            return SimpleNamespace(st_uid=0, st_nlink=info.st_nlink, st_dev=info.st_dev, st_mode=info.st_mode)
+        with patch.object(publication.execution,'load_settings',return_value={'volumeUuid':'fixture'}), \
+                patch.object(publication.execution,'verify_volume'), patch.object(os,'fstat',side_effect=operator_file), \
+                patch.object(publication,'project_number',return_value=3) as quota:
+            publication._retained_storage(self.broker,self.scope,17)
+            quota.side_effect = [3,4]
+            with self.assertRaises(PermissionError):
+                publication._retained_storage(self.broker,self.scope,17)
+            (registry/'17').write_text('another-owner\n')
+            with self.assertRaises(PermissionError):
+                publication._retained_storage(self.broker,self.scope,17)
+
+    async def test_guest_cleans_only_retained_inactive_static_versions(self):
+        revision = (await self.call('publish_static', source='dist'))['active']
+        self.scope.update(role='guest', generation=4)
+        async def remove():
+            return await publication.remove_retained_revision(self.broker, 17, self.scope, self.project, revision, AsyncMock())
+        with patch.object(publication.execution, 'enabled', return_value=True):
+            with patch.object(publication, '_retained_storage', side_effect=PermissionError('Wrong owner')):
+                with self.assertRaises(PermissionError):
+                    await remove()
+            with patch.object(publication, '_retained_storage'), patch.object(publication.execution, 'admission_lock', side_effect=AssertionError):
+                self.assertEqual(await remove(), {'status':'active'})
+                publication.revoke(self.owner)
+                self.assertEqual(await remove(), {'status':'deleted'})
+                self.assertEqual(await remove(), {'status':'absent'})
+        self.assertTrue(self.file.exists())
 
     async def test_restore_data_and_revalidate_original_binding(self):
         revision = (await self.call('publish_static', source='dist'))['active']

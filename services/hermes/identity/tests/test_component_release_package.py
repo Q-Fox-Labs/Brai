@@ -22,7 +22,7 @@ PROJECT_ENTRYPOINTS = {PREFIX + name for name in (
 PROJECT_MODULES = {PREFIX + name for name in (
     'development.py', 'development_decisions.py', 'development_interactions.py', 'development_telegram.py',
     'project_ports.py', 'project_execution.py', 'project_execution_product.py', 'project_file_delivery.py',
-    'project_compose.py', 'project_compose_runtime.py',
+    'project_compose.py', 'project_compose_archive.py', 'project_compose_runtime.py',
     'project_compose_spec.py', 'project_publication.py', 'storage_cleanup.py', 'storage_selection.py',
     'storage-delete.mjs',
 )}

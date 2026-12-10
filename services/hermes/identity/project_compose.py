@@ -477,7 +477,9 @@ async def reconcile(broker):
                     os.close(grant)
         except (OSError, ValueError, RuntimeError, KeyError, sqlite3.Error):
             pending = True
+    from .project_compose_archive import schedule_recovery
     with _database() as db:
+        pending |= schedule_recovery(broker,db,settings)
         watch_running = db.execute("SELECT 1 FROM apps WHERE desired='running' LIMIT 1").fetchone() is not None
     return {'state':'pending' if pending else 'ready', 'watchRunning':watch_running, 'changed':changed}
 

@@ -1,4 +1,5 @@
 # ABOUTME: Передаёт приватному файловому транспорту снимок точно выбранной версии на общем XFS.
+import array
 import asyncio
 from contextlib import asynccontextmanager, ExitStack
 import ctypes
@@ -36,7 +37,11 @@ def selection(item):
 
 
 def _receive(sock):
-    data, descriptors, flags, _ = socket.recv_fds(sock,4096,1,flags=socket.MSG_CMSG_CLOEXEC)
+    descriptors = array.array('i')
+    data, controls, flags, _ = sock.recvmsg(4096,socket.CMSG_SPACE(descriptors.itemsize),socket.MSG_CMSG_CLOEXEC)
+    for level, kind, value in controls:
+        if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+            descriptors.frombytes(value[:len(value) - len(value) % descriptors.itemsize])
     if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or not data or len(descriptors) != 1:
         for fd in descriptors:
             os.close(fd)

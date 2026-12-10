@@ -85,10 +85,13 @@ export function openCatalogStore({db, wire, projectFiles, managedFiles, snapshot
         if (offset >= page.total) break;
       }
     } catch {missing.add('artifact');}
-    if (profile.role!=='guest' || admin && includeManaged) {
+    if (profile.role!=='guest' || includeManaged) {
       try {
-        for await (const row of projectFiles(profile, admin && includeManaged)) {
+        for await (const row of projectFiles(profile, profile.role==='guest' && includeManaged)) {
           if(row.incomplete) missing.add('project');
+          else if (profile.role === 'guest') store({...row,area:'project',category:fileType(row.name),
+            status:row.status === 'ready' ? 'retained' : row.status,
+            description:'Сохранённый файл прежнего проекта. Доступна очистка по точной версии.'});
           else store({...row,area:'project',category:fileType(row.name)});
         }
       } catch {missing.add('project');}
@@ -145,7 +148,10 @@ export function openCatalogStore({db, wire, projectFiles, managedFiles, snapshot
     if (!snapshot) throw new Error('SNAPSHOT_EXPIRED');
     const fetch = db.prepare('SELECT row FROM catalog WHERE owner=? AND scan=? AND area=? AND id=?');
     const aliases = row => ({area:row.area, id:row.id, name:row.name, version:row.version, size:row.sizeBytes});
-    const eligible = r => ['ready','pending','failed'].includes(r.status) ||
+    const eligible = r => ['ready','pending','failed'].includes(r.status) &&
+      (r.area === 'artifact' || r.area === 'project' && profile.role !== 'guest') ||
+      r.status === 'retained' && profile.role === 'guest' && ['project','publication'].includes(r.area) ||
+      r.status === 'retained' && r.area === 'docker' && r.id === 'retained-engine' && ['user','guest'].includes(profile.role) ||
       r.status === 'managed' && (r.area === 'publication' && profile.role !== 'guest' ||
         r.area === 'docker' && ['creator','admin'].includes(profile.role)) && /^[a-f0-9]{64}$/.test(r.version);
     const sized = row => Number.isSafeInteger(row.sizeBytes) && row.sizeBytes >= 0 || row.area === 'docker' && row.sizeBytes === null;
@@ -159,8 +165,7 @@ export function openCatalogStore({db, wire, projectFiles, managedFiles, snapshot
     const candidates = db.prepare("SELECT row FROM catalog WHERE owner=? AND scan=? AND (instr(?,name)>0 OR instr(?,id)>0) LIMIT 101").all(owner,scan,command,command);
     // A bare filename must name exactly one visible entry, including non-deletable names.
     const matches = candidates.map(c => JSON.parse(c.row));
-    const selectableSources = profile.role === 'guest' ? ['artifact'] : profile.role === 'user' ? ['artifact','project','publication'] :
-      ['artifact','project','publication','docker'];
+    const selectableSources = ['artifact','project','publication','docker'];
     const trustworthy = !snapshot.missing.some(s => selectableSources.includes(s)) && matches.length <= 100 &&
       matches.every(r => eligible(r) && /^[a-f0-9]{64}$/.test(r.version) && sized(r));
     return {entries,matches:trustworthy ? matches.map(aliases) : entries,qualifiedOnly:!trustworthy};

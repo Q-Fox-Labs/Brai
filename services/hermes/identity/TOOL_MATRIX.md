@@ -102,7 +102,7 @@
 | `project_application` — app.* | Свои | Свои | Свои | Нет |
 | `project_application` — compose.* | Свои | Свои | Нет | Нет |
 | `project_publication` — публикация, откат и снятие | Свои | Свои | Свои | Нет |
-| `storage_usage`, `storage_files`, `storage_delete` | Свои | Свои | Свои | Свои артефакты |
+| `storage_usage`, `storage_files`, `storage_delete` | Свои | Свои | Свои | Свои артефакты и очистка сохранённых данных прежней роли |
 | `storage_send_project_file` | Свои проекты в личном чате | Свои проекты в личном чате | Свои проекты в личном чате | — |
 
 `personal_project(action="create", project="video")` подготавливает постоянный каталог. Для исполняемого навыка в этом проекте передают `action="run"`, `project="video"`, `argv=["/usr/bin/python3","skills/render.py"]` и новый UUID `requestId`. Один и тот же UUID с теми же аргументами возвращает состояние прежней операции. При ответе `outcome_unknown` агент проверяет результаты в проекте до решения о новом запуске. Порт определяет владельца по UID worker и действующему Auth. Проект хранится отдельно от личной конфигурации Hermes.

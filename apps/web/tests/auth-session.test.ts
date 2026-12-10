@@ -13,6 +13,7 @@ const webServer = resolve(root, "apps/web/server");
 const originalNatsUrl = process.env.NATS_URL;
 const calls: { subject: string; timeout: number; payload: unknown }[] = [];
 let ownerReply: unknown;
+let rejectScoped = false;
 const natsConnection = {
   isClosed: () => false,
   isDraining: () => false,
@@ -20,6 +21,9 @@ const natsConnection = {
   async request(subject: string, payload: Uint8Array, options: { timeout: number }) {
     const request = JSON.parse(Buffer.from(payload).toString("utf8"));
     calls.push({ subject, timeout: options.timeout, payload: request });
+    if (rejectScoped && request.body.scope === "admin-storage") return {
+      data:new Uint8Array(), headers:{has:() => true,get:(key:string) => key.endsWith("-Code") ? "400" : "INVALID_ARGUMENT"},
+    };
     const value = typeof ownerReply === "function" ? ownerReply(request) : ownerReply;
     return { data: Buffer.from(JSON.stringify(value)), headers: { has: () => false, get: () => undefined } };
   },
@@ -187,4 +191,26 @@ test("Telegram identity rejects blocked users and redeems a code once through v2
     assert.equal(calls.at(-1)?.subject, "brai.auth.v2.login-code-redeem");
     await assert.rejects(authRequest(request, "login-code-redeem", { code: "INVALID" }), error => error instanceof GatewayError && error.status === 400);
   } finally { if (previous === undefined) delete process.env.WEB_IDENTITY_MODE; else process.env.WEB_IDENTITY_MODE = previous; }
+});
+
+test("older Auth remains valid for Creator and unsupported scoped reads stay unauthenticated", async () => {
+ const previous = process.env.WEB_IDENTITY_MODE;
+ process.env.WEB_IDENTITY_MODE = "telegram";
+ rejectScoped = true;
+ try {
+  const request = new Request("https://brai.example/api/auth/session", { headers: { cookie: "session=fake" } });
+  const requireSession = auth.requireSession as (request: Request, scope: "admin-storage") => Promise<unknown>;
+  const creator = {...session(),user:{id:"user-1",name:"Creator",role:"creator",status:"active"}};
+  ownerReply = reply(200,creator);
+  const offset = calls.length;
+  assert.deepEqual(await requireSession(request,"admin-storage"),creator);
+  assert.equal(calls.length,offset+1);
+  assert.deepEqual((calls.at(-1)?.payload as {body:unknown}).body,{});
+  ownerReply = reply(200,null);
+  await assert.rejects(requireSession(request,"admin-storage"),error => error instanceof GatewayError && error.status===401);
+ } finally {
+  rejectScoped = false;
+  if(previous===undefined) delete process.env.WEB_IDENTITY_MODE;
+  else process.env.WEB_IDENTITY_MODE = previous;
+ }
 });

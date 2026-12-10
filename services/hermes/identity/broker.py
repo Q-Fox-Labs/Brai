@@ -27,7 +27,7 @@ from .development import (DevelopmentGrants, bind_request, parse_request, prepar
 from .development_decisions import DECISION_METHODS, DevelopmentDecisions, validate_decision_params
 from .memory_registry import load_registry
 from .storage_project_file import enabled as project_file_read_enabled
-from .lifecycle import LifecycleRunner
+from .lifecycle import LIFECYCLE_POLL_SECONDS, LifecycleRunner
 from .ipc import AUTHORIZATION_TIMEOUT, safe_failure
 try:
     from ..files.identity import OwnerFiles
@@ -1546,8 +1546,8 @@ async def serve(config):
     broker = Broker(config, control)
     project_wake = broker.project_wake
     lifecycle_runner = LifecycleRunner(control, config['accessCommand'], project_wake=project_wake) if config.get('accessCommand') else None
-    project_reconciliation = (asyncio.create_task(project_ports.maintain(broker, project_wake, lifecycle_runner.interval))
-                              if lifecycle_runner and project_wake is not None else None)
+    project_reconciliation = (asyncio.create_task(project_ports.maintain(broker, project_wake, LIFECYCLE_POLL_SECONDS))
+                              if project_wake is not None else None)
     lifecycle = asyncio.create_task(lifecycle_runner.run()) if lifecycle_runner else None
     storage_settings = config.get('storageReconciliation')
     storage_reconciliation = (asyncio.create_task(lifecycle_runner.reconcile_storage(

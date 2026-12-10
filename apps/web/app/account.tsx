@@ -42,7 +42,12 @@ function AccountSession({ telegramIdentity, ssoPreview, authContinuation, initia
  const [busy, setBusy] = useState(false), [message, setMessage] = useState("");
  const locked = useRef(false);
  const verificationPending = useRef<{ email: string; accepted: boolean } | null>(null);
- useEffect(() => { if (pathname === "/auth" && user) window.location.replace(user.role === "admin" ? "/admin" : authContinuation ?? "/"); else if (pathname === "/auth" && ssoPreview && ready && !user) window.location.replace("/api/auth/sso/start"); else if (pathname !== "/auth" && ready && !user && !exiting) window.location.replace("/auth"); }, [pathname, user, ready, exiting, authContinuation, ssoPreview]);
+ useEffect(() => {
+  if (user?.role === "admin" && pathname !== "/admin") window.location.replace("/admin");
+  else if (pathname === "/auth" && user) window.location.replace(authContinuation ?? "/");
+  else if (pathname === "/auth" && ssoPreview && ready && !user) window.location.replace("/api/auth/sso/start");
+  else if (pathname !== "/auth" && ready && !user && !exiting) window.location.replace("/auth");
+ }, [pathname, user, ready, exiting, authContinuation, ssoPreview]);
  const generation = useRef(0);
  const refreshRequest = useRef<AbortController | null>(null);
  const refresh = useCallback(async (expectedEmail?: string) => {
@@ -116,7 +121,7 @@ function AccountSession({ telegramIdentity, ssoPreview, authContinuation, initia
   finally { locked.current = false; setExiting(false); }
  };
  if (!ready) return <div className="workspace-shell brai-workspace-shell"><main className="p-8"><p role="status">Сервис входа временно недоступен. Повторим подключение автоматически.</p><Button className="mt-4" onClick={() => { void refresh(); }}>Повторить подключение</Button></main></div>;
- if (user && pathname === "/auth") return <main role="status" className="p-8">Открываем Brai…</main>;
+ if (user && (pathname === "/auth" || user.role === "admin" && pathname !== "/admin")) return <main role="status" className="p-8">Открываем Brai…</main>;
  if (user?.role === "admin" && pathname === "/admin" && !exiting) return <div className="workspace-shell brai-workspace-shell">
   <header className="admin-section-heading px-6 py-2"><span>{user.name}</span><Button variant="outline" onClick={() => { void logout(); }}>Выйти</Button></header>
   {message && <p role="alert">{message}</p>}

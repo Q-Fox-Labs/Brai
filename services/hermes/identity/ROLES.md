@@ -10,7 +10,7 @@
 | project_application (DEV), процессы приложения и журналы | Свои | Свои | Свои | Нет |
 | project_application (DEV), действия compose.* | Свои | Свои | Нет | Нет |
 | project_publication (DEV), статический сайт и маршрут приложения | Свои | Свои | Свои | Нет |
-| storage_usage, storage_files, storage_delete (DEV) | Свои | Свои | Свои | Свои артефакты |
+| storage_usage, storage_files, storage_delete (DEV) | Свои | Свои | Свои | Свои артефакты и очистка сохранённых данных прежней роли |
 | storage_send_project_file (DEV) | Свои проекты в личном чате | Свои проекты в личном чате | Свои проекты в личном чате | — |
 | dialogues_exchange, dialogues_context_ack | Личные | Личные | Личные | Личные |
 | memos_search, memos_remember, memos_read, memos_forget, memos_status, memos_replace | Личные | Личные | Личные | Личные |

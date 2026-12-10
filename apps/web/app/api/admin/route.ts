@@ -58,7 +58,8 @@ async function handle(request: Request) {
   let reply = await nc.request(`${bridge ? "brai.hermes.identity.v1" : "brai.auth.v2"}.${subjectOperation}`, Buffer.from(JSON.stringify(payload)), { timeout: 10000 });
   if (operation === "admin-storage-files" && input.includeManaged === true && !["docker","publication"].includes(String(input.area)) &&
       reply.headers?.get("Nats-Service-Error-Code") === "400" && reply.headers?.get("Nats-Service-Error") === "INVALID_ARGUMENT") {
-    const {includeManaged: _managed, ...legacy} = input;
+    const legacy = { ...input };
+    delete legacy.includeManaged;
     reply = await nc.request("brai.hermes.identity.v1.admin-storage-files", Buffer.from(JSON.stringify({...legacy,headers})), {timeout:10000});
   }
   const serviceError = reply.headers?.get("Nats-Service-Error"), serviceStatus = reply.headers?.get("Nats-Service-Error-Code");

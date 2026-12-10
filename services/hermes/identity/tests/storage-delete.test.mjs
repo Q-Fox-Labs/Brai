@@ -35,7 +35,8 @@ test('owner guard is mandatory, catalog versions and current role reach upstream
   assert.deepEqual(calls[0],{requestId:params.commandId,artifactId:id,guard:{ownerId:'owner',version}});
   for(const changed of [{ownerId:'other'},{generation:3},{role:'creator'}]) await assert.rejects(storageDelete({...params,...changed},ctrl,async()=>profile));
   const project={...params,item:{area:'project',id:'edit/file',version}};
-  await assert.rejects(storageDelete({...project,role:'guest'},ctrl,async()=>({...profile,role:'guest'})));
+  await storageDelete({...project,role:'guest'},ctrl,async()=>({...profile,role:'guest'}));
+  assert.equal(calls.at(-1).role,'guest');
   await storageDelete({...params,role:'guest'},ctrl,async()=>({...profile,role:'guest'}));
   assert.equal((await storageDelete(project,ctrl,async()=>profile)).status,'changed');
   assert.deepEqual(calls.at(-1),{userId:'owner',actorId:'owner',role:'user',profileId:'profile',generation:4,ownerCommandId:params.commandId,id:'edit/file',version});
@@ -61,7 +62,7 @@ test('unknown modification time sorts last in both directions across fresh scans
     assert.equal(page.items[2].modified,null);
   }
 });
-test('only audited managed view may list archived guest projects, isolated from own cursors and selections',async t=>{
+test('extended guest catalog lists only retained personal projects and isolates audited cursors',async t=>{
   const project={id:'edit/main.txt',name:'main.txt',sizeBytes:8,project:'edit',purpose:'source',status:'ready',modified:'2026',version};
   const hits=[];
   const read=openCatalogStore({db:new DatabaseSync(':memory:'),wire:async()=>({total:0,items:[]}),
@@ -80,11 +81,11 @@ test('only audited managed view may list archived guest projects, isolated from 
   assert.equal(legacy.page.total,0);assert.deepEqual(legacy.page.missing,[]);
   const admin=await scan({operation:'admin-storage-files',includeManaged:true});
   assert.equal(admin.page.items[0].id,project.id);
-  assert.equal(admin.page.items[0].description,'Описание не задано');
+  assert.match(admin.page.items[0].description,/Сохранённый файл/);
   const own=await scan({includeManaged:true});
-  assert.equal(own.page.total,0);assert.deepEqual(hits,[true]);
+  assert.equal(own.page.total,1);assert.equal(own.page.items[0].status,'retained');assert.deepEqual(hits,[true,true]);
   await assert.rejects(read({profile:guest,limit:10,fileQuery:catalogQuery({}),includeManaged:true,cursor:admin.token}));
-  assert.throws(()=>read.select(guest,[{id:project.id,area:'project',version}],project.name));
+  assert.equal(read.select(guest,[{id:project.id,area:'project',version}],project.name).entries[0].id,project.id);
 });
 test('legacy ascending size preserves prior SQLite null-first ordering',async t=>{
  const records=[['known',8],['unknown',null]];
@@ -110,7 +111,14 @@ test('scoped administrator session audits only storage and preserves Creator ses
     }});
  control.usageRead=async()=>({usedBytes:64,limitBytes:null});
  assert.equal((await control.invoke('admin-storage-usage',{userId:'test',headers})).status,200);
- assert.deepEqual(calls.map(c=>c[1]),[{}, {scope:'admin-storage'}, {userId:'test',action:'storage.read'}]);
+ assert.deepEqual(calls.map(c=>c[1]),[{}, {scope:'admin-storage'}, {userId:'test',action:'storage.read'},{scope:'admin-storage'}]);
+ const verified=control.authCall;
+ control.usageRead=async()=>{
+   control.authCall=async()=>({status:200,body:{user:{id:'admin',status:'active',role:'user'},session:{id:'s'}}});
+   return {usedBytes:64};
+ };
+ assert.equal((await control.invoke('admin-storage-usage',{userId:'test',headers})).status,403);
+ control.authCall=verified;
  calls.length=0;
  assert.equal((await control.invoke('admin-memory-list',{userId:'test',headers})).status,403);
  assert.deepEqual(calls.map(c=>c[1]),[{}]);

@@ -82,9 +82,17 @@ class StorageCleanup(IsolatedAsyncioTestCase):
                 self.assertEqual(first[0]['modified'],'2023-11-14T22:13:20+00:00')
                 self.assertEqual(first[0]['sizeBytes'],35)
                 guest, = managed.publication_rows('test','guest',{'volumeUuid':'synthetic'})
-                self.assertIsNone(guest['project'])
+                self.assertEqual(guest['project'],'site')
+                self.assertEqual(guest['status'],'retained')
                 self.assertEqual(guest['sizeBytes'],35)
         self.assertIsNone(managed.row('docker','Docker','engine',30,'usage')['modified'])
+
+    def test_retained_engine_confirmation_names_destructive_scope(self):
+        from identity.storage_selection import Entry
+        pages = cleanup.notice_pages([Entry('docker','retained-engine','Сохранённый Docker целиком','d'*64,42)])
+        self.assertIn('тома с базами данных', pages[0])
+        self.assertIn('retained-engine', pages[0])
+        self.assertIn('42 Б', pages[0])
 
     def test_long_selection_lists_every_entry_before_final_confirmation(self):
         from identity.storage_selection import Entry
@@ -95,3 +103,19 @@ class StorageCleanup(IsolatedAsyncioTestCase):
         self.assertEqual(''.join(pages).count('• Проект'),300)
         self.assertIn('ответьте «да»',pages[-1])
         self.assertEqual(len(cleanup.validated([dict(area=e.area,id=e.id,version=e.version) for e in entries])),300)
+
+    def test_selected_descriptor_is_close_on_exec(self):
+        import os
+        import socket
+        import tempfile
+        from identity.storage_project_file import _receive
+        with tempfile.TemporaryFile() as source:
+            a,b=socket.socketpair(type=socket.SOCK_SEQPACKET)
+            with a,b:
+                socket.send_fds(a,[b'{}'],[source.fileno()])
+                fd,metadata=_receive(b)
+                try:
+                    self.assertEqual(metadata,{})
+                    self.assertFalse(os.get_inheritable(fd))
+                finally:
+                    os.close(fd)

@@ -124,9 +124,12 @@ async def request(broker, uid, profile, params):
             try:
                 if item['area'] == 'docker':
                     from . import project_compose
-                    if profile['role'] not in ('creator','admin'):
+                    if item['id'] == 'retained-engine' and profile['role'] in ('user','guest'):
+                        from . import project_compose_archive
+                        result = await project_compose_archive.remove(broker,uid,profile,item,current)
+                    elif profile['role'] not in ('creator','admin'):
                         raise PermissionError('Недостаточно прав.')
-                    if item['id'] == 'sha256:' + item['version']:
+                    elif item['id'] == 'sha256:' + item['version']:
                         result = await project_compose.remove_image(broker,uid,profile,item['id'],current)
                     elif item['id'].startswith('volume:'):
                         result = await project_compose.remove_volume(broker,uid,profile,item,current)
@@ -135,9 +138,11 @@ async def request(broker, uid, profile, params):
                 elif item['area'] == 'publication':
                     from . import project_publication
                     project, sep, revision = item['id'].partition('/')
-                    if profile['role'] == 'guest' or not sep or revision != item['version']:
+                    if not sep or revision != item['version']:
                         raise PermissionError('Недостаточно прав.')
-                    result = await project_publication.remove_revision(broker,uid,profile,project,revision,current)
+                    remove = (project_publication.remove_retained_revision if profile['role'] == 'guest'
+                              else project_publication.remove_revision)
+                    result = await remove(broker,uid,profile,project,revision,current)
                 else:
                     result = await broker.control.call('storage.delete',{'uid':uid,'op':'apply','item':item,'commandId':key,
                         'ownerId':profile['userId'],'profileId':profile['profileId'],'role':profile['role'],
