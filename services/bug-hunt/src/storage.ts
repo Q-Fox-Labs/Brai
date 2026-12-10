@@ -363,6 +363,7 @@ export function createStore(pool:Pool,options:Options) {
      const shared=firstChecks.some(check=>found.rows.every(row=>checks(row.result).some(item=>item.source===check.source)));
      if (!shared) throw new Fault("REVISION_CONFLICT");
     } else {
+     if (firstChecks.some(item=>!item.source.slice("functional-check:".length).trim())) throw new Fault("REVISION_CONFLICT");
      const evidenceSet=(result:DiagnosticResult)=>canonical(checks(result).map(item=>canonical(item)).sort());
      const expected=evidenceSet(first.result);
      if (found.rows.some(row=>evidenceSet(row.result)!==expected)) throw new Fault("REVISION_CONFLICT");
