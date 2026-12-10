@@ -107,34 +107,50 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
     const metadata=[a.filename,a.title,a.mimeType,a.source,a.extension,a.materialCreatedAt ?? null,a.geotag ?? null,a.details ?? null];
     return createHash("sha256").update(canonical([a.artifactId,a.ownerId,a.updatedAt,a.status,metadata,a.sha256,committedBytes])).digest("hex");
   }
-  async function deletionTemps(record:ArtifactRecord):Promise<string[]> {
-    // A completed resumable upload retains its old checkpoint for HEAD. Its temporary inode
-    // was unlinked on publication, and older installations used a different temp path layout.
-    if(record.artifact.sizeBytes!==null)return [];
-    const names=new Set([record.publication?.tempName,record.resumable?.tempName].filter((name):name is string=>!!name));
-    for(const name of names) {
-      try{files.verifyTemp(name,record.artifact);}
-      catch(error){
-        if(error instanceof PendingOwnerMigration || error instanceof ArtifactError && error.code==="INVALID_ARGUMENT")
-          throw new ArtifactError("DELETE_DATA_UNVERIFIED",{cause:error});
-        throw error;
+  async function finishDeletion(session:StoreSession,record:ArtifactRecord) {
+    const a=record.artifact, deletion=record.deletion, publication=record.publication, partial=record.resumable;
+    // A ready resumable upload can retain a historical tempName for HEAD after unlink.
+    // Only an unfinished upload (or its saved cleanup intent) owns temporary bytes.
+    const unfinished=a.sizeBytes===null;
+    const cleanup=deletion?.cleanup ?? (unfinished ? {
+      tempNames:[...new Set([publication?.tempName,partial?.tempName].filter((name):name is string=>!!name))],
+      hasPublication:!!publication
+    } : undefined);
+    if(cleanup){
+      if(!deletion)throw new ArtifactError("DELETE_DATA_UNVERIFIED");
+      for(const name of cleanup.tempNames){
+        try{files.verifyTemp(name,a);}
+        catch(error){
+          if(error instanceof PendingOwnerMigration || error instanceof ArtifactError && error.code==="INVALID_ARGUMENT")
+            throw new ArtifactError("DELETE_DATA_UNVERIFIED",{cause:error});
+          throw error;
+        }
+      }
+      const existing=await files.inspect(a.artifactId);
+      const expected=publication ?? a;
+      if(existing && (!cleanup.hasPublication || existing.sizeBytes!==expected.sizeBytes || existing.sha256!==expected.sha256))
+        throw new ArtifactError("DELETE_DATA_UNVERIFIED");
+      if(unfinished){
+        const fingerprint=deletion.fingerprint ?? publication ?? (partial?.offset
+          ? await files.inspectTemp(partial.tempName,partial.offset) : {sizeBytes:0,sha256:createHash("sha256").digest("hex")});
+        for(const name of cleanup.tempNames)await files.markTempForCollection(name,a);
+        a.sizeBytes=fingerprint.sizeBytes;
+        a.sha256=fingerprint.sha256;
+        deletion.cleanup=cleanup;
+        delete deletion.fingerprint;
       }
     }
-    // A pending row can coexist with a published inode after a lost ACK. Only its saved
-    // publication intent proves that these are the bytes associated with the selection.
-    const existing=await files.inspect(record.artifact.artifactId);
-    if(existing && (!record.publication || existing.sizeBytes!==record.publication.sizeBytes ||
-                    existing.sha256!==record.publication.sha256))throw new ArtifactError("DELETE_DATA_UNVERIFIED");
-    return [...names];
-  }
-  async function finishDeletion(session:StoreSession,record:ArtifactRecord,temps:string[]) {
-    for(const name of temps)await files.removeTemp(name);
-    await files.remove(record.artifact.artifactId);
-    delete record.publication;
-    delete record.resumable;
-    if(record.deletion?.fingerprint)Object.assign(record.artifact,record.deletion.fingerprint);
-    record.artifact.status="deleted";
-    record.artifact.deletedAt=date();
+    if(a.status!=="deleting" || unfinished || publication || partial){
+      // Once committed, the artifact itself is a complete deletion receipt. The upload is closed:
+      // garbage collection and restart must no longer treat its old names as live upload checkpoints.
+      a.status="deleting"; delete a.internalUrl;
+      delete record.publication; delete record.resumable;
+      await save(session,record);
+    }
+    for(const name of cleanup?.tempNames ?? [])await files.removeTemp(name);
+    await files.remove(a.artifactId);
+    if(deletion)delete deletion.cleanup;
+    a.status="deleted"; a.deletedAt=date();
     await save(session,record);
     return view(record);
   }
@@ -150,20 +166,7 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
       }
       if(a.status==="deleted")return view(record);
       if(!guard && a.status!=="ready" && a.status!=="deleting")throw conflict();
-      const temps=await deletionTemps(record);
-      if(a.status!=="deleting"){
-        if(record.deletion && a.sizeBytes===null){
-          // Preserve the established deleted DTO: report only acknowledged bytes, even if
-          // a crash left an uncommitted tail. Persist their fingerprint before unlink.
-          const publication=record.publication, partial=record.resumable;
-          if(publication)record.deletion.fingerprint={sizeBytes:publication.sizeBytes,sha256:publication.sha256};
-          else if(partial?.offset)record.deletion.fingerprint=await files.inspectTemp(partial.tempName,partial.offset);
-          else record.deletion.fingerprint={sizeBytes:0,sha256:createHash("sha256").digest("hex")};
-        }
-        a.status="deleting"; delete a.internalUrl;
-        await save(session,record);
-      }
-      return finishDeletion(session,record,temps);
+      return finishDeletion(session,record);
     });
   }
   async function relation(input:{modelArtifactId:string;originalArtifactId:string},add:boolean) {
@@ -376,7 +379,7 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
       for(const id of unfinished)await locked([key(id)],async session=>{
         const record=await required(session,id);
         if(record.artifact.status==="deleting"){
-          await finishDeletion(session,record,await deletionTemps(record));result.deleted++;
+          await finishDeletion(session,record);result.deleted++;
         }else {
           try {
             const outcome = await recover(session,record);

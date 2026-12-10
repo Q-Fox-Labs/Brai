@@ -321,3 +321,48 @@ test("racing PATCH and guarded DELETE retain the acknowledged prefix or reject t
   await late;
   await assert.rejects(stat(f.publicPath),code("ENOENT"));
 });
+
+test("a guarded cancellation closes upload references only in the durable deleting checkpoint",async t=>{
+  const f=await diskFixture(t,true);
+  await f.core.uploadChunk(f.token,f.chunkInput,packet(chunk));
+  const request=await f.selection();
+  const name=f.artifacts.get(f.id).resumable.tempName;
+  const temp=join(f.root,"tmp",name);
+  const save=f.session.saveArtifact;
+  const eligible=async()=>{const rows=[];for await(const item of f.files.staleTemps(Date.now()-f.config.staleTempAgeMs))rows.push(item.tempName);return rows;};
+  f.session.saveArtifact=async r=>{if(r.artifact.status==="deleting")throw Error("checkpoint unavailable");return save(r);};
+  await assert.rejects(f.core.execute("delete",request),code("STORAGE_UNAVAILABLE"));
+  const active=f.artifacts.get(f.id);
+  assert.equal(active.artifact.status,"pending");
+  assert.equal(active.resumable.tempName,name);
+  assert.deepEqual(await eligible(),[name]);
+  await f.core.reconcile();
+  assert.equal((await stat(temp)).size,chunk);
+  assert.equal((await f.core.uploadStatus(f.token)).offset,chunk);
+  f.session.saveArtifact=save;
+  const interrupted=f.boot({...f.files,removeTemp:async()=>{throw Error("interrupted before unlink");}});
+  await assert.rejects(interrupted.execute("delete",request),code("STORAGE_UNAVAILABLE"));
+  const saved=f.artifacts.get(f.id);
+  assert.equal(saved.artifact.status,"deleting");
+  assert.equal(saved.artifact.sizeBytes,chunk);
+  assert.equal(saved.artifact.sha256,createHash("sha256").update(Buffer.alloc(chunk,7)).digest("hex"));
+  assert.equal(saved.resumable,undefined);
+  assert.equal(saved.publication,undefined);
+  assert.deepEqual(await eligible(),[name]);
+  await f.core.reconcile();
+  assert.equal((await f.core.execute("delete",request)).sizeBytes,chunk);
+  await assert.rejects(stat(temp),code("ENOENT"));
+});
+
+test("recovery rechecks the pending public inode after closing upload references",async t=>{
+  const f=await diskFixture(t,true);
+  await f.core.uploadChunk(f.token,f.chunkInput,packet(chunk));
+  const request=await f.selection(), name=f.artifacts.get(f.id).resumable.tempName;
+  const interrupted=f.boot({...f.files,removeTemp:async()=>{throw Error("interrupted before unlink");}});
+  await assert.rejects(interrupted.execute("delete",request),code("STORAGE_UNAVAILABLE"));
+  await writeFile(f.publicPath,"unidentified");
+  await assert.rejects(f.core.execute("delete",request),code("DELETE_DATA_UNVERIFIED"));
+  await assert.rejects(f.core.reconcile(),code("DELETE_DATA_UNVERIFIED"));
+  assert.equal(await readFile(f.publicPath,"utf8"),"unidentified");
+  assert.equal((await stat(join(f.root,"tmp",name))).size,chunk);
+});

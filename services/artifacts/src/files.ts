@@ -192,6 +192,20 @@ export async function createFileStore(root:string, ownerQuotaDirectories = false
     /** Удаляет только указанный ID; повтор ENOENT безопасен, fsync подтверждает unlink. */
     async remove(artifactId){try{await unlink(join(published,id(artifactId))).catch(error=>{if(!missing(error))throw error;});await syncDirectory(published);}catch(error){throw storageError(error);}},
     verifyTemp,
+    async markTempForCollection(name,owner){
+      verifyTemp(name,owner);
+      // The active upload record still protects this name until its deletion checkpoint commits.
+      // Set the timestamp on the verified regular inode, including across a power loss.
+      const handle=await open(join(temporary,temp(name)),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
+        .catch(error=>{if(!missing(error))throw error;});
+      if(!handle)return;
+      try{
+        const info=await handle.stat();
+        if(!info.isFile())throw new ArtifactError("DELETE_DATA_UNVERIFIED");
+        await handle.utimes(info.atime,0);
+        await handle.sync();
+      }finally{await handle.close();}
+    },
     removeTemp,
     /** Перебирает temp последовательно; чужие имена и символические ссылки пропускает. */
     async *staleTemps(cutoffMs){
