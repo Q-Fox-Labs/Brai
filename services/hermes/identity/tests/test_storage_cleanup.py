@@ -46,8 +46,12 @@ class StorageCleanup(IsolatedAsyncioTestCase):
                 self.row.update(area=area,id=object_id,name=object_id)
                 self.items = [{k:self.row[k] for k in ('area','id','version')}]
                 self.turn('удали '+object_id,idx+2)
-                with patch.object(module,method,new_callable=AsyncMock,return_value={'status':'deleted'}) as remove:
-                    self.assertEqual((await self.run_remove())['items'][0]['status'],'deleted')
+                expected = 'active' if area == 'publication' else 'deleted'
+                with patch.object(module,method,new_callable=AsyncMock,return_value={'status':expected}) as remove:
+                    result = (await self.run_remove())['items'][0]
+                    self.assertEqual(result['status'],expected)
+                    if expected == 'active':
+                        self.assertIn('Отзыв публикации',result['message'])
                     remove.assert_awaited_once()
                     self.assertEqual(remove.await_args.args[:3],(self.broker,101,self.profile))
                 self.assertFalse(any(c['op']=='apply' for c in self.calls))

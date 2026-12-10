@@ -156,6 +156,8 @@ async def request(broker, uid, profile, params):
             if item['area'] == 'docker':
                 messages['busy'] = 'Docker сохранил объект. Его использует контейнер либо на образ ссылаются другие теги.'
             if item['area'] == 'publication':
-                messages['active'] = 'Сайт использует эту версию. Сначала снимите её с публикации или выберите другую.'
+                messages['active'] = ('Отзыв публикации ещё завершается. Повторите очистку после её остановки.'
+                                      if profile['role'] == 'guest' else
+                                      'Сайт использует эту версию. Сначала снимите её с публикации или выберите другую.')
             results.append({**item,**result,**({'message':messages[result['status']]} if result.get('status') in messages else {})})
         return {'status':'processed','items':results}
