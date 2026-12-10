@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import pwd
 from pathlib import Path
 import re
 import stat
@@ -102,6 +103,18 @@ async def service_call(config, profile, action, arguments):
         await writer.wait_closed()
 
 
+def verify_connector(account, uid):
+    if not isinstance(account, str) or not re.fullmatch(r'bvc-[a-z0-9][a-z0-9-]{0,26}', account):
+        raise PermissionError('Dedicated connector account required')
+    try:
+        record = pwd.getpwnam(account)
+    except KeyError:
+        raise PermissionError('Connector unavailable') from None
+    if (record.pw_uid != uid or record.pw_shell not in ('/usr/sbin/nologin', '/sbin/nologin')
+            or record.pw_dir != '/nonexistent'):
+        raise PermissionError('Connector binding changed')
+
+
 def isolated_service(broker):
     service_uid = broker.config.get('vaultServiceUid')
     if (type(service_uid) is not int or service_uid <= 0 or service_uid == broker.config['ingressUid']
@@ -161,6 +174,7 @@ async def delegated_call(broker, peer, params, *, read_grants, send=service_call
                 or not isinstance(entry.get('tokenSha256'), str)
                 or not hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(), entry['tokenSha256'])):
             raise PermissionError('Vault grant unavailable')
+        verify_connector(entry.get('connectorAccount'), peer)
         return entry
     async def current(entry):
         isolated_service(broker)

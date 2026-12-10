@@ -42591,10 +42591,27 @@ index e8904057..1f8d8922 100644
      handoff_thread_title: "Hermes——{title}"
      restarted: "♻ 网关已成功重启。你的会话继续有效。"
 diff --git a/agent/vault_store.py b/agent/vault_store.py
-index 11324489..33525b5c 100644
+index 11324489..d39d3ec4 100644
 --- a/agent/vault_store.py
 +++ b/agent/vault_store.py
-@@ -171,6 +171,7 @@ class VaultItemMeta:
+@@ -21,6 +21,7 @@ import json
+ import os
+ import re
+ import threading
++import ipaddress
+ import uuid
+ from contextlib import contextmanager, suppress
+ from dataclasses import dataclass
+@@ -143,6 +144,8 @@ def normalize_origin(url_or_origin: str) -> str:
+         raise VaultError(f"could not parse origin from {value!r}")
+     try:
+         port = parts.port
++        if parts.netloc.rsplit("@", 1)[-1].startswith("["):
++            host = f"[{ipaddress.IPv6Address(host).compressed}]"
+     except ValueError as exc:
+         raise VaultError(f"invalid port in origin {value!r}") from exc
+     if port is None or port == _DEFAULT_PORTS.get(scheme):
+@@ -171,6 +174,7 @@ class VaultItemMeta:
      # ``origin`` is the first/primary one). Fill matching stays exact-origin against
      # this list — no wildcard or subdomain inference is ever derived from it.
      allowed_origins: tuple = ()
@@ -42602,7 +42619,7 @@ index 11324489..33525b5c 100644
  
      def to_dict(self) -> dict[str, Any]:
          out = {
-@@ -183,6 +184,8 @@ class VaultItemMeta:
+@@ -183,6 +187,8 @@ class VaultItemMeta:
          if self.identifier is not None:
              out["identifier"] = self.identifier
              out["identifier_type"] = self.identifier_type
@@ -42611,7 +42628,7 @@ index 11324489..33525b5c 100644
          if self.has_otp:
              out["has_otp"] = True
          if len(self.allowed_origins) > 1:
-@@ -190,6 +193,26 @@ class VaultItemMeta:
+@@ -190,6 +196,26 @@ class VaultItemMeta:
          return out
  
  
@@ -42638,7 +42655,7 @@ index 11324489..33525b5c 100644
  class VaultStore:
      """Encrypted, profile-scoped vault under ``<HERMES_HOME>/vault/``."""
  
-@@ -307,11 +330,13 @@ class VaultStore:
+@@ -307,11 +333,13 @@ class VaultStore:
          label: str,
          secret: dict[str, Any],
          origin: Optional[str] = None,
@@ -42653,7 +42670,7 @@ index 11324489..33525b5c 100644
          identifier fields are NOT secret — they are moved into item metadata
          (the agent may see and type the identifier itself); only
          ``password`` stays in the encrypted secret payload. ``payment`` and
-@@ -326,9 +351,20 @@ class VaultStore:
+@@ -326,9 +354,20 @@ class VaultStore:
          identifier: Optional[str] = None
          identifier_type: Optional[str] = None
          secret = dict(secret)
@@ -42674,7 +42691,7 @@ index 11324489..33525b5c 100644
              norm_origin = normalize_origin(origin)
              id_type = secret.pop("identifier_type", None)
              if id_type not in LOGIN_IDENTIFIER_TYPES:
-@@ -336,13 +372,19 @@ class VaultStore:
+@@ -336,13 +375,19 @@ class VaultStore:
                      f"identifier_type must be one of {LOGIN_IDENTIFIER_TYPES}"
                  )
              identifier = str(secret.pop("identifier", "") or "").strip()
@@ -42697,7 +42714,7 @@ index 11324489..33525b5c 100644
          else:
              allowed = PAYMENT_FIELDS if kind == "payment" else ADDRESS_FIELDS
              secret = {k: str(v) for k, v in secret.items() if k in allowed and str(v or "").strip()}
-@@ -363,12 +405,38 @@ class VaultStore:
+@@ -363,12 +408,38 @@ class VaultStore:
              "identifier": identifier,
              "secret": dict(secret),
          }
@@ -42736,7 +42753,7 @@ index 11324489..33525b5c 100644
      def list_items(self) -> list[VaultItemMeta]:
          """Metadata-only listing. Secret payloads are never included."""
          with self._locked():
-@@ -412,7 +480,12 @@ class VaultStore:
+@@ -412,7 +483,12 @@ class VaultStore:
      @staticmethod
      def _meta(rec: dict[str, Any]) -> VaultItemMeta:
          identifier = rec.get("identifier")
@@ -42949,10 +42966,10 @@ index caf8fafb..0f0eba1c 100644
          "additionalProperties": true,
          "description": "One ``verification_events`` row (``agent/verification_evidence.py``).",
 diff --git a/tests/agent/test_vault_store.py b/tests/agent/test_vault_store.py
-index 3e5ce697..e6f99299 100644
+index 3e5ce697..fef1b49f 100644
 --- a/tests/agent/test_vault_store.py
 +++ b/tests/agent/test_vault_store.py
-@@ -47,3 +47,36 @@ def test_corrupt_vault_raises_vault_error_on_every_reader(tmp_path, op):
+@@ -47,3 +47,46 @@ def test_corrupt_vault_raises_vault_error_on_every_reader(tmp_path, op):
      }[op]
      with pytest.raises(VaultError):
          call()
@@ -42989,6 +43006,16 @@ index 3e5ce697..e6f99299 100644
 +    shutil.copyfile(two._vault_path, one._vault_path)
 +    with pytest.raises(VaultError):
 +        one.list_items()
++
++
++def test_ipv6_login_origin_preserves_literal_and_port():
++    from agent.vault_store import normalize_origin
++
++    literal = "https://[2001:db8::1:8443]"
++    endpoint = "https://[2001:db8::1]:8443"
++    assert normalize_origin(literal) == literal
++    assert normalize_origin(endpoint) == endpoint
++    assert normalize_origin("https://[2001:0db8::1]:443/enter") == "https://[2001:db8::1]"
 diff --git a/tests/tools/test_browser_vault.py b/tests/tools/test_browser_vault.py
 index 13663766..d7234073 100644
 --- a/tests/tools/test_browser_vault.py

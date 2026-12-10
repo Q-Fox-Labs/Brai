@@ -1,10 +1,8 @@
 """End-to-end Unix boundary test. Run as root only in a disposable CI Linux VM."""
 import asyncio
-import hashlib
 import json
 import os
 from pathlib import Path
-import secrets
 import sys
 import tempfile
 import unittest
@@ -13,6 +11,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from identity.broker import Broker, rpc_frame
 from identity.ipc import peer_uid
+from identity.vault_grant import change
 
 
 @unittest.skipUnless(os.getenv('BRAI_VAULT_DISPOSABLE_CI') == '1' and os.getuid() == 0,
@@ -27,31 +26,37 @@ class VaultProcesses(unittest.IsolatedAsyncioTestCase):
             state.mkdir(mode=0o700)
             os.chown(state, service_uid, service_uid)
             socket = state / 'service.sock'
-            private = root / 'private'
-            private.mkdir(mode=0o700)
-            grants = private / 'grants.json'
-            grant, token = secrets.token_hex(16), secrets.token_urlsafe(32)
-            connection = root / 'connection.json'
+            registry = root / 'brai-vault-connections/dev/grants.json'
+            registry.parent.mkdir(mode=0o700, parents=True)
+            registry.write_text('{"version":1,"grants":{}}')
+            registry.chmod(0o600)
             broker_socket = root / 'broker.sock'
-            connection.write_text(json.dumps(dict(socket=str(broker_socket), grant=grant, token=token)))
-            connection.chmod(0o600)
-            os.chown(connection, bb_uid, bb_uid)
+            config_path = root / 'brai-dev/identity/broker.json'
+            config_path.parent.mkdir(mode=0o700, parents=True)
             profiles = {uid: dict(userId=str(uuid.uuid4()), profileId=str(uuid.uuid4()),
-                                  role=role, generation=1, status='active')
+                                  role=role, generation=1, status='active', home=f'/home/{uid}',
+                                  telegramId=str(uid), homeScope=str(uid), memoryEpoch=str(uid),
+                                  authorId=str(uid), cubes=[str(uid)])
                         for uid, role in ((owner_uid, 'creator'), (other_uid, 'user'))}
+            profiles_path = config_path.with_name('registry.json')
+            profiles_path.write_text(json.dumps({'version':1, 'profiles':profiles}))
+            profiles_path.chmod(0o600)
+            configuration = dict(ingressUid=60105, vaultServiceUid=service_uid, vaultServiceSocket=str(socket),
+                                 vaultDelegationsPath=str(registry), registryPath=str(profiles_path), socketPath=str(broker_socket))
+            config_path.write_text(json.dumps(configuration))
+            config_path.chmod(0o600)
+            locations = {'config_root':root, 'client_root':root/'clients'}
+            connection = change('dev', 'pair', 'bvc-fixture', profiles[owner_uid]['profileId'], 'manage', **locations)
+            self.assertEqual(change('dev', 'pair', 'bvc-fixture', profiles[owner_uid]['profileId'], 'manage', **locations), connection)
+            with self.assertRaises(PermissionError):
+                change('dev', 'pair', 'bvc-fixture', profiles[other_uid]['profileId'], 'manage', **locations)
 
             class Auth:
                 async def call(self, method, params, *, timeout):
                     assert method == 'authorize'
                     return profiles[params['uid']].copy()
 
-            broker = Broker(dict(ingressUid=60105, vaultServiceUid=service_uid, vaultServiceSocket=str(socket),
-                                 vaultDelegationsPath=str(grants)), Auth())
-            broker.profiles = lambda: profiles
-            grants.write_text(json.dumps({'version': 1, 'grants': {grant: {
-                **profiles[owner_uid], 'workerUid': owner_uid, 'connectorUid': bb_uid, 'scopes': ['read', 'manage'],
-                'tokenSha256': hashlib.sha256(token.encode()).hexdigest()}}}))
-            grants.chmod(0o600)
+            broker = Broker(configuration, Auth())
 
             async def request(reader, writer):
                 try:
@@ -103,7 +108,7 @@ class VaultProcesses(unittest.IsolatedAsyncioTestCase):
                         check = await asyncio.create_subprocess_exec('/usr/bin/test', '-r', str(key),
                                                                      user=uid, group=uid, extra_groups=[])
                         self.assertEqual(await check.wait(), 1)
-                    grants.write_text('{"version":1,"grants":{}}')
+                    self.assertEqual(change('dev', 'revoke', 'bvc-fixture', **locations), 'revoked')
                     self.assertIn('error', await client(bb_uid, 'vault_mcp', 'brai_vault_accounts', {}))
             finally:
                 if daemon.returncode is None:

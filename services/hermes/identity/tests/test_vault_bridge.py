@@ -5,6 +5,8 @@ from pathlib import Path
 import secrets
 import sys
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from identity.vault_bridge import delegated_call, validate_action
@@ -30,13 +32,17 @@ class Broker:
 class VaultConnections(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.broker = Broker()
+        verify = patch('identity.vault_bridge.pwd.getpwnam', side_effect=lambda name: SimpleNamespace(
+            pw_uid=int(name.removeprefix('bvc-')), pw_dir='/nonexistent', pw_shell='/usr/sbin/nologin'))
+        verify.start()
+        self.addCleanup(verify.stop)
         self.grants = {'version': 1, 'grants': {}}
         self.connections = []
         for worker, connector in ((21, 31), (22, 32)):
             profile = self.broker.accounts[worker]
             token = secrets.token_urlsafe(32)
             grant = secrets.token_hex(16)
-            self.grants['grants'][grant] = {**profile, 'workerUid': worker, 'connectorUid': connector,
+            self.grants['grants'][grant] = {**profile, 'workerUid': worker, 'connectorUid': connector, 'connectorAccount': f'bvc-{connector}',
                 'tokenSha256': hashlib.sha256(token.encode()).hexdigest(), 'scopes': ['read', 'manage']}
             self.connections.append({'grant': grant, 'token': token, 'action': 'list', 'arguments': {}})
 
