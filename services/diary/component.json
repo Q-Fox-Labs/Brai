@@ -107,7 +107,8 @@
       "services/diary/src/retry-transcription.mjs"
     ],
     "smokeImports": [
-      "services/diary/src/domain.mjs"
+      "services/diary/src/domain.mjs",
+      "services/diary/src/adapters.mjs"
     ],
     "systemRequirements": [
       "Node.js 24.22.1",
