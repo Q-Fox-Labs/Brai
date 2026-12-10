@@ -1,6 +1,7 @@
 # ABOUTME: Хранит состояние одного владельца, порции наблюдений и квитанции передачи.
 # ABOUTME: Файл для восстановления строится из того же зафиксированного хода, что и очередь.
 """Приватное состояние экземпляра Watcher."""
+import fcntl
 import hashlib
 import json
 import os
@@ -37,7 +38,10 @@ class Store:
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO identity VALUES(1,?)", (str(uuid.uuid4()),))
         self.instance = self.db.execute("SELECT instance FROM identity").fetchone()[0]
-        self.sync_file()
+        # Короткая общая секция защищает восстановление проекции от параллельного commit.
+        with (self.root / "checkpoint.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self._sync_file()
 
     def state(self):
         return self.db.execute("SELECT * FROM state WHERE singleton=1").fetchone()
@@ -78,10 +82,38 @@ class Store:
             self.db.execute("UPDATE sources SET position=?,error=NULL,urgent=MAX(urgent,?) WHERE source=?",
                             (encoded(batch["position"]), int(bool(batch.get("urgent"))), source))
 
+    def restrict_sources(self, allowed):
+        removed = [row[0] for row in self.db.execute("SELECT source FROM sources") if row[0] not in allowed]
+        if not removed:
+            return
+        with self.db:
+            self.db.executemany("DELETE FROM sources WHERE source=?", ((s,) for s in removed))
+            self.db.executemany("DELETE FROM observations WHERE source=?", ((s,) for s in removed))
+            self.db.execute("DELETE FROM retained_refs")
+            self.db.execute("UPDATE observations SET processed=0 WHERE source!='watcher'")
+            self.db.execute("UPDATE state SET history='[]',checkpoint='',next_check=NULL")
+            self.db.execute("UPDATE findings SET status='withdrawn' WHERE status='pending'")
+        self.sync_file()
+
     def failed(self, source, code):
         with self.db:
             self.db.execute("""INSERT INTO sources(source,error) VALUES(?,?)
                 ON CONFLICT(source) DO UPDATE SET error=excluded.error""", (source, code))
+
+    def current_ref(self, key, *, allow_baseline=True):
+        try:
+            source, ref, version = json.loads(key)
+        except (ValueError, TypeError):
+            return False
+        if source == "watcher":
+            return False
+        row = self.db.execute("SELECT version,entry FROM observations WHERE source=? AND ref=? ORDER BY seq DESC LIMIT 1",
+                              (source, ref)).fetchone()
+        if not row or row["version"] != version:
+            return False
+        item = json.loads(row["entry"])
+        return not (item.get("removed") or item.get("change", {}).get("op") == "remove"
+                    or (not allow_baseline and item.get("baseline")))
 
     def pending(self):
         return self.db.execute("SELECT seq,entry FROM observations WHERE processed=0 ORDER BY seq")
@@ -91,6 +123,11 @@ class Store:
 
     def sync_file(self):
         """После остановки между commit и rename достроить файл по зафиксированному состоянию."""
+        with (self.root / "checkpoint.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self._sync_file()
+
+    def _sync_file(self):
         path = self.root / "WATCHER_STATE.md"
         content = self.state()["checkpoint"]
         if path.is_file() and path.read_text(encoding="utf-8") == content:
@@ -100,6 +137,11 @@ class Store:
             temp.flush()
             os.fsync(temp.fileno())
         os.replace(temp.name, path)
+        directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
     def complete(self, processed, history, checkpoint, next_check, findings, window, slot):
         with self.db:
@@ -120,7 +162,7 @@ class Store:
 
     def ready(self):
         return [dict(row) for row in self.db.execute(
-            "SELECT id,payload FROM findings WHERE status='pending' ORDER BY rowid")]
+            "SELECT id,payload FROM findings WHERE status='pending' ORDER BY rowid LIMIT 1")]
 
     def begin_delivery(self, ident):
         with self.db:

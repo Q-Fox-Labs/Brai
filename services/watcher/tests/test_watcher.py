@@ -1,6 +1,7 @@
 # ABOUTME: Проверяет расписание профилей, единственный обход и восстановление после передачи.
 # ABOUTME: Синтетические данные не требуют Telegram, подписки или пользовательских записей.
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -42,7 +43,7 @@ class WatcherTest(unittest.TestCase):
     def test_profile_slots(self):
         self.assertEqual([slot_start(1501, i, 10) for i in range(3)], [1500,1650,1800])
         self.assertEqual(slot_start(27, 24, 25), 1440)
-        self.assertNotIn("active", wake_reasons(10800,0,None,"w","UTC",False,False))
+        self.assertNotIn("active", wake_reasons(10800,0,None,"w","UTC",False))
 
     def test_checkpoint_ingest_and_outbox(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -85,3 +86,58 @@ class WatcherTest(unittest.TestCase):
             self.assertIsNone(state.position("timeline"))
             self.assertEqual(state.position("dialogues"), "d")
             self.assertIsNone(state.state()["window"])
+
+
+class RecoveryTest(unittest.TestCase):
+    def test_sqlite_backup_recovers_checkpoint_position_and_transfer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            live = Store(Path(tmp) / "alice")
+            other = Store(Path(tmp) / "bob")
+            ports = Ports()
+            ports.batches["dialogues"] = {"position":"page","entries":[{"ref":"M2","version":"v1","text":"срок"}]}
+            observe(live, ports, 3600, 3600, "UTC", None)
+            finding, = live.ready()
+            self.assertTrue(live.begin_delivery(finding["id"]))
+            target = Path(tmp) / "restored"
+            target.mkdir()
+            copy = sqlite3.connect(target / "watcher.sqlite")
+            live.db.backup(copy)
+            copy.close()
+            live.db.close()
+            restored = Store(target)
+            self.assertEqual(restored.state()["history"], json.dumps(
+                [m["content"] for m in ports.answers[0][1:-1]], ensure_ascii=False, separators=(",", ":")))
+            self.assertEqual(restored.instance, live.instance)
+            self.assertEqual(restored.position("dialogues"), "page")
+            self.assertEqual(restored.checkpoint(), "Жду решения")
+            self.assertNotEqual(restored.instance, other.instance)
+            self.assertIsNone(other.position("dialogues"))
+            self.assertEqual(other.checkpoint(), "")
+            self.assertFalse(restored.ready())
+            restored.receipt(finding["id"], {"accepted":True})
+            self.assertFalse(restored.ready())
+            restored.db.close()
+            other.db.close()
+
+    def test_baseline_and_disconnection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            st = Store(tmp)
+            ports = Ports()
+            ports.batches["mail"] = {"position":"first","entries":[{"ref":"letter","version":"1","baseline":True}]}
+            self.assertEqual(observe(st, ports, 0, 0, "UTC", None)["findings"], 0)
+            self.assertEqual(st.ready(), [])
+            st.restrict_sources({"dialogues"})
+            self.assertEqual(st.checkpoint(), "")
+            self.assertIsNone(st.position("mail"))
+            self.assertFalse(st.current_ref('["mail","letter","1"]'))
+            st.db.close()
+
+    def test_sleep_still_reviews_both_local_half_days(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            st = Store(tmp)
+            ports = Ports()
+            ports.batches["timeline"] = {"position":{"timezone":"Europe/Moscow"},"entries":[]}
+            for when,status in [(0,"analyzed"), (1500,"quiet"), (32400,"analyzed"), (33900,"quiet")]:
+                self.assertEqual(observe(st, ports, when, when, "UTC", None)["status"], status)
+            self.assertEqual(len(ports.answers), 2)
+            st.db.close()

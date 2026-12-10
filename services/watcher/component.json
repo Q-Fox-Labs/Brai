@@ -50,7 +50,7 @@
       "-s",
       "-P",
       "-B",
-      "services/watcher/runner.py"
+      "runner.py"
     ]
   },
   "deploy": {

@@ -20,7 +20,7 @@ def review_window(now, timezone):
     return f"{local.date().isoformat()}/{local.hour // 12}"
 
 
-def wake_reasons(now, last_human, next_check, completed_window, timezone, has_items, urgent):
+def wake_reasons(now, last_human, next_check, completed_window, timezone, urgent):
     reasons = []
     if last_human is not None and 0 <= now - last_human < ACTIVE:
         reasons.append("active")

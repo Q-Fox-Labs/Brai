@@ -7,10 +7,11 @@ from .context import CONTEXT_LIMIT, INSTRUCTIONS, encoded
 
 
 class Model:
-    def __init__(self, name, reserve, limit=CONTEXT_LIMIT):
+    def __init__(self, name, reserve, limit=CONTEXT_LIMIT, instance=None):
         if not name or not 0 < reserve < limit <= CONTEXT_LIMIT:
             raise ValueError("invalid model context policy")
         self.name, self.reserve, self.limit = name, reserve, limit
+        self.instance = instance
         try:
             import tiktoken
             self.encoding = tiktoken.encoding_for_model(name)
@@ -32,6 +33,9 @@ class Model:
             raise ValueError("watcher model input exceeds context")
         payload = {"model": self.name, "instructions": messages[0]["content"],
                    "input": messages[1:], "store": False, "stream": True}
+        if self.instance:
+            purpose = "observe" if messages[0]["content"] == INSTRUCTIONS else "summary"
+            payload["prompt_cache_key"] = f"watcher-{self.instance}-{purpose}"
         # Сервер подписки может не принимать max_output_tokens; контекст зарезервирован до запроса.
         conn = http.client.HTTPConnection("127.0.0.1", 18080)
         try:
@@ -41,7 +45,7 @@ class Model:
             if resp.status != 200:
                 raise ConnectionError("profile model refused Watcher")
             used_input = self.count(messages)
-            generated = ""
+            generated_bytes = 0
             for raw in resp:
                 if not raw.startswith(b"data:"):
                     continue
@@ -50,10 +54,13 @@ class Model:
                     break
                 event = json.loads(raw)
                 if event.get("type") == "response.output_text.delta":
-                    generated += event["delta"]
-                    if used_input + self.count([{"role":"assistant","content":generated}]) > self.limit:
+                    generated_bytes += len(event["delta"].encode("utf-8"))
+                    if used_input + generated_bytes > self.limit:
                         raise ValueError("watcher response exceeds remaining context")
                 if event.get("type") == "response.completed":
+                    usage = event["response"].get("usage") or {}
+                    if usage.get("total_tokens", 0) > self.limit:
+                        raise ValueError("watcher provider context usage exceeded")
                     output = event["response"]["output"]
                     return "".join(part["text"] for item in output if item.get("type") == "message"
                                    for part in item["content"] if part.get("type") == "output_text")

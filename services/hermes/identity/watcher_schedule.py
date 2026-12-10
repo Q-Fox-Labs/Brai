@@ -18,6 +18,7 @@ class WatcherSchedule:
                                         resolver._account, watcher=True)
         self.tasks = {}
         self.finished = {}
+        self.attempted = {}
         self.members = {}
         self.epoch = None
         self.db.executescript("""
@@ -46,6 +47,7 @@ class WatcherSchedule:
         if epoch != self.epoch:
             cold = self.epoch is None
             self.epoch = epoch
+            self.attempted.clear()
             self.finished = {k:v for k,v in self.finished.items() if k in allowed}
             self.members = {k:epoch + WINDOW * i / len(allowed) for i,k in enumerate(sorted(allowed))}
             if cold:
@@ -57,10 +59,12 @@ class WatcherSchedule:
             profile = allowed[owner]
             row = self.db.execute("SELECT next_check FROM watcher_profiles WHERE owner=?", (owner,)).fetchone()
             due = row[0] if row else None
-            if self.finished.get(owner) == slot:
-                if due is None or due > now:
-                    continue
-            task = asyncio.create_task(self.run(profile, slot, min(slot, due) if due else slot))
+            when = slot if self.finished.get(owner) != slot else None
+            if due is not None and self.attempted.get(owner) != due:
+                when = min(when, due) if when is not None else due
+            if when is None or when >= epoch + WINDOW:
+                continue
+            task = asyncio.create_task(self.run(profile, slot, when, due))
             self.tasks[owner] = task
             def done(future, key=owner):
                 self.tasks.pop(key, None)
@@ -73,15 +77,20 @@ class WatcherSchedule:
             task.cancel()
         await asyncio.gather(*tuple(self.tasks.values()), return_exceptions=True)
 
-    async def run(self, profile, slot, when):
+    async def run(self, profile, slot, when, due):
         await asyncio.sleep(max(0, when-time.time()))
         if self.host._startup_held() or getattr(self.host.release_gate, "operation", None) is not None:
             return
+        owner = self.host.ledger.owner(profile)
+        regular = time.time() >= slot
+        if regular:
+            self.finished[owner] = slot
+        if due is not None and due <= time.time():
+            self.attempted[owner] = due
         chat = str(profile["telegramId"])
         current = await self.host._account(profile, chat)
         if current.get("role") not in ROLES or current.get("generation") != profile.get("generation"):
             return
-        owner = self.host.ledger.owner(profile)
         self.db.execute("INSERT OR IGNORE INTO watcher_profiles(owner) VALUES(?)", (owner,))
         self.db.execute("""INSERT OR IGNORE INTO watcher_connections(owner,source,enabled)
             SELECT ?,id,1 FROM sys_watcher_sources WHERE mandatory=1""", (owner,))
@@ -95,8 +104,7 @@ class WatcherSchedule:
         async def transfer(ident, thread="", finding=None, query=False):
             return await peer.call("watcher.handoff", {"owner":profile["userId"],"ident":ident,
                                    "thread":thread,"finding":finding,"query":query}, timeout=None)
-        result = await call({"operation":"tick","slot":slot,"last_human":last,"timezone":"UTC","catalog":catalog})
-        self.finished[owner] = slot
+        result = await call({"operation":"tick","slot":slot if regular else when,"last_human":last,"timezone":"UTC","catalog":catalog})
         if result.get("status") not in ("quiet","analyzed","waiting"):
             return
         self.db.execute("UPDATE watcher_profiles SET next_check=? WHERE owner=?", (result.get("due"),owner))
@@ -109,9 +117,9 @@ class WatcherSchedule:
             current = await self.host._account(profile, chat)
             if current.get("role") not in ROLES or current.get("generation") != profile.get("generation"):
                 return
-            thread = await self.topics.ensure(profile, chat, validate=True)
-            self.host.authorize_delivery(profile, "send", {"chat_id":chat,"metadata":{"thread_id":thread}})
             if (await call({"operation":"begin","id":item["id"],"catalog":catalog}))["reserved"]:
+                thread = await self.topics.ensure(profile, chat, validate=True)
+                self.host.authorize_delivery(profile, "send", {"chat_id":chat,"metadata":{"thread_id":thread}})
                 outcome = await transfer(item["id"], thread, json.loads(item["payload"]))
                 if outcome["state"] in ("accepted", "blocked"):
                     await call({"operation":"receipt","id":item["id"],"receipt":{"accepted":outcome["state"]=="accepted"}})

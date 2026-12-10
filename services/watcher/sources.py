@@ -32,6 +32,8 @@ class Sources:
         self.turn = str(uuid.uuid5(uuid.UUID(instance), str(slot)))
 
     def read(self, source, position):
+        if source.get("endpoint", "brai") != "brai":
+            raise ValueError("source requires a registered profile broker endpoint")
         name = source["id"]
         request_id = str(uuid.uuid5(uuid.UUID(self.turn), encoded([name, position])))
         if name == "dialogues":
@@ -43,13 +45,17 @@ class Sources:
             if "context_error" in reply or "context" not in reply:
                 raise ConnectionError("dialogues incomplete")
             receipt = raw.get("_meta", {}).get("brai_dialogues_delivery")
-            if receipt is None and reply["context"] is None and position:
-                receipt = position["receipt"]
+            if receipt is None and reply["context"] is None:
+                receipt = position["receipt"] if position else "start"
             if not receipt:
                 raise ValueError("dialogues receipt absent")
             entries = []
             for line in (reply["context"] or "").splitlines():
-                match = re.match(r"^(-?)(T[0-9]+)(?:\s|$)", line)
+                match = re.match(r"^(-?)([TM][0-9]+)(?:\s|$)", line)
+                if not match and line.startswith('Ход "D'):
+                    dialogue = re.match(r'^Ход "(D[0-9]+)"', line)
+                    if dialogue:
+                        entries.append({"ref": dialogue[1], "version": digest(line), "summary": line, "baseline": position is None})
                 if match:
                     entries.append({"ref": match[2], "version": digest([receipt, line]),
                                     "summary": line, "removed": bool(match[1]), "baseline": position is None})
@@ -57,7 +63,8 @@ class Sources:
 
         if name != "timeline":
             args = {"cursor": position, "request_id": request_id}
-            return unwrap(self.broker("tools.call", {"name": source["poll"], "args": args}))
+            raw = self.broker("tools.call", {"name": source["poll"], "args": args})
+            return raw if isinstance(raw, dict) and "entries" in raw and "position" in raw else unwrap(raw)
 
         args = {"request_id": request_id}
         if position:
@@ -103,9 +110,18 @@ class Sources:
         if name == "dialogues" and re.fullmatch(r"T[0-9]+", ref) and "topic_get" in source["details"]:
             return unwrap(self.broker("tools.call", {"name":"dialogues_exchange","args":{
                 "action":"topic_get","arguments":{"request_id":request,"topic_id":ref}}}))
+        if name == "dialogues" and re.fullmatch(r"[DM][0-9]+", ref):
+            op, args = ("read_many", {"message_ids":[ref]}) if ref[0] == "M" else ("dialogue_get", {"dialogue_id":ref})
+            if op not in source["details"]:
+                raise PermissionError("detail operation not registered")
+            return unwrap(self.broker("tools.call", {"name":"dialogues_exchange","args":{
+                "action":op,"arguments":{"request_id":request, **args}}}))
         if name == "timeline" and "timeline_get" in source["details"]:
             return unwrap(self.broker("watcher.timeline", {"name":"timeline_get","args":{"event_id":ref},
                                                           "instance":self.instance,"turn":self.turn}))
         if name not in ("timeline","dialogues") and source["details"]:
-            return unwrap(self.broker("tools.call", {"name":source["details"][0],"args":{"ref":ref}}))
+            raw = self.broker("tools.call", {"name":source["details"][0],"args":{"ref":ref}})
+            if isinstance(raw, dict) and not {"isError", "content", "structuredContent"}.intersection(raw):
+                return raw
+            return unwrap(raw)
         raise PermissionError("detail operation not registered")

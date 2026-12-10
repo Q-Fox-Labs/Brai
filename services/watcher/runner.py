@@ -66,8 +66,9 @@ def main():
     cfg = load_config()
     name = cfg["model"]["default"]
     from agent.model_metadata import get_model_context_length
-    window = min(CONTEXT_LIMIT, get_model_context_length(name, base_url="http://127.0.0.1:18080/model/v1"))
-    model = Model(name, 1, window)
+    window = min(CONTEXT_LIMIT, get_model_context_length(name, base_url="http://127.0.0.1:18080/model/v1",
+                 config_context_length=cfg["model"].get("context_length")))
+    model = Model(name, 1, window, store.instance)
     # Резерв масштабируется по фактическому полному файлу, который надо вернуть в JSON.
     model.reserve = model.count([{"role":"assistant","content":json.dumps(
         {"state":store.checkpoint(), "next_check":None, "findings":[]}, ensure_ascii=False)}])

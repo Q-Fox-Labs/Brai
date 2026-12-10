@@ -24,10 +24,10 @@ def parse_result(raw, known, now):
             raise ValueError("invalid next wake time")
         due = stamp.timestamp()
     for finding in value["findings"]:
-        if not isinstance(finding.get("text"), str) or not finding["text"].strip():
+        if not isinstance(finding, dict) or not isinstance(finding.get("text"), str) or not finding["text"].strip():
             raise ValueError("empty finding")
         refs = finding.get("refs")
-        if not isinstance(refs, list) or not refs or any(ref not in known for ref in refs):
+        if not isinstance(refs, list) or not refs or any(not isinstance(ref, str) or not known(ref) for ref in refs):
             raise ValueError("unknown finding references")
         if finding.get("related") is not None and not isinstance(finding["related"], str):
             raise ValueError("invalid related finding")
@@ -67,7 +67,9 @@ def observe(store, ports, now, slot, timezone, last_human):
         is_slot = current["last_slot"] is None or slot > current["last_slot"]
         if not is_slot and (due is None or due > now):
             return {"status": "waiting", "due": due}
-        full = collect(store, ports.sources(), ports.read)
+        catalog = {s["id"]: s for s in ports.sources()}
+        store.restrict_sources(catalog)
+        full = collect(store, catalog.values(), ports.read)
         if not full:
             # Источник может отвечать отказом вследствие отзыва прав. Сохраняем
             # курсоры доступных соседей, но не передаём прежнюю память модели.
@@ -75,29 +77,35 @@ def observe(store, ports, now, slot, timezone, last_human):
         store.sync_file()
         current = store.state()
         due = current["next_check"]
-        pending = [(row[0], json.loads(row[1])) for row in store.pending()]
         timeline = store.position("timeline")
         if isinstance(timeline, dict):
             timezone = timeline.get("timezone") or timezone
         window = review_window(now, timezone)
         urgent = store.db.execute("SELECT 1 FROM sources WHERE urgent=1").fetchone()
-        reasons = wake_reasons(now, last_human, due, current["window"], timezone, bool(pending), urgent)
+        reasons = wake_reasons(now, last_human, due, current["window"], timezone, urgent)
         if not reasons:
             with store.db:
                 store.db.execute("UPDATE state SET last_slot=?,window=COALESCE(?,window)",
-                                 (slot, window if full and not pending else None))
+                                 (slot, None))
             return {"status": "quiet", "due": due, "complete": full}
         history = json.loads(current["history"])
-        items = [{"key": reference(item), "data": item} for _, item in pending]
-        if not items:
-            items = [{"reasons": reasons}]
-        messages, history, used = build_context(history, items, store.checkpoint(), ports.count,
+        selected = []
+        def items():
+            for seq, entry in store.pending():
+                item = json.loads(entry)
+                selected.append((seq, item))
+                yield {"key": reference(item), "data": item}
+            if not selected:
+                yield {"reasons": reasons}
+
+        messages, history, used = build_context(history, items(), store.checkpoint(), ports.count,
                                                  ports.reserve, ports.summarize, getattr(ports, "limit", 300_000))
-        known = {reference(item) for _, item in pending[:used] if item["source"] != "watcher" and not item.get("removed") and item.get("change", {}).get("op") != "remove"}
-        # Открытая находка может получить продолжение после перерыва без новых записей.
-        known.update(row[0] for row in store.db.execute("SELECT ref FROM retained_refs") if json.loads(row[0])[0] != "watcher")
+        consumed = selected[:used]
+        observed = {reference(item) for _, item in consumed}
+        def known(key):
+            return (key in observed or store.db.execute("SELECT 1 FROM retained_refs WHERE ref=?", (key,)).fetchone()
+                    is not None) and store.current_ref(key) and json.loads(key)[0] in catalog
         expanded = set()
-        catalog = {s["id"]:s for s in ports.sources()}
         while True:
             reply = ports.analyze(messages)
             command = json.loads(reply)
@@ -107,7 +115,7 @@ def observe(store, ports, now, slot, timezone, last_human):
                 raise ValueError("invalid detail selection")
             details = []
             for key in command["read"]:
-                if key not in known or key in expanded:
+                if not isinstance(key, str) or not known(key) or key in expanded:
                     raise ValueError("unknown or repeated Watcher detail")
                 source, ref, _ = json.loads(key)
                 detail = ports.detail(catalog[source], ref)
@@ -121,7 +129,8 @@ def observe(store, ports, now, slot, timezone, last_human):
         checkpoint, next_check, findings = parse_result(reply, known, now)
         if not ports.state_fits(checkpoint):
             raise ValueError("checkpoint exceeds model context")
-        consumed = pending[:used]
+        # Архивный снимок может описывать обстоятельства, но сам не инициирует сообщение.
+        findings = [f for f in findings if "due" in reasons or any(store.current_ref(ref, allow_baseline=False) for ref in f["refs"])]
         store.complete([seq for seq, _ in consumed], history, checkpoint, next_check, findings,
-                       window if full and len(consumed) == len(pending) else None, slot)
+                       window if full and len(consumed) == len(selected) else None, slot)
         return {"status": "analyzed", "due": next_check, "complete": full, "findings": len(findings)}

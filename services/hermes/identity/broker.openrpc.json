@@ -7,6 +7,51 @@
   },
   "methods": [
     {
+      "name": "watcher.timeline",
+      "summary": "Личный UID DEV. Чтение по действующей привязке Auth и защищённому маршруту Timeline.",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "enum": [
+              "timeline_turn",
+              "timeline_get"
+            ]
+          }
+        },
+        {
+          "name": "args",
+          "required": true,
+          "schema": {
+            "type": "object"
+          }
+        },
+        {
+          "name": "instance",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "turn",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object"
+        }
+      }
+    },
+    {
       "name": "storage.files",
       "description": "List metadata for the authenticated owner. Filters apply across both sources before paging; cursors bind the owner and original query.",
       "paramStructure": "by-name",
