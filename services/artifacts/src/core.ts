@@ -112,12 +112,11 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
     // A ready resumable upload can retain a historical tempName for HEAD after unlink.
     // Only an unfinished upload (or its saved cleanup intent) owns temporary bytes.
     const unfinished=a.sizeBytes===null;
-    const cleanup=deletion?.cleanup ?? (unfinished ? {
+    const cleanup=record.cleanup ?? (unfinished ? {
       tempNames:[...new Set([publication?.tempName,partial?.tempName].filter((name):name is string=>!!name))],
       hasPublication:!!publication
     } : undefined);
     if(cleanup){
-      if(!deletion)throw new ArtifactError("DELETE_DATA_UNVERIFIED");
       for(const name of cleanup.tempNames){
         try{files.verifyTemp(name,a);}
         catch(error){
@@ -131,13 +130,13 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
       if(existing && (!cleanup.hasPublication || existing.sizeBytes!==expected.sizeBytes || existing.sha256!==expected.sha256))
         throw new ArtifactError("DELETE_DATA_UNVERIFIED");
       if(unfinished){
-        const fingerprint=deletion.fingerprint ?? publication ?? (partial?.offset
+        const fingerprint=deletion?.fingerprint ?? publication ?? (partial?.offset
           ? await files.inspectTemp(partial.tempName,partial.offset) : {sizeBytes:0,sha256:createHash("sha256").digest("hex")});
         for(const name of cleanup.tempNames)await files.markTempForCollection(name,a);
         a.sizeBytes=fingerprint.sizeBytes;
         a.sha256=fingerprint.sha256;
-        deletion.cleanup=cleanup;
-        delete deletion.fingerprint;
+        record.cleanup=cleanup;
+        if(deletion)delete deletion.fingerprint;
       }
     }
     if(a.status!=="deleting" || unfinished || publication || partial){
@@ -149,7 +148,7 @@ export function createArtifactsCore({store,files,config,now=Date.now}:CoreOption
     }
     for(const name of cleanup?.tempNames ?? [])await files.removeTemp(name);
     await files.remove(a.artifactId);
-    if(deletion)delete deletion.cleanup;
+    delete record.cleanup;
     a.status="deleted"; a.deletedAt=date();
     await save(session,record);
     return view(record);
