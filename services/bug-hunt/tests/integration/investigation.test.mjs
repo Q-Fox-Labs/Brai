@@ -242,11 +242,34 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal((await store.operatorProblems(reviewer,{action:'problem-cases',problem_id:linkedProblem.problem_id})).items[0].problem_title,linkInput.explanation);
   assert.equal((await store.linkInvestigations(service,linkInput)).replayed,true);
   assert.equal((await store.operatorProblems(reviewer,{action:'problem-cases',problem_id:linkedProblem.problem_id})).items.length,2);
+  const addLaterFinding=async(operation,fact,source='functional-check:catalog-fixture')=>{
+   const obs=await store.report(principal,{request_id:randomUUID(),observation:{...input.observation,operation}},noEvidence);
+   const job=await store.claimInvestigation(service,{request_id:randomUUID(),case_id:obs.case_id,batch_id:randomUUID()});
+   const evidence={...result.evidence[0],source,fact};
+   await store.finishInvestigation(service,'complete',{request_id:randomUUID(),investigation_id:job.investigation_id,result:{...result,evidence:[evidence]}});
+   return {id:job.investigation_id,caseId:obs.case_id};
+  };
+  const unnamed=[];
+  for(const op of ['one unspecified probe','another unspecified probe']){
+   unnamed.push(await addLaterFinding(op,'Failure','functional-check:   '));
+  }
+  await assert.rejects(store.linkInvestigations(service,{...linkInput,request_id:randomUUID(),representative:unnamed[0].caseId,
+   investigation_ids:unnamed.map(item=>item.id)}),{code:'REVISION_CONFLICT'});
+  const specificMismatch=await addLaterFinding('same check, different observed result','Different error in that probe');
+  await assert.rejects(store.linkInvestigations(service,{...linkInput,request_id:randomUUID(),
+   investigation_ids:[...linkInput.investigation_ids,specificMismatch.id]}),{code:'REVISION_CONFLICT'});
+  const later=await addLaterFinding('same test run recorded later',result.evidence[0].fact);
+  const extended=await store.linkInvestigations(service,{...linkInput,request_id:randomUUID(),
+   investigation_ids:[...linkInput.investigation_ids,later.id]});
+  assert.equal(extended.problem_id,linkedProblem.problem_id);
+  assert.equal(extended.members,3);
   await store.review(reviewer,{request_id:randomUUID(),case_id:links[0].case_id,expected_revision:1,review_state:'triaged',explanation:'New revision for an independent finding'});
   const changedJob=await store.claimInvestigation(service,{request_id:randomUUID(),case_id:links[0].case_id,batch_id:randomUUID()});
   await store.finishInvestigation(service,'complete',{request_id:randomUUID(),investigation_id:changedJob.investigation_id,result});
   const oldProblem=await store.operatorProblems(reviewer,{action:'problem-cases',problem_id:linkedProblem.problem_id});
-  assert.deepEqual(oldProblem.items.map(row=>row.id),[links[1].case_id]);
+  assert.equal(oldProblem.items.length,2);
+  assert.ok(oldProblem.items.some(row=>row.id===links[1].case_id));
+  assert.ok(oldProblem.items.some(row=>row.investigation_id===later.id));
   const newProblem=await store.operatorProblems(reviewer,{action:'problem-cases',problem_id:links[0].case_id});
   assert.deepEqual(newProblem.items.map(row=>row.investigation_id),[changedJob.investigation_id]);
   const reviewedTasks=[];
