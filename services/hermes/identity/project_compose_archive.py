@@ -16,7 +16,7 @@ import sys
 
 from . import project_execution as execution
 from .project_compose import _database
-from .project_compose_runtime import _docker_socket, _quota
+from .project_compose_runtime import _docker_socket, _quota, _verify_graph
 from .storage_cleanup import context
 from .storage_project_file import OPERATOR
 
@@ -232,9 +232,7 @@ def _held(profile, settings):
             yield None
             return
         held.callback(os.close,source)
-        info = os.fstat(source)
-        if info.st_uid != account.pw_uid or stat.S_IMODE(info.st_mode) != 0o700 or _quota(source,directory=True) != pid:
-            raise PermissionError('Unverified owner storage or project quota')
+        _verify_graph(source,account,os.fstat(parent_fd).st_dev,pid)
         yield parent_fd,key,source,open_entry,freeze
 
 

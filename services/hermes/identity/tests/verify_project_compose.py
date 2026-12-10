@@ -61,9 +61,40 @@ def verify_sql(run_id, phase, wait):
     raise RuntimeError('The isolated SQL client did not confirm its query through the private network')
 
 
+def verify_inventory(wait):
+    """The owner sees the PostgreSQL image, its persistent volume, and the Engine total."""
+    cursor = None
+    records = []
+    until = time.monotonic() + wait
+    while time.monotonic() < until:
+        page = call('storage_files', area='docker', limit=1, **({'cursor':cursor} if cursor else {}))
+        if page['status'] == 'ready':
+            if 'docker' in page['missing']:
+                raise RuntimeError('The storage catalog could not read the owner Docker')
+            records.extend(page['items'])
+            if not page.get('nextCursor'):
+                break
+        elif page['status'] != 'building' or not page.get('nextCursor'):
+            raise RuntimeError('Unexpected Docker catalog response')
+        cursor = page['nextCursor']
+        if page['status'] == 'building':
+            time.sleep(.1)
+    else:
+        raise RuntimeError('The owner Docker storage catalog did not finish')
+    def has_size(row):
+        return type(row.get('sizeBytes')) is int and row['sizeBytes'] > 0
+    if not any(r['id'] == 'engine' and has_size(r) for r in records):
+        raise RuntimeError('The owner Docker usage is missing')
+    if not any(r['id'].startswith('sha256:') and IMAGE in r['name'].split(', ') and has_size(r) for r in records):
+        raise RuntimeError('The catalog does not contain the loaded PostgreSQL image')
+    if not any(r['id'].startswith('volume:') and r.get('project') == PROJECT and r['name'] == 'pgdata'
+               and has_size(r) for r in records):
+        raise RuntimeError('The catalog does not contain the populated PostgreSQL volume')
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('phase',choices=('create','prepare','verify','stop','remove'))
+    parser.add_argument('phase',choices=('create','prepare','verify','inventory','stop','remove'))
     parser.add_argument('run_id',type=uuid.UUID)
     parser.add_argument('--worker-uid',type=int,required=True)
     parser.add_argument('--wait',type=float,default=45)
@@ -80,6 +111,10 @@ def main():
         if PROJECT in projects:
             raise RuntimeError('The PostgreSQL smoke requires an unused disposable project')
         call('personal_project',action='create',project=PROJECT)
+    elif phase == 'inventory':
+        if app.get('state') != 'running' or app.get('requestId') not in ids.values():
+            raise RuntimeError('Prepare the disposable PostgreSQL stack before inspecting its storage')
+        verify_inventory(args.wait)
     elif phase in ids:
         if phase == 'prepare':
             fields = {'archive':ARCHIVE,'requestId':revision(run_id,'import')}

@@ -106,14 +106,14 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_compose_connects_only_to_verified_rootless_socket_and_preserves_other_volumes(self):
         app = self.service()
         path = Path('/run/example/rootless.sock')
-        standard = b'["name=seccomp","name=rootless"]|' + os.fsencode(runtime.execution.STORAGE/'docker'/app.key) + b'\n'
+        standard = b'["name=seccomp","name=rootless"]|' + os.fsencode(runtime.execution.STORAGE/'docker'/app.key/'engine') + b'\n'
         command = AsyncMock(side_effect=[(0,standard,b'',False),(0,b'',b'',False)])
         with patch.object(runtime,'_docker_socket',return_value=path), patch.object(runtime,'_verify_peer',AsyncMock()) as peer, \
                 patch.object(runtime,'_command',command), patch.object(runtime.execution,'verify_volume') as verify, \
                 patch.object(runtime,'_verify_data_root'):
             await app.stop('compose',{'manifest':MANIFEST},remove_containers=True)
         peer.assert_awaited_once_with(path,app.account)
-        verify.assert_called_once_with(runtime.execution.STORAGE/'docker'/app.key,'fixture')
+        verify.assert_called_once_with(runtime.execution.STORAGE/'docker'/app.key/'engine','fixture')
         for call in command.await_args_list:
             self.assertIn('--host=unix://'+str(path),call.args[0])
             self.assertIs(call.kwargs['account'],app.account)
@@ -122,6 +122,34 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(app.name,action.args[0])
         self.assertEqual(action.args[0][-2:],['down','--remove-orphans'])
         self.assertNotIn('--volumes',action.args[0])
+
+    def test_private_quota_root_remains_closed_when_dockerd_sets_its_graph_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            owner_root = Path(tmp) / 'owner'
+            project = Path(tmp) / 'projects'
+            owner_root.mkdir(mode=0o700)
+            project.mkdir()
+            account = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
+            graph = owner_root / 'engine'
+            with patch.object(runtime.execution, '_protected_directory'), patch.object(runtime, '_quota', return_value=123):
+                self.assertFalse(runtime._verify_data_root(project, owner_root, account))
+                graph.mkdir(mode=0o700)
+                for mode in (0o700, 0o710):
+                    graph.chmod(mode)
+                    self.assertTrue(runtime._verify_data_root(project, owner_root, account))
+                owner_root.chmod(0o710)
+                with self.assertRaises(PermissionError):
+                    runtime._verify_data_root(project, owner_root, account)
+                owner_root.chmod(0o700)
+                graph.chmod(0o755)
+                with self.assertRaises(PermissionError):
+                    runtime._verify_data_root(project, owner_root, account)
+                graph.chmod(0o710)
+                with patch.object(runtime, '_quota', side_effect=[123, 123, 124]), self.assertRaises(PermissionError):
+                    runtime._verify_data_root(project, owner_root, account)
+                (owner_root / 'unexpected').touch()
+                with self.assertRaises(PermissionError):
+                    runtime._verify_data_root(project, owner_root, account)
 
     async def test_restarting_http_stack_resets_only_the_reserved_listener_after_stop(self):
         app = self.service()
@@ -141,7 +169,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_refuses_system_daemon_before_compose(self):
         app=self.service()
-        for info in [b'[]|/var/lib/docker', b'["name=rootless"]|/var/lib/docker']:
+        for info in [b'[]|/var/lib/docker', b'["name=rootless"]|/var/lib/docker',
+                     b'["name=rootless"]|' + os.fsencode(runtime.execution.STORAGE/'docker'/app.key)]:
             command=AsyncMock(return_value=(0,info,b'',False))
             with patch.object(runtime,'_docker_socket',return_value=Path('/fixture')), \
                     patch.object(runtime,'_verify_peer',AsyncMock()), patch.object(runtime,'_command',command):
@@ -530,6 +559,7 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
             for _ in range(2):
                 self.assertEqual(await apps.remove_image(self.broker,uid,OWNER,image,current), {'status':'removed'})
             engine_action.assert_awaited_once()
+            self.assertEqual(engine_action.await_args.args[1].name, 'engine')
             turn['inputId']='input-3'
             with self.assertRaises(PermissionError):
                 await apps.remove_image(self.broker,uid,OWNER,image,current)

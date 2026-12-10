@@ -34,8 +34,11 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         (self.root/'owners').mkdir()
         self.key=hashlib.sha256(PROFILE['userId'].encode()).hexdigest()
         self.graph=self.parent/self.key
-        self.graph.mkdir()
-        (self.graph/'payload').write_bytes(b'x'*8000)
+        self.graph.mkdir(mode=0o700)
+        self.engine=self.graph/'engine'
+        self.engine.mkdir(mode=0o700)
+        self.engine.chmod(0o710)
+        (self.engine/'payload').write_bytes(b'x'*8000)
         def trash(parent,_):
             try: os.mkdir('.retired',0o700,dir_fd=parent)
             except FileExistsError: pass
@@ -66,6 +69,7 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         stack.enter_context(patch.object(archive.execution,'load_settings',return_value=SETTINGS))
         stack.enter_context(patch.object(archive.execution,'_protected_directory'))
         stack.enter_context(patch.object(archive.execution,'verify_volume'))
+        stack.enter_context(patch('services.hermes.identity.project_compose_runtime._quota',return_value=123))
         self.current=AsyncMock()
         self.turn={'chatId':'33','telegramId':'33','privateChat':True,'messageId':'900','inputId':'one',
                    'storageText':'да','storageBinding':tuple(PROFILE[k] for k in ('userId','profileId','role','generation'))}
@@ -78,12 +82,12 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         return item
 
     async def test_physical_blocks_and_version_are_pinned_without_starting_an_engine(self):
-        os.link(self.graph/'payload',self.graph/'second-name')
+        os.link(self.engine/'payload',self.engine/'second-name')
         report=await archive.inspect(PROFILE,SETTINGS)
-        self.assertEqual(report['sizeBytes'], (self.graph.stat().st_blocks+(self.graph/'payload').stat().st_blocks)*512)
+        self.assertEqual(report['sizeBytes'], (self.graph.stat().st_blocks+self.engine.stat().st_blocks+(self.engine/'payload').stat().st_blocks)*512)
         self.assertEqual(report,await archive.inspect(PROFILE,SETTINGS))
         item=await self.select()
-        (self.graph/'payload').write_bytes(b'updated')
+        (self.engine/'payload').write_bytes(b'updated')
         self.assertEqual(await archive.remove(self.broker,100,PROFILE,item,self.current),{'status':'changed'})
         self.assertTrue(self.graph.is_dir())
 
@@ -101,7 +105,7 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
     async def test_recovery_finishes_only_the_detached_inode_and_replay_preserves_new_root(self):
         outside=self.root/'public-fixture'
         outside.write_text('keep')
-        (self.graph/'symbolic').symlink_to(outside)
+        (self.engine/'symbolic').symlink_to(outside)
         item=await self.select()
         with patch.object(archive,'_empty',side_effect=OSError('interrupted after detach')):
             with self.assertRaises(OSError):
@@ -122,7 +126,7 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list((self.parent/'.retired').iterdir()),[])
 
     async def test_hard_links_outside_the_retained_root_leave_all_data_in_place(self):
-        os.link(self.graph/'payload',self.root/'other')
+        os.link(self.engine/'payload',self.root/'other')
         with self.assertRaises(PermissionError):
             await archive.inspect(PROFILE,SETTINGS)
 

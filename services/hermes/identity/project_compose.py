@@ -307,7 +307,7 @@ async def _remove_object(broker, uid, profile, current, *args):
             check_grant(checked)
             with db:
                 db.execute("INSERT INTO cleanup VALUES (?,?,'unconfirmed')", (owner,command))
-            result = await _engine_request(path, execution.STORAGE / 'docker' / key, runtime.account, *args)
+            result = await _engine_request(path, execution.STORAGE / 'docker' / key / 'engine', runtime.account, *args)
             with db:
                 db.execute('UPDATE cleanup SET result=? WHERE owner=? AND command=?', (result['status'], owner, command))
                 if args[0] == 'remove-volume' and result['status'] in ('removed','absent'):
