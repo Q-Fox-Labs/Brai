@@ -83,6 +83,7 @@
 
 | Имя | creator | admin | user | guest |
 | --- | --- | --- | --- | --- |
+| `brai_vault_accounts`, `brai_vault_remember_account`, `brai_vault_update_steps`, `brai_vault_forget_account` (при подключённой службе) | Да | Да | Да | Нет |
 | `brai_login` | Код | Отказ по роли | Отказ по роли | Нет |
 | `brai_telegram_link_account` | Да | Да | Да | Нет |
 | `brai_telegram_unlink_account` | Да | Да | Да | Нет |
@@ -113,6 +114,7 @@
 | `browser_scroll` | Да | Да | Да | Да, ограниченные аргументы |
 | `browser_snapshot` | Да | Да | Да | Да, ограниченные аргументы |
 | `browser_type` | Да | Да | Да | Да, ограниченные аргументы |
+| `browser_vault_account` | Да | Да | Да | Нет |
 | `browser_vault_enter_code` | Да | Да | Да | Нет |
 | `browser_vault_fill` | Да | Да | Да | Нет |
 | `browser_vault_list` | Да | Да | Да | Нет |

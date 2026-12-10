@@ -98,3 +98,37 @@ jobs:
         env:
           BRAI_TEST_PROVIDER_SIDECAR: '1'
         run: node --test deploy/components/providers-sidecar.integration.test.mjs
+
+  vault-profiles:
+    name: Vault profile isolation
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Select the product's pinned native engine
+        id: engine
+        run: |
+          revision="$(jq -er '.hermes_base_commit | select(test("^[a-f0-9]{40}$"))' services/hermes/extensions/manifest.json)"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: NousResearch/hermes-agent
+          ref: ${{ steps.engine.outputs.revision }}
+          path: .vault-engine
+          persist-credentials: false
+      - name: Exercise both MCP clients, Root broker and private storage as different Linux UIDs
+        run: |
+          git -C .vault-engine apply "$GITHUB_WORKSPACE/services/hermes/extensions/patches/hermes-core.patch"
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends python3-cryptography python3-ruamel.yaml
+          fixture="$(mktemp -d)"
+          chmod 755 "$fixture"
+          mkdir -p "$fixture/runtime" "$fixture/engine/agent"
+          cp -r services/hermes/identity services/hermes/files "$fixture/runtime/"
+          cp .vault-engine/{hermes_constants,hermes_yaml,utils}.py "$fixture/engine/"
+          cp .vault-engine/agent/vault_store.py "$fixture/engine/agent/"
+          chmod -R a+rX "$fixture"
+          sudo useradd --uid 60104 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin bvc-dev-fixture
+          sudo env PYTHONPATH="$fixture/runtime:$fixture/engine" BRAI_VAULT_DISPOSABLE_CI=1 \
+            /usr/bin/python3 -sPB "$fixture/runtime/identity/tests/test_vault_process.py" -v
