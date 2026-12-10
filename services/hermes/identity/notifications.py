@@ -20,10 +20,8 @@ def rejected(error):
 class NotificationTopics:
     """Одна тема на owner/chat; запись pending запрещает повтор после crash/timeout."""
 
-    def __init__(self, ledger, bot, authorize=None, *, watcher=False):
+    def __init__(self, ledger, bot, authorize=None):
         self.ledger, self.bot, self.authorize = ledger, bot, authorize
-        self.watcher = watcher
-        self.title = 'Брай · Наблюдатель' if watcher else 'Уведомления'
         self.lock = asyncio.Lock()
         ledger.db.execute('CREATE TABLE IF NOT EXISTS notification_topics ('
             'owner TEXT, chat TEXT, thread TEXT, state TEXT NOT NULL, PRIMARY KEY(owner,chat))')
@@ -33,8 +31,6 @@ class NotificationTopics:
         if not re.fullmatch(r'[1-9][0-9]{0,19}', chat):
             raise PermissionError('Notifications require a private account')
         owner, db = self.ledger.owner(profile), self.ledger.db
-        if self.watcher:
-            owner = 'watcher/' + owner
         async with self.lock:
             row = db.execute('SELECT thread,state FROM notification_topics WHERE owner=? AND chat=?',
                              (owner, chat)).fetchone()
@@ -45,7 +41,7 @@ class NotificationTopics:
                     return row[0]
                 try:
                     confirmed = await self.bot().edit_forum_topic(chat_id=int(chat),
-                        message_thread_id=int(row[0]), name=self.title,
+                        message_thread_id=int(row[0]), name='Уведомления',
                         connect_timeout=5, read_timeout=15, write_timeout=15, pool_timeout=5)
                     if confirmed is not True:
                         raise ValueError('Unconfirmed notification topic probe')
@@ -72,7 +68,7 @@ class NotificationTopics:
             if reserved != 1:
                 raise RuntimeError('Notification topic creation already reserved')
             try:
-                topic = await create(chat_id=int(chat), name=self.title,
+                topic = await create(chat_id=int(chat), name='Уведомления',
                     connect_timeout=5, read_timeout=15, write_timeout=15, pool_timeout=5)
             except BaseException as error:
                 if isinstance(error, Exception) and rejected(error):

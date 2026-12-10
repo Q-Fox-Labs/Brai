@@ -430,10 +430,6 @@ class Resolver:
         self.notifications = NotificationTopics(self.ledger, lambda: self.adapter._bot, self._account)
         self.interactive_scopes = {}
         self.supervisor = None
-        self.watcher = None
-        if os.environ.get('BRAI_IDENTITY_INSTANCE') == 'dev' and os.environ.get('BRAI_WATCHER_ENABLED') == '1':
-            from .watcher_schedule import WatcherSchedule
-            self.watcher = WatcherSchedule(self)
         self.control_server = None
         self.release_gate = None
         self.release_workers = {}
@@ -810,8 +806,6 @@ class Resolver:
             self.control_server = None
         if self.operator_assignment is not None:
             await self.operator_assignment.close()
-        if getattr(self, 'watcher', None) is not None:
-            await self.watcher.close()
         if self.supervisor is not None:
             self.supervisor.cancel()
             await asyncio.gather(self.supervisor, return_exceptions=True)
@@ -928,8 +922,6 @@ class Resolver:
                 profiles = response.get('profiles') if isinstance(response, dict) else None
                 if not isinstance(profiles, list) or len(profiles) > 10000:
                     raise ValueError('Invalid active profiles')
-                if getattr(self, 'watcher', None) is not None:
-                    self.watcher.refresh(profiles)
                 if (os.environ.get('BRAI_IDENTITY_INSTANCE') == 'dev' and getattr(self.release_gate, 'operation', None) is None
                         and (self.development_delivery is None or self.development_delivery.done())
                         and any(profile.get('developmentDecisions') is True for profile in profiles)):
@@ -1503,12 +1495,6 @@ class Resolver:
             turn['auth'] = (admitted['role'], admitted['generation'])
         turn.pop('closePending', None)
         self.ledger.admit(profile, route, turn['metadata'], str(event.message_id))
-        if getattr(self, 'watcher', None) is not None and private and not voice_retry and not getattr(event, 'internal', False):
-            stamp = getattr(getattr(event, 'raw_message', None), 'date', None) or getattr(event, 'timestamp', None)
-            received = time.time()
-            if isinstance(stamp, datetime) and stamp.tzinfo is not None:
-                received = min(received, stamp.timestamp())
-            self.watcher.note_human(profile, received)
         fields = ('text', 'user_name', 'message_id', 'media_urls', 'media_types',
                   'media_text_inlined', 'reply_to_message_id', 'reply_expected')
         data = {key: getattr(event, key) for key in fields if getattr(event, key, None) is not None}

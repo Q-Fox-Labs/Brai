@@ -313,8 +313,6 @@ def make_adapter(config, platform, peer, publish_file):
                     or super()._send_retry_is_final(result))
 
         async def handle_message(self, event):
-            from .watcher_runtime import bind_event
-            bind_event(event)
             assignment = operator_assignment.get()
             if assignment is not None:
                 metadata = event.metadata or {}

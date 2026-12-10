@@ -143,16 +143,7 @@ class Worker:
                 return await method(**params)
             return call
 
-        from . import watcher_runtime
-        async def watcher_call(owner, request):
-            return await watcher_runtime.execute(self, owner, request)
-
-        async def watcher_handoff(owner, ident, thread, finding, query=False):
-            return await watcher_runtime.handoff(self, owner, ident, thread, finding, query)
-
-        peer = Peer(reader, writer, {'watcher.call': primary(watcher_call),
-                    'watcher.handoff': primary(watcher_handoff),
-                    'health': check_health, 'dispatch': primary(self.dispatch),
+        peer = Peer(reader, writer, {'health': check_health, 'dispatch': primary(self.dispatch),
                     'dispatch.status': primary(self.dispatch_status), 'outbox.flush': primary(self.flush_outputs),
                     'avatar.welcome': primary(self.welcome_video_note),
                     'operator.assignment': primary(self.run_operator_assignment),
