@@ -89,6 +89,14 @@ class WatcherTest(unittest.TestCase):
 
 
 class RecoveryTest(unittest.TestCase):
+    def test_checkpoint_cannot_exhaust_the_next_output_reserve(self):
+        from services.watcher.model import Model
+        model = Model("watcher-test", 1)
+        model.encoding = None
+        self.assertFalse(model.state_fits("a"*170000))
+        self.assertTrue(model.state_fits("a"*10000))
+
+
     def test_sqlite_backup_recovers_checkpoint_position_and_transfer(self):
         with tempfile.TemporaryDirectory() as tmp:
             live = Store(Path(tmp) / "alice")

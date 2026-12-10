@@ -24,9 +24,13 @@ class Model:
             return len(data.encode("utf-8"))
         return len(self.encoding.encode(data, disallowed_special=())) + len(messages) * 8
 
+    def state_reserve(self, state):
+        return self.count([{"role":"assistant","content":json.dumps(
+            {"state":state,"next_check":None,"findings":[]},ensure_ascii=False)}])
+
     def state_fits(self, state):
         return self.count([{"role":"system","content":INSTRUCTIONS},
-                           {"role":"user","content":"Текущий рабочий файл:\n" + state}]) + self.reserve < self.limit
+                           {"role":"user","content":"Текущий рабочий файл:\n" + state}]) + self.state_reserve(state) < self.limit
 
     def request(self, messages):
         if self.count(messages) + self.reserve > self.limit:

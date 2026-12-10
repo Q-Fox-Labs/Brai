@@ -107,15 +107,25 @@ class Sources:
         """Раскрыть только существующую ссылку через зафиксированную операцию чтения."""
         name = source["id"]
         request = str(uuid.uuid5(uuid.UUID(self.turn), encoded(["detail",name,ref])))
-        if name == "dialogues" and re.fullmatch(r"T[0-9]+", ref) and "topic_get" in source["details"]:
-            return unwrap(self.broker("tools.call", {"name":"dialogues_exchange","args":{
-                "action":"topic_get","arguments":{"request_id":request,"topic_id":ref}}}))
-        if name == "dialogues" and re.fullmatch(r"[DM][0-9]+", ref):
-            op, args = ("read_many", {"message_ids":[ref]}) if ref[0] == "M" else ("dialogue_get", {"dialogue_id":ref})
+        if name == "dialogues" and re.fullmatch(r"[TDM][0-9]+", ref):
+            op, field, cursor_field = {"T":("topic_get","topic_id","next_after"),
+                                      "D":("dialogue_get","dialogue_id","continuation_cursor"),
+                                      "M":("read_many","message_ids","continuation_cursor")}[ref[0]]
             if op not in source["details"]:
                 raise PermissionError("detail operation not registered")
-            return unwrap(self.broker("tools.call", {"name":"dialogues_exchange","args":{
-                "action":op,"arguments":{"request_id":request, **args}}}))
+            args = {"request_id":request,field:[ref] if ref[0] == "M" else ref}
+            pages, seen = [], set()
+            while True:
+                page = unwrap(self.broker("tools.call", {"name":"dialogues_exchange","args":{
+                    "action":op,"arguments":dict(args)}}))
+                pages.append(page)
+                cursor = page.get(cursor_field)
+                if not cursor:
+                    return pages[0] if len(pages) == 1 else {"pages":pages}
+                if not isinstance(cursor, str) or cursor in seen:
+                    raise ValueError("dialogues detail failed to advance")
+                seen.add(cursor)
+                args["after" if ref[0] == "T" else "cursor"] = cursor
         if name == "timeline" and "timeline_get" in source["details"]:
             return unwrap(self.broker("watcher.timeline", {"name":"timeline_get","args":{"event_id":ref},
                                                           "instance":self.instance,"turn":self.turn}))

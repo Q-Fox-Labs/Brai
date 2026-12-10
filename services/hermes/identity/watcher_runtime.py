@@ -1,6 +1,7 @@
 # ABOUTME: Соединяет личный процесс Watcher и доверенную личную сессию Hermes.
 # ABOUTME: Только primary ingress может запланировать обход и назначить фактическую тему.
 import asyncio
+from contextvars import ContextVar
 import hashlib
 import json
 import os
@@ -8,6 +9,10 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
+import uuid
+
+
+injection = ContextVar("watcher_injection", default=None)
 
 
 async def execute(worker, owner, request):
@@ -34,7 +39,85 @@ def receipt_db():
     db = sqlite3.connect(home / "hermes-receipts.sqlite", isolation_level=None)
     db.execute("""CREATE TABLE IF NOT EXISTS transfers(
         id TEXT PRIMARY KEY, signature TEXT NOT NULL, thread TEXT NOT NULL, state TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS transfer_inputs(
+        id TEXT PRIMARY KEY, session TEXT NOT NULL, native_owner TEXT NOT NULL, body TEXT NOT NULL,
+        steered INTEGER NOT NULL)""")
     return db
+
+
+def bind_event(event):
+    """Закрепить ID только за доверенной внутренней инъекцией из текущего worker."""
+    marker = injection.get()
+    if marker is None:
+        return
+    ident, key, session = marker
+    metadata = event.metadata or {}
+    if (event.internal is not True or metadata.get("hermes_plugin_id") != "brai-telegram"
+            or metadata.get("gateway_session_key") != key or metadata.get("gateway_session_id") != session):
+        raise PermissionError("Watcher target changed")
+    event._brai_watcher_receipt = (ident, key, session)
+    injection.set(None)
+
+
+def install_input_receipts(runner):
+    """Записать ID фонового входа в штатный журнал Hermes, сохраняя транспортные ID Telegram."""
+    if getattr(runner, "_brai_watcher_receipts", False):
+        return
+    prepare = runner._hmwa_prepare_turn
+    async def prepare_watcher(event, source, session_entry, session_key, quick_key, generation):
+        prepared, tokens = await prepare(event, source, session_entry, session_key, quick_key, generation)
+        marker = getattr(event, "_brai_watcher_receipt", None)
+        if marker and prepared is not None:
+            ident, key, session = marker
+            if session != session_entry.session_id or session_key != key:
+                raise PermissionError("Watcher session changed")
+            prepared.persistence_owner = str(uuid.uuid5(uuid.NAMESPACE_URL, "brai-watcher/" + ident))
+        return prepared, tokens
+    runner._hmwa_prepare_turn = prepare_watcher
+    runner._brai_watcher_receipts = True
+
+
+async def reconcile(worker, db, ident, route):
+    if route is None or route[2] != "transferring":
+        return route[2] if route else "absent"
+    record = db.execute("SELECT session,native_owner,body,steered FROM transfer_inputs WHERE id=?",(ident,)).fetchone()
+    if not record:
+        return "unconfirmed"
+    session, owner, body, steered = record
+    runner = worker.runner
+    from gateway.session import SessionSource
+    source = SessionSource.from_dict({"platform":"telegram","chat_id":worker.telegram_id,"chat_type":"dm",
+                                      "user_id":worker.telegram_id,"thread_id":route[1]})
+    key = runner._session_key_for_source(source)
+    task = worker.adapter._session_tasks.get(key)
+    live = ident in getattr(worker, "_watcher_dispatches", ()) or (task and not task.done()) or key in runner._running_agents
+    store = runner.async_session_store
+    if steered and live:
+        return "transferring"
+    if steered:
+        # Native сохраняет несколько steering-сообщений одной строкой.
+        rows = await store.load_transcript(session)
+        accepted = any(r.get("role") == "user" and isinstance(r.get("content"), str) and body in r["content"] for r in rows)
+    else:
+        accepted = await store.has_input_owner(session, owner)
+    if not accepted and live:
+        return "transferring"
+    current = await store.lookup_by_session_key(key)
+    if not accepted and current and (current.resume_pending or getattr(current, "active_turn_token", None)):
+        return "transferring"
+    if accepted:
+        db.execute("UPDATE transfers SET state='accepted' WHERE id=?", (ident,))
+        return "accepted"
+    # Отсутствие подтверждено в хранилище сессии после завершения всех её исполнителей.
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        db.execute("DELETE FROM transfers WHERE id=? AND state='transferring'", (ident,))
+        db.execute("DELETE FROM transfer_inputs WHERE id=?", (ident,))
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    return "absent"
 
 
 async def handoff(worker, owner, ident, thread, finding, query=False):
@@ -46,7 +129,7 @@ async def handoff(worker, owner, ident, thread, finding, query=False):
     try:
         row = db.execute("SELECT signature,thread,state FROM transfers WHERE id=?", (ident,)).fetchone()
         if query:
-            return {"state": row[2] if row else "absent"}
+            return {"state": await reconcile(worker, db, ident, row)}
         if not isinstance(thread, str) or not re.fullmatch("[1-9][0-9]*", thread):
             raise ValueError("invalid Watcher topic")
         raw = json.dumps(finding, sort_keys=True, ensure_ascii=False)
@@ -77,17 +160,40 @@ async def handoff(worker, owner, ident, thread, finding, query=False):
         active = running is not None or task is not None and not task.done()
         if active and (not prior or not callable(getattr(running, "steer", None))):
             return {"state":"blocked"}
-        db.execute("INSERT INTO transfers VALUES(?,?,?,'transferring')", (ident, signature, thread))
-        if active:
-            accepted = running.steer(body)
-        else:
-            worker._enable_delivery()
-            worker.adapter.bind_source(source)
-            accepted = await runner._dispatch_plugin_origin_injection(source=source, content=body, plugin_id="brai-telegram")
+        entry = await runner.async_session_store.get_or_create_session(source)
+        if (entry.session_key != key or running is not getattr(runner, "_running_agents", {}).get(key)
+                or task is not worker.adapter._session_tasks.get(key) or not worker.route_allowed(source, recovery=True)):
+            return {"state":"blocked"}
+        native_owner = str(uuid.uuid5(uuid.NAMESPACE_URL, "brai-watcher/" + ident))
+        install_input_receipts(runner)
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            db.execute("INSERT INTO transfers VALUES(?,?,?,'transferring')", (ident, signature, thread))
+            db.execute("INSERT OR REPLACE INTO transfer_inputs VALUES(?,?,?,?,?)",
+                       (ident, entry.session_id, native_owner, body, int(active)))
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        if not hasattr(worker, "_watcher_dispatches"):
+            worker._watcher_dispatches = set()
+        worker._watcher_dispatches.add(ident)
+        marker = injection.set((ident, key, entry.session_id))
+        try:
+            if active:
+                accepted = running.steer(body)
+            else:
+                worker._enable_delivery()
+                worker.adapter.bind_source(source)
+                accepted = await runner._dispatch_plugin_message_injection(session_key=key,content=body,plugin_id="brai-telegram")
+        finally:
+            injection.reset(marker)
+            worker._watcher_dispatches.discard(ident)
         if not accepted:
             db.execute("DELETE FROM transfers WHERE id=?", (ident,))
             return {"state":"blocked"}
-        db.execute("UPDATE transfers SET state='accepted' WHERE id=?", (ident,))
-        return {"state":"accepted"}
+        # Возврат из handle_message может означать постановку в память. Для
+        # запроса после обрыва и обычной передачи используем один durable receipt.
+        return {"state":await reconcile(worker, db, ident, (signature, thread, "transferring"))}
     finally:
         db.close()

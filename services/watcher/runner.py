@@ -70,8 +70,7 @@ def main():
                  config_context_length=cfg["model"].get("context_length")))
     model = Model(name, 1, window, store.instance)
     # Резерв масштабируется по фактическому полному файлу, который надо вернуть в JSON.
-    model.reserve = model.count([{"role":"assistant","content":json.dumps(
-        {"state":store.checkpoint(), "next_check":None, "findings":[]}, ensure_ascii=False)}])
+    model.reserve = model.state_reserve(store.checkpoint())
     now = dt.datetime.now(dt.timezone.utc).timestamp()
     transport = Sources(broker_call, store.instance, request["slot"])
     ports = Ports(catalog, transport, model)

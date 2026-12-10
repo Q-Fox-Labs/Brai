@@ -72,6 +72,11 @@ class WatcherSchedule:
                     logging.getLogger(__name__).warning("WATCHER_CHECK_FAILED error=%s", type(future.exception()).__name__)
             task.add_done_callback(done)
 
+    def catalog(self, owner):
+        return [{"id":r[0],"poll":r[1],"details":json.loads(r[2]),"endpoint":r[3]} for r in self.db.execute(
+            """SELECT s.id,s.poll,s.details,s.endpoint FROM sys_watcher_sources s JOIN watcher_connections c
+               ON c.source=s.id WHERE c.owner=? AND c.enabled=1 ORDER BY s.priority,s.id""",(owner,))]
+
     async def close(self):
         for task in tuple(self.tasks.values()):
             task.cancel()
@@ -94,9 +99,7 @@ class WatcherSchedule:
         self.db.execute("INSERT OR IGNORE INTO watcher_profiles(owner) VALUES(?)", (owner,))
         self.db.execute("""INSERT OR IGNORE INTO watcher_connections(owner,source,enabled)
             SELECT ?,id,1 FROM sys_watcher_sources WHERE mandatory=1""", (owner,))
-        catalog = [{"id":r[0],"poll":r[1],"details":json.loads(r[2]),"endpoint":r[3]} for r in self.db.execute(
-            """SELECT s.id,s.poll,s.details,s.endpoint FROM sys_watcher_sources s JOIN watcher_connections c
-               ON c.source=s.id WHERE c.owner=? AND c.enabled=1 ORDER BY s.priority,s.id""",(owner,))]
+        catalog = self.catalog(owner)
         last, = self.db.execute("SELECT last_human FROM watcher_profiles WHERE owner=?", (owner,)).fetchone()
         peer = await self.host._bridge(profile).connect()
         async def call(request):
@@ -117,9 +120,17 @@ class WatcherSchedule:
             current = await self.host._account(profile, chat)
             if current.get("role") not in ROLES or current.get("generation") != profile.get("generation"):
                 return
-            if (await call({"operation":"begin","id":item["id"],"catalog":catalog}))["reserved"]:
+            current_catalog = self.catalog(owner)
+            if (await call({"operation":"begin","id":item["id"],"catalog":current_catalog}))["reserved"]:
                 thread = await self.topics.ensure(profile, chat, validate=True)
                 self.host.authorize_delivery(profile, "send", {"chat_id":chat,"metadata":{"thread_id":thread}})
-                outcome = await transfer(item["id"], thread, json.loads(item["payload"]))
+                finding = json.loads(item["payload"])
+                current = await self.host._account(profile, chat)
+                allowed = {source["id"] for source in self.catalog(owner)}
+                if (current.get("role") not in ROLES or current.get("generation") != profile.get("generation")
+                        or any(json.loads(ref)[0] not in allowed for ref in finding["refs"])):
+                    await call({"operation":"receipt","id":item["id"],"receipt":{"accepted":False}})
+                    continue
+                outcome = await transfer(item["id"], thread, finding)
                 if outcome["state"] in ("accepted", "blocked"):
                     await call({"operation":"receipt","id":item["id"],"receipt":{"accepted":outcome["state"]=="accepted"}})
