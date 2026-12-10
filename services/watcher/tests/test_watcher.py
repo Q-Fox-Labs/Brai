@@ -2,6 +2,8 @@
 # ABOUTME: Синтетические данные не требуют Telegram, подписки или пользовательских записей.
 import json
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -89,6 +91,16 @@ class WatcherTest(unittest.TestCase):
 
 
 class RecoveryTest(unittest.TestCase):
+    def test_isolated_profile_entrypoint_without_pythonpath(self):
+        runner = Path(__file__).resolve().parents[1] / "runner.py"
+        with tempfile.TemporaryDirectory() as home:
+            response = subprocess.run(
+                [sys.executable, "-I", "-B", str(runner)], cwd=home,
+                env={"HERMES_HOME":home}, text=True, capture_output=True, check=True,
+                input=json.dumps({"operation":"receipt","id":"unseen","receipt":{"accepted":True}}),
+            )
+            self.assertEqual(json.loads(response.stdout), {"status":"recorded"})
+
     def test_checkpoint_cannot_exhaust_the_next_output_reserve(self):
         from services.watcher.model import Model
         model = Model("watcher-test", 1)
