@@ -47,7 +47,7 @@ def atomic_json(path, value, owner):
 
 def change(instance, action, connector, profile_id=None, access=None, *,
            config_root=Path('/etc'), client_root=Path('/var/lib/brai-vault-clients')):
-    if os.geteuid() != 0 or instance not in ('dev', 'release') or not re.fullmatch(r'bvc-[a-z0-9][a-z0-9-]{0,26}', connector):
+    if os.geteuid() != 0 or instance not in ('dev', 'release') or len(connector) > 31 or not re.fullmatch(r'bvc-' + instance + r'-[a-z0-9][a-z0-9-]*', connector):
         raise PermissionError('Dedicated operator and connector required')
     registry = config_root / 'brai-vault-connections' / instance / 'grants.json'
     clients = client_root / instance
@@ -79,7 +79,7 @@ def change(instance, action, connector, profile_id=None, access=None, *,
         if (uid in (0, config.get('ingressUid'), config.get('vaultServiceUid')) or uid in profiles
                 or not config.get('vaultServiceSocket')):
             raise PermissionError('Unattached service account required')
-        verify_connector(connector, uid)
+        verify_connector(connector, uid, instance)
         owner = [(key, p) for key, p in profiles.items() if p['profileId'] == profile_id and p['status'] == 'active']
         if len(owner) != 1:
             raise PermissionError('Active owner required')

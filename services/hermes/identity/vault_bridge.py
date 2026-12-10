@@ -103,14 +103,15 @@ async def service_call(config, profile, action, arguments):
         await writer.wait_closed()
 
 
-def verify_connector(account, uid):
-    if not isinstance(account, str) or not re.fullmatch(r'bvc-[a-z0-9][a-z0-9-]{0,26}', account):
+def verify_connector(account, uid, instance):
+    if (instance not in ('dev', 'release') or not isinstance(account, str) or len(account) > 31
+            or not re.fullmatch(r'bvc-' + instance + r'-[a-z0-9][a-z0-9-]*', account)):
         raise PermissionError('Dedicated connector account required')
     try:
-        record = pwd.getpwnam(account)
+        record = pwd.getpwuid(uid)
     except KeyError:
         raise PermissionError('Connector unavailable') from None
-    if (record.pw_uid != uid or record.pw_shell not in ('/usr/sbin/nologin', '/sbin/nologin')
+    if (record.pw_name != account or record.pw_uid != uid or record.pw_shell not in ('/usr/sbin/nologin', '/sbin/nologin')
             or record.pw_dir != '/nonexistent'):
         raise PermissionError('Connector binding changed')
 
@@ -174,7 +175,7 @@ async def delegated_call(broker, peer, params, *, read_grants, send=service_call
                 or not isinstance(entry.get('tokenSha256'), str)
                 or not hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(), entry['tokenSha256'])):
             raise PermissionError('Vault grant unavailable')
-        verify_connector(entry.get('connectorAccount'), peer)
+        verify_connector(entry.get('connectorAccount'), peer, Path(path).parent.name)
         return entry
     async def current(entry):
         isolated_service(broker)

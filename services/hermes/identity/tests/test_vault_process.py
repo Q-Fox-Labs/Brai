@@ -46,10 +46,10 @@ class VaultProcesses(unittest.IsolatedAsyncioTestCase):
             config_path.write_text(json.dumps(configuration))
             config_path.chmod(0o600)
             locations = {'config_root':root, 'client_root':root/'clients'}
-            connection = change('dev', 'pair', 'bvc-fixture', profiles[owner_uid]['profileId'], 'manage', **locations)
-            self.assertEqual(change('dev', 'pair', 'bvc-fixture', profiles[owner_uid]['profileId'], 'manage', **locations), connection)
+            connection = change('dev', 'pair', 'bvc-dev-fixture', profiles[owner_uid]['profileId'], 'manage', **locations)
+            self.assertEqual(change('dev', 'pair', 'bvc-dev-fixture', profiles[owner_uid]['profileId'], 'manage', **locations), connection)
             with self.assertRaises(PermissionError):
-                change('dev', 'pair', 'bvc-fixture', profiles[other_uid]['profileId'], 'manage', **locations)
+                change('dev', 'pair', 'bvc-dev-fixture', profiles[other_uid]['profileId'], 'manage', **locations)
 
             class Auth:
                 async def call(self, method, params, *, timeout):
@@ -108,7 +108,7 @@ class VaultProcesses(unittest.IsolatedAsyncioTestCase):
                         check = await asyncio.create_subprocess_exec('/usr/bin/test', '-r', str(key),
                                                                      user=uid, group=uid, extra_groups=[])
                         self.assertEqual(await check.wait(), 1)
-                    self.assertEqual(change('dev', 'revoke', 'bvc-fixture', **locations), 'revoked')
+                    self.assertEqual(change('dev', 'revoke', 'bvc-dev-fixture', **locations), 'revoked')
                     self.assertIn('error', await client(bb_uid, 'vault_mcp', 'brai_vault_accounts', {}))
             finally:
                 if daemon.returncode is None:

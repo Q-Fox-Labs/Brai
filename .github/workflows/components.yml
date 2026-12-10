@@ -129,6 +129,6 @@ jobs:
           cp .vault-engine/{hermes_constants,hermes_yaml,utils}.py "$fixture/engine/"
           cp .vault-engine/agent/vault_store.py "$fixture/engine/agent/"
           chmod -R a+rX "$fixture"
-          sudo useradd --uid 60104 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin bvc-fixture
+          sudo useradd --uid 60104 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin bvc-dev-fixture
           sudo env PYTHONPATH="$fixture/runtime:$fixture/engine" BRAI_VAULT_DISPOSABLE_CI=1 \
             /usr/bin/python3 -sPB "$fixture/runtime/identity/tests/test_vault_process.py" -v

@@ -14,7 +14,7 @@ from identity.vault_mcp import handle
 
 
 class Broker:
-    config = {'ingressUid': 10, 'vaultServiceUid': 11, 'vaultDelegationsPath': '/synthetic/grants'}
+    config = {'ingressUid': 10, 'vaultServiceUid': 11, 'vaultDelegationsPath': '/synthetic/dev/grants.json'}
 
     def __init__(self):
         self.accounts = {
@@ -32,8 +32,8 @@ class Broker:
 class VaultConnections(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.broker = Broker()
-        verify = patch('identity.vault_bridge.pwd.getpwnam', side_effect=lambda name: SimpleNamespace(
-            pw_uid=int(name.removeprefix('bvc-')), pw_dir='/nonexistent', pw_shell='/usr/sbin/nologin'))
+        verify = patch('identity.vault_bridge.pwd.getpwuid', side_effect=lambda uid: SimpleNamespace(
+            pw_name=f'bvc-dev-{uid}', pw_uid=uid, pw_dir='/nonexistent', pw_shell='/usr/sbin/nologin'))
         verify.start()
         self.addCleanup(verify.stop)
         self.grants = {'version': 1, 'grants': {}}
@@ -42,7 +42,7 @@ class VaultConnections(unittest.IsolatedAsyncioTestCase):
             profile = self.broker.accounts[worker]
             token = secrets.token_urlsafe(32)
             grant = secrets.token_hex(16)
-            self.grants['grants'][grant] = {**profile, 'workerUid': worker, 'connectorUid': connector, 'connectorAccount': f'bvc-{connector}',
+            self.grants['grants'][grant] = {**profile, 'workerUid': worker, 'connectorUid': connector, 'connectorAccount': f'bvc-dev-{connector}',
                 'tokenSha256': hashlib.sha256(token.encode()).hexdigest(), 'scopes': ['read', 'manage']}
             self.connections.append({'grant': grant, 'token': token, 'action': 'list', 'arguments': {}})
 
@@ -159,3 +159,13 @@ class ManagedAccounts(unittest.TestCase):
         for key in ('profileId', 'password', 'otp_secret', 'session'):
             with self.assertRaises(ValueError):
                 self.operation(self.a, 'remember', {**self.args, key: 'invalid'})
+
+class ConnectorIdentity(unittest.TestCase):
+    def test_linux_connector_is_unique_to_its_instance(self):
+        from identity.vault_bridge import verify_connector
+        record = SimpleNamespace(pw_name='bvc-dev-one', pw_uid=100, pw_dir='/nonexistent', pw_shell='/usr/sbin/nologin')
+        with patch('identity.vault_bridge.pwd.getpwuid', return_value=record):
+            verify_connector('bvc-dev-one', 100, 'dev')
+            for name in ('bvc-dev-one', 'bvc-release-one'):
+                with self.assertRaises(PermissionError):
+                    verify_connector(name, 100, 'release')
