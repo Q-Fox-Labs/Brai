@@ -24,6 +24,17 @@ export type Detail = {
   };
 };
 
+export function canPrepareRemediation(detail: Detail) {
+  const finding = detail.investigation;
+  const result = finding?.result;
+  if (detail.case.review_state === "archived" || !finding?.id || result?.verdict !== "confirmed" || !result.evidence.length) return false;
+  if (result.evidence.some(item => item.source === "bug-hunt:current-functional-check")) return true;
+  return ["commit_sha", "component_version", "deployment_revision"].every(key => {
+    const reported = detail.report.observation[key];
+    return typeof reported !== "string" || !reported.trim() || reported.trim().toLowerCase() === "unknown" || result.scope[key] === reported;
+  });
+}
+
 export const states: Record<ReviewState, string> = { new: "Новое", triaged: "Разобрано", archived: "В архиве" };
 export const sources: Record<string, string> = { codex: "Codex", hermes: "Hermes", web: "Веб" };
 export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
