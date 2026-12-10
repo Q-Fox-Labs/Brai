@@ -403,9 +403,13 @@ def register(ctx, *, build_resolver=None, admit_update=None):
             if callable(getattr(resolver, 'hide_command_menu', None)):
                 hooks['_register_command_menu'] = resolver.hide_command_menu
                 hooks['_ensure_forum_commands'] = resolver.hide_forum_command_menu
-            originals = {name: (hasattr(adapter, name), getattr(adapter, name, None)) for name in hooks}
-            for name, value in hooks.items():
-                setattr(adapter, name, value)
+        local_files = os.environ.get('BRAI_TELEGRAM_LOCAL_ROOT')
+        if local_files:
+            from .telegram_local_audio import audio_hooks
+            hooks.update(audio_hooks(adapter, Path(local_files), message_admitted))
+        originals = {name: (hasattr(adapter, name), getattr(adapter, name, None)) for name in hooks}
+        for name, value in hooks.items():
+            setattr(adapter, name, value)
         bootstrap_operation = os.environ.get('BRAI_IDENTITY_RELEASE_HOLD_OPERATION')
         bootstrap_source = os.environ.get('BRAI_IDENTITY_RELEASE_HOLD_SOURCE_SHA256')
         if bootstrap_operation is not None or bootstrap_source is not None:

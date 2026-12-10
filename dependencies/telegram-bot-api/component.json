@@ -1,0 +1,42 @@
+{
+  "formatVersion": 1,
+  "id": "telegram-bot-api",
+  "type": "library",
+  "status": "active",
+  "environments": [
+    "dev"
+  ],
+  "executableSources": [],
+  "inputs": {
+    "build": [],
+    "runtime": [
+      "dependencies/telegram-bot-api/Dockerfile"
+    ],
+    "checks": []
+  },
+  "dependencies": [],
+  "commands": {
+    "build": null,
+    "check": null
+  },
+  "delivery": {
+    "kind": "ready-files",
+    "files": [
+      "dependencies/telegram-bot-api/Dockerfile"
+    ],
+    "entrypoints": [],
+    "smokeImports": [],
+    "systemRequirements": [
+      "Docker compatible with the pinned linux/amd64 Alpine image; verify the offline --version smoke and the saved image digest before activation."
+    ]
+  },
+  "deploy": {
+    "units": [],
+    "migrations": [],
+    "health": "The saved image must report its upstream version in an offline container; enabling an instance requires a separate Telegram bot test."
+  },
+  "npm": {
+    "workspaces": []
+  },
+  "reason": "Pinned upstream Telegram Bot API recipe. The isolated CI image is activated by the instance operator after testing Telegram delivery."
+}
