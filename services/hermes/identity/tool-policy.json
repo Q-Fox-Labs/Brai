@@ -95,19 +95,43 @@
             },
             "login_steps": {
               "type": "array",
-              "items": {
-                "type": "string",
-                "enum": [
-                  "password",
-                  "totp",
-                  "email_code",
-                  "sms_code",
-                  "provider_approval",
+              "enum": [
+                [
+                  "password"
+                ],
+                [
+                  "email_code"
+                ],
+                [
+                  "sms_code"
+                ],
+                [
                   "passkey"
+                ],
+                [
+                  "provider_approval"
+                ],
+                [
+                  "password",
+                  "totp"
+                ],
+                [
+                  "password",
+                  "email_code"
+                ],
+                [
+                  "password",
+                  "sms_code"
+                ],
+                [
+                  "password",
+                  "passkey"
+                ],
+                [
+                  "password",
+                  "provider_approval"
                 ]
-              },
-              "minItems": 1,
-              "uniqueItems": true
+              ]
             }
           }
         }
@@ -130,7 +154,8 @@
           ],
           "properties": {
             "origin": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^https://(?:\\[[A-Fa-f0-9:.]+\\]|[^\\s:/?#@\\\\\\[\\]]+)(?::[0-9]+)?/?$"
             },
             "identifier": {
               "type": "string"
@@ -147,17 +172,20 @@
             },
             "login_steps": {
               "type": "array",
-              "items": {
-                "type": "string",
-                "enum": [
-                  "email_code",
-                  "sms_code",
-                  "provider_approval",
+              "enum": [
+                [
+                  "email_code"
+                ],
+                [
+                  "sms_code"
+                ],
+                [
                   "passkey"
+                ],
+                [
+                  "provider_approval"
                 ]
-              },
-              "minItems": 1,
-              "uniqueItems": true
+              ]
             }
           }
         }

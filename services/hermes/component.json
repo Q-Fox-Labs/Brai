@@ -359,6 +359,7 @@
       "services/hermes/identity/tests/control.test.mjs",
       "services/hermes/identity/tests/test_broker.py",
       "services/hermes/identity/tests/test_vault_bridge.py",
+      "services/hermes/identity/tests/test_vault_process.py",
       "services/hermes/identity/tests/test_diagnostics.py",
       "services/local-ai/schemas/messages.schema.json",
       "services/hermes/identity/tests/test_memory_boundary_contract.py",

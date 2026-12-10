@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import stat
+from urllib.parse import urlsplit
 
 from .ipc import MAX_FRAME, peer_uid
 
@@ -26,6 +27,12 @@ def validate_action(action, args):
         if (not all(isinstance(args[k], str) and args[k].strip() for k in ('origin', 'label', 'identifier', 'identifier_type'))
                 or args['identifier_type'] not in ('email', 'phone', 'username') or not args['origin'].startswith('https://')):
             raise ValueError('Invalid login description')
+        origin = urlsplit(args['origin'])
+        if (not origin.hostname or origin.username is not None or origin.password is not None
+                or origin.path not in ('', '/') or origin.query or origin.fragment
+                or any(c.isspace() for c in args['origin']) or any(c in args['origin'] for c in ('?', '#', chr(92)))):
+            raise ValueError('Invalid HTTPS origin')
+        _ = origin.port
     if action in ('remember', 'update_steps'):
         validate_steps(args['login_steps'], passwordless=action == 'remember')
 
@@ -33,7 +40,9 @@ def validate_action(action, args):
 def validate_steps(steps, *, passwordless=False):
     if not isinstance(steps, list) or not steps or any(not isinstance(step, str) or step not in _STEPS for step in steps):
         raise ValueError('Invalid login steps')
-    if len(set(steps)) != len(steps) or (passwordless and {'password', 'totp'}.intersection(steps)):
+    single = len(steps) == 1 and steps[0] != 'totp'
+    pair = len(steps) == 2 and steps[0] == 'password' and steps[1] != 'password'
+    if not (single or pair) or (passwordless and (not single or steps[0] == 'password')):
         raise ValueError('Invalid login steps')
 
 

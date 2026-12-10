@@ -119,7 +119,7 @@ class ManagedAccounts(unittest.TestCase):
         from identity.vault_service import handle as service_handle
         return service_handle(self.root, {'profileId': profile, 'action': action, 'arguments': args})
 
-    def test_remember_manage_restore_isolation(self):
+    def test_remember_manage_remove_isolation(self):
         first = self.operation(self.a, 'remember', self.args)['account']
         self.assertEqual(self.operation(self.a, 'remember', self.args)['account'], first)
         second = self.operation(self.b, 'remember', self.args)['account']

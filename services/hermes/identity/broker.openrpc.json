@@ -8,7 +8,7 @@
   "methods": [
     {
       "name": "vault.profile",
-      "description": "The kernel peer UID and active Auth profile select the personal account store. Guests are denied. Enabled when the dedicated vault service is configured.",
+      "description": "The kernel peer UID and active Auth profile select the personal account store. Guests are denied. Enabled when the dedicated vault service is configured. Each action accepts exactly the matching MCP tool input. Revocation blocks new calls. An admitted mutation can finish before a recheck suppresses its response.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -40,7 +40,7 @@
     },
     {
       "name": "vault.delegate",
-      "description": "The authenticated connector UID and revocable grant select one live Auth profile. Read scope lists accounts. Manage scope remembers passwordless accounts, updates login steps or removes an account. Responses contain account descriptions or a removal receipt.",
+      "description": "The authenticated connector UID and revocable grant select one live Auth profile. Read scope lists accounts. Manage scope remembers passwordless accounts, updates login steps or removes an account. Responses contain account descriptions or a removal receipt. Each action accepts exactly the matching MCP tool input. Revocation blocks new calls. An admitted mutation can finish before a recheck suppresses its response.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -3186,6 +3186,60 @@
             "type": "object",
             "additionalProperties": false,
             "required": [
+              "handle",
+              "login_steps"
+            ],
+            "properties": {
+              "handle": {
+                "type": "string",
+                "pattern": "^vault_[0-9a-f]{12}$"
+              },
+              "login_steps": {
+                "type": "array",
+                "enum": [
+                  [
+                    "password"
+                  ],
+                  [
+                    "email_code"
+                  ],
+                  [
+                    "sms_code"
+                  ],
+                  [
+                    "passkey"
+                  ],
+                  [
+                    "provider_approval"
+                  ],
+                  [
+                    "password",
+                    "totp"
+                  ],
+                  [
+                    "password",
+                    "email_code"
+                  ],
+                  [
+                    "password",
+                    "sms_code"
+                  ],
+                  [
+                    "password",
+                    "passkey"
+                  ],
+                  [
+                    "password",
+                    "provider_approval"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
               "origin",
               "identifier",
               "identifier_type",
@@ -3194,7 +3248,8 @@
             ],
             "properties": {
               "origin": {
-                "type": "string"
+                "type": "string",
+                "pattern": "^https://(?:\\[[A-Fa-f0-9:.]+\\]|[^\\s:/?#@\\\\\\[\\]]+)(?::[0-9]+)?/?$"
               },
               "identifier": {
                 "type": "string"
@@ -3211,47 +3266,20 @@
               },
               "login_steps": {
                 "type": "array",
-                "items": {
-                  "type": "string",
-                  "enum": [
-                    "email_code",
-                    "sms_code",
-                    "provider_approval",
+                "enum": [
+                  [
+                    "email_code"
+                  ],
+                  [
+                    "sms_code"
+                  ],
+                  [
                     "passkey"
+                  ],
+                  [
+                    "provider_approval"
                   ]
-                },
-                "minItems": 1,
-                "uniqueItems": true
-              }
-            }
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "handle",
-              "login_steps"
-            ],
-            "properties": {
-              "handle": {
-                "type": "string",
-                "pattern": "^vault_[0-9a-f]{12}$"
-              },
-              "login_steps": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "enum": [
-                    "password",
-                    "totp",
-                    "email_code",
-                    "sms_code",
-                    "provider_approval",
-                    "passkey"
-                  ]
-                },
-                "minItems": 1,
-                "uniqueItems": true
+                ]
               }
             }
           },
@@ -3292,19 +3320,43 @@
           },
           "login_steps": {
             "type": "array",
-            "items": {
-              "type": "string",
-              "enum": [
-                "password",
-                "totp",
-                "email_code",
-                "sms_code",
-                "provider_approval",
+            "enum": [
+              [
+                "password"
+              ],
+              [
+                "email_code"
+              ],
+              [
+                "sms_code"
+              ],
+              [
                 "passkey"
+              ],
+              [
+                "provider_approval"
+              ],
+              [
+                "password",
+                "totp"
+              ],
+              [
+                "password",
+                "email_code"
+              ],
+              [
+                "password",
+                "sms_code"
+              ],
+              [
+                "password",
+                "passkey"
+              ],
+              [
+                "password",
+                "provider_approval"
               ]
-            },
-            "minItems": 1,
-            "uniqueItems": true
+            ]
           },
           "handle": {
             "type": "string",
