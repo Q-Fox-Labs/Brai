@@ -484,6 +484,27 @@
       ]
     },
     {
+      "id": "watcher",
+      "inputs": [
+        "services/watcher/context.py",
+        "services/watcher/model.py",
+        "services/watcher/observe.py",
+        "services/watcher/runner.py",
+        "services/watcher/schedule.py",
+        "services/watcher/sources.py",
+        "services/watcher/store.py"
+      ],
+      "delivery": [
+        "services/watcher/context.py",
+        "services/watcher/model.py",
+        "services/watcher/observe.py",
+        "services/watcher/runner.py",
+        "services/watcher/schedule.py",
+        "services/watcher/sources.py",
+        "services/watcher/store.py"
+      ]
+    },
+    {
       "id": "timer",
       "inputs": [
         "services/timer/schemas/**"
@@ -554,27 +575,6 @@
       "delivery": [
         "services/bug-hunt/schemas",
         "services/bug-hunt/contracts"
-      ]
-    },
-    {
-      "id": "watcher",
-      "inputs": [
-        "services/watcher/context.py",
-        "services/watcher/model.py",
-        "services/watcher/observe.py",
-        "services/watcher/runner.py",
-        "services/watcher/schedule.py",
-        "services/watcher/sources.py",
-        "services/watcher/store.py"
-      ],
-      "delivery": [
-        "services/watcher/context.py",
-        "services/watcher/model.py",
-        "services/watcher/observe.py",
-        "services/watcher/runner.py",
-        "services/watcher/schedule.py",
-        "services/watcher/sources.py",
-        "services/watcher/store.py"
       ]
     }
   ],
