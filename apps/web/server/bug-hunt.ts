@@ -14,6 +14,8 @@ const operatorRoutes: Record<string,{subject:string;action:string;reviewer:boole
  "task-read":{subject:"get",action:"task-read",reviewer:false,mutation:false},
  "task-prepare":{subject:"review",action:"prepare",reviewer:true,mutation:true},
  "task-installed":{subject:"review",action:"installed",reviewer:true,mutation:true},
+ "problem-installed":{subject:"review",action:"problem-installed",reviewer:true,mutation:true},
+ "problem-task":{subject:"operator-list",action:"problem-task",reviewer:true,mutation:false},
  "operator-problem-finding":{subject:"operator-list",action:"problem-finding",reviewer:true,mutation:false},
  "operator-problems":{subject:"operator-list",action:"problems",reviewer:true,mutation:false},
  "operator-problem-cases":{subject:"operator-list",action:"problem-cases",reviewer:true,mutation:false},

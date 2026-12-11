@@ -50,13 +50,17 @@ export const problemMembers = `, latest AS (
    count(*) FILTER (WHERE verdict='confirmed' AND review_state<>'archived')::int AS confirmed_count,
    (array_agg(coalesce(explanation,title) ORDER BY (explanation IS NOT NULL) DESC,registered_at DESC,id DESC)
      FILTER (WHERE verdict='confirmed' AND review_state<>'archived'))[1] AS title,
+   overlay(overlay(md5(string_agg(investigation_id::text,',' ORDER BY investigation_id)
+     FILTER (WHERE verdict='confirmed' AND review_state<>'archived')) placing '3' from 13 for 1) placing '8' from 17 for 1)::uuid AS task_id,
    date_trunc('milliseconds',max(registered_at)) AS updated_at
  FROM members GROUP BY owner_id,problem_id
  HAVING bool_or(verdict='confirmed' AND review_state<>'archived')
 )`;
 
 export const problemListQuery = `SELECT problem_id AS id,title,member_count,confirmed_count,updated_at
- FROM problems WHERE ($3::timestamptz IS NULL OR (updated_at,problem_id)<($3::timestamptz,$4::uuid))
+ FROM problems p WHERE NOT EXISTS (SELECT FROM verification_mutation done
+  WHERE done.installation_id=$1 AND done.owner_id=p.owner_id AND done.operation='problem-installed'
+  AND done.request_id=p.task_id::text) AND ($3::timestamptz IS NULL OR (updated_at,problem_id)<($3::timestamptz,$4::uuid))
  ORDER BY updated_at DESC,problem_id DESC LIMIT $5`;
 
 export const problemCasesQuery = `SELECT m.id,m.title,p.title AS problem_title,m.source,m.component_id,m.investigation_id,m.verdict,
@@ -71,3 +75,14 @@ export const problemFindingQuery = `SELECT d.id,d.case_id,d.result FROM members 
  JOIN problems p USING(owner_id,problem_id) JOIN latest d ON d.owner_id=m.owner_id AND d.id=m.investigation_id
  WHERE d.id=$4::uuid AND (p.problem_id=$3::uuid OR EXISTS
    (SELECT FROM aliases a WHERE a.owner_id=m.owner_id AND a.seed=$3::uuid AND a.problem_id=m.problem_id))`;
+
+export function problemTaskQuery(withMembers=false) {
+ const snapshot=withMembers ? `, (SELECT jsonb_agg(jsonb_build_object('case_id',m.id,
+   'investigation_id',m.investigation_id,'verdict',m.verdict,'scope',m.scope) ORDER BY m.id)
+   FROM members m WHERE (m.owner_id,m.problem_id)=(p.owner_id,p.problem_id)) AS members` : "";
+ return `SELECT p.owner_id,p.problem_id,p.task_id,done.result AS installation${snapshot} FROM problems p
+ LEFT JOIN verification_mutation done ON done.installation_id=$1 AND done.owner_id=p.owner_id
+  AND done.operation='problem-installed' AND done.request_id=p.task_id::text
+ WHERE p.problem_id=$3::uuid OR EXISTS (SELECT FROM aliases a
+  WHERE a.owner_id=p.owner_id AND a.seed=$3::uuid AND a.problem_id=p.problem_id)`;
+}

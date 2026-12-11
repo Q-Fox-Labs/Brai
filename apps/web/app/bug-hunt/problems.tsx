@@ -1,8 +1,8 @@
 // ABOUTME: Показывает подтверждённые проблемы, исходные регистрации и заключения расследований.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { BugHuntRequest } from "./api";
+import { BugHuntError, type BugHuntRequest } from "./api";
 import { formatDate, mergePage, sources, type Detail, type Page } from "./model";
 import { investigationFact, verdicts } from "./observation";
 import { observationCount } from "./group-list";
@@ -84,6 +84,7 @@ function ProblemDetail({id,request,refresh,onBack,onOpen,locked}: {id: string;re
   const title = page?.items[0]?.problem_title;
   return <article className="bh-problems"><Button variant="ghost" onClick={onBack}><ArrowLeft aria-hidden="true"/>Все проблемы</Button>
     <h2>{title || "Карточка проблемы"}</h2>
+    {title && <ProblemBrief id={id} request={request}/>}
     <h3>Исходные заявки и расследования</h3>
     <ul className="bh-problem-members">{page?.items.map(m => <li key={m.id}>
       <strong>{m.title}</strong>
@@ -98,22 +99,146 @@ function ProblemDetail({id,request,refresh,onBack,onOpen,locked}: {id: string;re
 
 type FindingResult = NonNullable<NonNullable<Detail["investigation"]>["result"]>;
 
+async function readFinding(member: Member, problemId: string, request: BugHuntRequest, signal: AbortSignal) {
+  const sourceDisposition = member.verdict === "superseded" || member.verdict === "obsolete";
+  const finding = sourceDisposition
+    ? await request<Detail>("get", {case_id:member.id,limit:1}, signal).then(card => ({
+        id:card.investigation?.id,case_id:card.case.id,result:card.investigation?.result
+      }))
+    : await request<{id:string;case_id:string;result:FindingResult}>("operator-problem-finding", {
+        problem_id:problemId,investigation_id:member.investigation_id
+      }, signal);
+  if (!finding.result || finding.id !== member.investigation_id || finding.case_id !== member.id)
+    throw Error("Состав проблемы изменился. Обновите карточку.");
+  return finding.result;
+}
+
+type ProblemTask = {problem_id:string;task_id:string;installation:null|{change_ref:string;installed_version:string;verification:string}};
+
+function ProblemBrief({id,request}: {id:string;request:BugHuntRequest}) {
+  const active=useRef<AbortController|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const [task,setTask]=useState<ProblemTask|null>(null);
+  const [change,setChange]=useState("");
+  const [version,setVersion]=useState("");
+  const [proof,setProof]=useState("");
+  const [refresh,setRefresh]=useState(0);
+  const [legacy,setLegacy]=useState(false);
+  const previousTask=useRef<string|null>(null);
+  const pending=useRef<{request_id:string;task_id:string;problem_id:string;change_ref:string;installed_version:string;verification:string}|null>(null);
+  useEffect(()=>()=>active.current?.abort(),[]);
+  useEffect(()=>{
+    const controller=new AbortController();
+    setTask(null);setLegacy(false);setError("");
+    void request<ProblemTask>("problem-task",{problem_id:id},controller.signal).then(value=>{
+      if(controller.signal.aborted)return;
+      if(previousTask.current && previousTask.current!==value.task_id){
+        pending.current=null;setChange("");setVersion("");setProof("");
+        setError("Состав подтверждений изменился. Проверьте новое поручение перед записью результата.");
+      }
+      previousTask.current=value.task_id;
+      setTask(value);setLegacy(false);
+    }).catch((failure:Error)=>{
+      if(controller.signal.aborted)return;
+      if(failure instanceof BugHuntError && ["INVALID_ARGUMENT","NOT_FOUND"].includes(failure.code))setLegacy(true);
+      else setError(failure.message);
+    });
+    return ()=>controller.abort();
+  },[id,request,refresh]);
+  async function record() {
+    if(!task || active.current) return;
+    const controller=new AbortController();
+    active.current=controller;setBusy(true);setError("");
+    const input=pending.current??{request_id:crypto.randomUUID(),problem_id:task.problem_id,task_id:task.task_id,
+      change_ref:change.trim(),installed_version:version.trim(),verification:proof.trim()};
+    pending.current=input;
+    try {
+      await request("problem-installed",input,controller.signal);
+      if(!controller.signal.aborted){pending.current=null;setRefresh(r=>r+1);}
+    } catch(failure) {
+      if(controller.signal.aborted)return;
+      if(failure instanceof BugHuntError && failure.outcome==="not_accepted")pending.current=null;
+      setError(failure instanceof Error?failure.message:"Не удалось сохранить проверку.");
+    } finally {
+      active.current=null;
+      if(!controller.signal.aborted)setBusy(false);
+    }
+  }
+  async function download() {
+    if(active.current || (!task && !legacy)) return;
+    const controller=new AbortController();
+    active.current=controller;setBusy(true);setError("");
+    try {
+      let cursor:string|null=null;
+      const members:Member[]=[];
+      do {
+        const page:Page<Member>=await request("operator-problem-cases",{
+          problem_id:id,...(cursor && {cursor})
+        },controller.signal);
+        members.push(...page.items);
+        cursor=page.next_cursor;
+      } while(cursor);
+      if(!members.length) throw Error("Обновите карточку проблемы.");
+      const url=new URL(location.pathname,location.origin);
+      url.searchParams.set("problem",id);
+      const lines=[members[0].problem_title, "Поручение на исправление",url.href,"",
+        "Исправьте подтверждённое поведение и повторите проверку на установленной версии."];
+      for(const m of members) {
+        url.search="";url.searchParams.set("case",m.id);
+        lines.push("",m.title, "Исходная заявка "+url.href,"Регистрация "+m.report_id,
+          "Источник "+(sources[m.source]??m.source)+" · "+m.component_id);
+        if(!m.investigation_id) continue;
+        const finding=await readFinding(m,id,request,controller.signal);
+        lines.push("Расследование "+m.investigation_id,verdicts[finding.verdict]??finding.verdict,
+          finding.description,...Object.entries(finding.scope).map(([k,v])=>k+" = "+v),
+          ...finding.evidence.map(e=>[e.source,e.observed_at,investigationFact(e)].join(" · ")));
+      }
+      if(task) {
+        const after=await request<ProblemTask>("problem-task",{problem_id:id},controller.signal);
+        if(after.task_id!==task.task_id || after.problem_id!==task.problem_id) throw Error("Состав проблемы изменился. Обновите карточку.");
+        lines.splice(2,0,"Поручение "+task.task_id);
+        if(after.installation) lines.push("","Изменение "+after.installation.change_ref,"Установленная версия "+after.installation.installed_version,after.installation.verification);
+      }
+      controller.signal.throwIfAborted();
+      const blob=URL.createObjectURL(new Blob([lines.join("\n")],{type:"text/plain;charset=utf-8"}));
+      const link=document.createElement("a");
+      link.href=blob;link.download="bug-hunt-problem-"+id+".txt";link.click();
+      setTimeout(()=>URL.revokeObjectURL(blob),0);
+    } catch(failure) {
+      if(!controller.signal.aborted) setError(failure instanceof Error?failure.message:"Не удалось скачать поручение.");
+    } finally {
+      active.current=null;
+      if(!controller.signal.aborted) setBusy(false);
+    }
+  }
+  return <section className="bh-card-section"><h3>Поручение на исправление</h3>
+    <Button variant="outline" disabled={busy || (!task && !legacy)} onClick={()=>void download()}>Скачать поручение по проблеме</Button>
+    {legacy && <p className="bh-muted">Результат установки можно записать в исходной заявке.</p>}
+    {task?.installation ? <dl className="bh-facts">
+      <div><dt>Изменение</dt><dd>{task.installation.change_ref}</dd></div>
+      <div><dt>Проверенная установленная версия</dt><dd>{task.installation.installed_version}</dd></div>
+      <div><dt>Результат</dt><dd>{task.installation.verification}</dd></div>
+    </dl> : task && <details><summary>Записать результат после установки</summary>
+      <form className="bh-fix-form" onSubmit={e=>{e.preventDefault();void record();}}>
+        <label>Ссылка или ID изменения<input required value={change} disabled={busy||!!pending.current} onChange={e=>setChange(e.target.value)}/></label>
+        <label>Фактически установленная версия<input required value={version} disabled={busy||!!pending.current} onChange={e=>setVersion(e.target.value)}/></label>
+        <label>Что проверили после установки<textarea required value={proof} disabled={busy||!!pending.current} onChange={e=>setProof(e.target.value)}/></label>
+        <Button type="submit" disabled={busy||!change.trim()||!version.trim()||!proof.trim()}>Сохранить проверку</Button>
+      </form></details>}
+    {error && <div><p role="alert" className="bh-error">{error}</p><Button variant="outline" onClick={()=>setRefresh(n=>n+1)}>Сверить состояние</Button></div>}
+  </section>;
+}
+
 function Finding({member,problemId,request}: {member: Member;problemId: string;request: BugHuntRequest}) {
   const [value, setValue] = useState<FindingResult | null>(null);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     const controller = new AbortController(); setError(""); setValue(null);
-    const sourceDisposition=member.verdict==="superseded" || member.verdict==="obsolete";
-    const selected=sourceDisposition ? request<Detail>("get",{case_id:member.id,limit:1},controller.signal).then(card=>({
-      id:card.investigation?.id,case_id:card.case.id,result:card.investigation?.result
-    })) : request<{id:string;case_id:string;result:FindingResult}>("operator-problem-finding", {
-      problem_id:problemId,investigation_id:member.investigation_id
-    }, controller.signal);
-    void selected.then(detail => {
+    void readFinding(member,problemId,request,controller.signal).then(result => {
       if (controller.signal.aborted) return;
-      if (!detail.result || detail.id !== member.investigation_id || detail.case_id !== member.id) throw Error("Обновите карточку проблемы.");
-      setValue(detail.result);
+      setValue(result);
     }).catch((failure: Error) => { if (!controller.signal.aborted) setError(failure.message); });
     return () => controller.abort();
   }, [problemId, member.id, member.investigation_id, member.verdict, request, retry]);
