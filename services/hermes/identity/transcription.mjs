@@ -25,13 +25,13 @@ const methods = new Map(Object.entries(methodMap.public).map(([method, pair]) =>
 const releaseContainer = 'brai-release-transcription';
 const releaseNetworks = 'brai_release_database_private,brai_release_nats_private';
 const releaseOrigin = 'http://brai-release-transcription:19342';
-export const inspectFields = [
+const inspectFields = [
  '.Id', '.Name', '.Image', '.State.Running', '.State.Health.Status',
  '.Config.User', '.Config.Labels', '.Config.Entrypoint', '.Config.Cmd', '.Mounts',
  '.NetworkSettings.Networks', '.HostConfig.PortBindings', '.HostConfig.ReadonlyRootfs',
 ].map(field => '{{json ' + field + '}}').join('\n');
 
-export function releaseDocker(args, {signal, input, maxBuffer}, launch = execFile) {
+function releaseDocker(args, {signal, input, maxBuffer}, launch = execFile) {
  return new Promise((resolve, reject) => {
   const child = launch('/usr/bin/docker', ['--host=unix:///run/docker.sock', ...args], {
    signal, encoding:'buffer', maxBuffer,
