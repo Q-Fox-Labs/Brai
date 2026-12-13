@@ -10,7 +10,7 @@ export function chatParticipant(chat: AdminChat): string {
   return person?.telegramId || chat.owner.name || chat.owner.telegramId || "Пользователь";
 }
 export type ChatAttachment = { artifactId: string; filename: string; mimeType: string; sizeBytes?: number };
-export type TelegramEntity = { type: string; offset: number; length: number; url?: string; language?: string };
+export type TelegramEntity = { type: string; offset: number; length: number; url?: string; language?: string; userId?: string };
 export type TelegramSummary =
   | { kind: "poll"; question: string; options: { text: string; votes: number }[]; total_voter_count: number; is_closed: boolean }
   | { kind: "contact"; first_name: string; last_name?: string; phone_number: string }

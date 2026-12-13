@@ -37,6 +37,7 @@ function renderRange(range: Range, source: string): ReactNode {
     : entity.type === "email" ? "mailto:" + label
     : entity.type === "phone_number" ? "tel:" + label.replace(/[ ()-]/g, "")
     : entity.type === "mention" && /^@[a-z\d_]+$/i.test(label) ? "https://t.me/" + label.slice(1)
+    : entity.type === "text_mention" && entity.userId ? "tg://user?id=" + entity.userId
     : undefined);
   return href ? <a href={href} target="_blank" rel="noopener noreferrer">{content}</a> : content;
 }

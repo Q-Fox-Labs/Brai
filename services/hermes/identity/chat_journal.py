@@ -21,7 +21,7 @@ from .ordinary_admission import group_chat_id, message_thread
 
 _scope = ContextVar('brai_telegram_journal_scope', default=None)
 _log = logging.getLogger(__name__)
-_METHODS = ('send_message', 'edit_message_text', 'edit_message_caption', 'send_photo',
+_METHODS = ('send_message', 'edit_message_text', 'edit_message_caption', 'edit_message_reply_markup', 'send_photo',
             'send_audio', 'send_voice', 'send_video', 'send_video_note', 'send_animation', 'send_document',
             'send_media_group', 'send_sticker', 'send_location', 'send_venue', 'send_contact',
             'send_poll', 'send_dice', 'delete_message', 'do_api_request')
@@ -55,8 +55,12 @@ def _presentation(message, entities):
         result['entities'] = []
         for entity in entities:
             data = entity if isinstance(entity, dict) else entity.to_dict()
-            result['entities'].append({key: data[key] for key in ('type', 'offset', 'length', 'url', 'language')
-                                       if key in data})
+            visible = {key: data[key] for key in ('type', 'offset', 'length', 'url', 'language') if key in data}
+            if data.get('type') == 'text_mention':
+                user_id = _field(data.get('user'), 'id')
+                if type(user_id) is int and user_id > 0:
+                    visible['userId'] = str(user_id)
+            result['entities'].append(visible)
     group = getattr(message, 'media_group_id', None)
     if isinstance(group, str) and group:
         result['mediaGroupId'] = group
@@ -528,7 +532,7 @@ class IdentityJournal:
                         refs = []
                         media = any(getattr(message, key, None) for key in
                                     ('photo', 'voice', 'audio', 'video', 'video_note', 'animation', 'document'))
-                        if media and active and active[0] is self and active[2]:
+                        if media and not endpoint.startswith('edit') and active and active[0] is self and active[2]:
                             key = (chat, str(message.message_id))
                             if key not in active[3]:
                                 file = active[2].pop(0)

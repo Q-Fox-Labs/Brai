@@ -103,11 +103,26 @@ test("rich article separates headings and paragraphs and retains table structure
   const html = render({ richMessage: { blocks: [
     { type: "heading", size: 1, text: "Вечерний выпуск" },
     { type: "paragraph", text: "Первый абзац" },
+    { type: "photo", caption: { text: "Подпись к иллюстрации" } },
     { type: "expandable_blockquote", blocks: [{ type: "paragraph", text: "Источник" }] },
     { type: "table", is_bordered: true, cells: [[{ text: "Заголовок", is_header: true, colspan: 2 }]] },
   ] } });
   assert.match(html, /<h1>Вечерний выпуск<\/h1><p>Первый абзац<\/p>/);
+  assert.match(html, /<p>Первый абзац<\/p><figure[^>]*><div[^>]*>Изображение · предпросмотр недоступен<\/div><figcaption>Подпись к иллюстрации<\/figcaption><\/figure><details/);
   assert.match(html, /<details[^>]*><summary>Цитата<\/summary><blockquote><p>Источник/);
   assert.match(html, /<th colSpan="2"[^>]*>Заголовок<\/th>/i);
   assert.match(render({ text: "Сохранённый текст", richMessage: {} }), /Сохранённый текст/);
+});
+
+test("article references link within the current message and URL buttons keep their destinations", () => {
+  const html = render({ richMessage: { blocks: [
+    { type: "paragraph", text: [{ type: "reference_link", reference_name: "news", text: "[1]" }] },
+    { type: "paragraph", text: { type: "reference", name: "news", text: "Источник" } },
+    { type: "buttons", buttons: [{ text: "Читать", url: "https://example.org/news" }, { text: "Действие", callback_data: "hidden" }] },
+  ] } });
+  assert.match(html, /href="#tg-rich-1%2Fref%2Fnews">\[1\]<\/a>/);
+  assert.match(html, /id="tg-rich-1\/ref\/news">Источник<\/span>/);
+  assert.match(html, /href="https:\/\/example.org\/news"[^>]*>Читать<\/a>/);
+  assert.ok(!html.includes("hidden"));
+  assert.match(render({ text: "Автор", presentation: { entities: [{ type: "text_mention", offset: 0, length: 5, userId: "1234" }] } }), /href="tg:\/\/user\?id=1234"/);
 });

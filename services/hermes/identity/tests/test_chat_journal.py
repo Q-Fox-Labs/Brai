@@ -34,6 +34,8 @@ class Bot:
         return self.next.pop(0)
     async def edit_message_text(self, chat_id, message_id, text):
         return self.next.pop(0)
+    async def edit_message_reply_markup(self, chat_id, message_id, reply_markup):
+        return self.next.pop(0)
     async def do_api_request(self, endpoint, api_kwargs):
         return self.next.pop(0)
     async def delete_message(self, chat_id, message_id):
@@ -102,11 +104,14 @@ class JournalTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_media_refs_remain_separate_from_exact_caption_and_survive_restart(self):
         files = [{'file': {'artifactId': str(i), 'filename': name, 'mimeType': mime}}
-                 for i, name, mime in ((1, 'image.bin', 'image/png'), (2, 'voice.bin', 'audio/ogg'))]
+                 for i, name, mime in ((1, 'one.png', 'image/png'), (2, 'two.jpg', 'image/jpeg'))]
         entities = [{'type': 'italic', 'offset': 2, 'length': 7}]
-        self.bot.next = [(message(21, caption='  подпись  ', caption_entities=entities, photo=True,
-                                  media_group_id='album', show_caption_above_media=True),
-                          message(22, voice=True, media_group_id='album'))]
+        common = {'chat': {'id': 123, 'type': 'private'}, 'date': int(NOW.timestamp()), 'media_group_id': 'album'}
+        self.bot.next = [[
+            {**common, 'message_id': 21, 'caption': '  подпись  ', 'caption_entities': entities,
+             'show_caption_above_media': True, 'photo': [{'file_id': 'photo-one', 'file_unique_id': 'one', 'width': 350, 'height': 240}]},
+            {**common, 'message_id': 22, 'photo': [{'file_id': 'photo-two', 'file_unique_id': 'two', 'width': 230, 'height': 350}]},
+        ]]
         with self.journal.scope(A, files):
             await self.bot.send_media_group(123, ['synthetic files'])
         other = IdentityJournal(self.journal.root)
@@ -118,7 +123,7 @@ class JournalTest(unittest.IsolatedAsyncioTestCase):
                              {'entities': entities, 'mediaGroupId': 'album', 'captionAboveMedia': True})
             self.assertEqual(rows[1]['text'], '')
             self.assertEqual(json.loads(rows[1]['presentation']), {'mediaGroupId': 'album'})
-            self.assertEqual(json.loads(rows[1]['attachments'])[0]['mimeType'], 'audio/ogg')
+            self.assertEqual([json.loads(row['attachments'])[0]['filename'] for row in rows], ['one.png', 'two.jpg'])
         finally:
             db.close()
 
@@ -165,6 +170,27 @@ class JournalTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(metadata['summary']['options'], [{'text': 'Дома', 'votes': 3}])
         self.assertEqual(metadata['buttons'], [[{'text': 'Опрос', 'url': None}]])
         self.assertEqual(metadata['replyToId'], '14')
+
+    async def test_user_mention_keeps_only_its_public_link_target(self):
+        entity = {'type': 'text_mention', 'offset': 0, 'length': 4, 'user': {'id': 987, 'first_name': 'Скрыто'}}
+        self.journal.save(A, message(19, text='Имя!', entities=[entity]), 'in')
+        saved = json.loads(self.rows()[0]['presentation'])
+        self.assertEqual(saved['entities'], [{'type': 'text_mention', 'offset': 0, 'length': 4, 'userId': '987'}])
+
+    async def test_keyboard_edit_does_not_consume_next_attachment(self):
+        self.journal.save(A, message(17, photo=True,
+                                     reply_markup={'inline_keyboard': [[{'text': 'Старая кнопка'}]]}), 'out')
+        file = {'artifactId': 'next-photo', 'filename': 'next.jpg', 'mimeType': 'image/jpeg'}
+        markup = {'inline_keyboard': [[{'text': 'Новая кнопка', 'url': 'https://example.org/'}]]}
+        self.bot.next = [message(17, photo=True, reply_markup=markup, edit_date=NOW),
+                         (message(18, photo=True),)]
+        with self.journal.scope(A, [{'file': file}]):
+            await self.bot.edit_message_reply_markup(123, 17, markup)
+            await self.bot.send_media_group(123, ['next photo'])
+        edited, sent = self.rows()
+        self.assertEqual(json.loads(edited['presentation'])['buttons'], markup['inline_keyboard'])
+        self.assertEqual(json.loads(edited['attachments']), [])
+        self.assertEqual(json.loads(sent['attachments']), [file])
 
     async def test_reply_lookup_is_scoped_to_profile_chat_and_topic(self):
         files = [{'file': {'artifactId': 'a', 'filename': 'a.png', 'mimeType': 'image/png'}}]

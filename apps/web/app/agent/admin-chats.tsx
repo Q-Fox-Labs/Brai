@@ -1,7 +1,7 @@
 "use client";
 // ABOUTME: Показывает администраторам DEV все переписки с агентом в привычной оболочке.
 // ABOUTME: Опрос читает Hermes через административный API и не отправляет сообщения пользователям.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import WorkspaceFrame from "../shell/workspace-frame";
 import TelegramEntities, { telegramHref } from "./telegram-entities";
 import TelegramRichMessage from "./telegram-rich";
@@ -78,14 +78,14 @@ function MessageSummary({ summary }: { summary: TelegramSummary }) {
 }
 
 /** Сохраняет подписи отдельных элементов и положение общей подписи относительно альбома. */
-export function AdminMessageBody({ message, owner, album = [message] }: { message: ChatMessage; owner: string; album?: ChatMessage[] }) {
+export function AdminMessageBody({ message, owner, album = [message], anchorPrefix = "" }: { message: ChatMessage; owner: string; album?: ChatMessage[]; anchorPrefix?: string }) {
   const captions = album.filter(item => item.text || item.richMessage);
   const media = album.filter(item => item.attachments?.length || item.attachmentState === "pending");
   const grid = !!message.presentation?.mediaGroupId && media.length > 1
     && media.every(item => item.messageType === "photo" || item.messageType === "video");
   const caption = (item: ChatMessage) => <div className="tg-text" key={item.id}>
     {item.richMessage
-      ? <TelegramRichMessage value={item.richMessage} hasAttachments={!!item.attachments?.length} fallback={item.text} />
+      ? <TelegramRichMessage value={item.richMessage} messageId={anchorPrefix + item.id} fallback={item.text} />
       : <TelegramEntities text={item.text} entities={item.presentation?.entities} />}
   </div>;
   return <>
@@ -117,6 +117,7 @@ export default function AdminChats({ userId, active, onUnauthorized, source, emb
   const [listReady, setListReady] = useState(false), [listAttempt, setListAttempt] = useState(0);
   const [loading, setLoading] = useState(false), [connected, setConnected] = useState(false), [newCount, setNewCount] = useState(0);
   const [visible, setVisible] = useState(true);
+  const anchorPrefix = useId() + "-";
   const chatsRef = useRef(chats), historyRef = useRef(history), scroll = useRef<HTMLDivElement>(null), follow = useRef(true);
   const olderRequest = useRef<AbortController | null>(null), olderBusy = useRef(false), deniedRef = useRef(false);
   const unauthorized = useRef(onUnauthorized); unauthorized.current = onUnauthorized;
@@ -199,7 +200,9 @@ export default function AdminChats({ userId, active, onUnauthorized, source, emb
       const page = await readAdminChat(selected, controller.signal, shown.cursor);
       if (controller.signal.aborted || deniedRef.current) return;
       follow.current = false;
-      saveHistory({ key: selectedKey, messages: mergeAdminMessages(historyRef.current.messages, page.messages), cursor: page.nextCursor, updatesCursor: historyRef.current.updatesCursor });
+      const current = historyRef.current;
+      // Пока читалась старая страница, опрос мог уже получить правку или удаление.
+      saveHistory({ key: selectedKey, messages: mergeAdminMessages(page.messages, current.messages), cursor: page.nextCursor, updatesCursor: current.updatesCursor });
       setMessageError("");
       requestAnimationFrame(() => { if (container && !controller.signal.aborted) container.scrollTop += container.scrollHeight - height; });
     } catch (error) { if (!controller.signal.aborted && !reject(error)) setMessageError("Не удалось загрузить более ранние сообщения. Попробуйте ещё раз."); }
@@ -226,14 +229,14 @@ export default function AdminChats({ userId, active, onUnauthorized, source, emb
             const message = album[0];
             const reply = album.find(item => item.presentation?.replyToId)?.presentation?.replyToId;
             const target = reply ? replyTargets.get(reply) : undefined;
-            return <article id={"tg-message-" + message.id} className="tg-message" data-direction={message.role === "user" ? "in" : "out"} key={message.id}>
+            return <article id={anchorPrefix + message.id} className="tg-message" data-direction={message.role === "user" ? "in" : "out"} key={message.id}>
               <div className="tg-message-meta"><strong>{message.role === "assistant" ? "Brai" : [message.authorName, message.authorUsername ? "@" + message.authorUsername : ""].filter(Boolean).join(" · ") || chatParticipant(selected)}</strong><time>{time(message.createdAt)}</time>{album.some(item => item.editedAt) && <span>изменено</span>}</div>
-              {target ? <a className="tg-reply" href={"#tg-message-" + target.anchor}>
+              {target ? <a className="tg-reply" href={"#" + encodeURIComponent(anchorPrefix + target.anchor)}>
                 <strong>{target.message.role === "assistant" ? "Brai" : target.message.authorName || chatParticipant(selected)}</strong>
                 <span>{target.message.richMessage ? "Статья" : target.message.presentation?.entities?.some(entity => entity.type === "spoiler")
                   ? "Сообщение со скрытым текстом" : target.message.text || "Вложение"}</span>
               </a> : reply && <p className="tg-reply">Ответ на сообщение</p>}
-              <AdminMessageBody message={message} owner={selected.owner.id} album={album} />
+              <AdminMessageBody message={message} owner={selected.owner.id} album={album} anchorPrefix={anchorPrefix} />
             </article>;
           })}
         </div>}

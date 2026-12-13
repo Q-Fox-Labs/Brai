@@ -103,4 +103,8 @@ test("album grouping survives pagination, edits, tombstones and adjacent unrelat
   const groups = groupAdminMessages(changed);
   assert.deepEqual(groups.map(group => group.map(item => item.id)), [[archived.id], ["1", "3"], ["2"], ["5"]]);
   assert.equal(groups[1][1].text, "Новая подпись");
+  const lateHistoryPage = mergeAdminMessages([album[1], album[2]], changed);
+  const afterLatePage = groupAdminMessages(lateHistoryPage);
+  assert.equal(afterLatePage[1][1].text, "Новая подпись");
+  assert.equal(afterLatePage[1].length, 2);
 });

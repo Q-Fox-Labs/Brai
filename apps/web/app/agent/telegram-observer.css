@@ -43,11 +43,15 @@
 .tg-rich :is(ol, ul) { padding-inline-start: 1.5em; }
 .tg-rich ol { list-style: decimal; }.tg-rich ul { list-style: disc; }
 .tg-rich li + li { margin-top: .3em; }
+.tg-rich li[data-marker]::marker { content: attr(data-marker) " "; }
 .tg-rich li > p:first-of-type { display: inline; }
 .tg-rich li input { margin-inline-end: .45em; }
 .tg-text blockquote { padding: .25em .65em; border-inline-start: 3px solid var(--primary); background: color-mix(in srgb, var(--primary) 10%, transparent); }
 .tg-text pre { padding: .6em; border-radius: .4rem; overflow-x: auto; white-space: pre; background: var(--muted); }
 .tg-rich :is(cite, footer) { color: var(--muted-foreground); }
+.tg-rich-media { background: var(--muted); padding: .55rem .65rem; border-radius: .4rem; }
+.tg-rich-media figcaption { white-space: pre-wrap; }
+.tg-rich-media cite { display: block; }
 .tg-rich hr { border-top: 1px solid var(--border); }
 .tg-rich-table { max-width: 100%; overflow-x: auto; }
 .tg-rich table { border-collapse: collapse; }
