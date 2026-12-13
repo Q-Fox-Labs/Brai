@@ -27,7 +27,7 @@ const fence = (claim, attemptId = randomUUID()) => ({ requestId: claim.request.r
 const count = async table => Number((await owner.query(`SELECT count(*) AS n FROM transcription.${table}`)).rows[0].n);
 async function reset() {
   await owner.query('TRUNCATE transcription.alerts_outbox,transcription.alerts_incidents,transcription.history_outbox,transcription.attempts,transcription.requests');
-  await owner.query('UPDATE transcription.settings SET settings=$1,revision=1 WHERE singleton', [settings]);
+  await owner.query('UPDATE transcription.settings SET settings=$1,revision=1,groq_unavailable=NULL WHERE singleton', [settings]);
 }
 async function start(params = input(), selectedModel = selector) {
   const result = await store.execute('request.accept', { ...accepted(params), selectedModel });
@@ -48,7 +48,11 @@ test('isolated real PostgreSQL metadata storage', async t => {
       await migrate(owner, env.PGUSER, env.TRANSCRIPTION_TEST_APP_PGUSER, { transactionTimeoutMs: 5000 });
       await migrate(owner, env.PGUSER, env.TRANSCRIPTION_TEST_APP_PGUSER, { transactionTimeoutMs: 5000 });
       await store.ready();
-      assert.equal(await count('migrations'), 3);
+      assert.equal(await count('migrations'), 2);
+      await owner.query('ALTER TABLE transcription.settings DROP COLUMN groq_unavailable');
+      await assert.rejects(store.ready(), fault('STORAGE_UNAVAILABLE'));
+      await migrate(owner, env.PGUSER, env.TRANSCRIPTION_TEST_APP_PGUSER, { transactionTimeoutMs: 5000 });
+      await store.ready();
       for (const sql of ['CREATE TABLE transcription.forbidden(id integer)', 'CREATE TABLE public.forbidden(id integer)', 'DROP TABLE transcription.requests', 'TRUNCATE transcription.requests', 'INSERT INTO transcription.migrations(version) VALUES(4)']) {
         await assert.rejects(app.query(sql), error => error.code === '42501');
       }
@@ -71,6 +75,9 @@ test('isolated real PostgreSQL metadata storage', async t => {
         const finished = await store.execute('attempt.finish', finish(claim, running,
           fail ? {externalFailure:'GROQ_QUOTA'} : {actualModel:groq}));
         assert.equal(finished.request.externalIncident, incident);
+        // Прежняя версия читает те же настройки и ревизию даже во время отказа.
+        assert.deepEqual((await app.query('SELECT settings,revision::int FROM transcription.settings WHERE singleton')).rows,
+          [{settings, revision:1}]);
       }
     });
 

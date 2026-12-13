@@ -242,7 +242,7 @@ export function createPostgresStore(pool: Pool, config: StoreConfig) {
       if (groqFirst(current.metadata) && (params.externalFailure
         ? current.metadata.requestedModel.reportIncident === true : success)) {
         const changed = await client.query(
-          'UPDATE transcription.groq_status SET unavailable=$1 WHERE singleton AND unavailable<>$1',
+          'UPDATE transcription.settings SET groq_unavailable=$1 WHERE singleton AND groq_unavailable IS DISTINCT FROM $1',
           [Boolean(params.externalFailure)]);
         externalIncident = Boolean(params.externalFailure && changed.rowCount);
       }
@@ -331,7 +331,7 @@ export function createPostgresStore(pool: Pool, config: StoreConfig) {
     /** Проверяет наличие owner migration и работоспособность БД; не создаёт таблицы. */
     async ready(): Promise<void> {
       try {
-        const result = await pool.query('SELECT version FROM transcription.migrations WHERE version=3');
+        const result = await pool.query('SELECT s.groq_unavailable FROM transcription.settings s JOIN transcription.migrations m ON m.version=2 WHERE s.singleton');
         if (!result.rowCount) fail('STORAGE_UNAVAILABLE');
       } catch { fail('STORAGE_UNAVAILABLE'); }
     },
