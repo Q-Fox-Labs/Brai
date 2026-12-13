@@ -55,7 +55,12 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
                                  (index,)).fetchone()
         if saved['text'] is not None:
             return saved['text']
-        request_key, deadline, request_id = saved['key'], saved['deadline'], saved['request']
+        if not saved['deadline'] or (saved['artifact'] is None and
+                                         datetime.fromisoformat(saved['deadline']) <= started_at):
+            progress.execute('UPDATE parts SET deadline=? WHERE part=?', (deadline, index))
+        else:
+            deadline = saved['deadline']
+        request_key, request_id = saved['key'], saved['request']
         timeout = min(timeout, (datetime.fromisoformat(deadline) - started_at).total_seconds())
         # После срока можно сверить уже поданный запрос, даже если потерян ответ submit.
         reconcile_once = timeout <= 0 and saved['artifact'] is not None
@@ -66,6 +71,16 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
             'elapsedMs': max(0, int((time.monotonic() - started) * 1000)),
             'errorType': error_type, 'reason': reason, 'stage': stage,
         }, sort_keys=True))
+
+    def failed_attempt(reason, message):
+        # AIDEV-NOTE: Только окончательный исход разрешает смену ключа.
+        # Артефакт и тексты других частей остаются на месте.
+        if progress is not None:
+            progress.execute("UPDATE parts SET key=?,request=NULL,deadline='' WHERE part=?",
+                             (str(uuid.uuid4()), index))
+        error = ValueError(message)
+        error.voice_code = reason
+        raise error
 
     def seconds_left():
         remaining = timeout - (time.monotonic() - started)
@@ -130,10 +145,13 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
             if state == 'failed' and isinstance(code, str) and code in TERMINAL_CODES:
                 reason = code
             log_failure(reason, 'transcription', 'request.get', 'TerminalRequest')
+            if state in ('failed', 'outcome_unknown', 'cancelled'):
+                failed_attempt(reason, 'TRANSCRIPTION_REQUEST_NOT_COMPLETED')
             raise ValueError('TRANSCRIPTION_REQUEST_NOT_COMPLETED')
         if record.get('actualModel') is not None and record['actualModel'] != model:
             raise ValueError('TRANSCRIPTION_MODEL_MISMATCH')
         if reconcile_once:
+            log_failure('DEADLINE_EXCEEDED', 'transcription', 'request.get', 'PendingRequest')
             raise TimeoutError('DEADLINE_EXCEEDED')
         time.sleep(min(1, seconds_left()))
         status = transcription('request_get', {'requestId': request_id})
@@ -141,13 +159,15 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
     result = delivery.get('result')
     if delivery.get('state') in ('lost', 'expired', 'not_ready', 'delivery_unknown'):
         log_failure('RESULT_' + delivery['state'].upper(), 'transcription', 'result.get', 'UnavailableResult')
+    if delivery.get('state') in ('lost', 'expired'):
+        failed_attempt('RESULT_' + delivery['state'].upper(), 'INVALID_TRANSCRIPTION_RESULT')
     if (delivery.get('state') != 'available' or not isinstance(result, dict)
             or result.get('requestId') != request_id or result.get('actualModel') != model
             or not isinstance(result.get('text'), str)):
         raise ValueError('INVALID_TRANSCRIPTION_RESULT')
     text = result['text']
     if (not allow_silence and not text.strip()) or len(text.encode('utf-8')) > MAX_TRANSCRIPT_BYTES:
-        raise ValueError('INVALID_TRANSCRIPT')
+        failed_attempt('INVALID_TRANSCRIPT', 'INVALID_TRANSCRIPT')
     # AIDEV-NOTE: Срок ограничивает ожидание RPC. После выдачи текста
     # повторное чтение может быть недоступно, если истёк срок хранения.
     if progress is not None:
@@ -281,6 +301,7 @@ def _transcribe_segments(home, source, duration, original, model, call, progress
                     raise ValueError('INVALID_TRANSCRIPT')
                 transcripts.append(text)
     if not transcripts:
+        progress.execute("DELETE FROM parts WHERE text IS NOT NULL")
         raise ValueError('INVALID_TRANSCRIPT')
     return '\n'.join(transcripts)
 

@@ -68,6 +68,7 @@ class Worker:
         self.peer_released = asyncio.Event()
         self.peer_released.set()
         self.delivery_journal = None
+        self.voice_queue = None
         self.delivery_lock = asyncio.Lock()
         self.output_lock = asyncio.Lock()
         self.avatar_tasks = {}
@@ -791,6 +792,7 @@ class Worker:
                 if not entries and (not home or not (Path(home) / 'identity-delivery.sqlite3').exists()):
                     return
                 self._enable_delivery()
+            self._voices().flush()
             if not entries and not self.delivery_journal.prepared_responses():
                 return
             from .native_policy import principal
@@ -1207,9 +1209,17 @@ class Worker:
             if self.adapter is not None:
                 self.adapter._brai_delivery_journal = self.delivery_journal
 
+    def _voices(self):
+        from .voice_queue import VoiceQueue
+        if self.voice_queue is None:
+            self.voice_queue = VoiceQueue(self.delivery_journal)
+        return self.voice_queue
+
     def _delivery_status(self, ident, digest):
         """Не держать ingress навечно за ходом прежнего процесса; неизвестное действие не повторять."""
         status = self.delivery_journal.input_status(ident, digest)
+        if status['state'] == 'not_received' and self._voices().waiting(ident, digest):
+            return {'state': 'dispatching'}
         receipt = status.get('receipt') or {}
         if (status['state'] == 'accepted' and receipt.get('turn_id')
                 and receipt['turn_id'] not in self.active and self.operational.is_set()
@@ -1222,6 +1232,7 @@ class Worker:
         if owner != self.user_id or self.peer is None:
             raise RpcError(-32602, 'Durable delivery unavailable')
         self._enable_delivery()
+        self._voices().flush()
         sent = 0
         async with self.output_lock:
             for row in self.delivery_journal.pending_outputs():
@@ -1257,10 +1268,20 @@ class Worker:
                 return {**previous['receipt'], 'delivery_state': previous['state']}
             if previous['state'] != 'not_received':
                 raise RpcError(-32004, 'Input dispatch outcome requires reconciliation')
-            self.delivery_journal.begin_input(delivery_id, input_digest)
+            from .voice_queue import has_audio
+            voice = has_audio(event)
+            if not voice:
+                self.delivery_journal.begin_input(delivery_id, input_digest)
             context = input_delivery.set(delivery_id)
             try:
-                value = await self._dispatch_native(event, owner)
+                if voice:
+                    value = await self._dispatch_native(event, owner, _voice_binding=(delivery_id, input_digest))
+                    if self.delivery_journal.input_status(delivery_id, input_digest)['state'] == 'not_received':
+                        if value.get('accepted') is False:
+                            return {**value, 'delivery_state': 'not_received'}
+                        self.delivery_journal.begin_input(delivery_id, input_digest)
+                else:
+                    value = await self._dispatch_native(event, owner)
                 if value.get('accepted') is False:
                     self.delivery_journal.decline_input(delivery_id, input_digest)
                     return {**value, 'delivery_state': 'not_received'}
@@ -1271,7 +1292,7 @@ class Worker:
             finally:
                 input_delivery.reset(context)
 
-    async def _dispatch_native(self, event, owner, *, _cancel_control=False):
+    async def _dispatch_native(self, event, owner, *, _cancel_control=False, _voice_binding=None):
         """Принять только событие привязанного владельца, не доверяя его metadata."""
         from gateway.platforms.event import MessageEvent, MessageType
         from gateway.session import SessionSource
@@ -1471,6 +1492,14 @@ class Worker:
                     if (not self.route_allowed(source)
                             or generation != self.chat_states.get(route, {}).get('generation', 0)):
                         return {'accepted': False, 'turn_id': None}
+                if _voice_binding is not None:
+                    # AIDEV-NOTE: До полной расшифровки задание остаётся у ingress.
+                    # После этой границы native может уже выполнить действие пользователя.
+                    if not await self._voices().prepare(message, *_voice_binding):
+                        return {'accepted': False, 'turn_id': None}
+                    if not self.route_allowed(source) or generation != self.chat_states.get(route, {}).get('generation', 0):
+                        return {'accepted': False, 'turn_id': None}
+                    self.delivery_journal.begin_input(*_voice_binding)
                 from tools.approval_conversation import gateway_input_prepared
                 if source._brai_avatar_action:
                     # AIDEV-NOTE: Native вызывает подготовку согласований повторно перед запуском.

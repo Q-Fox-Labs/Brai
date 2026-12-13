@@ -682,12 +682,15 @@ async def transcribe_voice_once(event, path, transcribe, *providers):
     """Share one transcription of a clip throughout the life of its inbound event."""
     if event is None:
         return await transcribe(path, *providers)
+    operation = getattr(event, '_brai_voice_operations', {}).get(path)
+    prepared = getattr(event, '_brai_voice_texts', {})
+    if operation in prepared:
+        return prepared[operation], None
     cache = getattr(event, '_brai_voice_transcription_tasks', None)
     if cache is None:
         cache = event._brai_voice_transcription_tasks = {}
     task = cache.get(path)
     if task is None:
-        operation = getattr(event, '_brai_voice_operations', {}).get(path)
         token = _voice_transcription.set(operation)
         try:
             task = cache[path] = asyncio.create_task(transcribe(path, *providers))
@@ -938,6 +941,8 @@ def merge_events(existing, event):
     old = list((existing.metadata or {}).get('_brai_artifacts', []))
     new = list((event.metadata or {}).get('_brai_artifacts', []))
     existing.metadata = {**(existing.metadata or {}), '_brai_artifacts': old + new}
+    existing._brai_voice_texts = {**getattr(event, '_brai_voice_texts', {}),
+                                  **getattr(existing, '_brai_voice_texts', {})}
     existing._brai_voice_operations = {**getattr(event, '_brai_voice_operations', {}),
                                         **getattr(existing, '_brai_voice_operations', {})}
     existing._brai_capture_leases = (getattr(existing, '_brai_capture_leases', [])
