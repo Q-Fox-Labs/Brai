@@ -8,6 +8,28 @@ import { DatabaseSync } from 'node:sqlite';
 import { createChatRead, Control } from '../control.mjs';
 import { createTelegramChatRead } from '../telegram-chat-read.mjs';
 
+test('history page completes the album at its boundary and preserves the next cursor', async () => {
+ const db = new DatabaseSync(':memory:');
+ try {
+  db.exec(`CREATE TABLE messages(id INTEGER PRIMARY KEY,chat TEXT,thread TEXT,telegram_id TEXT,direction TEXT,name TEXT,username TEXT,text TEXT,at TEXT,edited TEXT,kind TEXT,attachments TEXT,deleted INTEGER,presentation TEXT);
+  CREATE TABLE changes(seq INTEGER PRIMARY KEY,message INTEGER);`);
+  const add = db.prepare("INSERT INTO messages VALUES (?,'123','',?,'out','Brai','',?,NULL,NULL,?,'[]',?,?)");
+  const photo = JSON.stringify({ mediaGroupId: 'album' });
+  add.run(1, '1', 'Раннее сообщение', 'text', 0, '{}');
+  add.run(2, '2', 'Подпись альбома', 'photo', 0, photo);
+  add.run(3, '3', '', 'photo', 1, '{}');
+  add.run(4, '4', '', 'photo', 0, photo);
+  for (let id = 5; id <= 53; id++) add.run(id, String(id), 'Новое сообщение', 'text', 0, '{}');
+  const read = createTelegramChatRead({ root: process.cwd(), uid: process.getuid(), snapshot: (_profile, operation) => operation(db) });
+  const request = { operation: 'admin-chats-get', profile: { profileId: '11111111-1111-4111-8111-111111111111' }, id: '["123",""]', limit: 50 };
+  const recent = await read(request);
+  assert.equal(recent.messages.length, 51);
+  assert.deepEqual(recent.messages.slice(0, 2).map(message => [message.id, message.text]), [['2', 'Подпись альбома'], ['4', '']]);
+  assert.equal(recent.nextCursor, 'before:2');
+  assert.deepEqual((await read({ ...request, cursor: recent.nextCursor })).messages.map(message => message.id), ['1']);
+ } finally { db.close(); }
+});
+
 test('retired and current bot messages with the same ID read only their own files', async () => {
  const journal = new DatabaseSync(':memory:');
  const files = new DatabaseSync(':memory:');
@@ -102,14 +124,20 @@ test('Telegram source preserves exact text and media; changes update old message
   assert.deepEqual(all.messages.find(m=>m.id==='57').attachments.map(file=>file.artifactId),['55555555-5555-4555-8555-000000000006']);
   assert.ok(!JSON.stringify(all).includes('/private/'));
   assert.ok(!JSON.stringify(all).includes('Your request'));
+ assert.equal(all.messages[0].presentation, undefined);
+ db.exec("ALTER TABLE messages ADD COLUMN presentation TEXT NOT NULL DEFAULT '{}'");
+ const format = {mediaGroupId:'telegram-group',entities:[{type:'italic',offset:2,length:10}]};
+ db.prepare('UPDATE messages SET presentation=? WHERE id IN (1,2)').run(JSON.stringify(format));
   db.prepare("UPDATE messages SET text='  исправлено  ',edited='2026-01-02' WHERE id=1").run();
   db.prepare('INSERT INTO changes(message) VALUES(1)').run();
   db.prepare("UPDATE messages SET deleted=1,text='',attachments='[]' WHERE id=2").run();
   db.prepare('INSERT INTO changes(message) VALUES(2)').run();
   const update=await reader({...request,cursor:all.updatesCursor,limit:1});
   assert.equal(update.messages[0].text,'  исправлено  ');assert.ok(update.nextCursor);
+ assert.deepEqual(update.messages[0].presentation, format);
   const deleted=await reader({...request,cursor:update.nextCursor,limit:1});
   assert.equal(deleted.messages[0].deleted,true);
+  assert.equal(deleted.messages[0].presentation, undefined);
   const headers={cookie:'session',origin:'https://test.invalid'};
   const control=new Control({origin:headers.origin,cursorKey:'k'.repeat(32),registry:async()=>({version:1,profiles:{[process.getuid()]:{...profile,status:'active'}}}),
    authCall:async name=>name==='session'?{status:200,body:{session:{},user:{role:'admin',status:'active'}}}:{status:200},chatRead:reader});
@@ -126,7 +154,8 @@ test('Telegram source preserves exact text and media; changes update old message
   for(let id=3;id<=60;id++)db.prepare('INSERT INTO changes(message) VALUES(?)').run(id);
   let cursor, ids=[];
   do{const chunk=await reader({...request,cursor});assert.ok(Buffer.byteLength(JSON.stringify(chunk))<=900000);ids.push(...chunk.messages.map(m=>m.id));cursor=chunk.nextCursor;}while(cursor);
-  assert.equal(new Set(ids).size,60);
+  assert.equal(new Set(ids).size,59);
+  assert.ok(!ids.includes('2'));
   cursor=beforeLarge;ids=[];
   do{const chunk=await reader({...request,cursor});assert.ok(Buffer.byteLength(JSON.stringify(chunk))<=900000);ids.push(...chunk.messages.map(m=>m.id));cursor=chunk.nextCursor;}while(cursor);
   assert.equal(new Set(ids).size,58);

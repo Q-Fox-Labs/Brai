@@ -8,16 +8,24 @@ import {createElement, type ComponentType} from "react";
 import {renderToStaticMarkup} from "react-dom/server";
 import ts from "typescript";
 import type {ChatMessage} from "../app/agent/admin-chat-client.ts";
-const file=new URL("../app/agent/admin-chats.tsx",import.meta.url),require=createRequire(file);
-const output=ts.transpileModule(readFileSync(file,"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
-const mod={exports:{} as {AdminMessageBody:ComponentType<{message:ChatMessage;owner:string}>}};
-new Function("require","module","exports",output)((name:string)=>{
- if(name==="./telegram-rich"){const richFile=new URL("../app/agent/telegram-rich.tsx",import.meta.url), rich={exports:{}}; const code=ts.transpileModule(readFileSync(richFile,"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText; new Function("require","module","exports",code)(require,rich,rich.exports);return rich.exports;}
- if(name.endsWith(".css")||name==="./admin-chat-client"||name.startsWith("../"))return {};
- return require(name);
-},mod,mod.exports);
+const require = createRequire(import.meta.url);
+function load(name: string): unknown {
+  const file = new URL(`../app/agent/${name}.tsx`, import.meta.url);
+  const output = ts.transpileModule(readFileSync(file, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const mod = { exports: {} };
+  new Function("require", "module", "exports", output)((path: string) => {
+    if (path === "./telegram-rich" || path === "./telegram-entities") return load(path.slice(2));
+    if (path.endsWith(".css") || path === "./admin-chat-client" || path.startsWith("../")) return {};
+    return require(path);
+  }, mod, mod.exports);
+  return mod.exports;
+}
+const { AdminMessageBody } = load("admin-chats") as { AdminMessageBody: ComponentType<{ message: ChatMessage; owner: string; album?: ChatMessage[] }> };
 const id="11111111-1111-4111-8111-111111111111";
-const render=(message:Partial<ChatMessage>)=>renderToStaticMarkup(createElement(mod.exports.AdminMessageBody,{owner:"target-owner",message:{id:"1",role:"assistant",text:"",createdAt:"2026-11-08",...message}}));
+const makeMessage = (value: Partial<ChatMessage>): ChatMessage => ({ id: "1", role: "assistant", text: "", createdAt: "2026-11-08", ...value });
+const render = (value: Partial<ChatMessage>, album?: ChatMessage[]) => renderToStaticMarkup(createElement(AdminMessageBody, { owner: "target-owner", message: makeMessage(value), album }));
 test("actual Telegram text is never parsed, trimmed or rewritten",()=>{
  const text='  **буквальный текст**\n[[audio_as_voice]]\nMEDIA:/example/command\n  ';
  const html=render({text});
@@ -45,7 +53,7 @@ test("actual RichMessage blocks retain text, tables and formatting without inter
   {type:"table",cells:[[{text:"Колонка"},{text:"Значение"}],[{text:"А"},{text:"Б"}]]},
   {type:"paragraph",text:{type:"url",text:"<script>literal</script>",url:"javascript:alert(1)"}}
  ]}});
- assert.match(html,/<strong>ответ<\/strong>/);assert.match(html,/<table>/);assert.match(html,/Колонка/);
+ assert.match(html,/<strong>ответ<\/strong>/);assert.match(html,/<table\b/);assert.match(html,/Колонка/);
  assert.ok(html.includes("&lt;script&gt;literal&lt;/script&gt;"));assert.ok(!html.includes("href="));assert.ok(!html.includes("<script>"));
 });
 
@@ -63,4 +71,58 @@ test("voice metadata and unsupported media retain a download without fake player
  assert.match(voice,/<audio[^>]*controls/);assert.match(voice,/Аудиозапись/);assert.match(voice,/Скачать/);
  const unsupported=render({attachments:[{artifactId:id,filename:"clip.mov",mimeType:"video/quicktime"}]});
  assert.ok(!unsupported.includes("<video"));assert.match(unsupported,/Скачать clip.mov/);
+});
+
+test("plain Telegram formatting uses UTF-16 offsets and keeps nested formatting and links", () => {
+  const html = render({ text: "😀 bold link <b>", presentation: { entities: [
+    { type: "italic", offset: 3, length: 4 },
+    { type: "text_link", offset: 8, length: 4, url: "https://example.org/news" },
+    { type: "bold", offset: 3, length: 9 },
+    { type: "text_link", offset: 13, length: 3, url: "javascript:alert(1)" },
+    { type: "bold", offset: 100, length: 2 },
+  ] } });
+  assert.match(html, /😀 <strong><em>bold<\/em> <a href="https:\/\/example.org\/news"[^>]*>link<\/a><\/strong> &lt;b&gt;/);
+  assert.ok(!html.includes("javascript"));
+});
+
+test("album media is grouped with the original caption once, above or below as received", () => {
+  const presentation = { mediaGroupId: "album-1", entities: [{ type: "italic", offset: 0, length: 7 }] };
+  const first = makeMessage({ messageType: "photo", text: "Подпись", presentation, attachments: [{ artifactId: id, filename: "one.jpg", mimeType: "image/jpeg" }] });
+  const second = makeMessage({ id: "2", messageType: "photo", presentation, attachments: [{ artifactId: "second", filename: "two.jpg", mimeType: "image/jpeg" }] });
+  const html = render(first, [first, second]);
+  assert.equal((html.match(/Подпись/g) ?? []).length, 1);
+  assert.match(html, /tg-album[^]*one.jpg[^]*two.jpg[^]*<em>Подпись<\/em>/);
+  assert.ok(!html.includes("tg-file-card"));
+  const above = { ...first, presentation: { ...presentation, captionAboveMedia: true } };
+  assert.match(render(above, [above, second]), /<em>Подпись<\/em>[^]*tg-album/);
+  const pending = { ...second, attachments: [], attachmentState: "pending" };
+  assert.match(render(first, [first, pending]), /tg-album[^]*one.jpg[^]*Вложение пока недоступно/);
+});
+
+test("rich article separates headings and paragraphs and retains table structure", () => {
+  const html = render({ richMessage: { blocks: [
+    { type: "heading", size: 1, text: "Вечерний выпуск" },
+    { type: "paragraph", text: "Первый абзац" },
+    { type: "photo", caption: { text: "Подпись к иллюстрации" } },
+    { type: "expandable_blockquote", blocks: [{ type: "paragraph", text: "Источник" }] },
+    { type: "table", is_bordered: true, cells: [[{ text: "Заголовок", is_header: true, colspan: 2 }]] },
+  ] } });
+  assert.match(html, /<h1>Вечерний выпуск<\/h1><p>Первый абзац<\/p>/);
+  assert.match(html, /<p>Первый абзац<\/p><figure[^>]*><div[^>]*>Изображение · предпросмотр недоступен<\/div><figcaption>Подпись к иллюстрации<\/figcaption><\/figure><details/);
+  assert.match(html, /<details[^>]*><summary>Цитата<\/summary><blockquote><p>Источник/);
+  assert.match(html, /<th colSpan="2"[^>]*>Заголовок<\/th>/i);
+  assert.match(render({ text: "Сохранённый текст", richMessage: {} }), /Сохранённый текст/);
+});
+
+test("article references link within the current message and URL buttons keep their destinations", () => {
+  const html = render({ richMessage: { blocks: [
+    { type: "paragraph", text: [{ type: "reference_link", reference_name: "news", text: "[1]" }] },
+    { type: "paragraph", text: { type: "reference", name: "news", text: "Источник" } },
+    { type: "buttons", buttons: [{ text: "Читать", url: "https://example.org/news" }, { text: "Действие", callback_data: "hidden" }] },
+  ] } });
+  assert.match(html, /href="#tg-rich-1%2Fref%2Fnews">\[1\]<\/a>/);
+  assert.match(html, /id="tg-rich-1\/ref\/news">Источник<\/span>/);
+  assert.match(html, /href="https:\/\/example.org\/news"[^>]*>Читать<\/a>/);
+  assert.ok(!html.includes("hidden"));
+  assert.match(render({ text: "Автор", presentation: { entities: [{ type: "text_mention", offset: 0, length: 5, userId: "1234" }] } }), /href="tg:\/\/user\?id=1234"/);
 });

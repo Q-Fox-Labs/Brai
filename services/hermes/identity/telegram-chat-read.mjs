@@ -4,6 +4,11 @@ import { join, isAbsolute } from 'node:path';
 
 const safe = value => Number.isSafeInteger(value) && value >= 0;
 const archiveBoundary = 2 ** 53;
+// Telegram sendMediaGroup принимает до 10 элементов. Один дополнительный ряд нужен для cursor.
+const albumSize = 10;
+const presentationFor = row => row?.presentation && row.presentation !== '{}' && row.deleted !== 1
+  ? JSON.parse(row.presentation) : null;
+const albumKey = (groupId, role, id) => groupId ? JSON.stringify([groupId, role, Number(id) < 0]) : null;
 const ref = value => {
   if (!value || !/^[0-9a-f-]{36}$/i.test(value.artifactId) || typeof value.filename !== 'string' || typeof value.mimeType !== 'string') return null;
   return Object.fromEntries(['artifactId', 'filename', 'mimeType', 'sizeBytes', 'sha256', 'width', 'height'].filter(key => value[key] !== undefined).map(key => [key, value[key]]));
@@ -74,19 +79,35 @@ export function createTelegramChatRead({ root, uid, snapshot }) {
         if (before < 0 && !retired) throw new Error('INVALID_CURSOR');
         const through = db.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM changes').get().seq;
         const rows = after === undefined
-          ? db.prepare('SELECT * FROM messages WHERE chat=? AND thread=? AND CAST(telegram_id AS INTEGER)<? ORDER BY CAST(telegram_id AS INTEGER) DESC LIMIT ?').all(...route, before ?? Number.MAX_SAFE_INTEGER, limit + 1)
+          ? db.prepare('SELECT * FROM messages WHERE chat=? AND thread=? AND deleted=0 AND CAST(telegram_id AS INTEGER)<? ORDER BY CAST(telegram_id AS INTEGER) DESC LIMIT ?').all(...route, before ?? Number.MAX_SAFE_INTEGER, limit + albumSize)
           : db.prepare('SELECT m.*,c.seq AS seq FROM changes c JOIN messages m ON m.id=c.message WHERE m.chat=? AND m.thread=? AND c.seq>? ORDER BY c.seq LIMIT ?').all(...route, after, limit + 1);
-        const selected = rows.slice(0, limit);
-        const next = rows.length > limit ? (after === undefined ? 'before:' + selected.at(-1).telegram_id : 'changes:' + selected.at(-1).seq) : null;
+        let count = Math.min(limit, rows.length);
+        if (after === undefined && count > 0 && rows.length > count) {
+          const rowAlbum = row => albumKey(presentationFor(row)?.mediaGroupId, row.direction, row.telegram_id);
+          const boundary = rowAlbum(rows[count - 1]);
+          while (boundary && count < Math.min(rows.length, limit + albumSize - 1) && rowAlbum(rows[count]) === boundary) count++;
+        }
+        const selected = rows.slice(0, count);
+        const next = rows.length > count ? (after === undefined ? 'before:' + selected.at(-1).telegram_id : 'changes:' + selected.at(-1).seq) : null;
         const updatesCursor = 'changes:' + (after === undefined || !next ? through : selected.at(-1).seq);
-        return { source: 'telegram', _changes: after !== undefined, _retired: retired, messages: (after === undefined ? selected.reverse() : selected).map(row => ({
-          id: String(row.telegram_id), _seq: row.seq, role: row.direction === 'in' ? 'user' : 'assistant', text: row.text, createdAt: row.at || '',
-          authorName: row.name, authorUsername: row.username,
-          telegramId: retired && Number(row.telegram_id) < 0 ? String(archiveBoundary + Number(row.telegram_id)) : row.telegram_id,
-          messageType: row.kind,
-          editedAt: row.edited || null, deleted: row.deleted === 1, ...(row.rich && row.rich !== 'null' ? { richMessage: JSON.parse(row.rich) } : {}), attachments: JSON.parse(row.attachments).map(ref).filter(Boolean),
-          attachmentState: 'none', chat: row.chat, thread: row.thread
-        })), nextCursor: next, updatesCursor };
+        return { source: 'telegram', _changes: after !== undefined, _retired: retired, messages: (after === undefined ? selected.reverse() : selected).map(row => {
+          const archived = retired && Number(row.telegram_id) < 0;
+          const presentation = presentationFor(row);
+          if (archived && presentation && /^[1-9]\d*$/.test(presentation.replyToId ?? '')) {
+            presentation.replyToId = String(Number(presentation.replyToId) - archiveBoundary);
+          }
+          return {
+            id: String(row.telegram_id), _seq: row.seq, role: row.direction === 'in' ? 'user' : 'assistant', text: row.text, createdAt: row.at || '',
+            authorName: row.name, authorUsername: row.username,
+            telegramId: archived ? String(archiveBoundary + Number(row.telegram_id)) : row.telegram_id,
+            messageType: row.kind,
+            editedAt: row.edited || null, deleted: row.deleted === 1,
+            ...(row.rich && row.rich !== 'null' ? { richMessage: JSON.parse(row.rich) } : {}),
+            ...(presentation ? { presentation } : {}),
+            attachments: JSON.parse(row.attachments).map(ref).filter(Boolean),
+            attachmentState: 'none', chat: row.chat, thread: row.thread
+          };
+        }), nextCursor: next, updatesCursor };
       }, { databaseName: 'telegram.sqlite3' });
     } catch (error) {
       if (error.code === 'ENOENT') return operation === 'admin-chats-list'
@@ -135,7 +156,13 @@ export function createTelegramChatRead({ root, uid, snapshot }) {
       delete message.chat; delete message.thread;
     }
     while (Buffer.byteLength(JSON.stringify(page)) > 895000 && page.messages?.length > 1) {
-      if (page._changes) page.messages.pop(); else page.messages.shift();
+      if (page._changes) page.messages.pop();
+      else {
+        const messageAlbum = item => albumKey(item.presentation?.mediaGroupId, item.role, item.id);
+        const first = messageAlbum(page.messages[0]);
+        const nextMessage = first ? page.messages.findIndex(item => messageAlbum(item) !== first) : 1;
+        page.messages.splice(0, nextMessage > 0 ? nextMessage : 1);
+      }
       page.nextCursor = page._changes ? 'changes:' + page.messages.at(-1)._seq : 'before:' + page.messages[0].id;
       if (page._changes) page.updatesCursor = page.nextCursor;
     }

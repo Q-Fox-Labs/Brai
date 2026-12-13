@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
-import { AdminChatError, chatParticipant, adminChatKey, latestAdminChat, loadAdminChats, mergeAdminMessages, selectedChatUnavailable, type AdminChat, type ChatMessage } from "../app/agent/admin-chat-client.ts";
+import { AdminChatError, chatParticipant, adminChatKey, groupAdminMessages, latestAdminChat, loadAdminChats, mergeAdminMessages, selectedChatUnavailable, type AdminChat, type ChatMessage } from "../app/agent/admin-chat-client.ts";
 const chat: AdminChat = { id: "same", title: "Чат", updatedAt: "2026-11-08T00:00:00Z", owner: { id: "u1", name: "Анна", profileId: "p1" } };
 const message = (id: number): ChatMessage => ({ id: String(id), role: "user", text: "Сообщение " + id, createdAt: "2026-11-08T00:00:00Z" });
 
@@ -93,4 +93,18 @@ test("empty internal pages do not hide the latest human messages",async()=>{
 test("linked Telegram accounts keep their own name and username",()=>{
  assert.equal(chatParticipant({...chat,participant:{telegramId:"456",name:"Борис",username:"boris"}}),"Борис · @boris");
  assert.equal(chatParticipant({...chat,participant:{telegramId:"456",name:""}}),"456");
+});
+test("album grouping survives pagination, edits, tombstones and adjacent unrelated messages", () => {
+  const album = [1, 3, 4].map(id => ({ ...message(id), presentation: { mediaGroupId: "same" } }));
+  const recent = [album[1], album[2], message(5)];
+  const archived = { ...album[0], id: "-9007199254740991" };
+  const history = mergeAdminMessages(recent, [archived, album[0], message(2)]);
+  const changed = mergeAdminMessages(history, [{ ...album[1], text: "Новая подпись" }, { ...album[2], deleted: true }]);
+  const groups = groupAdminMessages(changed);
+  assert.deepEqual(groups.map(group => group.map(item => item.id)), [[archived.id], ["1", "3"], ["2"], ["5"]]);
+  assert.equal(groups[1][1].text, "Новая подпись");
+  const lateHistoryPage = mergeAdminMessages([album[1], album[2]], changed);
+  const afterLatePage = groupAdminMessages(lateHistoryPage);
+  assert.equal(afterLatePage[1][1].text, "Новая подпись");
+  assert.equal(afterLatePage[1].length, 2);
 });
