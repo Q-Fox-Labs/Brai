@@ -544,6 +544,7 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.native_resume.side_effect = resume
         self.worker._install_restart_recovery(self.runner)
         await self.runner._run_startup_resume_event(self.adapter, NS(source=self.source), 'session')
+        self.native_resume.assert_awaited_once()
         model.assert_not_awaited()
 
     async def test_interrupted_stream_and_exhausted_retries_resume_without_followup(self):

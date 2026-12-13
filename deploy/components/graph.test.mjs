@@ -111,17 +111,17 @@ test('fresh consumer builds unchanged dependency output without packaging it',as
  await execute(root,'build',['consumer'],{includeDependencies:true});
  assert.equal(readFileSync(join(root,'services/provider/build-count'),'utf8'),'1');
 });
-test('managed worktrees require a current dependency generation before compilation',()=>{
- const calls=[];
+test('managed worktrees require a current dependency generation before compilation',t=>{
+ const root=fixture(t),path=join(root,'linked'),calls=[];
+ mkdirSync(path);
  const stale=(file,args)=>{calls.push([file,...args]);return {status:1,stderr:'DEPENDENCY_SYSTEM_LIBRARY_CHANGED'};};
- for(const directory of ['worktrees','tmp/worktrees']) {
-  const path='/srv/projects/brai-dev/'+directory+'/fix';
-  assert.throws(()=>verifyWorktreeDependencies(path,stale),/WORKTREE_DEPENDENCIES_INVALID: DEPENDENCY_SYSTEM_LIBRARY_CHANGED/);
-  assert.deepEqual(calls.pop(),['/usr/local/bin/brai-worktree-prepare','--check',path]);
-  verifyWorktreeDependencies(path,()=>({status:0}));
-  verifyWorktreeDependencies(path+'/tmp/fixture',stale);
- }
- verifyWorktreeDependencies('/tmp/ci',stale);
+ verifyWorktreeDependencies(path,stale);
+ assert.deepEqual(calls,[]);
+ put(root,'.brai-verify-worktrees','');
+ assert.throws(()=>verifyWorktreeDependencies(path,stale),/WORKTREE_DEPENDENCIES_INVALID: DEPENDENCY_SYSTEM_LIBRARY_CHANGED/);
+ assert.deepEqual(calls.pop(),['brai-worktree-prepare','--check',path]);
+ verifyWorktreeDependencies(path,()=>({status:0}));
+ verifyWorktreeDependencies(join(path,'tmp'),stale);
  assert.deepEqual(calls,[]);
 });
 for(const grouped of [false,true]) test('nested checks pin the base commit and invalidate receipts on movement, groups='+grouped,async t=>{

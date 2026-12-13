@@ -233,8 +233,9 @@ function checkKey(c,item,toolCache,base) {
 }
 /** В управляемом дереве проверяем поколение до первой сборки, включая повтор по квитанции. */
 export function verifyWorktreeDependencies(path,run=spawnSync) {
-  if(!['/srv/projects/brai-dev/worktrees','/srv/projects/brai-dev/tmp/worktrees'].includes(dirname(path)))return;
-  const check=run('/usr/local/bin/brai-worktree-prepare',['--check',path],{encoding:'utf8'});
+  // Признак задаёт оператор для каталога деревьев. Он сохраняется при потере node_modules.
+  if(!lstatSync(join(dirname(path),'.brai-verify-worktrees'),{throwIfNoEntry:false}))return;
+  const check=run('brai-worktree-prepare',['--check',path],{encoding:'utf8'});
   if(check.status!==0)throw Error(`WORKTREE_DEPENDENCIES_INVALID: ${check.error?.message || check.stderr.trim() || check.signal}`);
 }
 export async function execute(root, action, ids=[], {base,includeDependencies=true}={}) {
