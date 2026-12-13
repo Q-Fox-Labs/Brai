@@ -110,7 +110,7 @@
     "transformersModulesCache": {
       "contextPath": "payload/hf-modules-cache/",
       "imagePath": "/var/lib/brai/local-ai/home/huggingface/modules",
-      "sourceRevision": "cec030b4c4f35d928e4a9044a3bdb29ebd499fac",
+      "sourceRevision": "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b",
       "mustBeVerifiedOffline": true
     },
     "externalNetworkAtRuntime": "not required for prepared-model inference; no build-time downloads",
@@ -130,10 +130,10 @@
     "models": [
       {
         "profileId": "gigaam_pytorch",
-        "revision": "cec030b4c4f35d928e4a9044a3bdb29ebd499fac",
-        "directory": "gigaam-v3-e2e-ctc/cec030b4c4f35d928e4a9044a3bdb29ebd499fac/gigaam_pytorch",
-        "files": 4,
-        "bytes": 442696950
+        "revision": "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b",
+        "directory": "gigaam-v4-ctc/5b81216afa29c8b5a1a3e64c424c8416e18c1e5b/gigaam_pytorch",
+        "files": 5,
+        "bytes": 477852397
       },
       {
         "profileId": "llama_cpp",
@@ -171,14 +171,7 @@
         "bytes": 145420684,
         "sha256": "50081637b602126ee06cb3bc8a744d25651d2da149ee8864b9a379bfdd934437"
       }
-    ],
-    "auxiliaryVad": {
-      "includedInImage": false,
-      "directory": "/var/lib/brai/local-ai/vad/e66f3d3b9eb0873085418a7b813d3b369bf160bb",
-      "revision": "e66f3d3b9eb0873085418a7b813d3b369bf160bb",
-      "files": 3,
-      "manifestSha256": "549319fe11d8a69b88a3aa9e530435e3c740f7b0ab71668f6051a3df701f5d85"
-    }
+    ]
   },
   "writablePaths": [
     "/var/lib/brai/local-ai/home",

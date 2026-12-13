@@ -1029,6 +1029,53 @@
       ]
     },
     {
+      "name": "voice.call",
+      "paramStructure": "by-name",
+      "description": "Служебный вызов очереди голосовых текущего профиля. Не публикуется в каталоге инструментов гостя.",
+      "params": [
+        {
+          "name": "uid",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "transcription_settings_get",
+              "transcription_request_submit",
+              "transcription_request_get",
+              "transcription_result_get"
+            ]
+          }
+        },
+        {
+          "name": "args",
+          "required": true,
+          "schema": {
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {}
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/RequestFailed"
+        },
+        {
+          "$ref": "#/components/errors/InvalidParams"
+        }
+      ]
+    },
+    {
       "name": "tools.call",
       "paramStructure": "by-name",
       "description": "Вызывает только каталог текущего owner. Повторы определяет вызываемая операция.",

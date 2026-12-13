@@ -24,6 +24,9 @@ from .ipc import safe_failure
 
 logger = logging.getLogger(__name__)
 
+V3_MODEL = {'modelId': 'gigaam-v3-e2e-ctc', 'revision': 'cec030b4c4f35d928e4a9044a3bdb29ebd499fac',
+            'profileId': 'gigaam_pytorch'}
+GROQ_MODEL = {'modelId': 'whisper-large-v3-turbo', 'revision': 'v3', 'profileId': 'groq'}
 AUDIO_TYPES = {'audio/ogg', 'audio/wav', 'audio/flac', 'audio/mpeg'}
 MAX_TRANSCRIPT_BYTES = 1_048_576
 SINGLE_TIMEOUT = 180
@@ -32,7 +35,12 @@ TERMINAL_CODES = {'DEADLINE_EXCEEDED', 'DEPENDENCY_UNAVAILABLE', 'MODEL_UNAVAILA
                   'MODEL_CATALOG_UNAVAILABLE', 'ARTIFACT_OWNER_MISMATCH', 'ARTIFACT_NOT_READY'}
 
 
-def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progress=None, index=None):
+class VoiceCancelled(ValueError):
+    """Отменённый запрос запрещает повторную подачу и выдачу текста."""
+
+
+def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progress=None, index=None,
+                     report_incidents=False):
     if (not source.is_absolute()
             or not isinstance(model, dict) or set(model) != {'modelId', 'revision', 'profileId'}
             or any(not isinstance(v, str) or not v.strip() for v in model.values())
@@ -42,18 +50,34 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
     if not stat.S_ISREG(info.st_mode) or not info.st_size:
         raise ValueError('INVALID_AUDIO')
     started = time.monotonic()
-    deadline = (datetime.now(timezone.utc) + timedelta(seconds=timeout)).isoformat()
+    started_at = datetime.now(timezone.utc)
+    deadline = (started_at + timedelta(seconds=timeout)).isoformat()
     request_key = None
     request_id = None
+    route = 'groq_first'
+    report_for_key = report_incidents
     saved = None
+    reconcile_once = False
     if progress is not None:
-        progress.execute('INSERT OR IGNORE INTO parts (part,key,deadline) VALUES(?,?,?)',
-                         (index, str(uuid.uuid4()), deadline))
-        saved = progress.execute('SELECT key,deadline,artifact,request,text FROM parts WHERE part=?',
+        progress.execute('INSERT OR IGNORE INTO parts (part,key,deadline,route,report) VALUES(?,?,?,?,?)',
+                         (index, str(uuid.uuid4()), deadline, route, report_incidents))
+        saved = progress.execute('SELECT key,deadline,artifact,request,text,route,selector,report FROM parts WHERE part=?',
                                  (index,)).fetchone()
+        route = saved['route']
+        report_for_key = saved['report']
+        if saved['selector']:
+            model = json.loads(saved['selector'])
         if saved['text'] is not None:
             return saved['text']
-        request_key, deadline, request_id = saved['key'], saved['deadline'], saved['request']
+        if not saved['deadline'] or (saved['artifact'] is None and
+                                         datetime.fromisoformat(saved['deadline']) <= started_at):
+            progress.execute('UPDATE parts SET deadline=? WHERE part=?', (deadline, index))
+        else:
+            deadline = saved['deadline']
+        request_key, request_id = saved['key'], saved['request']
+        timeout = min(timeout, (datetime.fromisoformat(deadline) - started_at).total_seconds())
+        # После срока можно сверить уже поданный запрос, даже если потерян ответ submit.
+        reconcile_once = timeout <= 0 and saved['artifact'] is not None
 
     def log_failure(reason, stage, method, error_type):
         logger.warning('identity_stt_failed %s', json.dumps({
@@ -62,6 +86,16 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
             'errorType': error_type, 'reason': reason, 'stage': stage,
         }, sort_keys=True))
 
+    def failed_attempt(reason, message):
+        # AIDEV-NOTE: Только окончательный исход разрешает смену ключа.
+        # Артефакт и тексты других частей остаются на месте.
+        if progress is not None:
+            progress.execute("UPDATE parts SET key=?,request=NULL,deadline='',route='groq_first',selector=NULL,report=? WHERE part=?",
+                             (str(uuid.uuid4()), report_incidents, index))
+        error = ValueError(message)
+        error.voice_code = reason
+        raise error
+
     def seconds_left():
         remaining = timeout - (time.monotonic() - started)
         if remaining <= 0:
@@ -69,8 +103,10 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
         return remaining
 
     def invoke(method, params):
-        remaining = seconds_left()
+        remaining = None if reconcile_once else seconds_left()
         try:
+            if remaining is None:
+                return call(method, params)
             return call(method, params, timeout=remaining)
         except Exception as error:
             data = getattr(error, 'diagnostic', None)
@@ -97,8 +133,10 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
         return result
 
     submission = {'clientIdempotencyKey': request_key, 'audioArtifactId': aid,
-                  'requestedModel': {'route': 'local', 'selection': 'required', 'modelId': model['modelId']},
+                  'requestedModel': {'route': route, 'selection': 'required', 'modelId': model['modelId']},
                   'deadlineAt': deadline}
+    if report_for_key and route == 'groq_first':
+        submission['requestedModel']['reportIncident'] = True
     status = (transcription('request_get', {'requestId': request_id}) if request_id is not None else
               transcription('request_submit', submission))
     while True:
@@ -114,6 +152,10 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
             progress.execute('UPDATE parts SET request=? WHERE part=?', (request_id, index))
             saved = {'request': request_id}
         state = record.get('taskState')
+        expected = (GROQ_MODEL if route == 'groq_first' and not record.get('externalFailure')
+                    and record.get('actualModel') == GROQ_MODEL else model)
+        if record.get('actualModel') is not None and record['actualModel'] != expected:
+            raise ValueError('TRANSCRIPTION_MODEL_MISMATCH')
         if state == 'succeeded':
             break
         if state not in ('accepted', 'dispatching', 'running'):
@@ -123,24 +165,31 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
             if state == 'failed' and isinstance(code, str) and code in TERMINAL_CODES:
                 reason = code
             log_failure(reason, 'transcription', 'request.get', 'TerminalRequest')
+            if state == 'cancelled':
+                raise VoiceCancelled('CANCELLED')
+            if state in ('failed', 'outcome_unknown'):
+                failed_attempt(reason, 'TRANSCRIPTION_REQUEST_NOT_COMPLETED')
             raise ValueError('TRANSCRIPTION_REQUEST_NOT_COMPLETED')
-        if record.get('actualModel') is not None and record['actualModel'] != model:
-            raise ValueError('TRANSCRIPTION_MODEL_MISMATCH')
+        if reconcile_once:
+            log_failure('DEADLINE_EXCEEDED', 'transcription', 'request.get', 'PendingRequest')
+            raise TimeoutError('DEADLINE_EXCEEDED')
         time.sleep(min(1, seconds_left()))
         status = transcription('request_get', {'requestId': request_id})
     delivery = transcription('result_get', {'requestId': request_id})
     result = delivery.get('result')
     if delivery.get('state') in ('lost', 'expired', 'not_ready', 'delivery_unknown'):
         log_failure('RESULT_' + delivery['state'].upper(), 'transcription', 'result.get', 'UnavailableResult')
+    if delivery.get('state') in ('lost', 'expired'):
+        failed_attempt('RESULT_' + delivery['state'].upper(), 'INVALID_TRANSCRIPTION_RESULT')
     if (delivery.get('state') != 'available' or not isinstance(result, dict)
-            or result.get('requestId') != request_id or result.get('actualModel') != model
+            or result.get('requestId') != request_id or result.get('actualModel') != expected
             or not isinstance(result.get('text'), str)):
         raise ValueError('INVALID_TRANSCRIPTION_RESULT')
     text = result['text']
     if (not allow_silence and not text.strip()) or len(text.encode('utf-8')) > MAX_TRANSCRIPT_BYTES:
-        raise ValueError('INVALID_TRANSCRIPT')
-    if time.monotonic() - started >= timeout:
-        raise TimeoutError('DEADLINE_EXCEEDED')
+        failed_attempt('INVALID_TRANSCRIPT', 'INVALID_TRANSCRIPT')
+    # AIDEV-NOTE: Срок ограничивает ожидание RPC. После выдачи текста
+    # повторное чтение может быть недоступно, если истёк срок хранения.
     if progress is not None:
         progress.execute('UPDATE parts SET text=? WHERE part=?', (text, index))
     return text
@@ -194,31 +243,49 @@ def _audio_progress(home, source, output, model, operation_id, call):
             db.execute('PRAGMA synchronous=FULL')
             db.execute('CREATE TABLE IF NOT EXISTS job (fingerprint TEXT NOT NULL, result TEXT, model TEXT)')
             use_default = model is None
-            if use_default and 'model' not in {column['name'] for column in db.execute('PRAGMA table_info(job)')}:
+            if 'model' not in {column['name'] for column in db.execute('PRAGMA table_info(job)')}:
                 db.execute('ALTER TABLE job ADD COLUMN model TEXT')
             job = db.execute('SELECT * FROM job').fetchone()
+            pinned = json.loads(job['model']) if job is not None and job['model'] else None
             if use_default:
-                if job is not None and job['model'] is not None:
-                    model = json.loads(job['model'])
+                if pinned:
+                    model = pinned
                 else:
                     response = call('tools.call', {'name': 'transcription_settings_get', 'args': {}})
                     model = response['settings']['defaultLocalModel']
                     if model is None:
                         raise ValueError('MODEL_UNAVAILABLE')
-            binding = json.dumps([path_binding, content, model], sort_keys=True).encode()
-            fingerprint = hashlib.sha256(binding).hexdigest()
-            if job is None:
-                if use_default:
-                    db.execute('INSERT INTO job (fingerprint,model) VALUES(?,?)', (fingerprint, json.dumps(model)))
-                else:
-                    db.execute('INSERT INTO job (fingerprint) VALUES(?)', (fingerprint,))
-            elif job['fingerprint'] != fingerprint:
-                raise ValueError('TRANSCRIPTION_OUTPUT_BOUND_TO_ANOTHER_INPUT')
-            elif use_default and job['model'] is None:
-                db.execute('UPDATE job SET model=?', (json.dumps(model),))
-            db.execute('''CREATE TABLE IF NOT EXISTS parts (
+
+            def fingerprint(selector):
+                binding = json.dumps([path_binding, content, selector], sort_keys=True).encode()
+                return hashlib.sha256(binding).hexdigest()
+
+            db.execute("""CREATE TABLE IF NOT EXISTS parts (
                 part INTEGER PRIMARY KEY, key TEXT NOT NULL, deadline TEXT NOT NULL,
-                artifact TEXT, request TEXT, text TEXT)''')
+                artifact TEXT, request TEXT, text TEXT)""")
+            columns = {column['name'] for column in db.execute('PRAGMA table_info(parts)')}
+            if 'route' not in columns:
+                db.execute("ALTER TABLE parts ADD COLUMN route TEXT NOT NULL DEFAULT 'local'")
+            if 'report' not in columns:
+                db.execute('ALTER TABLE parts ADD COLUMN report INTEGER NOT NULL DEFAULT 0')
+            if 'selector' not in columns:
+                db.execute('ALTER TABLE parts ADD COLUMN selector TEXT')
+            # AIDEV-NOTE: Старый профиль сохранял только hash с селектором v3.
+            # При смене профиля дозапрашиваем начатую часть по старому телу.
+            # Смена привязки разрешена только для тех же байтов и операции.
+            if job is None:
+                db.execute('INSERT INTO job (fingerprint,model) VALUES(?,?)', (fingerprint(model), json.dumps(model)))
+            elif job['fingerprint'] != fingerprint(model):
+                previous = pinned or V3_MODEL
+                if operation_id is None or job['fingerprint'] != fingerprint(previous):
+                    raise ValueError('TRANSCRIPTION_OUTPUT_BOUND_TO_ANOTHER_INPUT')
+                db.execute('BEGIN IMMEDIATE')
+                db.execute("""UPDATE parts SET selector=? WHERE artifact IS NOT NULL AND deadline<>''
+                              AND text IS NULL AND selector IS NULL""", (json.dumps(previous),))
+                db.execute('UPDATE job SET fingerprint=?,model=?', (fingerprint(model), json.dumps(model)))
+                db.commit()
+            elif not pinned:
+                db.execute('UPDATE job SET model=?', (json.dumps(model),))
             yield db, path, original, model
     finally:
         os.close(fd)
@@ -252,7 +319,7 @@ def transcribe_file(input_path, output_path, model, *, call=broker_call, timeout
     _write_output(output, _transcribe_part(Path(input_path), model, call, timeout))
 
 
-def _transcribe_segments(home, source, duration, original, model, call, progress):
+def _transcribe_segments(home, source, duration, original, model, call, progress, report_incidents):
     # AIDEV-NOTE: PrivateTmp worker недоступен broker. Workspace доступен
     # только владельцу, а broker публикует собственную копию каждой части.
     transcripts, size = [], 0
@@ -264,7 +331,7 @@ def _transcribe_segments(home, source, duration, original, model, call, progress
                 # Native command provider ждёт прогресс; речь и пути не пишутся.
                 print(f'HERMES_IDENTITY_STT_PART {index}', flush=True)
                 text = _transcribe_part(part, model, call, PART_TIMEOUT, allow_silence=True,
-                                        progress=progress, index=index).strip()
+                                        progress=progress, index=index, report_incidents=report_incidents).strip()
                 if not text:
                     continue
                 size += len(text.encode('utf-8')) + bool(transcripts)
@@ -272,11 +339,12 @@ def _transcribe_segments(home, source, duration, original, model, call, progress
                     raise ValueError('INVALID_TRANSCRIPT')
                 transcripts.append(text)
     if not transcripts:
+        progress.execute("DELETE FROM parts WHERE text IS NOT NULL")
         raise ValueError('INVALID_TRANSCRIPT')
     return '\n'.join(transcripts)
 
 
-def transcribe_audio(input_path, output_path, model, *, call=broker_call, operation_id=None):
+def transcribe_audio(input_path, output_path, model, *, call=broker_call, operation_id=None, report_incidents=False):
     """Распознать один аудиофайл и передать результат лишь после всех частей."""
     output = _checked_output(output_path)
     source = Path(input_path)
@@ -299,9 +367,11 @@ def transcribe_audio(input_path, output_path, model, *, call=broker_call, operat
             if short:
                 if original != _source_stamp(source.lstat()):
                     raise ValueError('TRANSCRIPTION_SOURCE_CHANGED')
-                text = _transcribe_part(source, model, call, SINGLE_TIMEOUT, progress=progress, index=1)
+                timeout = PART_TIMEOUT if operation_id is not None else SINGLE_TIMEOUT
+                text = _transcribe_part(source, model, call, timeout, progress=progress, index=1,
+                                        report_incidents=report_incidents)
             else:
-                text = _transcribe_segments(home, source, duration, original, model, call, progress)
+                text = _transcribe_segments(home, source, duration, original, model, call, progress, report_incidents)
             progress.execute('BEGIN')
             progress.execute('UPDATE job SET result=?', (text,))
             progress.execute('DELETE FROM parts')

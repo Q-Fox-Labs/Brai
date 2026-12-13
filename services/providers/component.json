@@ -29,6 +29,7 @@
       "services/providers/schemas/v0.schema.json",
       "services/providers/schemas/v1.schema.json",
       "services/providers/src/artifacts.ts",
+      "services/providers/src/groq.ts",
       "services/providers/src/catalog.ts",
       "services/providers/src/chat-http.ts",
       "services/providers/src/chat.ts",
@@ -60,6 +61,7 @@
     ],
     "checks": [
       "services/providers/tests/artifacts.test.mjs",
+      "services/providers/tests/groq.test.mjs",
       "services/providers/tests/chat-nats.test.mjs",
       "services/providers/tests/chat.test.mjs",
       "services/providers/tests/client-http.test.mjs",

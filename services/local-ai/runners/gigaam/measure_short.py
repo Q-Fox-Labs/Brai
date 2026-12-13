@@ -25,13 +25,13 @@ from typing import Any
 FIXTURE_MANIFEST_SHA256 = "91ab59878a946f2e70a51542bc50d2db3f7de435f7c945e08166f38418ddbcd9"
 SHORT_AUDIO_NAME = "short.wav"
 SHORT_AUDIO_SHA256 = "34fbaa763d69a32b8707e9285b1fcb943d51b491295f951179b25a142e3870dd"
-MODEL_REVISION = "cec030b4c4f35d928e4a9044a3bdb29ebd499fac"
-VAD_REVISION = "e66f3d3b9eb0873085418a7b813d3b369bf160bb"
+MODEL_REVISION = "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b"
+VAD_REVISION = "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b"
 EXPECTED_HEALTH = {
     "ready": True,
-    "model_id": "gigaam-v3-e2e-ctc",
+    "model_id": "gigaam-v4-ctc",
     "revision": MODEL_REVISION,
-    "vad_repository": "pyannote/segmentation-3.0",
+    "vad_repository": "ai-sage/GigaAM-v4",
     "vad_revision": VAD_REVISION,
 }
 

@@ -14,7 +14,7 @@ PostgreSQL, artifacts/history, публичные HTTP/MCP/NATS операции
 | Helper | `npm run start:helper --workspace=@brai/transcription` | Stdio JSON-RPC, metadata и PostgreSQL |
 | Coordinator | `npm run start:coordinator --workspace=@brai/transcription` | Единственный ingress; сам запускает ровно три дочерние stdio программы |
 | Local executor | `npm run start:local --workspace=@brai/transcription` | Stdio JSON-RPC и отдельный NATS клиент local-ai |
-| External executor | `npm run start:external --workspace=@brai/transcription` | Явный ответ `EXTERNAL_ROUTE_UNAVAILABLE` |
+| External executor | `npm run start:external --workspace=@brai/transcription` | Закрытый вызов Providers при наличии отдельного подключения |
 
 Обычный кандидатный запуск — один coordinator. Он запускает helper, local и
 external как дочерние процессы с отдельными allowlist окружения; второй helper
@@ -112,7 +112,7 @@ Restart требует отдельную конфигурацию
   `services/artifacts/schemas/messages.schema.json`;
 - `services/local-ai/contracts/index.mjs`, `schemas/messages.schema.json` и
   `schemas/facts.schema.json`;
-- `services/transcription/helper/migrations/001.sql`, `002.sql`;
+- `services/transcription/helper/migrations/001.sql`, `002.sql`, `003.sql`;
 - `services/alerts/schemas/messages.schema.json`.
 
 Coordinator и local executor загружают только опубликованные contracts
@@ -266,3 +266,9 @@ Production-развёртывание требует отдельного пор
 сеть, защищённые входы и синтетические данные. Независимая проверка отсутствия
 прошла 27/27; отдельная штатная Docker-проверка — 19/19. Worktree сохранён.
 \nОтдельная реальная приёмка уведомлений: npm run test:integration:alerts --workspace=@brai/transcription с TRANSCRIPTION_TEST_ALERTS=1 и явными disposable PostgreSQL/alerts/NATS fixture inputs, описанными в tests/integration/alerts.test.mjs. Без opt-in тест пропускается и не подтверждает интеграцию. Runtime closure включает owner schema alerts и migration 002.sql.\n
+Для Groq передайте координатору `TRANSCRIPTION_PROVIDERS_NATS_URL`,
+`TRANSCRIPTION_PROVIDERS_NATS_INBOX_PREFIX` и пару `USER`, `PASSWORD` с тем же
+префиксом либо `TOKEN`. Выделенной роли разрешены публикация только в
+`brai.providers.v1.audio.transcribe` и чтение собственного inbox.
+Только внешний исполнитель получает эти параметры. Ключ Groq ему не нужен.
+Перед запуском примените миграцию 003 штатной ролью владельца.

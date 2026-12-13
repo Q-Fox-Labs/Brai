@@ -953,7 +953,53 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         native.release_event(recovered)
         self.assertFalse(await native.accept_event(self.event('11')))
 
+    async def test_voice_reopen_keeps_one_file_and_delivers_prepared_text(self):
+        from identity.delivery_journal import DeliveryJournal
+        from identity.voice_queue import VoiceQueue
+        import os
+
+        def incoming():
+            event = self.event('88', path=source)
+            event.media_types = ['audio/wav']
+            event._brai_identity_inputs = [{'path':str(source), 'itemId':'88:0'}]
+            return event
+
+        def recognize(path, output, model, **kwargs):
+            calls.append(kwargs['operation_id'])
+            self.assertEqual(Path(path).read_bytes(), source.read_bytes())
+            output.write_text('Готово')
+
+        (self.root / 'workspace').mkdir()
+        source = self.input / 'clip.wav'
+        source.write_bytes(b'synthetic')
+        ident, digest = '1'*64, '2'*64
+        calls = []
+        with patch.dict(os.environ, HERMES_HOME=str(self.root)), patch.dict(sys.modules, brai_files=native):
+            journal = DeliveryJournal(self.root / 'delivery.sqlite3', 'owner')
+            queue = VoiceQueue(journal, recognize=recognize)
+            self.assertFalse(await queue.prepare(incoming(), ident, digest))
+            await queue.active[ident]
+            await queue.delivery
+            native.configure(self.config, self.backend)
+            queue = VoiceQueue(journal, recognize=recognize)
+            event = incoming()
+            self.assertTrue(await queue.prepare(event, ident, digest))
+            self.assertTrue(await native.accept_event(event))
+            try:
+                self.assertEqual(await native.transcribe_voice_once(event, event.media_urls[0], None), ('Готово',None))
+                self.assertEqual(calls, [event._brai_voice_operations[event.media_urls[0]]])
+                self.assertEqual(sum(m == 'files.publish' for m,_ in self.backend.calls), 1)
+            finally:
+                native.release_event(event)
+
     async def test_unadmitted_voice_recovers_its_mime_and_transcription_operation(self):
+        # Соседний вход уже принадлежит очереди Telegram. Только обычный
+        # файл 91 должен пройти через файловое восстановление после перезапуска.
+        deferred = self.event('90')
+        deferred.media_types = ['audio/aac']
+        deferred._brai_durable_voice = True
+        deferred._brai_identity_inputs = [{'path': deferred.media_urls[0], 'itemId': '90:0'}]
+        self.assertTrue(await native.accept_event(deferred, admit=False))
         first = self.event('91')
         first.media_types = ['audio/aac']
         first._brai_chat_generation = 4
@@ -993,7 +1039,7 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             await native.recover(adapter)
             await native.recover(adapter)
         self.assertEqual(observed, [(operation, {path})])
-        self.assertEqual(sum(method == 'files.publish' for method, _ in self.backend.calls), 1)
+        self.assertEqual(sum(method == 'files.publish' for method, _ in self.backend.calls), 2)
 
     async def test_conflicting_pending_album_schedules_recovery_without_restart(self):
         first = self.event('10')

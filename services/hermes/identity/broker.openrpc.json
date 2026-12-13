@@ -1705,6 +1705,56 @@
       ]
     },
     {
+      "name": "voice.call",
+      "description": "Служебный вызов очереди голосовых текущего профиля. Не публикуется в каталоге инструментов гостя.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "transcription_settings_get",
+              "transcription_request_submit",
+              "transcription_request_get",
+              "transcription_result_get"
+            ]
+          }
+        },
+        {
+          "name": "args",
+          "required": true,
+          "schema": {
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/ParseError"
+        },
+        {
+          "$ref": "#/components/errors/InvalidRequest"
+        },
+        {
+          "$ref": "#/components/errors/MethodNotFound"
+        },
+        {
+          "$ref": "#/components/errors/InvalidParams"
+        },
+        {
+          "$ref": "#/components/errors/Unavailable"
+        }
+      ]
+    },
+    {
       "name": "tools.call",
       "description": "Worker tool call bound to SO_PEERCRED. publish_file/fetch_file use dedicated bounded files ports.",
       "paramStructure": "by-name",

@@ -1137,7 +1137,7 @@ class Broker:
             raise PermissionError('Owner turn changed')
         if method == 'tools.list' and not params:
             return await self.control.call(method, {'uid': peer_uid})
-        if method == 'tools.call':
+        if method in ('tools.call', 'voice.call'):
             if set(params) != {'name', 'args'}:
                 raise ValueError('Invalid tool call')
             if params['name'] in ('publish_file', 'fetch_file'):
@@ -1367,6 +1367,7 @@ PARAMETERS = {
     'timeline.call': ({'name','args','turnId','instance'}, set()),
     'tools.list': (set(), set()),
     'tools.call': ({'name', 'args'}, set()),
+    'voice.call': ({'name', 'args'}, set()),
     'ingress.input-ready': (set(), set()),
     'ingress.profiles': (set(), set()),
     'ingress.profiles-strict': (set(), set()),

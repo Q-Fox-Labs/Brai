@@ -740,7 +740,12 @@ export function createProfileRuntimeFactory(config: ProfileRuntimeFactoryConfig)
         }
       }
       if (model.model.profileId === 'gigaam_pytorch') {
-        const profile = config.profiles.gigaam_pytorch;
+        // У v4 VAD входит в проверенную установку самой модели. Не брать
+        // отдельный путь pyannote из сохранённой конфигурации v3.
+        const base = config.profiles.gigaam_pytorch;
+        const profile = model.model.modelId === 'gigaam-v4-ctc'
+          ? { ...base, vadModelPath: model.installation.directory, vadRevision: model.installation.revision }
+          : base;
         validateProfileConfig(profile);
         const modelFile = model.installation.files.find(file => file.path === 'config.json');
         if (!modelFile || model.installation.modelId !== model.model.modelId || model.installation.revision !== model.model.revision

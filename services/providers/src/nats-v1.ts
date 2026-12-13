@@ -1,5 +1,6 @@
 // ABOUTME: Публикует устойчивый v1 и каталог через NATS Services.
 // ABOUTME: Control path имеет отдельные восемь слотов, без ожидания inference.
+import type { GroqSpeech } from './groq.js';
 import type { NatsConnection } from "nats";
 import { Failure } from "./core.js";
 import { listModels, getModel, catalogVersion } from "./catalog.js";
@@ -27,7 +28,7 @@ export function createStreamPublisher(nc:Pick<NatsConnection,"publish"|"flush"|"
   };
 }
 /** Единственный v1 instance; broker ACL должен удостоверять доверенного caller owner. */
-export async function registerProvidersV1(nc:NatsConnection,operations:Operations,options:{inboxPrefix?:string;diagnostics?:()=>{dependencies:Record<string,string>;metrics:unknown};connected?:()=>boolean}={}) {
+export async function registerProvidersV1(nc:NatsConnection,operations:Operations,options:{speech?:GroqSpeech;inboxPrefix?:string;diagnostics?:()=>{dependencies:Record<string,string>;metrics:unknown};connected?:()=>boolean}={}) {
   const inboxPrefix=options.inboxPrefix??"_INBOX.";
   if(!/^_INBOX[.](?:[a-zA-Z0-9_-]{1,64}[.]){0,2}$/.test(inboxPrefix))throw new Error("INVALID_INBOX_PREFIX");
   const service=await nc.services.add({name:"brai_providers_v1",version:"1.0.0",description:"Durable owner scoped operations",queue:"brai_providers_v1"});
@@ -50,6 +51,9 @@ export async function registerProvidersV1(nc:NatsConnection,operations:Operation
       return diagnostics?{...status,ready:status.ready&&diagnostics.dependencies.nats==='ready'&&diagnostics.dependencies.storage==='ready',...diagnostics}:status;
     }]
   ];
+  const speech=options.speech;
+  if(speech)endpoints.push(['audio.transcribe','speechRequest','speechResult',false,
+    input=>speech(input as Parameters<GroqSpeech>[0])]);
   for(const [suffix,requestName,responseName,control,handle] of endpoints) {
     const validInput=v1Validator(requestName),validOutput=v1Validator(responseName);
     service.addEndpoint(suffix.replaceAll(".","_"),{subject:`brai.providers.v1.${suffix}`,handler:async(_error,message)=>{

@@ -12,7 +12,7 @@ const artifactId = '00000000-0000-4000-8000-000000000001';
 const requestId = '00000000-0000-4000-8000-000000000002';
 const model = { modelId: 'gigaam-v3-e2e-ctc', revision: 'cec030b4c4f35d928e4a9044a3bdb29ebd499fac', profileId: 'gigaam_pytorch' };
 const config = { ownerId: 'fixed-owner', stt: { model } };
-const selected = { route: 'local', selection: 'required', modelId: model.modelId };
+const selected = { route: 'groq_first', selection: 'required', modelId: model.modelId };
 const view = (overrides = {}) => ({ request: { requestId, requestedModel: selected, actualModel: model,
   taskState: 'succeeded', resultState: 'available', revision: 1, errorCode: null,
   createdAt: '2026-10-19T20:00:00.000Z', updatedAt: '2026-10-19T20:00:00.000Z', ...overrides } });

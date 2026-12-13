@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# ABOUTME: Запускает закреплённую GigaAM-v3 e2e CTC как приватный дочерний RPC-процесс.
+# ABOUTME: Запускает закреплённую GigaAM-v4 CTC как приватный дочерний RPC-процесс.
 # ABOUTME: Принимает локальное короткое аудио и выполняет распознавание offline.
 
 from __future__ import annotations
@@ -22,22 +22,21 @@ from rpc import Method, RpcFault, process_line
 from longform import (
     InvalidLongformResult,
     LongformUnavailable,
-    configure_local_vad,
     transcribe_longform,
 )
 
 
-MODEL_ID = "gigaam-v3-e2e-ctc"
-MODEL_REVISION = "cec030b4c4f35d928e4a9044a3bdb29ebd499fac"
+MODEL_ID = "gigaam-v4-ctc"
+MODEL_REVISION = "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b"
 MAX_AUDIO_SECONDS = 25.0
-PINNED_MODEL_SOURCE_SHA256 = "269be43b635b1e510115baa2a843c5cbaa052e8adf0be30dc133a2ba5b5f2d86"
+PINNED_MODEL_SOURCE_SHA256 = "dc0b2b56e98c55dddcce2ec6400ea8df3958883a700c153a869577bcf4f52db8"
 # AIDEV-NOTE: FFprobe сообщает MOV aliases для M4A; разрешён только локальный file protocol.
 ALLOWED_AUDIO_FORMATS = "wav,flac,mp3,ogg,mov,mp4,m4a,3gp,3g2,mj2"
 DECODE_SAMPLE_RATE = 16_000
 DECODE_CHANNELS = 1
 DECODE_SAMPLE_BYTES = 2
 DECODE_HEADER_BYTES = 4096
-REQUIRED_FILES = ("config.json", "modeling_gigaam.py", "pytorch_model.bin", "tokenizer.model")
+REQUIRED_FILES = ("config.json", "modeling_gigaam.py", "model.safetensors", "vad_config.json", "vad.safetensors")
 _RUNNER_SOURCE = Path(__file__).resolve()
 _LONGFORM_SOURCE = Path(__file__).with_name("longform.py").resolve()
 _DIAGNOSTIC_FRAME_LIMIT = 8
@@ -92,8 +91,8 @@ def _load_model(model_path: Path, threads: int) -> Any:
 
     with (model_path / "config.json").open("r", encoding="utf-8") as config_file:
         config = json.load(config_file)
-    model_name = config.get("cfg", {}).get("model", {}).get("cfg", {}).get("model_name")
-    if model_name != "v3_e2e_ctc":
+    model_name = config.get("cfg", {}).get("model_name")
+    if model_name != "ctc":
         raise RuntimeError("model snapshot is not the pinned e2e CTC variant")
 
     os.environ["HF_HUB_OFFLINE"] = "1"
@@ -373,7 +372,7 @@ def _health(
         "ready": True,
         "model_id": MODEL_ID,
         "revision": revision,
-        "vad_repository": "pyannote/segmentation-3.0",
+        "vad_repository": "ai-sage/GigaAM-v4",
         "vad_revision": vad_revision,
     }
 
@@ -456,6 +455,8 @@ def _transcribe(
                 return result
             stage = "short_transcribe"
             text = model.transcribe(str(normalized_path))
+            if isinstance(text, dict):
+                text = getattr(text.get("e2e"), "text", None)
     except LongformUnavailable as exc:
         fault = RpcFault(-32603, "Longform is unavailable")
         raise _annotate_fault(
@@ -548,11 +549,11 @@ def main(argv: list[str] | None = None) -> int:
         vad_model_path = Path(args.vad_model_path).resolve(strict=True)
         if not model_path.is_dir():
             raise RuntimeError("model directory unavailable")
-        if not vad_model_path.is_dir():
+        if vad_model_path != model_path:
             raise RuntimeError("VAD model directory unavailable")
         with contextlib.redirect_stdout(sys.stderr):
             model = _load_model(model_path, args.threads)
-            vad_revision = configure_local_vad(model, vad_model_path)
+            vad_revision = MODEL_REVISION
     except Exception:
         print("GigaAM model load failed", file=sys.stderr)
         return 1

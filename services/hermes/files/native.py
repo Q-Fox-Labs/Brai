@@ -314,7 +314,8 @@ async def accept_event(event, admit=True):
                 position = int(message_id) * 1000 + int(attachment_id)
             refs.append(await asyncio.to_thread(files.ingest, source, item['itemId'], item['path'],
                 position, item.get('caption') or '', item.get('groupId') or str(event.message_id),
-                audio_mime=audio_mime(len(refs)), chat_generation=generation))
+                audio_mime=audio_mime(len(refs)), chat_generation=generation,
+                durable_voice=getattr(event, '_brai_durable_voice', False)))
         event.metadata['_brai_artifacts'] = refs
         with files.db() as db:
             route = {'chat_type': getattr(event.source, 'chat_type', 'dm'), 'profile': getattr(event.source, 'profile', None)}
@@ -682,12 +683,15 @@ async def transcribe_voice_once(event, path, transcribe, *providers):
     """Share one transcription of a clip throughout the life of its inbound event."""
     if event is None:
         return await transcribe(path, *providers)
+    operation = getattr(event, '_brai_voice_operations', {}).get(path)
+    prepared = getattr(event, '_brai_voice_texts', {})
+    if operation in prepared:
+        return prepared[operation], None
     cache = getattr(event, '_brai_voice_transcription_tasks', None)
     if cache is None:
         cache = event._brai_voice_transcription_tasks = {}
     task = cache.get(path)
     if task is None:
-        operation = getattr(event, '_brai_voice_operations', {}).get(path)
         token = _voice_transcription.set(operation)
         try:
             task = cache[path] = asyncio.create_task(transcribe(path, *providers))
@@ -938,6 +942,8 @@ def merge_events(existing, event):
     old = list((existing.metadata or {}).get('_brai_artifacts', []))
     new = list((event.metadata or {}).get('_brai_artifacts', []))
     existing.metadata = {**(existing.metadata or {}), '_brai_artifacts': old + new}
+    existing._brai_voice_texts = {**getattr(event, '_brai_voice_texts', {}),
+                                  **getattr(existing, '_brai_voice_texts', {})}
     existing._brai_voice_operations = {**getattr(event, '_brai_voice_operations', {}),
                                         **getattr(existing, '_brai_voice_operations', {})}
     existing._brai_capture_leases = (getattr(existing, '_brai_capture_leases', [])
@@ -2382,7 +2388,13 @@ async def recover(adapter):
             with files.db() as db:
                 rows = db.execute('SELECT * FROM items WHERE group_key=? ORDER BY position,identity', (group['identity'],)).fetchall()
                 rows = [row for row in rows if not db.execute('SELECT 1 FROM legacy_recovery_review WHERE identity=?', (row['identity'],)).fetchone()]
-            previous = json.loads(group['admitted']) if group['admitted'] else []
+                # У входа Telegram уже есть собственная квитанция. Второй путь
+                # через восстановление файлов потерял бы её и запустил отдельный ход.
+                previous = json.loads(group['admitted']) if group['admitted'] else []
+                if any(row['identity'] not in previous and db.execute(
+                        'SELECT 1 FROM durable_voice_items WHERE identity=?', (row['identity'],)).fetchone()
+                        for row in rows):
+                    continue
             pending = [row for row in rows if row['identity'] not in previous]
             if not pending or any(not row['artifact'] for row in rows):
                 continue
