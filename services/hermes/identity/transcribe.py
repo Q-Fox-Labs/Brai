@@ -148,8 +148,8 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
     text = result['text']
     if (not allow_silence and not text.strip()) or len(text.encode('utf-8')) > MAX_TRANSCRIPT_BYTES:
         raise ValueError('INVALID_TRANSCRIPT')
-    if not reconcile_once and time.monotonic() - started >= timeout:
-        raise TimeoutError('DEADLINE_EXCEEDED')
+    # AIDEV-NOTE: Срок ограничивает ожидание RPC. После выдачи текста
+    # повторное чтение может быть недоступно, если истёк срок хранения.
     if progress is not None:
         progress.execute('UPDATE parts SET text=? WHERE part=?', (text, index))
     return text
