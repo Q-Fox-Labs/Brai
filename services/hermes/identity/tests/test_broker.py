@@ -94,6 +94,26 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.broker.login_state.close)
         self.broker.profiles = lambda: {WORKER_UID: self.profile}
 
+    async def test_private_diary_alias_requires_a_real_owner_grant(self):
+        original = self.control.call
+        role, granted = 'user', True
+        async def call(method, params, timeout=35):
+            if method == 'permissions.bootstrap':
+                return {'role': role, 'generation': 0}
+            if method == 'tools.list':
+                return {'role': role, 'tools': [{'name': 'diary_create_text'}] if granted else []}
+            return await original(method, params, timeout)
+        self.control.call = call
+        for role, granted, expected in [('user', True, True), ('user', False, False), ('guest', False, False)]:
+            self.control.role = role
+            for method in ('native.catalog', 'native.authorize'):
+                with self.subTest(role=role, granted=granted, method=method):
+                    reply = await self.broker.call(WORKER_UID, method, {'name': 'mcp__brai__diary_save_transcript'})
+                    self.assertEqual(reply['allowed'], expected)
+        self.control.role = 'user'
+        with self.assertRaises(PermissionError):
+            await self.broker.call(WORKER_UID, 'tools.call', {'name':'diary_get', 'args':{}})
+
     async def test_trusted_authorization_distinguishes_denial_from_unavailability(self):
         for failure in (TimeoutError(), ConnectionError()):
             with self.subTest(error=type(failure).__name__), mock.patch.object(
