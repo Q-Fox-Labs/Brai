@@ -22,6 +22,16 @@
 .tg-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .tg-text + .tg-text, .tg-attachments + .tg-text { margin-top: .65rem; }
 .tg-text a { color: var(--primary); text-decoration: underline; text-underline-offset: .15em; }
+.tg-reply { display: grid; gap: .125rem; border-inline-start: 3px solid var(--primary); padding: .3rem .55rem; margin-bottom: .5rem; font-size: .8rem; background: color-mix(in srgb, var(--primary) 10%, transparent); }
+.tg-reply span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.tg-message:target { outline: 2px solid var(--primary); }
+.tg-poll, .tg-contact { display: grid; gap: .4rem; }
+.tg-poll > div { display: flex; justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--border); padding: .4rem 0; }
+.tg-poll small { color: var(--muted-foreground); }
+.tg-dice { font-size: 1.8rem; }.tg-dice span { font-size: 1rem; }
+.tg-buttons { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .4rem; }
+.tg-buttons > * { flex: 1; padding: .3rem .55rem; text-align: center; border-radius: .4rem; background: var(--muted); }
+.tg-buttons a { color: var(--primary); }
 .tg-rich { white-space: normal; }
 .tg-rich :is(p, h1, h2, h3, h4, h5, h6, footer, summary, caption, td, th) { white-space: pre-wrap; }
 .tg-rich > * + *, .tg-rich :is(li, blockquote, details) > * + * { margin-top: .6em; }

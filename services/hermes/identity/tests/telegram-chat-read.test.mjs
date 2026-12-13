@@ -102,14 +102,20 @@ test('Telegram source preserves exact text and media; changes update old message
   assert.deepEqual(all.messages.find(m=>m.id==='57').attachments.map(file=>file.artifactId),['55555555-5555-4555-8555-000000000006']);
   assert.ok(!JSON.stringify(all).includes('/private/'));
   assert.ok(!JSON.stringify(all).includes('Your request'));
+ assert.equal(all.messages[0].presentation, undefined);
+ db.exec("ALTER TABLE messages ADD COLUMN presentation TEXT NOT NULL DEFAULT '{}'");
+ const format = {mediaGroupId:'telegram-group',entities:[{type:'italic',offset:2,length:10}]};
+ db.prepare('UPDATE messages SET presentation=? WHERE id IN (1,2)').run(JSON.stringify(format));
   db.prepare("UPDATE messages SET text='  исправлено  ',edited='2026-01-02' WHERE id=1").run();
   db.prepare('INSERT INTO changes(message) VALUES(1)').run();
   db.prepare("UPDATE messages SET deleted=1,text='',attachments='[]' WHERE id=2").run();
   db.prepare('INSERT INTO changes(message) VALUES(2)').run();
   const update=await reader({...request,cursor:all.updatesCursor,limit:1});
   assert.equal(update.messages[0].text,'  исправлено  ');assert.ok(update.nextCursor);
+ assert.deepEqual(update.messages[0].presentation, format);
   const deleted=await reader({...request,cursor:update.nextCursor,limit:1});
   assert.equal(deleted.messages[0].deleted,true);
+ assert.equal(deleted.messages[0].presentation, undefined);
   const headers={cookie:'session',origin:'https://test.invalid'};
   const control=new Control({origin:headers.origin,cursorKey:'k'.repeat(32),registry:async()=>({version:1,profiles:{[process.getuid()]:{...profile,status:'active'}}}),
    authCall:async name=>name==='session'?{status:200,body:{session:{},user:{role:'admin',status:'active'}}}:{status:200},chatRead:reader});

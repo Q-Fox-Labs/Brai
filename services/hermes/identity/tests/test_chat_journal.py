@@ -4,6 +4,7 @@ import asyncio
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 from types import SimpleNamespace as NS
@@ -102,7 +103,10 @@ class JournalTest(unittest.IsolatedAsyncioTestCase):
     async def test_media_refs_remain_separate_from_exact_caption_and_survive_restart(self):
         files = [{'file': {'artifactId': str(i), 'filename': name, 'mimeType': mime}}
                  for i, name, mime in ((1, 'image.bin', 'image/png'), (2, 'voice.bin', 'audio/ogg'))]
-        self.bot.next = [(message(21, caption='  подпись  ', photo=True), message(22, voice=True))]
+        entities = [{'type': 'italic', 'offset': 2, 'length': 7}]
+        self.bot.next = [(message(21, caption='  подпись  ', caption_entities=entities, photo=True,
+                                  media_group_id='album', show_caption_above_media=True),
+                          message(22, voice=True, media_group_id='album'))]
         with self.journal.scope(A, files):
             await self.bot.send_media_group(123, ['synthetic files'])
         other = IdentityJournal(self.journal.root)
@@ -110,10 +114,57 @@ class JournalTest(unittest.IsolatedAsyncioTestCase):
         try:
             rows = db.execute('SELECT * FROM messages ORDER BY id').fetchall()
             self.assertEqual(rows[0]['text'], '  подпись  ')
+            self.assertEqual(json.loads(rows[0]['presentation']),
+                             {'entities': entities, 'mediaGroupId': 'album', 'captionAboveMedia': True})
             self.assertEqual(rows[1]['text'], '')
+            self.assertEqual(json.loads(rows[1]['presentation']), {'mediaGroupId': 'album'})
             self.assertEqual(json.loads(rows[1]['attachments'])[0]['mimeType'], 'audio/ogg')
         finally:
             db.close()
+
+    async def test_existing_journal_migrates_and_preserves_album_on_caption_edit(self):
+        self.journal.save(A, message(15, 'Старое сообщение'), 'in')
+        db = self.journal.database(A)
+        try:
+            db.execute('ALTER TABLE messages DROP COLUMN presentation')
+        finally:
+            db.close()
+        entity = NS(to_dict=lambda: {'type': 'bold', 'offset': 2, 'length': 1})
+        self.journal.save(A, message(16, caption='😀А', caption_entities=[entity], photo=True,
+                                     media_group_id='received-album'), 'in')
+        rows = self.rows()
+        self.assertEqual(rows[0]['presentation'], '{}')
+        self.assertEqual(json.loads(rows[1]['presentation'])['entities'], [entity.to_dict()])
+        self.journal.save(A, message(16, caption='Правка', photo=True, edit_date=NOW), 'in')
+        self.assertEqual(json.loads(self.rows()[1]['presentation']), {'mediaGroupId': 'received-album'})
+        original = self.journal.database(A)
+        restored = sqlite3.connect(Path(self.temp.name) / 'restored.sqlite3')
+        try:
+            original.backup(restored)
+            self.assertEqual(restored.execute('PRAGMA integrity_check').fetchone(), ('ok',))
+            self.assertEqual(restored.execute('SELECT text,presentation FROM messages ORDER BY id').fetchall(), [
+                ('Старое сообщение', '{}'), ('Правка', '{"mediaGroupId":"received-album"}'),
+            ])
+        finally:
+            restored.close()
+            original.close()
+        self.journal.delete(A, '123', '16')
+        self.assertEqual(self.rows()[1]['presentation'], '{}')
+
+    async def test_raw_receipt_keeps_visible_poll_and_buttons_without_callback_data(self):
+        self.bot.next = [{
+            'message_id': 17, 'chat': {'id': 123}, 'date': int(NOW.timestamp()),
+            'poll': {'question': 'Где?', 'options': [{'text': 'Дома', 'voter_count': 3}],
+                     'total_voter_count': 3, 'is_closed': True},
+            'reply_to_message': {'message_id': 14},
+            'reply_markup': {'inline_keyboard': [[{'text': 'Опрос', 'callback_data': 'internal'}]]},
+        }]
+        with self.journal.scope(A):
+            await self.bot.do_api_request('sendPoll', {'chat_id': 123})
+        metadata = json.loads(self.rows()[0]['presentation'])
+        self.assertEqual(metadata['summary']['options'], [{'text': 'Дома', 'votes': 3}])
+        self.assertEqual(metadata['buttons'], [[{'text': 'Опрос', 'url': None}]])
+        self.assertEqual(metadata['replyToId'], '14')
 
     async def test_reply_lookup_is_scoped_to_profile_chat_and_topic(self):
         files = [{'file': {'artifactId': 'a', 'filename': 'a.png', 'mimeType': 'image/png'}}]

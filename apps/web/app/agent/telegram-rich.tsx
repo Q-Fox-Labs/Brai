@@ -4,6 +4,7 @@ import { createElement, Fragment, type ReactNode } from "react";
 import { telegramHref } from "./telegram-entities";
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
+const textTags = new Map(Object.entries({ bold: "strong", italic: "em", underline: "u", strikethrough: "s", code: "code", subscript: "sub", superscript: "sup", marked: "mark" }));
 function plain(value: unknown): string {
   const pending = [value], result: string[] = [];
   while (pending.length) {
@@ -24,8 +25,7 @@ function text(value: unknown, depth = 0): ReactNode {
   if (Array.isArray(value)) return value.map((part, i) => <Fragment key={i}>{text(part, depth + 1)}</Fragment>);
   const item = object(value), type = item.type;
   const child = text(item.text, depth + 1);
-  const tags = new Map(Object.entries({ bold: "strong", italic: "em", underline: "u", strikethrough: "s", code: "code", subscript: "sub", superscript: "sup", marked: "mark" }));
-  const tag = typeof type === "string" ? tags.get(type) : undefined;
+  const tag = typeof type === "string" ? textTags.get(type) : undefined;
   if (tag) return createElement(tag, null, child);
   if (type === "spoiler") return <span className="tg-spoiler" tabIndex={0}>{child}</span>;
   const href = telegramHref(type === "url" && typeof item.url === "string" ? item.url
@@ -44,7 +44,10 @@ function blocks(value: unknown, depth = 0): ReactNode {
     const item = object(raw), type = item.type, child = text(item.text);
     let result: ReactNode;
     if (type === "divider") result = <hr />;
-    else if (type === "heading") result = createElement("h" + Math.max(1, Math.min(6, Number(item.size) || 2)), null, child);
+    else if (type === "heading") {
+      const size = typeof item.size === "number" && Number.isInteger(item.size) && item.size >= 1 && item.size <= 6 ? item.size : 2;
+      result = createElement("h" + size, null, child);
+    }
     else if (type === "pre") result = <pre><code>{child}</code></pre>;
     else if (type === "footer") result = <footer>{child}</footer>;
     else if (type === "table") result = <div className="tg-rich-table"><table data-bordered={item.is_bordered === true} data-striped={item.is_striped === true} data-compact={item.is_compact === true}>{item.caption ? <caption>{text(item.caption)}</caption> : null}<tbody>{list(item.cells).map((row, ri) => <tr key={ri}>{list(row).map((cell, ci) => {

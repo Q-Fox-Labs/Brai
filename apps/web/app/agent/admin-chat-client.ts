@@ -11,10 +11,18 @@ export function chatParticipant(chat: AdminChat): string {
 }
 export type ChatAttachment = { artifactId: string; filename: string; mimeType: string; sizeBytes?: number };
 export type TelegramEntity = { type: string; offset: number; length: number; url?: string; language?: string };
+export type TelegramSummary =
+  | { kind: "poll"; question: string; options: { text: string; votes: number }[]; total_voter_count: number; is_closed: boolean }
+  | { kind: "contact"; first_name: string; last_name?: string; phone_number: string }
+  | { kind: "location" | "venue"; latitude: number; longitude: number; title?: string; address?: string }
+  | { kind: "dice"; emoji: string; value: number };
 export type ChatMessage = {
   id: string; role: "user" | "assistant"; text: string; createdAt: string; authorName?: string; authorUsername?: string;
   attachments?: ChatAttachment[]; attachmentState?: string; messageType?: string; editedAt?: string | null; richMessage?: unknown; deleted?: boolean;
-  presentation?: { entities?: TelegramEntity[]; mediaGroupId?: string; captionAboveMedia?: boolean; mediaSpoiler?: boolean };
+  presentation?: {
+    entities?: TelegramEntity[]; mediaGroupId?: string; captionAboveMedia?: boolean; mediaSpoiler?: boolean;
+    replyToId?: string; summary?: TelegramSummary; buttons?: { text: string; url?: string | null }[][];
+  };
 };
 export type ChatPage = { source?: "telegram"; messages: ChatMessage[]; nextCursor: string | null; updatesCursor?: string };
 
@@ -34,7 +42,7 @@ export function groupAdminMessages(messages: ChatMessage[]): ChatMessage[][] {
         groups.set(key, album);
         timeline.push(album);
       }
-    } else if (message.text.length || message.richMessage || message.attachments?.length || message.attachmentState === "pending") {
+    } else if (message.text.length || message.richMessage || message.attachments?.length || message.attachmentState === "pending" || message.presentation?.summary) {
       timeline.push([message]);
     }
   }

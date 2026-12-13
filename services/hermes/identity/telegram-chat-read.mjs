@@ -79,17 +79,24 @@ export function createTelegramChatRead({ root, uid, snapshot }) {
         const selected = rows.slice(0, limit);
         const next = rows.length > limit ? (after === undefined ? 'before:' + selected.at(-1).telegram_id : 'changes:' + selected.at(-1).seq) : null;
         const updatesCursor = 'changes:' + (after === undefined || !next ? through : selected.at(-1).seq);
-        return { source: 'telegram', _changes: after !== undefined, _retired: retired, messages: (after === undefined ? selected.reverse() : selected).map(row => ({
+        return { source: 'telegram', _changes: after !== undefined, _retired: retired, messages: (after === undefined ? selected.reverse() : selected).map(row => {
+          const archived = retired && Number(row.telegram_id) < 0;
+          const presentation = row.presentation && row.presentation !== '{}' && row.deleted !== 1 ? JSON.parse(row.presentation) : null;
+          if (archived && presentation && /^[1-9]\d*$/.test(presentation.replyToId ?? '')) {
+            presentation.replyToId = String(Number(presentation.replyToId) - archiveBoundary);
+          }
+          return {
           id: String(row.telegram_id), _seq: row.seq, role: row.direction === 'in' ? 'user' : 'assistant', text: row.text, createdAt: row.at || '',
           authorName: row.name, authorUsername: row.username,
-          telegramId: retired && Number(row.telegram_id) < 0 ? String(archiveBoundary + Number(row.telegram_id)) : row.telegram_id,
+          telegramId: archived ? String(archiveBoundary + Number(row.telegram_id)) : row.telegram_id,
           messageType: row.kind,
           editedAt: row.edited || null, deleted: row.deleted === 1,
           ...(row.rich && row.rich !== 'null' ? { richMessage: JSON.parse(row.rich) } : {}),
-          ...(row.presentation && row.presentation !== '{}' && row.deleted !== 1 ? { presentation: JSON.parse(row.presentation) } : {}),
+          ...(presentation ? { presentation } : {}),
           attachments: JSON.parse(row.attachments).map(ref).filter(Boolean),
           attachmentState: 'none', chat: row.chat, thread: row.thread
-        })), nextCursor: next, updatesCursor };
+          };
+        }), nextCursor: next, updatesCursor };
       }, { databaseName: 'telegram.sqlite3' });
     } catch (error) {
       if (error.code === 'ENOENT') return operation === 'admin-chats-list'

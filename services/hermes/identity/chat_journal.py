@@ -60,11 +60,41 @@ def _presentation(message, entities):
     group = getattr(message, 'media_group_id', None)
     if isinstance(group, str) and group:
         result['mediaGroupId'] = group
-    if getattr(message, 'show_caption_above_media', None) is True:
+    extra = getattr(message, 'api_kwargs', None) or {}
+    if (getattr(message, 'show_caption_above_media', None) or extra.get('show_caption_above_media')) is True:
         result['captionAboveMedia'] = True
     if getattr(message, 'has_media_spoiler', None) is True:
         result['mediaSpoiler'] = True
+    replied = getattr(message, 'reply_to_message', None)
+    replied_id = _field(replied, 'message_id')
+    if type(replied_id) is int and replied_id > 0:
+        result['replyToId'] = str(replied_id)
+    keyboard = _field(getattr(message, 'reply_markup', None), 'inline_keyboard')
+    if keyboard:
+        result['buttons'] = [[{'text': _field(button, 'text'), 'url': _field(button, 'url')}
+                              for button in row if isinstance(_field(button, 'text'), str)] for row in keyboard]
+    for kind, fields in (
+        ('poll', ('question', 'total_voter_count', 'is_closed')),
+        ('contact', ('first_name', 'last_name', 'phone_number')),
+        ('venue', ('title', 'address')), ('location', ('latitude', 'longitude')),
+        ('dice', ('emoji', 'value')),
+    ):
+        value = getattr(message, kind, None)
+        if value:
+            summary = {'kind': kind, **{key: _field(value, key) for key in fields}}
+            if kind == 'poll':
+                summary['options'] = [{'text': _field(option, 'text'), 'votes': _field(option, 'voter_count')}
+                                      for option in _field(value, 'options') or ()]
+            if kind == 'venue':
+                location = _field(value, 'location')
+                summary.update(latitude=_field(location, 'latitude'), longitude=_field(location, 'longitude'))
+            result['summary'] = summary
+            break
     return result
+
+
+def _field(value, key):
+    return value.get(key) if isinstance(value, dict) else getattr(value, key, None)
 
 
 class IdentityJournal:

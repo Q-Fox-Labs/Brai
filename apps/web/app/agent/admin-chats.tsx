@@ -3,9 +3,9 @@
 // ABOUTME: Опрос читает Hermes через административный API и не отправляет сообщения пользователям.
 import { useEffect, useRef, useState } from "react";
 import WorkspaceFrame from "../shell/workspace-frame";
-import TelegramEntities from "./telegram-entities";
+import TelegramEntities, { telegramHref } from "./telegram-entities";
 import TelegramRichMessage from "./telegram-rich";
-import { AdminChatError, chatParticipant, adminChatKey, groupAdminMessages, latestAdminChat, loadAdminChats, mergeAdminMessages, readAdminChat, selectedChatUnavailable, type AdminChat, type ChatMessage, type ChatAttachment, type ChatOwner } from "./admin-chat-client";
+import { AdminChatError, chatParticipant, adminChatKey, groupAdminMessages, latestAdminChat, loadAdminChats, mergeAdminMessages, readAdminChat, selectedChatUnavailable, type AdminChat, type ChatMessage, type ChatAttachment, type ChatOwner, type TelegramSummary } from "./admin-chat-client";
 import "./telegram-observer.css";
 
 type History = { key: string; messages: ChatMessage[]; cursor: string | null; updatesCursor?: string };
@@ -58,6 +58,25 @@ function MessageAttachment({ file, owner, message }: { file: ChatAttachment; own
   </figure>;
 }
 
+function MessageSummary({ summary }: { summary: TelegramSummary }) {
+  if (summary.kind === "poll") return <div className="tg-poll">
+    <strong>{summary.question}</strong>
+    {summary.options.map((option, index) => <div key={index}><span>{option.text}</span><span>{option.votes}</span></div>)}
+    <small>Голосов: {summary.total_voter_count}{summary.is_closed && " · завершён"}</small>
+  </div>;
+  if (summary.kind === "contact") return <div className="tg-contact">
+    <strong>{[summary.first_name, summary.last_name].filter(Boolean).join(" ")}</strong>
+    <span>{summary.phone_number}</span>
+  </div>;
+  if (summary.kind === "dice") return <p className="tg-dice">{summary.emoji} <span>{summary.value}</span></p>;
+  const coordinates = [summary.latitude, summary.longitude];
+  return <div className="tg-text">
+    <strong>{summary.title || "Местоположение"}</strong>
+    {summary.address && <div>{summary.address}</div>}
+    {coordinates.every(Number.isFinite) && <div><a href={`https://www.openstreetmap.org/?mlat=${summary.latitude}&mlon=${summary.longitude}#map=16/${summary.latitude}/${summary.longitude}`} target="_blank" rel="noopener noreferrer">Открыть на карте</a></div>}
+  </div>;
+}
+
 /** Сохраняет подписи отдельных элементов и положение общей подписи относительно альбома. */
 export function AdminMessageBody({ message, owner, album = [message] }: { message: ChatMessage; owner: string; album?: ChatMessage[] }) {
   const captions = album.filter(item => item.text || item.richMessage);
@@ -70,6 +89,7 @@ export function AdminMessageBody({ message, owner, album = [message] }: { messag
       : <TelegramEntities text={item.text} entities={item.presentation?.entities} />}
   </div>;
   return <>
+    {message.presentation?.summary && <MessageSummary summary={message.presentation.summary} />}
     {(media.length ? captions.filter(item => item.richMessage || item.presentation?.captionAboveMedia) : captions).map(caption)}
     {media.length > 0 && <div className={grid ? "tg-attachments tg-album" : "tg-attachments"}>{media.flatMap(item =>
       item.attachments?.length
@@ -77,6 +97,10 @@ export function AdminMessageBody({ message, owner, album = [message] }: { messag
         : [<p className="tg-muted tg-media-missing" role="status" key={item.id}>Вложение пока недоступно.</p>],
     )}</div>}
     {media.length > 0 && captions.filter(item => !item.richMessage && !item.presentation?.captionAboveMedia).map(caption)}
+    {album.flatMap(item => (item.presentation?.buttons ?? []).map((row, index) => <div className="tg-buttons" key={item.id + ":" + index}>{row.map((button, column) => {
+      const href = telegramHref(button.url ?? undefined);
+      return href ? <a key={column} href={href} target="_blank" rel="noopener noreferrer">{button.text}</a> : <span key={column}>{button.text}</span>;
+    })}</div>))}
   </>;
 }
 
@@ -184,6 +208,8 @@ export default function AdminChats({ userId, active, onUnauthorized, source, emb
   const offline = !!messageError || !!listError || selectedChatUnavailable(selected, unavailable);
   const ready = selected ? connected : listReady;
   const status = offline ? "Нет связи" : ready ? "В эфире" : "Подключение";
+  const groups = groupAdminMessages(shown.messages);
+  const replyTargets = new Map(groups.flatMap(group => group.map(message => [message.id, { message, anchor: group[0].id }] as const)));
   const rail = <aside className="tg-sidebar" aria-label="Список чатов">
     <div className="tg-chat-list">{chats.map(chat => <button type="button" className="tg-chat" data-frame-close-rail data-selected={selectedKey === adminChatKey(chat)} key={adminChatKey(chat)} onClick={() => setSelected(chat)}>
       <ParticipantAvatar chat={chat} /><span className="tg-chat-copy"><strong>{title(chat)}</strong><span>{[chat.participant?.username ? "@" + chat.participant.username : "", time(chat.updatedAt)].filter(Boolean).join(" · ")}</span></span>
@@ -196,10 +222,17 @@ export default function AdminChats({ userId, active, onUnauthorized, source, emb
           {shown.cursor && <button type="button" className="tg-older" disabled={loading} onClick={() => { void older(); }}>Показать более ранние</button>}
           {loading && !shown.messages.length && <p className="tg-muted" role="status">Загружаем сообщения…</p>}
           {!loading && connected && !messageError && !shown.messages.length && <p className="tg-muted" role="status">Точная копия прежней переписки отсутствует. Новые сообщения появятся здесь автоматически. Ранее сохранённые файлы доступны в <a href="/admin">Админке</a>.</p>}
-          {groupAdminMessages(shown.messages).map(album => {
+          {groups.map(album => {
             const message = album[0];
-            return <article className="tg-message" data-direction={message.role === "user" ? "in" : "out"} key={message.id}>
+            const reply = album.find(item => item.presentation?.replyToId)?.presentation?.replyToId;
+            const target = reply ? replyTargets.get(reply) : undefined;
+            return <article id={"tg-message-" + message.id} className="tg-message" data-direction={message.role === "user" ? "in" : "out"} key={message.id}>
               <div className="tg-message-meta"><strong>{message.role === "assistant" ? "Brai" : [message.authorName, message.authorUsername ? "@" + message.authorUsername : ""].filter(Boolean).join(" · ") || chatParticipant(selected)}</strong><time>{time(message.createdAt)}</time>{album.some(item => item.editedAt) && <span>изменено</span>}</div>
+              {target ? <a className="tg-reply" href={"#tg-message-" + target.anchor}>
+                <strong>{target.message.role === "assistant" ? "Brai" : target.message.authorName || chatParticipant(selected)}</strong>
+                <span>{target.message.richMessage ? "Статья" : target.message.presentation?.entities?.some(entity => entity.type === "spoiler")
+                  ? "Сообщение со скрытым текстом" : target.message.text || "Вложение"}</span>
+              </a> : reply && <p className="tg-reply">Ответ на сообщение</p>}
               <AdminMessageBody message={message} owner={selected.owner.id} album={album} />
             </article>;
           })}
