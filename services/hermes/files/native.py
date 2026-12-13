@@ -1939,6 +1939,20 @@ async def _check_telegram_photos(items, files):
                 (await _telegram_jpeg(source)).close()
 
 
+async def preflight_telegram_queue(items):
+    """Проверить фото до разделения сохранённого ответа на независимые отправки."""
+    validate_telegram(items)
+    photos = [item for item in items if _webp_photo(item)]
+    if not photos:
+        return
+    lease = store().materialize([item['file'] for item in photos], 'telegram-queue')
+    files = await asyncio.to_thread(lease.__enter__)
+    try:
+        await _check_telegram_photos(photos, files)
+    finally:
+        await asyncio.to_thread(lease.__exit__, None, None, None)
+
+
 async def telegram_sender(adapter, chat_id, metadata, kind, items, fallback, reply_to=None, *, strict=False,
                           before_send=None, before_retry=None, topic_anchor=None, require_reply=True):
     """Deliver media once, with an anchored retry after a confirmed topic refusal."""

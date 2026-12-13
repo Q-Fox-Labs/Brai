@@ -429,7 +429,7 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
         files = ModuleType('brai_files')
         files.output_items = lambda paths: ([{'file': {'artifactId': 'file', 'mimeType': 'application/pdf'},
                                              'caption': '', 'presentation': 'document'}], 'files')
-        files.validate_telegram = lambda items: None
+        files.preflight_telegram_queue = AsyncMock()
         files.key = lambda value: delivery_id(value)
         files.source_of = lambda event: {'chat': '42'}
         files.store = lambda: NS(cleanup=lambda ident: None)

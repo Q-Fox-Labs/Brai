@@ -978,6 +978,37 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(worker.peer.call.await_args.args[0], 'send_video_note')
         self.assertEqual(journal.pending_outputs(), [])
 
+    async def test_prepared_album_checks_last_webp_before_saving_batches(self):
+        """Не ставить первую десятку в очередь, если последнее фото повреждено."""
+        from identity.delivery_journal import DeliveryJournal, delivery_id
+        from identity.scope import prepared_response, input_delivery
+        items = []
+        for index in range(11):
+            path = self.input / (f'{index}.jpg' if index < 10 else 'broken.webp')
+            path.write_bytes(b'jpeg' if index < 10 else b'RIFF\x10\0\0\0WEBPVP8 ' + bytes(8))
+            ref = self.files.publish(path, path.name)
+            items.append({'artifactId': ref['artifactId'], 'presentation': 'photo'})
+        response = native.final_text('BRAI_FILES:' + json.dumps({'mode': 'album', 'items': items}), 'turn')
+        paths = [json.loads(line.removeprefix('MEDIA:')) for line in response.splitlines()]
+        preview = dict(text_content='', images=[], media_files=[[p, False] for p in paths],
+                       local_files=[], force_document_attachments=False, pre_extract=response)
+        journal = DeliveryJournal(self.root / 'outbox.sqlite', 'owner')
+        ident = delivery_id('input')
+        journal.begin_input(ident, delivery_id('digest'))
+        journal.save_continuation('session', ident, 3)
+        journal.save_response('session', ident, response, {'message_id': '1'}, None, preview)
+        self.addCleanup(prepared_response.reset, prepared_response.set(('session', ident, response)))
+        self.addCleanup(input_delivery.reset, input_delivery.set(ident))
+        adapter = self.adapter(AsyncMock())
+        adapter._brai_delivery_journal = journal
+        event = NS(source=NS(platform='telegram', chat_id='123', thread_id='77', user_id='123'), message_id='1')
+        with self.assertRaisesRegex(native.FileError, 'PHOTO_CONVERSION_FAILED'):
+            await adapter._extract_response_content(response, event, 'session')
+        self.assertFalse(journal.prepared_response('session', ident).get('plan'))
+        self.assertFalse(journal.pending_outputs())
+        with self.files.db() as db:
+            self.assertFalse(db.execute('SELECT 1 FROM leases').fetchone())
+
     async def test_webp_photo_preserves_album_and_original_across_worker_boundary(self):
         """Проверить JPEG на выходе, исходные ID, документ и защиту от повторов."""
         webp = base64.b64decode(
