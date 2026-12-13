@@ -2,6 +2,7 @@
 # ABOUTME: Telegram и broker заменены локальными портами без внешних сообщений.
 import ast
 import asyncio
+import base64
 import contextlib
 import importlib.util
 import os
@@ -655,6 +656,62 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sent[-1][2]['message_thread_id'], 77)
         self.assertEqual(len(sent), 3)
         self.assertEqual(result.message_id, '201')
+
+    async def test_webp_photo_preserves_album_and_original_across_worker_boundary(self):
+        """Проверить JPEG на выходе, исходные ID, документ и защиту от повторов."""
+        webp = base64.b64decode(
+            'UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoQABAAAgA0JaACdLoB+AADsAD+8Oj3/yC5YXXI1/8gP+QH/ID/+PIAAAA=')
+        sent = []
+
+        async def album(**kwargs):
+            sent.append([(part.media.read(), part.caption) for part in kwargs['media']])
+            return [NS(message_id=200 + i) for i in range(3)]
+
+        async def single(**kwargs):
+            field = 'photo' if 'photo' in kwargs else 'document'
+            sent.append((field, kwargs[field].read()))
+            return NS(message_id=300 + len(sent))
+
+        bot = NS(send_media_group=album, send_photo=single, send_document=single)
+        target = NS(platform='telegram', _bot=bot, format_message=str)
+        resolver = runtime.Resolver(target)
+        resolver.turns[101] = {'id': 'turn', 'route': ('123', '77')}
+        resolver.ledger.admit(self.profile, ('123', '77'), {'thread_id': '77'}, '1')
+
+        async def deliver(owner, action, payload):
+            return await resolver.deliver(self.profile, owner, action, payload)
+
+        worker = self.adapter(deliver)
+        telegram = NS(InputMediaPhoto=NS, InputMediaVideo=NS, InputMediaAudio=NS, InputMediaDocument=NS)
+        items = []
+        for name, data in [('a.jpg', b'first'), ('b.webp', webp), ('c.jpg', b'last')]:
+            path = self.input / name
+            path.write_bytes(data)
+            ref = self.files.checked(self.files.publish(path, name))
+            items.append({'file': ref, 'presentation': 'photo', 'caption': name})
+        original = items[1]['file']['artifactId']
+        with patch.dict(sys.modules, {'telegram': telegram}), patch.object(
+                runtime, 'broker_call', AsyncMock(return_value={'suppressFinal': False})):
+            for adapter, identity in [(worker, 'ipc'), (target, 'direct')]:
+                for _ in range(2):
+                    result = await native.send_set(adapter, '123', items, 'album', {'thread_id': '77'}, identity)
+                    self.assertTrue(result.success, result.error)
+                    self.assertEqual(result.raw_response['receipts'][1]['artifactId'], original)
+                self.assertEqual(sent[-1][0], (b'first', 'a.jpg'))
+                self.assertEqual(sent[-1][2], (b'last', 'c.jpg'))
+                jpeg, caption = sent[-1][1]
+                self.assertEqual(caption, 'b.webp')
+                self.assertTrue(jpeg.startswith(b'\xff\xd8') and jpeg.endswith(b'\xff\xd9'))
+                subprocess.run(['ffmpeg', '-v', 'error', '-xerror', '-c:v', 'mjpeg', '-i', 'pipe:0',
+                                '-f', 'null', '-'], input=jpeg, check=True)
+            self.assertEqual(len(sent), 2)
+            for view, data in [('photo', jpeg), ('document', webp)]:
+                result = await native.send_set(worker, '123', [{**items[1], 'presentation': view}],
+                                               'files', {'thread_id': '77'}, view)
+                self.assertTrue(result.success, result.error)
+                self.assertEqual(sent[-1], (view, data))
+        self.assertEqual(self.backend.remote[original], (webp, 'b.webp'))
+        self.assertEqual(len(self.backend.remote), 3)
 
     async def test_unknown_voice_outcome_never_becomes_text_success(self):
         path = self.input / 'speech.ogg'
