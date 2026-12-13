@@ -729,7 +729,7 @@ def delivery_plan(items, mode="files", *, supports_album=True):
             "batches": [{"kind": "album" if album and len(chunk) > 1 else "single", "items": chunk} for chunk in chunks]}
 
 
-async def deliver(store, delivery_id, items, sender, mode="files", *, supports_album=True):
+async def deliver(store, delivery_id, items, sender, mode="files", *, supports_album=True, preflight=None):
     """Отправить подготовленный набор; неизвестный исход никогда автоматически не повторяется."""
     payload = canonical({"items": items, "mode": mode})
     plan = delivery_plan(items, mode, supports_album=supports_album)
@@ -744,6 +744,8 @@ async def deliver(store, delivery_id, items, sender, mode="files", *, supports_a
         lease = store.materialize([item["file"] for item in items], delivery_id)
         files = await asyncio.to_thread(lease.__enter__)
         try:
+            if preflight is not None:
+                await preflight(items, files)
             with store.db() as db:
                 db.execute("INSERT INTO deliveries VALUES (?,?,?,?)", (delivery_id, payload, "prepared", "[]"))
             receipts, offset = [], 0

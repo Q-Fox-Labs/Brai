@@ -2104,6 +2104,41 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             await adapter._notify_turn_error(event, error)
             self.assertEqual(original, [error])
 
+    async def test_webp_photo_geometry_and_converted_size(self):
+        """Проверить реальную ширину кадра и размер сжатой копии."""
+        photo = self.input / 'wide.webp'
+        for width in (1280, 640):
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'color=s={width}x32',
+                            '-frames:v', '1', '-c:v', 'libwebp', '-y', str(photo)], check=True)
+            with photo.open('rb') as source:
+                if width == 1280:
+                    with self.assertRaisesRegex(FileError, 'FILE_SET_INCOMPATIBLE'):
+                        await native._telegram_jpeg(source)
+                else:
+                    with patch.object(native, '_PHOTO_BYTES', photo.stat().st_size):
+                        with self.assertRaisesRegex(FileError, 'CHANNEL_FILE_TOO_LARGE'):
+                            await native._telegram_jpeg(source)
+
+    async def test_webp_failure_in_second_batch_prevents_any_send(self):
+        """Не отправлять первую десятку при повреждении или анимации в остатке."""
+        items = self.items(10)
+        base = SimpleNamespace(SendResult=SimpleNamespace)
+        for name, data, code in [
+            ('animated.webp', b'RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\x02' + bytes(9), 'FILE_SET_INCOMPATIBLE'),
+            ('broken.webp', b'RIFF\x10\0\0\0WEBPVP8 ' + bytes(8), 'PHOTO_CONVERSION_FAILED'),
+        ]:
+            path = self.input / name
+            path.write_bytes(data)
+            ref = self.store.checked(self.store.publish(path, name))
+            with patch.dict(sys.modules, {'gateway.platforms.base': base}), patch.object(native, 'telegram_sender') as send:
+                with self.assertRaisesRegex(FileError, code):
+                    await native.send_set(SimpleNamespace(platform='telegram'), '42',
+                        [*items, {'file': ref, 'presentation': 'photo'}], 'album', identity=name)
+                send.assert_not_called()
+            with self.store.db() as db:
+                self.assertFalse(db.execute('SELECT 1 FROM deliveries').fetchone())
+                self.assertFalse(db.execute('SELECT 1 FROM leases').fetchone())
+
     async def test_telegram_preflight_rejects_wrong_type_and_last_oversize(self):
         items = self.items(2)
         invalid = [items[0], {**items[1], 'presentation': 'audio'}]

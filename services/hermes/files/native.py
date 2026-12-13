@@ -6,9 +6,11 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from functools import wraps
 import inspect
+import io
 import logging
 import shutil
 import shlex
+import subprocess
 import json
 import os
 import mimetypes
@@ -1868,6 +1870,75 @@ def verify_telegram_target(message, target, *, general_forum=None):
         raise FileError('DELIVERY_ROUTE_UNCONFIRMED')
 
 
+_PHOTO_BYTES = 10 * 1024**2
+
+
+def _webp_photo(item):
+    return item.get('presentation') == 'photo' and item['file']['mimeType'] == 'image/webp'
+
+
+def _check_webp(source):
+    """Сверить размеры самого кадра с правилами sendPhoto до кодирования."""
+    data = os.pread(source.fileno(), _PHOTO_BYTES + 1, 0)
+    if len(data) > _PHOTO_BYTES:
+        raise FileError('CHANNEL_FILE_TOO_LARGE')
+    header = data[:21]
+    if (header[:4] != b'RIFF' or header[8:12] != b'WEBP' or len(header) < 21
+            or header[12:16] == b'VP8X' and header[20] & 2):
+        raise FileError('FILE_SET_INCOMPATIBLE')
+    try:
+        dimensions = subprocess.run(
+            ['/usr/bin/ffprobe', '-v', 'error', '-f', 'webp_pipe', '-select_streams', 'v:0',
+             '-show_entries', 'stream=width,height', '-of', 'csv=p=0', 'pipe:0'],
+            input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
+        width, height = map(int, dimensions.stdout.strip().split(b','))
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise FileError('PHOTO_CONVERSION_FAILED') from error
+    if min(width, height) <= 0:
+        raise FileError('PHOTO_CONVERSION_FAILED')
+    if width + height > 10000 or max(width, height) > 20 * min(width, height):
+        raise FileError('FILE_SET_INCOMPATIBLE')
+
+
+async def _telegram_jpeg(source):
+    """Преобразовать статический WebP из проверенного файла без записи в Artifacts."""
+    await asyncio.to_thread(_check_webp, source)
+    try:
+        process = await asyncio.create_subprocess_exec(
+            '/usr/bin/ffmpeg', '-v', 'error', '-xerror', '-f', 'image2pipe', '-c:v', 'webp',
+            '-i', 'pipe:0', '-frames:v', '1',
+            '-c:v', 'mjpeg', '-q:v', '2', '-f', 'image2pipe', 'pipe:1',
+            stdin=source, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    except OSError as error:
+        raise FileError('PHOTO_CONVERSION_FAILED') from error
+    try:
+        output = io.BytesIO()
+        while chunk := await process.stdout.read(1024**2):
+            if output.tell() + len(chunk) > _PHOTO_BYTES:
+                raise FileError('CHANNEL_FILE_TOO_LARGE')
+            output.write(chunk)
+        if await process.wait() or not output.tell():
+            raise FileError('PHOTO_CONVERSION_FAILED')
+        output.name = 'photo.jpg'
+        output.seek(0)
+        return output
+    finally:
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            await process.communicate()
+
+
+async def _check_telegram_photos(items, files):
+    """Проверить весь набор до первой отправки, включая последующие группы."""
+    for item, file in zip(items, files):
+        if _webp_photo(item):
+            with open(file['localPath'], 'rb') as source:
+                (await _telegram_jpeg(source)).close()
+
+
 async def telegram_sender(adapter, chat_id, metadata, kind, items, fallback, reply_to=None, *, strict=False,
                           before_send=None, before_retry=None, topic_anchor=None, require_reply=True):
     """Deliver media once, with an anchored retry after a confirmed topic refusal."""
@@ -1888,63 +1959,21 @@ async def telegram_sender(adapter, chat_id, metadata, kind, items, fallback, rep
         trusted = {**metadata, 'telegram_reply_to_message_id': topic_anchor}
         return await retry(wire, trusted, target, topic_anchor, batch=batch, before_retry=before_retry)
 
-    captions = []
-    for item in items:
-        caption = item.get('caption', '')
-        formatted = telegram_format(adapter, caption) if caption else ''
-        if text_units(formatted) > 1024:
-            if strict:
-                # The approval accompanies the attachment in the same API call.
-                raise FileError('TELEGRAM_CAPTION_TOO_LONG')
-            if text_units(formatted) <= 3500:
-                async def send_caption(options):
-                    return await bot.send_message(**options, text=formatted, parse_mode='MarkdownV2')
-
-                notice = await send(send_caption)
-                message_id = getattr(notice, 'message_id', None)
-            else:
-                formatter = getattr(adapter, '_rich_message_payload', None)
-                if not callable(formatter):
-                    raise FileError('RICH_MESSAGE_UNAVAILABLE')
-                rich = formatter(caption, skip_entity_detection=True)
-                content = rich.get('markdown', '')
-                if not isinstance(content, str) or not content:
-                    raise FileError('RICH_MESSAGE_UNAVAILABLE')
-                if len(content) > 32768 or len(content.encode('utf-8')) > 128 * 1024:
-                    sender = getattr(adapter, 'send_brai_long_document', None)
-                    if not callable(sender):
-                        raise FileError('RICH_MESSAGE_TOO_LONG')
-                    receipt = await sender(int(chat_id), caption, None, metadata or {},
-                                           'caption:' + key([str(chat_id), target, caption]))
-                    message_id = receipt.get('message_id') if isinstance(receipt, dict) else None
-                else:
-                    async def send_rich_caption(options):
-                        values = {**options, 'rich_message': rich}
-                        anchor = values.pop('reply_to_message_id', None)
-                        allow_missing = values.pop('allow_sending_without_reply', None)
-                        if anchor is not None:
-                            values['reply_parameters'] = {'message_id': anchor}
-                            if allow_missing is not None:
-                                values['reply_parameters']['allow_sending_without_reply'] = allow_missing
-                        return await bot.do_api_request('sendRichMessage', api_kwargs=values)
-
-                    response = await send(send_rich_caption)
-                    message_id = (response.get('message_id') or (response.get('result') or {}).get('message_id')) if isinstance(response, dict) else getattr(response, 'message_id', None)
-            if not message_id:
-                raise FileError('DELIVERY_UNKNOWN')
-            captions.append(None)
-        else:
-            captions.append(formatted or None)
-    classes = {'photo': InputMediaPhoto, 'video': InputMediaVideo, 'audio': InputMediaAudio, 'document': InputMediaDocument}
+    # Личный процесс передаёт только ID. Ingress читает оригинал по своему проверенному FD.
     with ExitStack() as stack:
         sources = []
         for item in items:
             file = item.get('readHandle')
             if file is None:
                 file = stack.enter_context(open(item['localPath'], 'rb'))
+            if _webp_photo(item):
+                file = stack.enter_context(await _telegram_jpeg(file))
             sources.append(file)
+        captions = await _telegram_captions(adapter, chat_id, metadata, items, strict, send, target)
         positions = [file.tell() for file in sources] if anchored else []
         album = kind == 'album'
+        classes = {'photo': InputMediaPhoto, 'video': InputMediaVideo, 'audio': InputMediaAudio, 'document': InputMediaDocument}
+
         if any(item['presentation'] == 'video_note' for item in items):
             if album or len(items) != 1:
                 raise FileError('VIDEO_NOTE_INVALID_OUTPUT')
@@ -2002,6 +2031,58 @@ async def telegram_sender(adapter, chat_id, metadata, kind, items, fallback, rep
     return [getattr(message, 'message_id', None) for message in result]
 
 
+async def _telegram_captions(adapter, chat_id, metadata, items, strict, send, target):
+    bot = adapter._bot
+    captions = []
+    for item in items:
+        caption = item.get('caption', '')
+        formatted = telegram_format(adapter, caption) if caption else ''
+        if text_units(formatted) > 1024:
+            if strict:
+                # The approval accompanies the attachment in the same API call.
+                raise FileError('TELEGRAM_CAPTION_TOO_LONG')
+            if text_units(formatted) <= 3500:
+                async def send_caption(options):
+                    return await bot.send_message(**options, text=formatted, parse_mode='MarkdownV2')
+
+                notice = await send(send_caption)
+                message_id = getattr(notice, 'message_id', None)
+            else:
+                formatter = getattr(adapter, '_rich_message_payload', None)
+                if not callable(formatter):
+                    raise FileError('RICH_MESSAGE_UNAVAILABLE')
+                rich = formatter(caption, skip_entity_detection=True)
+                content = rich.get('markdown', '')
+                if not isinstance(content, str) or not content:
+                    raise FileError('RICH_MESSAGE_UNAVAILABLE')
+                if len(content) > 32768 or len(content.encode('utf-8')) > 128 * 1024:
+                    sender = getattr(adapter, 'send_brai_long_document', None)
+                    if not callable(sender):
+                        raise FileError('RICH_MESSAGE_TOO_LONG')
+                    receipt = await sender(int(chat_id), caption, None, metadata or {},
+                                           'caption:' + key([str(chat_id), target, caption]))
+                    message_id = receipt.get('message_id') if isinstance(receipt, dict) else None
+                else:
+                    async def send_rich_caption(options):
+                        values = {**options, 'rich_message': rich}
+                        anchor = values.pop('reply_to_message_id', None)
+                        allow_missing = values.pop('allow_sending_without_reply', None)
+                        if anchor is not None:
+                            values['reply_parameters'] = {'message_id': anchor}
+                            if allow_missing is not None:
+                                values['reply_parameters']['allow_sending_without_reply'] = allow_missing
+                        return await bot.do_api_request('sendRichMessage', api_kwargs=values)
+
+                    response = await send(send_rich_caption)
+                    message_id = (response.get('message_id') or (response.get('result') or {}).get('message_id')) if isinstance(response, dict) else getattr(response, 'message_id', None)
+            if not message_id:
+                raise FileError('DELIVERY_UNKNOWN')
+            captions.append(None)
+        else:
+            captions.append(formatted or None)
+    return captions
+
+
 async def send_set(adapter, chat_id, items, mode, metadata=None, identity=None):
     """Проверить весь набор и сохранить квитанции для каждого элемента."""
     from gateway.platforms.base import SendResult
@@ -2043,7 +2124,8 @@ async def send_set(adapter, chat_id, items, mode, metadata=None, identity=None):
     guard = store().lock(['direct-delivery', fingerprint], blocking=False) if fingerprint else nullcontext()
     with guard:
         identity = str(explicit) if explicit else store().direct_delivery_identity(fingerprint)
-        result = await deliver(store(), identity, items, sender, mode, supports_album=platform == 'telegram')
+        result = await deliver(store(), identity, items, sender, mode, supports_album=platform == 'telegram',
+                               preflight=_check_telegram_photos if platform == 'telegram' else None)
     if platform == 'telegram' and _telegram_observer is not None:
         from types import SimpleNamespace
         receipts = result.get('receipts', [])
@@ -2408,7 +2490,7 @@ def text_chunks(text, maximum):
 
 def validate_telegram(items):
     """Проверить совместимость ВСЕХ элементов с Bot API до первой отправки."""
-    allowed = {'photo': {'image/jpeg', 'image/png'}, 'video': {'video/mp4'}, 'video_note': {'video/mp4'},
+    allowed = {'photo': {'image/jpeg', 'image/png', 'image/webp'}, 'video': {'video/mp4'}, 'video_note': {'video/mp4'},
                'audio': {'audio/mpeg', 'audio/mp4', 'audio/x-m4a'},
                'voice': {'audio/ogg', 'audio/opus', 'audio/mpeg', 'audio/mp4'},
                'animation': {'image/gif', 'video/mp4'}, 'document': None}
@@ -2416,7 +2498,7 @@ def validate_telegram(items):
         kind, file = item.get('presentation') or presentation(item['file']), item['file']
         if kind not in allowed or allowed[kind] is not None and file['mimeType'] not in allowed[kind]:
             raise FileError('FILE_SET_INCOMPATIBLE')
-        if file['sizeBytes'] > (10 * 1024**2 if kind == 'photo' else TELEGRAM_DOCUMENT_MAX_BYTES):
+        if file['sizeBytes'] > (_PHOTO_BYTES if kind == 'photo' else TELEGRAM_DOCUMENT_MAX_BYTES):
             raise FileError('CHANNEL_FILE_TOO_LARGE')
         if not isinstance(item.get('caption', ''), str):
             raise FileError('INVALID_CAPTION')
