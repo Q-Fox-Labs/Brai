@@ -10,6 +10,7 @@ import io
 import logging
 import shutil
 import shlex
+import subprocess
 import json
 import os
 import mimetypes
@@ -1386,17 +1387,36 @@ def _webp_photo(item):
     return item.get('presentation') == 'photo' and item['file']['mimeType'] == 'image/webp'
 
 
-async def _telegram_jpeg(source):
-    """Преобразовать статический WebP из проверенного файла без записи в Artifacts."""
-    header = os.pread(source.fileno(), 21, 0)
+def _check_webp(source):
+    """Сверить размеры самого кадра с правилами sendPhoto до кодирования."""
+    data = os.pread(source.fileno(), _PHOTO_BYTES + 1, 0)
+    if len(data) > _PHOTO_BYTES:
+        raise FileError('CHANNEL_FILE_TOO_LARGE')
+    header = data[:21]
     if (header[:4] != b'RIFF' or header[8:12] != b'WEBP' or len(header) < 21
             or header[12:16] == b'VP8X' and header[20] & 2):
         raise FileError('FILE_SET_INCOMPATIBLE')
-    # AIDEV-NOTE: При сумме сторон до 10000 по Bot API наибольшая площадь у квадрата.
+    try:
+        dimensions = subprocess.run(
+            ['/usr/bin/ffprobe', '-v', 'error', '-f', 'webp_pipe', '-select_streams', 'v:0',
+             '-show_entries', 'stream=width,height', '-of', 'csv=p=0', 'pipe:0'],
+            input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
+        width, height = map(int, dimensions.stdout.strip().split(b','))
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise FileError('PHOTO_CONVERSION_FAILED') from error
+    if min(width, height) <= 0:
+        raise FileError('PHOTO_CONVERSION_FAILED')
+    if width + height > 10000 or max(width, height) > 20 * min(width, height):
+        raise FileError('FILE_SET_INCOMPATIBLE')
+
+
+async def _telegram_jpeg(source):
+    """Преобразовать статический WebP из проверенного файла без записи в Artifacts."""
+    await asyncio.to_thread(_check_webp, source)
     try:
         process = await asyncio.create_subprocess_exec(
-            'ffmpeg', '-v', 'error', '-xerror', '-f', 'image2pipe', '-c:v', 'webp',
-            '-max_pixels', str(5000**2), '-i', 'pipe:0', '-frames:v', '1',
+            '/usr/bin/ffmpeg', '-v', 'error', '-xerror', '-f', 'image2pipe', '-c:v', 'webp',
+            '-i', 'pipe:0', '-frames:v', '1',
             '-c:v', 'mjpeg', '-q:v', '2', '-f', 'image2pipe', 'pipe:1',
             stdin=source, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     except OSError as error:

@@ -8,6 +8,7 @@ import mimetypes
 from pathlib import Path
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace, ModuleType
@@ -1196,6 +1197,21 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             error = RuntimeError("other failure")
             await adapter._notify_turn_error(event, error)
             self.assertEqual(original, [error])
+
+    async def test_webp_photo_geometry_and_converted_size(self):
+        """Проверить реальную ширину кадра и размер сжатой копии."""
+        photo = self.input / 'wide.webp'
+        for width in (1280, 640):
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'color=s={width}x32',
+                            '-frames:v', '1', '-c:v', 'libwebp', '-y', str(photo)], check=True)
+            with photo.open('rb') as source:
+                if width == 1280:
+                    with self.assertRaisesRegex(FileError, 'FILE_SET_INCOMPATIBLE'):
+                        await native._telegram_jpeg(source)
+                else:
+                    with patch.object(native, '_PHOTO_BYTES', photo.stat().st_size):
+                        with self.assertRaisesRegex(FileError, 'CHANNEL_FILE_TOO_LARGE'):
+                            await native._telegram_jpeg(source)
 
     async def test_webp_failure_in_second_batch_prevents_any_send(self):
         """Не отправлять первую десятку при повреждении или анимации в остатке."""
