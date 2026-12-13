@@ -1,11 +1,15 @@
 # ABOUTME: Предоставляет Hermes ограниченные инструменты через доверенный брокер.
 # ABOUTME: UID и владелец определяются брокером; код входа не поступает в процесс.
 """MCP stdio клиент без пользовательских секретов и прямых доступов к сервисам."""
+from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import socket
+import sqlite3
+import stat
 import struct
 import sys
 import uuid
@@ -70,6 +74,38 @@ def broker_call(method, params, *, path=None, timeout=120):
     return response['result']
 
 
+def diary_transcript_args(arguments):
+    """Resolve an exact, complete STT receipt in the current worker's private home."""
+    operation = arguments.get('operationId')
+    if (set(arguments) != {'operationId'}
+            or not isinstance(operation, str) or not re.fullmatch('[a-f0-9]{64}', operation)):
+        raise ValueError('Invalid transcript receipt')
+    folder = Path(os.environ['HERMES_HOME']) / 'workspace' / '.stt-progress'
+    name = hashlib.sha256(json.dumps(['ingress', operation]).encode()).hexdigest() + '.sqlite3'
+    directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        owner = os.getuid()
+        info = os.fstat(directory)
+        if info.st_uid != owner or info.st_mode & 0o077:
+            raise PermissionError('Private transcript required')
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_nlink != 1 or info.st_mode & 0o077:
+                raise PermissionError('Private transcript required')
+            with closing(sqlite3.connect(f'file:/proc/self/fd/{fd}?mode=ro', uri=True)) as db:
+                db.execute('PRAGMA trusted_schema=OFF')
+                row = db.execute('SELECT result FROM job').fetchone()
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
+    if not row or not isinstance(row[0], str) or not row[0].strip():
+        raise ValueError('Transcript unavailable')
+    request_id = uuid.uuid5(uuid.NAMESPACE_URL, 'urn:brai:diary:transcript:' + operation)
+    return {'requestId': str(request_id), 'text': row[0]}
+
+
 def handle(method, params):
     """Предоставить только MCP initialize и ограниченный каталог инструментов."""
     # Native MCP SDK передаёт params:null для tools/list и ping.
@@ -122,6 +158,11 @@ def handle(method, params):
         workbook = {'type': 'object', 'properties': {'sheets': {'type': 'array', 'minItems': 1, 'maxItems': 20, 'items': sheet}}, 'required': ['sheets'], 'additionalProperties': False}
         for name, field, structure in [('create_document_file', 'document', document), ('create_spreadsheet_file', 'workbook', workbook)]:
             client_tools.append({'name': name, 'description': 'Создать и опубликовать файл из структурированных данных без пути, кода и формул. Используй стабильный requestId. Не более 1 МиБ JSON и 20000 ячеек.', 'inputSchema': {'type': 'object', 'properties': {'filename': {'type': 'string', 'minLength': 1, 'maxLength': 180}, 'requestId': {'type': 'string', 'minLength': 1, 'maxLength': 256}, field: structure}, 'required': ['filename', 'requestId', field], 'additionalProperties': False}})
+        if role != 'guest' and any(t.get('name') == 'diary_create_text' for t in tools):
+            client_tools.append({'name': 'diary_save_transcript',
+                'description': 'Сохрани полную расшифровку без пересказа, когда из содержания и контекста ясно, что это запись Дневника. Обычную голосовую просьбу выполни. Если назначение неоднозначно, уточни у автора.',
+                'inputSchema': {'type': 'object', 'additionalProperties': False, 'required': ['operationId'],
+                                'properties': {'operationId': {'type': 'string', 'pattern': '^[a-f0-9]{64}$'}}}})
         if role in ('creator', 'admin') and result.get('devRelease') is True:
             client_tools.append({'name':'brai_dev_release',
                 'description':'Запустить выпуск точного commit в DEV или проверить состояние по идентификатору операции. При неизвестном результате проверяй тот же идентификатор, не повторяй выпуск.',
@@ -219,11 +260,23 @@ def handle(method, params):
             if not isinstance(result, dict) or not isinstance(result.get('markdown'), str) or not result['markdown']:
                 raise RuntimeError('Invalid artifact receipt')
             return {'content':[{'type':'text', 'text':result['markdown']}], 'structuredContent':result}
+        if name == 'diary_save_transcript':
+            arguments = diary_transcript_args(arguments)
+            name = 'diary_create_text'
         thread, arguments = dialogues_call_scope(name, arguments)
         try:
             result = broker_call('tools.call', {'name': name, 'args': arguments})
-        except TimeoutError:
-            if name not in ('dialogues_exchange', 'dialogues_context_ack'):
+        except (TimeoutError, ConnectionError) as error:
+            if name in ('diary_get', 'diary_list', 'diary_create_text'):
+                reason = (getattr(error, 'diagnostic', None) or {}).get('reason')
+                if reason not in ('FORBIDDEN', 'NOT_FOUND', 'INVALID_ARGUMENT', 'CONFLICT', 'OUTCOME_UNKNOWN'):
+                    reason = 'OUTCOME_UNKNOWN' if name == 'diary_create_text' else 'UPSTREAM_UNAVAILABLE'
+                report = {'code': reason}
+                if reason == 'OUTCOME_UNKNOWN':
+                    report['requestId'] = arguments['requestId']
+                    report['next_action'] = 'Повтори прежнюю квитанцию или requestId, чтобы сверить запись.'
+                return {'isError': True, 'content': [{'type': 'text', 'text': json.dumps(report, ensure_ascii=False)}]}
+            if not isinstance(error, TimeoutError) or name not in ('dialogues_exchange', 'dialogues_context_ack'):
                 raise
             message = {'code': 'DEADLINE_EXCEEDED',
                        'next_action': 'Вызови bug_hunt_help, зарегистрируй тайм-аут и продолжай работу. Сверь исход по прежнему request_id.'}

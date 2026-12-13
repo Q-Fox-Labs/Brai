@@ -131,6 +131,25 @@ def install_telegram_audio_input(runner, telegram_platform):
     runner._classify_inbound_media = classify_media
     runner._pending_event_audio_paths = pending_media
 
+    enrich = getattr(runner, '_enrich_message_with_transcription', None)
+    if callable(enrich):
+        async def enrich_audio(text, paths, *, event=None):
+            enriched, transcripts = await enrich(text, paths, event=event)
+            if not transcripts or not from_telegram(event):
+                return enriched, transcripts
+            operations = getattr(event, '_brai_voice_operations', {})
+            tasks = getattr(event, '_brai_voice_transcription_tasks', {})
+            receipts = []
+            for path in dict.fromkeys(paths):
+                operation, task = operations.get(path), tasks.get(path)
+                if (operation and task and task.done() and not task.cancelled() and not task.exception()
+                        and task.result()[0] is not None):
+                    receipts.append(operation)
+            if receipts:
+                enriched += '\n[Доступные полные расшифровки для diary_save_transcript: ' + ', '.join(receipts) + ']'
+            return enriched, transcripts
+        runner._enrich_message_with_transcription = enrich_audio
+
 
 def protect_config_readers(config, accepted):
     """Закрепить обычные и raw readers SDK за одним доверенным guest/staged config."""

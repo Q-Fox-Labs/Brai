@@ -61,10 +61,26 @@ test('actual PG/RLS, HTTP upload/disconnect/replay and MCP owner isolation',{ski
   const makeClient=async token=>{const client=new Client({name:'diary-test',version:'1.0.0'},{capabilities:{}});await client.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp'),{requestInit:{headers:{Authorization:'Bearer '+token}}}));clients.push(client);return client;};
   const ca=await makeClient('fixture-a'),cb=await makeClient('fixture-b');
   assert.equal((await ca.listTools()).tools.length,3);
-  const written=await ca.callTool({name:'diary_create_text',arguments:{requestId:randomUUID(),text:'Запись агента без даты.'}});
+  const requestId=randomUUID();
+  const write=(client,text)=>client.callTool({name:'diary_create_text',arguments:{requestId,text}});
+  const get=(client,id)=>client.callTool({name:'diary_get',arguments:{id}});
+  const written=await write(ca,'Запись агента без даты.');
   assert.equal(written.isError,undefined);const record=written.structuredContent.entry;assert.equal(record.eventDate,null);
-  assert.equal((await cb.callTool({name:'diary_get',arguments:{id:record.id}})).isError,true);
-  assert.equal((await cb.callTool({name:'diary_create_text',arguments:{requestId:randomUUID(),text:'Чужое',ownerId:owners.a.id}})).isError,true);
+  const second=(await write(cb,'Личная запись второго владельца.')).structuredContent.entry;
+  assert.notEqual(second.id,record.id);
+  assert.equal((await write(ca,record.rawText)).structuredContent.entry.id,record.id);
+  const errorCode=reply=>{assert.equal(reply.isError,true);return JSON.parse(reply.content[0].text).code;};
+  for(const [client,mine,other,who] of [[ca,record,second,'a'],[cb,second,record,'b']]){
+   const own=(await get(client,mine.id)).structuredContent.entry;
+   assert.equal(own.rawText,who==='a'?'Запись агента без даты.':'Личная запись второго владельца.');
+   assert.equal(own.ownerId,owners[who].id);assert.equal(own.profileId,owners[who].profileId);
+   assert.equal((await api('/v1/entry/'+mine.id,who)).body.entry.id,mine.id);
+   assert.equal(errorCode(await get(client,other.id)),'NOT_FOUND');
+   const list=(await client.callTool({name:'diary_list',arguments:{}})).structuredContent.entries;
+   assert.ok(list.some(entry=>entry.id===mine.id));assert.ok(list.every(entry=>entry.ownerId===mine.ownerId));
+   const spoof=await client.callTool({name:'diary_create_text',arguments:{requestId:randomUUID(),text:'Чужое',ownerId:other.ownerId}});
+   assert.equal(errorCode(spoof),'INVALID_ARGUMENT');
+  }
   const audioInput={requestId:randomUUID(),filename:'synthetic.wav',mimeType:'audio/wav',recordedAt:null,timezone:'UTC'};
   const pendingA=await api('/v1/audio','a','POST',audioInput);
   const acceptedB=await api('/v1/audio','a','POST',{...audioInput,requestId:randomUUID(),filename:'synthetic-b.wav'});
@@ -75,17 +91,71 @@ test('actual PG/RLS, HTTP upload/disconnect/replay and MCP owner isolation',{ski
   await new Promise(resolve=>{const req=httpRequest(base+'/v1/upload/'+incomplete.body.entry.id,{method:'PUT',headers:{cookie:'a','x-brai-user':owners.a.id,origin:cfg.origin,'x-content-size':'1000'}});req.on('error',()=>{});req.write('PARTIAL');setTimeout(()=>{req.destroy();resolve();},30);});
   await new Promise(r=>setTimeout(r,50));assert.equal((await ports.prepared(incomplete.body.entry)).artifact.status,'pending');
   const recovered=await fetch(base+'/v1/upload/'+incomplete.body.entry.id,{method:'PUT',headers:{cookie:'a','x-brai-user':owners.a.id,origin:cfg.origin,'x-content-size':String(bytes.length)},body:bytes});assert.equal(recovered.status,202);await recovered.body?.cancel();
-  let modelCalls=0;
-  const pipeline={...ports,async transcribe(){return {text:'Первого ноября 2026 года был тест.',provenance:{requestId:randomUUID(),actualModel:{modelId:'synthetic'}}};},async correct(e){modelCalls++;return JSON.stringify({correctedText:e.rawText,eventDate:'2026-11-01',dateStatus:'identified',dateEvidence:'Первого ноября 2026 года'});}};
-  await store.next((e,save)=>advance(e,pipeline,save));await store.next((e,save)=>advance(e,pipeline,save));await store.next((e,save)=>advance(e,pipeline,save));
-  const ready=await store.get(owners.a.id,acceptedB.body.entry.id);assert.equal(ready.state,'ready');assert.equal(ready.eventDate,'2026-11-01');
-  assert.equal((await store.get(owners.a.id,pendingA.body.entry.id)).state,'awaiting_upload');
+  const transcript='Первого ноября 2026 года был тест.';
+  const corrected='Первого ноября 2026 года был тест!';
+  const target=acceptedB.body.entry.id;
+  const partId=randomUUID(),asrId=randomUUID(),recognitions=[];
+  let pending=true,modelCalls=0;
+  const pipeline={
+   ...ports,
+   async prepareAudio(entry){
+    return {version:1,sampleRate:16000,totalFrames:16000,parts:[{
+     index:0,startFrame:0,frames:16000,artifactId:entry.id===target?partId:randomUUID(),sizeBytes:32044,sha256:'a'.repeat(64)}]};
+   },
+   async transcribePart(entry,part){
+    recognitions.push(entry.id);
+    if(entry.id===target){
+     assert.equal(part.artifactId,partId);
+     if(pending)return {pending:true,requestId:asrId};
+     assert.equal(entry.audioProcessing.pendingRequestId,asrId);
+    }
+    return {text:transcript,provenance:{requestId:entry.id===target?asrId:randomUUID(),actualModel:{modelId:'synthetic'}}};
+   },
+   async correct(entry){
+    modelCalls++;
+    assert.equal(entry.rawText,transcript);
+    return JSON.stringify({correctedText:corrected,eventDate:'2026-11-01',dateStatus:'identified',dateEvidence:'Первого ноября 2026 года'});
+   }
+  };
+  // Открываем срок только выбранной строки fixture. Все переходы и блокировки выполняет штатный worker.
+  const tick=async(id,portsForTick=pipeline)=>{
+   await worker.query("UPDATE diary.entries SET available_at=CASE WHEN id=$1 THEN now() ELSE 'infinity'::timestamptz END",[id]);
+   return store.next((entry,save)=>advance(entry,portsForTick,save));
+  };
+  const checkpoint=async id=>(await worker.query('SELECT document FROM diary.entries WHERE id=$1',[id])).rows[0].document;
+  const waitingId=pendingA.body.entry.id;
+  assert.equal(await tick(waitingId),true);
+  assert.equal((await store.get(owners.a.id,waitingId)).state,'awaiting_upload');
+  assert.equal(await tick(target),true);
+  let stage=await checkpoint(target);
+  assert.equal(stage.state,'transcribing');assert.equal(stage.errorCode,null);assert.equal(stage.processingVersion,2);
+  assert.equal(stage.audioSha256,createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(stage.audioProcessing.pendingRequestId,asrId);assert.equal(stage.audioProgress.transcribedFrames,0);
+  pending=false;
+  assert.equal(await tick(target),true);stage=await checkpoint(target);
+  assert.equal(stage.audioProcessing.pendingRequestId,undefined);
+  assert.equal(stage.audioProcessing.parts[0].rawText,transcript);
+  assert.equal(stage.audioProgress.transcribedFrames,16000);assert.equal(stage.audioProgress.correctedFrames,0);
+  assert.equal(modelCalls,0);
+  assert.equal(await tick(target),true);stage=await checkpoint(target);
+  assert.equal(modelCalls,1);assert.equal(stage.audioProcessing.parts[0].correction.correctedText,corrected);
+  assert.equal(stage.audioProgress.correctedFrames,16000);assert.equal(stage.state,'transcribing');
+  assert.equal(await tick(target),true);
+  const ready=await store.get(owners.a.id,target);assert.equal(ready.state,'ready');assert.equal(ready.eventDate,'2026-11-01');
+  assert.equal(ready.rawText,transcript);assert.equal(ready.correctedText,corrected);
+  assert.equal(ready.transcription.requestId,asrId);assert.equal(ready.transcription.parts[0].artifactId,partId);
+  assert.equal(ready.audioProcessing,undefined);
   const replay=await api('/v1/audio','a','POST',{...audioInput,requestId:acceptedB.body.entry.requestId,filename:'synthetic-b.wav'});assert.equal(replay.body.entry.id,ready.id);assert.equal(replay.body.ready,true);
+  assert.equal(await tick(target),false);assert.equal(modelCalls,1);
   const unknown=await store.create(owners.a.id,owners.a.profileId,{...audioInput,requestId:randomUUID(),filename:'unknown.wav'},true);const original=await ports.prepared(unknown);Object.assign(assets.get(original.artifact.artifactId),{status:'ready',sha256:'b'.repeat(64),sizeBytes:1});
-  await store.next((e,save)=>advance(e,{...pipeline,async correct(){modelCalls++;throw new DiaryFault('LUNA_OUTCOME_UNKNOWN',409);}},save));
-  assert.equal((await store.get(owners.a.id,unknown.id)).state,'needs_attention');
-  const calls=modelCalls;for(let i=0;i<3;i++)await store.next((e,save)=>advance(e,pipeline,save));assert.equal(modelCalls,calls);
-  const raw=await app.connect();try{await raw.query('BEGIN');await raw.query("SELECT set_config('diary.owner_id',$1,true)",[owners.b.id]);assert.equal((await raw.query('SELECT count(*)::int AS count FROM diary.entries')).rows[0].count,0);await raw.query('ROLLBACK');}finally{raw.release();}
+  assert.equal(await tick(unknown.id),true);
+  const lostCorrection={...pipeline,async correct(){modelCalls++;throw new DiaryFault('LUNA_OUTCOME_UNKNOWN',409);}};
+  assert.equal(await tick(unknown.id,lostCorrection),true);stage=await checkpoint(unknown.id);
+  assert.equal(stage.state,'needs_attention');assert.equal(stage.errorCode,'LUNA_OUTCOME_UNKNOWN');
+  assert.equal(stage.audioProcessing.parts[0].rawText,transcript);assert.ok(stage.audioProcessing.parts[0].lunaStartedAt);
+  assert.equal(await tick(unknown.id),false);assert.equal(modelCalls,2);
+  assert.deepEqual(recognitions,[target,target,unknown.id]);
+  const raw=await app.connect();try{await raw.query('BEGIN');await raw.query("SELECT set_config('diary.owner_id',$1,true)",[owners.b.id]);assert.deepEqual((await raw.query('SELECT id FROM diary.entries')).rows,[{id:second.id}]);await raw.query('ROLLBACK');}finally{raw.release();}
   owners.a.status='blocked';await assert.rejects(ca.callTool({name:'diary_get',arguments:{id:record.id}}));
  }finally{
   await Promise.all(clients.map(c=>c.close().catch(()=>{})));

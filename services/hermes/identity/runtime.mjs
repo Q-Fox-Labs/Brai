@@ -9,6 +9,7 @@ import { serviceDataScope } from '../../auth/contracts/service-data-scope.mjs';
 import { createBraiTools, connectPorts } from '../runtime.mjs';
 import { createHistoryCatalog } from './history.mjs';
 import { createBugHuntCatalog } from './bug-hunt.mjs';
+import { createOwnerDiary } from './diary.mjs';
 import { createOwnerTranscription } from './transcription.mjs';
 import { identityFileConfiguration } from '../files/configuration.mjs';
 import { readProtectedJSON, runStdio as runControl } from './control.mjs';
@@ -112,6 +113,7 @@ export function createRuntimeAdapters(config,{readProtected=readProtectedJSON,st
   if(existing){cache.delete(uid);const old=await existing.promise.catch(()=>null);await old?.close();}
   const promise=(async()=>{
    let bugHunt;
+   const diary = ['creator','admin','user'].includes(profile.role) ? createOwnerDiary(entry,shared?.diary) : null;
    const runtime=await startLimited(async()=>{
    if(start)return start(tools);
    let runtime;
@@ -143,10 +145,11 @@ export function createRuntimeAdapters(config,{readProtected=readProtectedJSON,st
    return runtime;
    });
    return {
-    async listTools(){return [...(await runtime.listTools()).filter(tool=>!privateTools.has(tool.name)),...(bugHunt?.list()??[])];},
+    async listTools(){return [...(await runtime.listTools()).filter(tool=>!privateTools.has(tool.name)),...(bugHunt?.list()??[]),...(diary?.list()??[])];},
     async callTool(name,args,signal){
      if(phase==='provisioning')invalid();
      if(privateTools.has(name))invalid();
+     if(name.startsWith('diary_')){if(!diary)invalid();return diary.call(name,args,signal);}
      if(name.startsWith('bug_hunt_')){if(!bugHunt)invalid();return bugHunt.call(name,args,signal);}
      // Личный broker принимает тот же короткий голосовой ввод, что и MCP.
      return name==='local_ai_invoke_synthesize'
