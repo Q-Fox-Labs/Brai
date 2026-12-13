@@ -48,11 +48,16 @@ test('admin schemas accept actual success and reject wrong fields', async () => 
     registry: async () => ({ version: 1, profiles: { '1001': profile } }),
     authCall: async op => op === 'session' ? { status: 200, body: { user: { role: 'admin', status: 'active' }, session: {} } } : { status: 200 },
     memoryRead: async () => ({ items: [{ id:'i',kind:'memory',text:'text',textTruncated:false,totalMemoryBytes:4,cubeId:'c',createdAt:null,profileId:'p' }], nextCursor: null }),
-    chatRead: async ({ operation }) => operation.endsWith('list') ? { items:[{id:'c',title:'chat',updatedAt:'2026-01-01T00:00:00Z'}],nextCursor:null } : { messages:[{id:'1',role:'user',text:'text',createdAt:'2026-01-01T00:00:00Z'}],nextCursor:null } });
+    chatRead: async ({ operation, source }) => operation.endsWith('list')
+      ? { items:[{id:'c',title:'chat',updatedAt:'2026-01-01T00:00:00Z'}],nextCursor:null }
+      : { messages:[{id:'1',role:'user',text:'text',createdAt:'2026-01-01T00:00:00Z',
+        ...(source === 'telegram' ? {presentation:{mediaGroupId:'album',entities:[{type:'bold',offset:0,length:4}]}} : {})}],
+        ...(source === 'telegram' ? {source} : {}), nextCursor:null } });
   const cases = [
     ['admin-memory-list', 'MemoryList', {headers,userId:'u'}],
     ['admin-chats-list', 'ChatsList', {headers,userId:'u'}],
     ['admin-chats-get', 'ChatsGet', {headers,userId:'u',chatId:'c'}],
+    ['admin-chats-get', 'ChatsGet', {headers,userId:'u',chatId:'c',source:'telegram'}],
   ];
   for (const [operation, def, request] of cases) {
     const validateRequest = ajv.getSchema(schema.$id + '#/definitions/' + def + 'Request');
