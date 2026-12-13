@@ -13,7 +13,7 @@ import uuid
 
 from .delivery_journal import canonical
 from .tool_client import broker_call
-from .transcribe import transcribe_audio
+from .transcribe import VoiceCancelled, transcribe_audio
 
 logger = logging.getLogger(__name__)
 
@@ -50,8 +50,31 @@ class VoiceQueue:
                 failures INTEGER NOT NULL DEFAULT 0, due REAL NOT NULL DEFAULT 0,
                 report TEXT, case_id TEXT)''')
 
+            columns = {r[1] for r in db.execute('PRAGMA table_info(voice_jobs)')}
+            if 'route' not in columns:
+                db.execute('ALTER TABLE voice_jobs ADD COLUMN route TEXT')
+            if 'cancelled' not in columns:
+                db.execute('ALTER TABLE voice_jobs ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0')
             db.execute('''CREATE TABLE IF NOT EXISTS voice_incidents (
                 id TEXT PRIMARY KEY, report TEXT NOT NULL, case_id TEXT)''')
+
+    def cancelled(self, ident, digest=None):
+        with self.journal.open() as db:
+            row = db.execute('SELECT cancelled,digest FROM voice_jobs WHERE id=?', (ident,)).fetchone()
+            if row and digest is not None and row[1] != digest:
+                raise ValueError('DELIVERY_INPUT_CONFLICT')
+            return bool(row and row[0])
+
+    def cancel(self, *, ident=None, route=None):
+        """Запретить следующие вызовы и принятие позднего текста до возврата из RPC."""
+        if (ident is None) == (route is None):
+            raise ValueError('VOICE_CANCELLATION_TARGET_REQUIRED')
+        with self.journal.open() as db:
+            changed = db.execute("""UPDATE voice_jobs SET cancelled=1, ready=NULL, due=0
+                WHERE (id=? OR route=?) AND cancelled=0
+                AND NOT EXISTS (SELECT 1 FROM input_deliveries WHERE input_deliveries.id=voice_jobs.id)""",
+                (ident, canonical(route) if route is not None else None)).rowcount
+        return bool(changed)
 
     def waiting(self, ident, digest):
         """Не скачивать повторно вложение, пока исполнитель занят или ожидает повтора."""
@@ -61,14 +84,18 @@ class VoiceQueue:
             raise ValueError('DELIVERY_INPUT_CONFLICT')
         return ident in self.active or bool(row and row[1] > time.time())
 
-    async def prepare(self, message, ident, digest):
+    async def prepare(self, message, ident, digest, route=None):
         """Сохранить исходные артефакты и разрешить ход только с полной расшифровкой."""
         import brai_files
         self.journal.identity(ident, digest)
         if self.waiting(ident, digest):
             return False
         with self.journal.open() as db:
-            db.execute('INSERT OR IGNORE INTO voice_jobs(id,digest) VALUES(?,?)', (ident, digest))
+            db.execute('INSERT OR IGNORE INTO voice_jobs(id,digest,route) VALUES(?,?,?)',
+                       (ident, digest, canonical(route)))
+        if self.cancelled(ident):
+            return False
+        message._brai_durable_voice = True
         try:
             await brai_files.accept_event(message, admit=False)
             clips = {op: path for path, op in message._brai_voice_operations.items()
@@ -77,7 +104,10 @@ class VoiceQueue:
                 raise ValueError('INVALID_AUDIO_ARTIFACT')
             binding = canonical(sorted(clips))
             with self.journal.open() as db:
-                previous, ready = db.execute('SELECT clips,ready FROM voice_jobs WHERE id=?', (ident,)).fetchone()
+                previous, ready, stopped = db.execute(
+                    'SELECT clips,ready,cancelled FROM voice_jobs WHERE id=?', (ident,)).fetchone()
+                if stopped:
+                    return False
                 if previous and previous != binding:
                     raise ValueError('VOICE_INPUT_CHANGED')
                 if ready is not None:
@@ -92,7 +122,7 @@ class VoiceQueue:
 
     def _observe(self, method, params, **kwargs):
         value = self.call(method, params, **kwargs)
-        if method != 'tools.call' or params.get('name') not in ('transcription_request_submit', 'transcription_request_get'):
+        if method not in ('tools.call', 'voice.call') or params.get('name') not in ('transcription_request_submit', 'transcription_request_get'):
             return value
         record = value.get('request') if isinstance(value, dict) else None
         if not isinstance(record, dict) or record.get('externalIncident') is not True:
@@ -111,23 +141,37 @@ class VoiceQueue:
             db.execute('INSERT OR IGNORE INTO voice_incidents(id, report) VALUES(?, ?)', (ident, canonical(report)))
         return value
 
-    def _recognize(self, clips):
+    def _recognize(self, ident, clips):
+        def checked_call(method, params, **kwargs):
+            if self.cancelled(ident):
+                raise VoiceCancelled('CANCELLED')
+            if method == 'tools.call' and params['name'].startswith('transcription_'):
+                method = 'voice.call'
+            result = self._observe(method, params, **kwargs)
+            if self.cancelled(ident):
+                raise VoiceCancelled('CANCELLED')
+            return result
+
         texts = {}
         workspace = Path(os.environ['HERMES_HOME']) / 'workspace'
         with tempfile.TemporaryDirectory(dir=workspace) as tmp:
             for op, path in clips.items():
                 output = Path(tmp) / op
-                self.recognize(path, output, self.model, call=self._observe, operation_id=op)
+                self.recognize(path, output, self.model, call=checked_call, operation_id=op,
+                               report_incidents=True)
                 texts[op] = output.read_text(encoding='utf-8')
         return canonical(texts)
 
     async def _run(self, ident, clips):
         try:
-            texts = await asyncio.to_thread(self._recognize, clips)
+            texts = await asyncio.to_thread(self._recognize, ident, clips)
             with self.journal.open() as db:
-                db.execute('UPDATE voice_jobs SET ready=?,due=0 WHERE id=?', (texts, ident))
+                db.execute('UPDATE voice_jobs SET ready=?,due=0 WHERE id=? AND cancelled=0', (texts, ident))
+        except VoiceCancelled:
+            self.cancel(ident=ident)
         except Exception as exc:
-            self._failed(ident, 'transcription', exc)
+            if not self.cancelled(ident):
+                self._failed(ident, 'transcription', exc)
         finally:
             self.active.pop(ident, None)
             self.flush()

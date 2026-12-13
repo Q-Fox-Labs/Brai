@@ -201,6 +201,9 @@
         "modelId": {
           "$ref": "#/definitions/SelectorId"
         },
+        "reportIncident": {
+          "const": true
+        },
         "selection": {
           "type": "string",
           "enum": [

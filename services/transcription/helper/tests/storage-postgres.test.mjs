@@ -58,8 +58,9 @@ test('isolated real PostgreSQL metadata storage', async t => {
     await t.test('one report per Groq outage across owners, reset by verified recovery', async () => {
       await reset();
       const groq = { modelId: 'whisper-large-v3-turbo', revision: 'v3', profileId: 'groq' };
-      for (const [ownerId, fail, incident] of [['one',true,true],['two',true,false],['two',false,undefined],['two',true,true]]) {
-        const params = accepted(input({ requestedModel: {route:'groq_first',selection:'required',modelId:selector.modelId} }));
+      for (const [ownerId, fail, incident] of [['manual',true,false],['one',true,true],['two',true,false],['two',false,undefined],['two',true,true]]) {
+        const params = accepted(input({ requestedModel: {route:'groq_first',selection:'required',modelId:selector.modelId,
+          ...(ownerId === 'manual' ? {} : {reportIncident:true})} }));
         const user = { ...principal, ownerId, scopeId: ownerId };
         await store.execute('request.accept', { ...params, principal:user, artifact:{...params.artifact,ownerId},
           policySnapshot:createPolicySnapshot(settings,true) });

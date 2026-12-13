@@ -317,6 +317,40 @@ class AudioPartTests(unittest.TestCase):
         self.assertEqual(self.output.read_text(), 'Получено на границе срока')
         self.assertEqual(other.read_bytes(), self.output.read_bytes())
 
+    def test_v3_lost_submit_is_reconciled_after_switching_to_v4(self):
+        from identity.transcribe import V3_MODEL
+        source = self.make_audio('migration.wav', 1)
+        operation = '8' * 64
+        submissions = []
+
+        def respond(method, params, **kwargs):
+            if method == 'files.publish':
+                return {'artifactId': AID, 'mimeType': 'audio/wav'}
+            if params['name'] == 'transcription_request_submit':
+                submissions.append(params['args'])
+                if len(submissions) == 1:
+                    raise ConnectionError()
+                value = submitted(params['args'])
+                value['request']['actualModel'] = V3_MODEL
+                return value
+            result = recognized('готово')
+            result['result']['actualModel'] = V3_MODEL
+            return result
+
+        with patch.dict(os.environ, HERMES_HOME=str(self.home)):
+            with self.assertRaises(ConnectionError):
+                transcribe_audio(source, self.output, V3_MODEL, call=respond, operation_id=operation)
+            checkpoint, = (self.home / 'workspace' / '.stt-progress').glob('*.sqlite3')
+            with sqlite3.connect(checkpoint) as db:
+                db.execute('UPDATE job SET model=NULL')
+                db.execute('ALTER TABLE parts DROP COLUMN route')
+                db.execute('ALTER TABLE parts DROP COLUMN selector')
+            submissions[0]['requestedModel']['route'] = 'local'
+            transcribe_audio(source, self.output, {**MODEL, 'modelId':'gigaam-v4-ctc'},
+                             call=respond, operation_id=operation, report_incidents=True)
+            self.assertEqual(self.output.read_text(), 'готово')
+            self.assertEqual(submissions, [submissions[0]] * 2)
+
     def test_resumed_telegram_receipt_keeps_its_original_deadline(self):
         source = self.make_audio('old.wav', 1)
         operation = 'b' * 64

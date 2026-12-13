@@ -1219,6 +1219,8 @@ class Worker:
     def _delivery_status(self, ident, digest):
         """Не держать ingress навечно за ходом прежнего процесса; неизвестное действие не повторять."""
         status = self.delivery_journal.input_status(ident, digest)
+        if status['state'] == 'not_received' and self._voices().cancelled(ident, digest):
+            return {'state': 'accepted', 'receipt': {'accepted': False, 'turn_id': None}}
         if status['state'] == 'not_received' and self._voices().waiting(ident, digest):
             return {'state': 'dispatching'}
         receipt = status.get('receipt') or {}
@@ -1496,7 +1498,7 @@ class Worker:
                 if _voice_binding is not None:
                     # AIDEV-NOTE: До полной расшифровки задание остаётся у ingress.
                     # После этой границы native может уже выполнить действие пользователя.
-                    if not await self._voices().prepare(message, *_voice_binding):
+                    if not await self._voices().prepare(message, *_voice_binding, route=route):
                         return {'accepted': False, 'turn_id': None}
                     if not self.route_allowed(source) or generation != self.chat_states.get(route, {}).get('generation', 0):
                         return {'accepted': False, 'turn_id': None}
@@ -1657,6 +1659,8 @@ class Worker:
             return {'state': 'resumed'}
         self.chat_states[route] = state
         if paused:
+            if self.delivery_journal is not None:
+                self._voices().cancel(route=route)
             callbacks = set(self.chat_interactive.get(route, ()))
             self.chat_stopping.setdefault(route, set()).update(callbacks)
             for callback in callbacks:
@@ -1708,6 +1712,8 @@ class Worker:
             raise RpcError(-32602, 'Invalid owner or turn')
         record = self.active.get(turn_id)
         if record is None:
+            if self.delivery_journal is not None and self._voices().cancel(ident=turn_id):
+                return {'state': 'stopped'}
             return {'state': 'not_running'}
         key, task, source = record
         replacement = self.adapter._session_tasks.get(key)

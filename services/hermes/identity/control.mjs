@@ -247,7 +247,7 @@ export class Control {
   }
 
   /** Запустить инструмент каталога в области актуального владельца UID. */
-  async invokeTool(uid, name, args, signal) {
+  async invokeTool(uid, name, args, signal, voice = false) {
     if (!Number.isSafeInteger(uid) || uid <= 0 || !text(name) || !object(args)) throw new Error('INVALID_ARGUMENT');
     if (['userId', 'user_id', 'ownerId', 'owner_id', 'profileId', 'principal', 'permissions'].some(key => Object.hasOwn(args, key))) throw new Error('INVALID_ARGUMENT');
     const registry = await this.registry();
@@ -261,7 +261,17 @@ export class Control {
     const runtime = await this.perUserRuntime({ ...profile, workerUid: uid, role: user.role });
     if (typeof runtime?.callTool !== 'function' || typeof runtime?.listTools !== 'function') throw new Error('SOURCE_UNAVAILABLE');
     const catalog = await runtime.listTools();
-    if (!Array.isArray(catalog) || !catalog.some(tool => tool.name === name && permittedTool(tool, user.role))) throw new Error('FORBIDDEN');
+    // Отдельный порт worker не расширяет гостевой каталог инструментов.
+    // Владелец артефакта и область запроса проверяются Transcription.
+    if (!voice && name === 'transcription_request_submit' && args.requestedModel?.reportIncident)
+      throw new Error('FORBIDDEN');
+    const voiceAllowed = ['transcription_request_get', 'transcription_result_get', 'transcription_settings_get'].includes(name)
+      || name === 'transcription_request_submit' && args.requestedModel?.route === 'groq_first'
+        && args.requestedModel.selection === 'required' && args.requestedModel.reportIncident === true
+        && ['gigaam-v3-e2e-ctc', 'gigaam-v4-ctc'].includes(args.requestedModel.modelId);
+    if (!Array.isArray(catalog) || !catalog.some(tool => tool.name === name &&
+      (voice ? (voiceAllowed || (user.role !== 'guest' && name === 'transcription_request_submit'))
+             : permittedTool(tool, user.role)))) throw new Error('FORBIDDEN');
     const recheck = async () => {
       const {user:current} = await this.authCall('identity-get', {userId:profile.userId});
       if (!current || current.status !== 'active' || current.id !== user.id || current.profileId !== user.profileId || current.role !== user.role || (current.generation ?? 0) !== (user.generation ?? 0)) throw new Error('FORBIDDEN');
@@ -1038,6 +1048,7 @@ export async function privateCall(runtime, method, params) {
     if (['userId', 'profileId', 'role', 'generation'].some(k => current[k] !== principal[k])) throw new Error('FORBIDDEN');
     return summary;
   }
+  if (method === 'voice.call') return control.invokeTool(params.uid, params.name, params.args, undefined, true);
   if (method === 'tools.call') return control.invokeTool(params.uid, params.name, params.args);
   if (method === 'tools.list') {
     const user = await privateCall(runtime, 'permissions.bootstrap', { uid: params.uid });

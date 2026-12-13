@@ -314,7 +314,8 @@ async def accept_event(event, admit=True):
                 position = int(message_id) * 1000 + int(attachment_id)
             refs.append(await asyncio.to_thread(files.ingest, source, item['itemId'], item['path'],
                 position, item.get('caption') or '', item.get('groupId') or str(event.message_id),
-                audio_mime=audio_mime(len(refs)), chat_generation=generation))
+                audio_mime=audio_mime(len(refs)), chat_generation=generation,
+                durable_voice=getattr(event, '_brai_durable_voice', False)))
         event.metadata['_brai_artifacts'] = refs
         with files.db() as db:
             route = {'chat_type': getattr(event.source, 'chat_type', 'dm'), 'profile': getattr(event.source, 'profile', None)}
@@ -2387,7 +2388,13 @@ async def recover(adapter):
             with files.db() as db:
                 rows = db.execute('SELECT * FROM items WHERE group_key=? ORDER BY position,identity', (group['identity'],)).fetchall()
                 rows = [row for row in rows if not db.execute('SELECT 1 FROM legacy_recovery_review WHERE identity=?', (row['identity'],)).fetchone()]
-            previous = json.loads(group['admitted']) if group['admitted'] else []
+                # У входа Telegram уже есть собственная квитанция. Второй путь
+                # через восстановление файлов потерял бы её и запустил отдельный ход.
+                previous = json.loads(group['admitted']) if group['admitted'] else []
+                if any(row['identity'] not in previous and db.execute(
+                        'SELECT 1 FROM durable_voice_items WHERE identity=?', (row['identity'],)).fetchone()
+                        for row in rows):
+                    continue
             pending = [row for row in rows if row['identity'] not in previous]
             if not pending or any(not row['artifact'] for row in rows):
                 continue

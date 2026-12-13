@@ -536,3 +536,17 @@ test('linked account roster fails closed when Auth changes during label lookup',
   };
   await assert.rejects(f.control.accountRoster(1001, '42'), /FORBIDDEN/);
 });
+
+test('guest worker may submit pinned voice without opening general transcription tools', async () => {
+  const submit = 'transcription_request_submit';
+  const { control } = setup({perUserRuntime: async () => ({
+    listTools: async () => [submit, 'transcription_settings_set', 'transcription_result_get'].map(name => ({ name })),
+    callTool: async name => name,
+  })}, 'guest');
+  const args = { requestedModel: { route: 'groq_first', modelId: 'gigaam-v4-ctc', selection: 'required', reportIncident: true } };
+  assert.equal(await control.invokeTool(1001, submit, args, undefined, true), submit);
+  await assert.rejects(control.invokeTool(1001, submit, args), /FORBIDDEN/);
+  await assert.rejects(control.invokeTool(1001, submit, {requestedModel:{...args.requestedModel,modelId:'other'}}, undefined, true), /FORBIDDEN/);
+  await assert.rejects(control.invokeTool(1001, 'transcription_settings_set', {}, undefined, true), /FORBIDDEN/);
+  await assert.rejects(control.invokeTool(1001, 'transcription_result_get', {}), /FORBIDDEN/);
+});

@@ -77,6 +77,7 @@ class VoiceRecovery(unittest.IsolatedAsyncioTestCase):
                     db.execute('UPDATE voice_jobs SET due=0')
                 self.assertFalse(await queue.prepare(event, ident, digest))
                 await queue.active[ident]
+                await queue.delivery
                 queue = reopen()
                 self.assertTrue(await queue.prepare(event, ident, digest))
                 self.assertEqual(await transcribe_voice_once(event, str(source), None), ('Готово', None))
@@ -121,3 +122,46 @@ class VoiceRecovery(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(reports), 2)
             self.assertEqual(reports[0], reports[1])
             self.assertEqual(reports[0]['observation']['error_code'], 'GROQ_QUOTA')
+
+    async def test_cancelled_request_and_chat_pause_block_replay_and_late_success(self):
+        from identity.transcribe import VoiceCancelled
+        from threading import Event
+        for pause in [False, True]:
+            with tempfile.TemporaryDirectory() as directory:
+                home = Path(directory)
+                (home / 'workspace').mkdir()
+                journal = DeliveryJournal(home / 'delivery.sqlite3', 'owner')
+                started, release = Event(), Event()
+                ident, digest = '5'*64, '6'*64
+
+                async def accept(event, admit):
+                    self.assertTrue(event._brai_durable_voice)
+                    event._brai_voice_operations = {'file':'a'*64}
+                    event._brai_audio_paths = {'file'}
+
+                def recognize(path, output, model, **kwargs):
+                    if not pause:
+                        raise VoiceCancelled('CANCELLED')
+                    started.set()
+                    release.wait()
+                    output.write_text('late')
+
+                with patch.dict(os.environ, HERMES_HOME=directory), patch.dict(sys.modules, brai_files=SimpleNamespace(accept_event=accept)):
+                    event = SimpleNamespace(media_urls=['file'])
+                    queue = VoiceQueue(journal, recognize=recognize)
+                    await queue.prepare(event, ident, digest, ('42',''))
+                    if pause:
+                        await asyncio.to_thread(started.wait)
+                        try:
+                            self.assertFalse(queue.cancel(route=('43','')))
+                            self.assertTrue(queue.cancel(route=('42','')))
+                        finally:
+                            release.set()
+                    await queue.active[ident]
+                    await queue.delivery
+                    queue = VoiceQueue(journal)
+                    self.assertTrue(queue.cancelled(ident, digest))
+                    self.assertFalse(await queue.prepare(event, ident, digest))
+                    self.assertFalse(queue.active)
+                    with journal.open() as db:
+                        self.assertEqual(db.execute('SELECT ready,report,failures FROM voice_jobs').fetchone(), (None,None,0))

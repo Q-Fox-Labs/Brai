@@ -98,6 +98,7 @@ class FileStore:
                   position INTEGER NOT NULL, caption TEXT NOT NULL, path TEXT NOT NULL,
                   artifact TEXT, ref TEXT);
                 CREATE TABLE IF NOT EXISTS groups (identity TEXT PRIMARY KEY, admitted TEXT);
+                CREATE TABLE IF NOT EXISTS durable_voice_items (identity TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS admissions (identity TEXT PRIMARY KEY, route TEXT NOT NULL, groups TEXT NOT NULL, state TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS deliveries (identity TEXT PRIMARY KEY, payload TEXT NOT NULL, state TEXT NOT NULL, receipts TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS delivery_latest (fingerprint TEXT PRIMARY KEY, identity TEXT NOT NULL);
@@ -376,7 +377,7 @@ class FileStore:
                 db.execute("INSERT OR REPLACE INTO aliases VALUES (?,?,?)", (result["localPath"], ref["artifactId"], canonical(ref)))
             return result
 
-    def ingest(self, source, item_id, path, position=0, caption="", group_id=None, *, audio_mime="", chat_generation=None):
+    def ingest(self, source, item_id, path, position=0, caption="", group_id=None, *, audio_mime="", chat_generation=None, durable_voice=False):
         """Сохранить элемент по исходной identity до сборки альбома; порядок не входит в ключ файла."""
         required = {"platform", "account", "chat", "thread", "sender"}
         if (set(source) != required or any(not isinstance(v, str) for v in source.values())
@@ -398,6 +399,9 @@ class FileStore:
                     origin['chatGeneration'] = chat_generation
                 db.execute("INSERT OR IGNORE INTO items VALUES (?,?,?,?,?,?,NULL,NULL)",
                            (identity, group, canonical(origin), position, caption, str(path)))
+                if durable_voice:
+                    # Telegram owns retries even if publication crashes before Artifacts confirms.
+                    db.execute("INSERT OR IGNORE INTO durable_voice_items VALUES(?)", (identity,))
                 if row and audio_mime:
                     previous = json.loads(row['source'])
                     if 'audioMime' not in previous:

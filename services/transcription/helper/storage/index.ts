@@ -239,7 +239,8 @@ export function createPostgresStore(pool: Pool, config: StoreConfig) {
       // Один победитель перехода между здоровым и аварийным состоянием.
       // Выбор и запись квитанции завершаются в одной транзакции.
       let externalIncident = false;
-      if (groqFirst(current.metadata) && (success || params.externalFailure)) {
+      if (groqFirst(current.metadata) && (params.externalFailure
+        ? current.metadata.requestedModel.reportIncident === true : success)) {
         const changed = await client.query(
           'UPDATE transcription.groq_status SET unavailable=$1 WHERE singleton AND unavailable<>$1',
           [Boolean(params.externalFailure)]);
