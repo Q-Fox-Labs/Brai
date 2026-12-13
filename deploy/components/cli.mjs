@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, writeFileSync, readFileSync, renameSync, realpat
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { discover, fingerprints, checkGroupFingerprint, json, validateDocumentation } from './graph.mjs';
 import {lockInputs} from './lock-inputs.mjs';
@@ -33,15 +33,17 @@ function componentStdio() {
 export function runComponentCommand(root,c,text) {
   return command(root,c,text,componentStdio());
 }
-function checkEnvironment() {
+function checkEnvironment(base) {
   const environment={...process.env,NEXT_TELEMETRY_DISABLED:'1'};
   delete environment.CODEX_TOOL_CALL_ID;
   delete environment.SUDO_COMMAND;
+  if(base)environment.BRAI_COMPONENT_CHECK_BASE=base;
+  else delete environment.BRAI_COMPONENT_CHECK_BASE;
   return environment;
 }
-function runCheckCommand(root,c,text,active) {
+function runCheckCommand(root,c,text,active,base) {
   if(!text)return Promise.resolve();
-  const environment=checkEnvironment();
+  const environment=checkEnvironment(base);
   return new Promise((resolve,reject)=>{
     const child=spawn(text,{cwd:join(root,c.directory),shell:true,stdio:componentStdio(),env:environment,detached:process.platform!=='win32'});
     let failure;
@@ -60,7 +62,7 @@ function runCheckCommand(root,c,text,active) {
  * Остановить активные foreground-группы при SIGINT/SIGTERM и дождаться закрытия.
  * Потомки, пережившие shell или создавшие свою сессию, не входят в эту гарантию.
  */
-export async function runCheckCommands(root,c,commands) {
+export async function runCheckCommands(root,c,commands,base) {
   const active=new Set();
   let cancelled, stopFailure;
   const stop=signal=>{
@@ -78,7 +80,7 @@ export async function runCheckCommands(root,c,commands) {
   const onInt=()=>stop('SIGINT'), onTerm=()=>stop('SIGTERM');
   process.on('SIGINT',onInt);process.on('SIGTERM',onTerm);
   try {
-    const tasks=commands.map(text=>cancelled?Promise.reject(Error('CHECK_CANCELLED')):runCheckCommand(root,c,text,active));
+    const tasks=commands.map(text=>cancelled?Promise.reject(Error('CHECK_CANCELLED')):runCheckCommand(root,c,text,active,base));
     const outcomes=await Promise.allSettled(tasks);
     if(stopFailure)throw stopFailure;
     if(cancelled)throw Error(`CHECK_CANCELLED: ${cancelled}`);
@@ -129,7 +131,7 @@ export function dependencyInventory(root,c,development,cache=new Map()) {
     const value=digest.digest('hex');cache.set(cacheName,value);return value;
   } catch {return null;}
 }
-function checkKey(c,item,toolCache) {
+function checkKey(c,item,toolCache,base) {
   if(!c.commands.checkTools?.length)return null;
   if(process.env.BRAI_NATIVE_ENGINE || process.env.BRAI_NATIVE_SOURCE || process.env.BRAI_COMPOSITION_BASE_ENGINE || c.commands.absentPaths?.some(path=>existsSync(path)))return null;
   if(c.commands.checkTools.includes('python3') && (!Array.isArray(c.commands.pythonModules) || !Array.isArray(c.commands.pythonAbsent)))return null;
@@ -226,10 +228,22 @@ function checkKey(c,item,toolCache) {
       }
     } catch {return null;}
   }
-  const environment=Object.entries(checkEnvironment()).sort(([a],[b])=>a.localeCompare(b));
+  const environment=Object.entries(checkEnvironment(base)).sort(([a],[b])=>a.localeCompare(b));
   return createHash('sha256').update(JSON.stringify({checks:item.checks,tools,environment,node:process.execPath,nodeVersion:process.version,uid:process.getuid?.(),gid:process.getgid?.(),groups:process.getgroups?.()})).digest('hex');
 }
+/** В управляемом дереве проверяем поколение до первой сборки, включая повтор по квитанции. */
+export function verifyWorktreeDependencies(path,run=spawnSync) {
+  if(!['/srv/projects/brai-dev/worktrees','/srv/projects/brai-dev/tmp/worktrees'].includes(dirname(path)))return;
+  const check=run('/usr/local/bin/brai-worktree-prepare',['--check',path],{encoding:'utf8'});
+  if(check.status!==0)throw Error(`WORKTREE_DEPENDENCIES_INVALID: ${check.error?.message || check.stderr.trim() || check.signal}`);
+}
 export async function execute(root, action, ids=[], {base,includeDependencies=true}={}) {
+  // AIDEV-NOTE: Вложенная упаковка и ключ проверки используют один снимок Git,
+  // даже если во время проверки оператор обновил ссылку на ветку.
+  if(base && ['check','run'].includes(action)) {
+    base=execFileSync('git',['-C',root,'rev-parse','--verify','--end-of-options',base+'^{commit}'],{encoding:'utf8'}).trim();
+  }
+  if(['build','check','package','run'].includes(action))verifyWorktreeDependencies(realpathSync(root));
   const toolCache=new Map(),dependencyCache=new Map();
   const graph=discover(root,{base,allowMissingBuildOutputs:action!=='validate'});
   validateDocumentation(root,graph);
@@ -279,17 +293,17 @@ export async function execute(root, action, ids=[], {base,includeDependencies=tr
         const receipts={...state.checkGroups},inputs=[];
         for(const group of groups) {
           const checks=checkGroupFingerprint(root,c,group), qualified={...c,commands:{...c.commands,checkTools:group.tools,pythonModules:group.pythonModules,pythonAbsent:group.pythonAbsent,absentPaths:group.absentPaths}};
-          const key=dependencies && checkKey(qualified,{checks:checks+dependencies},toolCache);
+          const key=dependencies && checkKey(qualified,{checks:checks+dependencies},toolCache,base);
           const proof=key && receipts[group.id]===key?'cached':'executed';
           inputs.push({group,checks,qualified,key,proof});
         }
         // Wait for every started process even on failure; no partial receipts escape.
-        const outcomes=await runCheckCommands(root,c,inputs.filter(row=>row.proof==='executed').map(({group})=>group.command));
+        const outcomes=await runCheckCommands(root,c,inputs.filter(row=>row.proof==='executed').map(({group})=>group.command),base);
         const failed=outcomes.find(result=>result.status==='rejected');
         if(failed)throw failed.reason;
         checkGroups=[];
         for(const {group,checks,qualified,key,proof} of inputs) {
-          if(checkGroupFingerprint(root,c,group)!==checks || (key && checkKey(qualified,{checks:checks+dependencies},toolCache)!==key))throw Error(`CHECK_INPUTS_CHANGED: ${c.id}`);
+          if(checkGroupFingerprint(root,c,group)!==checks || (key && checkKey(qualified,{checks:checks+dependencies},toolCache,base)!==key))throw Error(`CHECK_INPUTS_CHANGED: ${c.id}`);
           receipts[group.id]=key;checkGroups.push({id:group.id,proof});
         }
         if(inputs.some(({group,checks})=>checkGroupFingerprint(root,c,group)!==checks))throw Error(`CHECK_INPUTS_CHANGED: ${c.id}`);
@@ -297,14 +311,14 @@ export async function execute(root, action, ids=[], {base,includeDependencies=tr
         state.checkGroups=receipts;
         checkProof=outcomes.length?'executed':'cached';
       } else {
-        const key=dependencies && checkKey(c,{checks:item.checks+dependencies},toolCache);
+        const key=dependencies && checkKey(c,{checks:item.checks+dependencies},toolCache,base);
         if(key && state.checkReceipt?.key===key) checkProof='cached';
         else {
-          const outcomes=await runCheckCommands(root,c,[c.commands.check]);
+          const outcomes=await runCheckCommands(root,c,[c.commands.check],base);
           if(outcomes[0].status==='rejected')throw outcomes[0].reason;
           checkProof='executed';
         }
-        if(fingerprints(root,c).checks!==item.checks || (key && checkKey(c,{checks:item.checks+dependencies},toolCache)!==key))throw Error(`CHECK_INPUTS_CHANGED: ${c.id}`);
+        if(fingerprints(root,c).checks!==item.checks || (key && checkKey(c,{checks:item.checks+dependencies},toolCache,base)!==key))throw Error(`CHECK_INPUTS_CHANGED: ${c.id}`);
         if(dependencies && dependencyInventory(root,c,true,new Map())!==dependencies)throw Error(`CHECK_DEPENDENCIES_CHANGED: ${c.id}`);
         state.checkReceipt=key?{key}:null;
       }
