@@ -25,7 +25,7 @@
     },
     {
       "name": "transcribe",
-      "summary": "Transcribe local audio with GigaAM-v3 e2e CTC, switching to VAD longform above 25 seconds.",
+      "summary": "Transcribe local audio with GigaAM-v4 CTC, switching to VAD longform above 25 seconds.",
       "params": [
         {
           "name": "audio_path",

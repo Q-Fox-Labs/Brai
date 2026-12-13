@@ -11,11 +11,11 @@
       "required": ["ready", "model_id", "revision", "vad_repository", "vad_revision"],
       "properties": {
         "ready": { "const": true },
-        "model_id": { "const": "gigaam-v3-e2e-ctc" },
+        "model_id": { "const": "gigaam-v4-ctc" },
         "revision": {
-          "const": "cec030b4c4f35d928e4a9044a3bdb29ebd499fac"
+          "const": "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b"
         },
-        "vad_repository": { "const": "pyannote/segmentation-3.0" },
+        "vad_repository": { "const": "ai-sage/GigaAM-v4" },
         "vad_revision": { "type": "string", "pattern": "^[0-9a-f]{40}$" }
       },
       "additionalProperties": false
