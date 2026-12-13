@@ -317,6 +317,37 @@ class AudioPartTests(unittest.TestCase):
         self.assertEqual(self.output.read_text(), 'Получено на границе срока')
         self.assertEqual(other.read_bytes(), self.output.read_bytes())
 
+    def test_lost_submit_keeps_original_reporting_flag_after_restore(self):
+        import shutil
+        source = self.make_audio('restore.wav', 1)
+        operation = '9' * 64
+        submissions = []
+
+        def respond(method, params, **kwargs):
+            if method == 'files.publish':
+                return {'artifactId': AID, 'mimeType': 'audio/wav'}
+            if params['name'] == 'transcription_request_submit':
+                submissions.append(params['args'])
+                if len(submissions) == 1:
+                    raise ConnectionError()
+                return submitted(params['args'])
+            return recognized('готово')
+
+        with patch.dict(os.environ, HERMES_HOME=str(self.home)):
+            with self.assertRaises(ConnectionError):
+                transcribe_audio(source, self.output, MODEL, call=respond, operation_id=operation)
+        checkpoint, = (self.home / 'workspace' / '.stt-progress').glob('*.sqlite3')
+        with sqlite3.connect(checkpoint) as db:
+            db.execute('ALTER TABLE parts DROP COLUMN report')
+        restored = self.home / 'restored'
+        shutil.copytree(self.home / 'workspace', restored / 'workspace')
+        recovered = restored / 'copy.wav'
+        shutil.copyfile(source, recovered)
+        with patch.dict(os.environ, HERMES_HOME=str(restored)):
+            transcribe_audio(recovered, self.output, MODEL, call=respond, operation_id=operation, report_incidents=True)
+        self.assertEqual(submissions, [submissions[0]] * 2)
+        self.assertNotIn('reportIncident', submissions[1]['requestedModel'])
+
     def test_v3_lost_submit_is_reconciled_after_switching_to_v4(self):
         from identity.transcribe import V3_MODEL
         source = self.make_audio('migration.wav', 1)

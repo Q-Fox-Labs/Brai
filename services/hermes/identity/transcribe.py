@@ -55,14 +55,16 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
     request_key = None
     request_id = None
     route = 'groq_first'
+    report_for_key = report_incidents
     saved = None
     reconcile_once = False
     if progress is not None:
-        progress.execute('INSERT OR IGNORE INTO parts (part,key,deadline,route) VALUES(?,?,?,?)',
-                         (index, str(uuid.uuid4()), deadline, route))
-        saved = progress.execute('SELECT key,deadline,artifact,request,text,route,selector FROM parts WHERE part=?',
+        progress.execute('INSERT OR IGNORE INTO parts (part,key,deadline,route,report) VALUES(?,?,?,?,?)',
+                         (index, str(uuid.uuid4()), deadline, route, report_incidents))
+        saved = progress.execute('SELECT key,deadline,artifact,request,text,route,selector,report FROM parts WHERE part=?',
                                  (index,)).fetchone()
         route = saved['route']
+        report_for_key = saved['report']
         if saved['selector']:
             model = json.loads(saved['selector'])
         if saved['text'] is not None:
@@ -88,8 +90,8 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
         # AIDEV-NOTE: Только окончательный исход разрешает смену ключа.
         # Артефакт и тексты других частей остаются на месте.
         if progress is not None:
-            progress.execute("UPDATE parts SET key=?,request=NULL,deadline='',route='groq_first',selector=NULL WHERE part=?",
-                             (str(uuid.uuid4()), index))
+            progress.execute("UPDATE parts SET key=?,request=NULL,deadline='',route='groq_first',selector=NULL,report=? WHERE part=?",
+                             (str(uuid.uuid4()), report_incidents, index))
         error = ValueError(message)
         error.voice_code = reason
         raise error
@@ -133,7 +135,7 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
     submission = {'clientIdempotencyKey': request_key, 'audioArtifactId': aid,
                   'requestedModel': {'route': route, 'selection': 'required', 'modelId': model['modelId']},
                   'deadlineAt': deadline}
-    if report_incidents and route == 'groq_first':
+    if report_for_key and route == 'groq_first':
         submission['requestedModel']['reportIncident'] = True
     status = (transcription('request_get', {'requestId': request_id}) if request_id is not None else
               transcription('request_submit', submission))
@@ -264,6 +266,8 @@ def _audio_progress(home, source, output, model, operation_id, call):
             columns = {column['name'] for column in db.execute('PRAGMA table_info(parts)')}
             if 'route' not in columns:
                 db.execute("ALTER TABLE parts ADD COLUMN route TEXT NOT NULL DEFAULT 'local'")
+            if 'report' not in columns:
+                db.execute('ALTER TABLE parts ADD COLUMN report INTEGER NOT NULL DEFAULT 0')
             if 'selector' not in columns:
                 db.execute('ALTER TABLE parts ADD COLUMN selector TEXT')
             # AIDEV-NOTE: Старый профиль сохранял только hash с селектором v3.
