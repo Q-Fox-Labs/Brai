@@ -24,6 +24,7 @@ from .ipc import safe_failure
 
 logger = logging.getLogger(__name__)
 
+GROQ_MODEL = {'modelId': 'whisper-large-v3-turbo', 'revision': 'v3', 'profileId': 'groq'}
 AUDIO_TYPES = {'audio/ogg', 'audio/wav', 'audio/flac', 'audio/mpeg'}
 MAX_TRANSCRIPT_BYTES = 1_048_576
 SINGLE_TIMEOUT = 180
@@ -46,13 +47,15 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
     deadline = (started_at + timedelta(seconds=timeout)).isoformat()
     request_key = None
     request_id = None
+    route = 'groq_first'
     saved = None
     reconcile_once = False
     if progress is not None:
-        progress.execute('INSERT OR IGNORE INTO parts (part,key,deadline) VALUES(?,?,?)',
-                         (index, str(uuid.uuid4()), deadline))
-        saved = progress.execute('SELECT key,deadline,artifact,request,text FROM parts WHERE part=?',
+        progress.execute('INSERT OR IGNORE INTO parts (part,key,deadline,route) VALUES(?,?,?,?)',
+                         (index, str(uuid.uuid4()), deadline, route))
+        saved = progress.execute('SELECT key,deadline,artifact,request,text,route FROM parts WHERE part=?',
                                  (index,)).fetchone()
+        route = saved['route']
         if saved['text'] is not None:
             return saved['text']
         if not saved['deadline'] or (saved['artifact'] is None and
@@ -76,7 +79,7 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
         # AIDEV-NOTE: Только окончательный исход разрешает смену ключа.
         # Артефакт и тексты других частей остаются на месте.
         if progress is not None:
-            progress.execute("UPDATE parts SET key=?,request=NULL,deadline='' WHERE part=?",
+            progress.execute("UPDATE parts SET key=?,request=NULL,deadline='',route='groq_first' WHERE part=?",
                              (str(uuid.uuid4()), index))
         error = ValueError(message)
         error.voice_code = reason
@@ -119,7 +122,7 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
         return result
 
     submission = {'clientIdempotencyKey': request_key, 'audioArtifactId': aid,
-                  'requestedModel': {'route': 'local', 'selection': 'required', 'modelId': model['modelId']},
+                  'requestedModel': {'route': route, 'selection': 'required', 'modelId': model['modelId']},
                   'deadlineAt': deadline}
     status = (transcription('request_get', {'requestId': request_id}) if request_id is not None else
               transcription('request_submit', submission))
@@ -136,6 +139,10 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
             progress.execute('UPDATE parts SET request=? WHERE part=?', (request_id, index))
             saved = {'request': request_id}
         state = record.get('taskState')
+        expected = (GROQ_MODEL if route == 'groq_first' and not record.get('externalFailure')
+                    and record.get('actualModel') == GROQ_MODEL else model)
+        if record.get('actualModel') is not None and record['actualModel'] != expected:
+            raise ValueError('TRANSCRIPTION_MODEL_MISMATCH')
         if state == 'succeeded':
             break
         if state not in ('accepted', 'dispatching', 'running'):
@@ -148,8 +155,6 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
             if state in ('failed', 'outcome_unknown', 'cancelled'):
                 failed_attempt(reason, 'TRANSCRIPTION_REQUEST_NOT_COMPLETED')
             raise ValueError('TRANSCRIPTION_REQUEST_NOT_COMPLETED')
-        if record.get('actualModel') is not None and record['actualModel'] != model:
-            raise ValueError('TRANSCRIPTION_MODEL_MISMATCH')
         if reconcile_once:
             log_failure('DEADLINE_EXCEEDED', 'transcription', 'request.get', 'PendingRequest')
             raise TimeoutError('DEADLINE_EXCEEDED')
@@ -162,7 +167,7 @@ def _transcribe_part(source, model, call, timeout, *, allow_silence=False, progr
     if delivery.get('state') in ('lost', 'expired'):
         failed_attempt('RESULT_' + delivery['state'].upper(), 'INVALID_TRANSCRIPTION_RESULT')
     if (delivery.get('state') != 'available' or not isinstance(result, dict)
-            or result.get('requestId') != request_id or result.get('actualModel') != model
+            or result.get('requestId') != request_id or result.get('actualModel') != expected
             or not isinstance(result.get('text'), str)):
         raise ValueError('INVALID_TRANSCRIPTION_RESULT')
     text = result['text']
@@ -248,6 +253,9 @@ def _audio_progress(home, source, output, model, operation_id, call):
             db.execute('''CREATE TABLE IF NOT EXISTS parts (
                 part INTEGER PRIMARY KEY, key TEXT NOT NULL, deadline TEXT NOT NULL,
                 artifact TEXT, request TEXT, text TEXT)''')
+            # Старая квитанция привязана к точному телу submit, включая маршрут.
+            if 'route' not in {column['name'] for column in db.execute('PRAGMA table_info(parts)')}:
+                db.execute("ALTER TABLE parts ADD COLUMN route TEXT NOT NULL DEFAULT 'local'")
             yield db, path, original, model
     finally:
         os.close(fd)

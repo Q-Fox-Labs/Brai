@@ -70,8 +70,8 @@ node services/hermes/tools.mjs
   },
   "stt": {
     "model": {
-      "modelId": "gigaam-v3-e2e-ctc",
-      "revision": "cec030b4c4f35d928e4a9044a3bdb29ebd499fac",
+      "modelId": "gigaam-v4-ctc",
+      "revision": "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b",
       "profileId": "gigaam_pytorch"
     }
   }

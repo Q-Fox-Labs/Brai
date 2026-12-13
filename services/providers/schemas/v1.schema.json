@@ -2,6 +2,70 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "providers v1",
   "definitions": {
+    "speechRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operationId",
+        "ownerId",
+        "audioArtifactId",
+        "deadlineAt"
+      ],
+      "properties": {
+        "operationId": {
+          "$ref": "#/definitions/operationKey/properties/operationId"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "audioArtifactId": {
+          "$ref": "#/definitions/operationKey/properties/operationId"
+        },
+        "deadlineAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "speechResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operationId",
+            "text"
+          ],
+          "properties": {
+            "operationId": {
+              "$ref": "#/definitions/operationKey/properties/operationId"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "errorCode"
+          ],
+          "properties": {
+            "errorCode": {
+              "enum": [
+                "GROQ_QUOTA",
+                "GROQ_REJECTED",
+                "GROQ_INVALID_RESULT",
+                "GROQ_UNAVAILABLE"
+              ]
+            }
+          }
+        }
+      ]
+    },
     "decideRequest": {
       "type": "object",
       "additionalProperties": false,

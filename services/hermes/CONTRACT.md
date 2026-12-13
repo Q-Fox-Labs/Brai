@@ -14,7 +14,7 @@
 | `history_list`, `history_get` | [History scoped queries](../history/CONTRACT.md) | Только user scope текущего owner, без SQL/произвольного scope. |
 | Три инструмента справочника History | Готовый History MCP | Только categories_list, types_list, type_get; административные инструменты скрыты. |
 | `alerts_*` | [Alerts owner API](../alerts/CONTRACT.md) | list/get/summary/read/read_all; user_id добавляет мост. |
-| `transcription_*` | [Transcription MCP](../transcription/CONTRACT.md) | Trusted bearer с фиксированным principal; обычные локальные расшифровки идут через coordinator. |
+| `transcription_*` | [Transcription MCP](../transcription/CONTRACT.md) | Trusted bearer с фиксированным principal; расшифровки идут через coordinator. |
 | `local_ai_*` | [Local AI owner API](../local-ai/CONTRACT.md) | Каталог, install/state/configure/load/unload/remove, embed, synthesize, cancel/status. OwnerId добавляет мост. |
 
 MCP-инструмент `local_ai_invoke_synthesize` принимает только `text` по ограничениям Local AI. Мост выбирает `tts.model` из доверенной конфигурации и голос `eugene`, создаёт разные request ID и operation ID и задаёт срок 180 секунд от текущего времени. Дополнительные поля, включая переданный моделью срок, отклоняются до вызова Local AI. Внутренний файловый адаптер `voice.mjs` продолжает вызывать owner API с полным контрактом. Полученный audioArtifactId принадлежит текущему владельцу; неизвестный исход не запускает повтор. `local_ai_operations_get` относится к установке моделей и не подтверждает исход синтеза.
@@ -29,7 +29,7 @@ MCP-инструмент `local_ai_invoke_synthesize` принимает тол�
 
 `transcribe.mjs --input <absolute-audio-path> --output <absolute-text-path>` — файловый адаптер штатного command STT Hermes. Он использует существующий publisher и [Transcription MCP](../transcription/CONTRACT.md); собственного ASR runtime, ключа провайдера и долговечного хранилища текста нет. `config.stt.model` — полный selector по owner-схеме `ModelSelector`: `{modelId,revision,profileId}`. Неизвестные поля selector отклоняются. Owner берётся из защищённой конфигурации подключений, а не из CLI или запроса модели.
 
-Вход должен быть непустым обычным файлом, допускаемым read roots publisher. После одного `publish_file` принимаются только MIME `audio/ogg`, `audio/wav`, `audio/flac`, `audio/mpeg` и UUID готового артефакта владельца. Штатный publisher автоматически распознаёт OGG/Opus или Vorbis, WAV и FLAC по байтам; MP3 определяется publisher по заголовку ID3v2 или MPEG Layer III как `audio/mpeg`. Произвольный `application/octet-stream` не принимается. Один `transcription_request_submit` получает новый `clientIdempotencyKey`, `audioArtifactId`, `{route:"local",selection:"required",modelId}` и абсолютный `deadlineAt`. API Transcription сам фиксирует revision/profile; мост проверяет все поля фактического selector против конфигурации. Схемы запросов и ответов принадлежат Transcription и не копируются в Hermes.
+Вход должен быть непустым обычным файлом, допускаемым read roots publisher. После одного `publish_file` принимаются только MIME `audio/ogg`, `audio/wav`, `audio/flac`, `audio/mpeg` и UUID готового артефакта владельца. Штатный publisher автоматически распознаёт OGG/Opus или Vorbis, WAV и FLAC по байтам; MP3 определяется publisher по заголовку ID3v2 или MPEG Layer III как `audio/mpeg`. Произвольный `application/octet-stream` не принимается. Один `transcription_request_submit` получает новый `clientIdempotencyKey`, `audioArtifactId`, `{route:"groq_first",selection:"required",modelId}` и абсолютный `deadlineAt`. API Transcription сам фиксирует revision/profile; мост сверяет фактическую модель с квитанцией и разрешает только Groq Whisper Turbo или настроенный локальный резерв. Схемы запросов и ответов принадлежат Transcription и не копируются в Hermes.
 
 После submit читается только `transcription_request_get` с интервалом 250 ms. Когда task succeeded и result available, один `transcription_result_get` получает эфемерный текст и actual selector. Проверяются request ID, требуемая модель и owner DTO ответа. Непустой UTF-8 текст размером до 1 MiB записывается без изменения в новый output с правами `0600`; существующий путь не перезаписывается, в том числе если он появился во время вычисления. Groq-нормализация к этому тексту не применяется.
 
@@ -317,3 +317,23 @@ Bug Hunt фиксируются вместе. Отправка повторяе�
 сохраняет ключ. Завершённая неуспешная попытка или утрата буфера результата
 освобождает только ключ соответствующей части. При восстановлении необходимы
 согласованные копии журналов входа, профиля и исходных артефактов.
+
+### Восстановление голосового входа Telegram
+
+Для сохраняемого входа личный worker до запуска агента публикует оригинал и
+подготавливает текст в фоне. При сбое вход остаётся в очереди Telegram.
+Проверка статуса различает текущую обработку и возможность повторной передачи.
+При каждой передаче заново проверяются автор, маршрут и поколение чата.
+Число попыток и возраст задания не ограничены. Срок отдельной попытки остаётся
+в квитанции части. Потеря ответа требует сверки, подтверждённый отказ или утрата
+результата разрешают сменить ключ этой части. Старые квитанции сохраняют local.
+
+Личный журнал `identity-delivery.sqlite3` содержит `voice_jobs` и `voice_incidents`.
+Сбой подготовки и ожидающий отчёт фиксируются вместе. При отказе Groq
+первому запросу эпизода поручается отдельный отчёт даже при успешном резерве.
+Отчёт отправляется через `bug_hunt_report` со стабильным request_id до квитанции.
+Отказ Bug Hunt не порождает встречный отчёт. В наблюдении нет текста, путей и аудио.
+Согласованный снимок включает транспорт и вход Telegram, журнал профиля,
+`workspace/.stt-progress`, FileStore, Artifacts и метаданные Transcription.
+После восстановления сначала сверяют квитанции. Неизвестная отправка ответа
+не разрешает повторную отправку без подтверждения.

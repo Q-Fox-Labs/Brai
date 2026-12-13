@@ -93,3 +93,31 @@ class VoiceRecovery(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(reports, [reports[0]] * 2)
                 self.assertNotIn('Готово', json.dumps(reports, ensure_ascii=False))
                 self.assertEqual(reports[0]['observation']['error_code'], 'DEADLINE_EXCEEDED')
+
+    async def test_provider_outage_survives_restart_and_ack_loss(self):
+        """При успешном резерве первый отказ тоже получает квитанцию Bug Hunt."""
+        from identity.profiles import stt_config
+        from identity.voice_queue import profile_model
+        model = {'modelId':'gigaam-v4-ctc', 'revision':'test', 'profileId':'gigaam_pytorch'}
+        self.assertEqual(profile_model({'stt':stt_config(model)}), model)
+        reports = []
+        request = {'externalIncident':True, 'externalFailure':'GROQ_QUOTA', 'requestId':str(uuid.uuid4())}
+
+        def call(method, params, **kwargs):
+            if params['name'] == 'bug_hunt_report':
+                reports.append(params['args'])
+                if len(reports) == 1:
+                    raise ConnectionError()
+                return {'case_id':str(uuid.uuid4()), 'request_id':params['args']['request_id']}
+            return {'request':request}
+
+        with tempfile.TemporaryDirectory() as directory:
+            for _ in range(3):
+                journal = DeliveryJournal(Path(directory) / 'identity-delivery.sqlite3', 'owner')
+                queue = VoiceQueue(journal, call=call)
+                queue._observe('tools.call', {'name':'transcription_request_get'})
+                queue.flush()
+                await queue.delivery
+            self.assertEqual(len(reports), 2)
+            self.assertEqual(reports[0], reports[1])
+            self.assertEqual(reports[0]['observation']['error_code'], 'GROQ_QUOTA')

@@ -21,7 +21,7 @@ from identity.transcribe import PART_TIMEOUT, main, transcribe_audio, transcribe
 MODEL = {'modelId': 'selected-model', 'revision': 'selected-revision', 'profileId': 'selected-profile'}
 AID = '11111111-1111-4111-8111-111111111111'
 RID = '22222222-2222-4222-8222-222222222222'
-REQUESTED_MODEL = {'route': 'local', 'selection': 'required', 'modelId': MODEL['modelId']}
+REQUESTED_MODEL = {'route': 'groq_first', 'selection': 'required', 'modelId': MODEL['modelId']}
 
 
 def submitted(args, *, state='succeeded'):
@@ -83,7 +83,7 @@ class TranscriptionTests(unittest.TestCase):
         args = self.calls[1][1]['args']
         self.assertEqual(self.calls[1][1]['name'], 'transcription_request_submit')
         self.assertEqual(args['audioArtifactId'], AID)
-        self.assertEqual(args['requestedModel'], {'route':'local', 'selection':'required', 'modelId': MODEL['modelId']})
+        self.assertEqual(args['requestedModel'], {'route':'groq_first', 'selection':'required', 'modelId': MODEL['modelId']})
         self.assertIsNotNone(datetime.fromisoformat(args['deadlineAt']).utcoffset())
         self.assertNotIn('ownerId', args)
         self.assertNotIn('token', json.dumps(self.calls))

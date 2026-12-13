@@ -1,5 +1,6 @@
 // ABOUTME: Выполняет атомарные metadata операции helper в собственном PostgreSQL.
 // ABOUTME: Принимает только owner DTO; dispatch, текст и внешние вызовы здесь отсутствуют.
+import { groqFirst, groqSelector } from '../../runtime/groq.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { assertDto, methodMap } from '#transcription-contracts';
@@ -24,8 +25,8 @@ export function canonicalHash(value: unknown): string {
   return createHash('sha256').update(canonical(value)).digest('hex');
 }
 /** Создаёт immutable локальный snapshot; sha256 исключён из собственного хеша. */
-export function createPolicySnapshot(settings: Metadata): Metadata {
-  const snapshot = { version: settings.policyVersion, defaultLocalModel: settings.defaultLocalModel, externalEnabled: false, allowReplacement: false };
+export function createPolicySnapshot(settings: Metadata, externalEnabled = false): Metadata {
+  const snapshot = { version: settings.policyVersion, defaultLocalModel: settings.defaultLocalModel, externalEnabled, allowReplacement: false };
   return { ...snapshot, sha256: canonicalHash(snapshot) };
 }
 function normalizedInput(input: Metadata): Metadata {
@@ -154,7 +155,7 @@ export function createPostgresStore(pool: Pool, config: StoreConfig) {
       if (existing) { if (existing.input_sha256 !== hash) fail('IDEMPOTENCY_CONFLICT'); return { created: false, request: existing.metadata }; }
       if (params.artifact.ownerId !== principal.ownerId || params.artifact.artifactId.toLowerCase() !== input.audioArtifactId) fail('ARTIFACT_OWNER_MISMATCH');
       const current = await settings(client);
-      if (canonicalHash(params.policySnapshot) !== canonicalHash(createPolicySnapshot(current.settings))) fail('STALE_REVISION');
+      if (canonicalHash(params.policySnapshot) !== canonicalHash(createPolicySnapshot(current.settings, input.requestedModel?.route === 'groq_first'))) fail('STALE_REVISION');
       if (input.requestedModel?.route === 'external') { if (params.selectedModel !== null) fail('MODEL_MISMATCH'); }
       else if (params.selectedModel !== null && ((input.requestedModel && params.selectedModel.modelId !== input.requestedModel.modelId) || (!input.requestedModel && canonicalHash(params.selectedModel) !== canonicalHash(current.settings.defaultLocalModel)))) fail('MODEL_MISMATCH');
       await capacity(client, 2);
@@ -225,14 +226,27 @@ export function createPostgresStore(pool: Pool, config: StoreConfig) {
       }
       if (params.outcome === 'cancelled') fail('STATE_CONFLICT'); // Нынешний in-flight порт не подтверждает остановку.
       const success = params.outcome === 'succeeded';
-      if (success && (params.actualModel === null || canonicalHash(params.actualModel) !== canonicalHash(current.metadata.selectedModel) || params.errorCode !== null)) fail('MODEL_MISMATCH');
+      const external = groqFirst(current.metadata) && !params.externalFailure;
+      if (params.externalFailure && !groqFirst(current.metadata)) fail('MODEL_MISMATCH');
+      const expectedModel = external ? groqSelector : current.metadata.selectedModel;
+      if (success && (params.actualModel === null || canonicalHash(params.actualModel) !== canonicalHash(expectedModel) || params.errorCode !== null)) fail('MODEL_MISMATCH');
       if (success) {
         if (!['available', 'delivery_unknown'].includes(params.resultState)) fail('STATE_CONFLICT');
       } else if (params.resultState !== 'not_ready' || params.resultExpiresAt !== null || params.bufferOwnerInstanceId !== null) fail('STATE_CONFLICT');
       if (['available', 'delivery_unknown'].includes(params.resultState)) {
         if (!params.resultExpiresAt || !params.bufferOwnerInstanceId || (await client.query('SELECT $1::timestamptz<=clock_timestamp() AS expired', [params.resultExpiresAt])).rows[0].expired) fail('INVALID_ARGUMENT');
       } else if (params.resultExpiresAt !== null || params.bufferOwnerInstanceId !== null) fail('STATE_CONFLICT');
+      // Один победитель перехода между здоровым и аварийным состоянием.
+      // Выбор и запись квитанции завершаются в одной транзакции.
+      let externalIncident = false;
+      if (groqFirst(current.metadata) && (success || params.externalFailure)) {
+        const changed = await client.query(
+          'UPDATE transcription.groq_status SET unavailable=$1 WHERE singleton AND unavailable<>$1',
+          [Boolean(params.externalFailure)]);
+        externalIncident = Boolean(params.externalFailure && changed.rowCount);
+      }
       const request = await save(client, current, { ...current.metadata, taskState: params.outcome, actualModel: params.actualModel,
+        ...(params.externalFailure ? {externalFailure:params.externalFailure, externalIncident} : {}),
         usage: params.usage, cost: params.cost, errorCode: params.errorCode, resultState: params.resultState, resultExpiresAt: params.resultExpiresAt, bufferOwnerInstanceId: params.bufferOwnerInstanceId }, now, true);
       record = { ...record, state: params.outcome, actualModel: params.actualModel, usage: params.usage, cost: params.cost, errorCode: params.errorCode, durationMs: params.durationMs, finishedAt: now };
       await saveAttempt(client, record); await terminalHistory(client, request, now);
@@ -316,7 +330,7 @@ export function createPostgresStore(pool: Pool, config: StoreConfig) {
     /** Проверяет наличие owner migration и работоспособность БД; не создаёт таблицы. */
     async ready(): Promise<void> {
       try {
-        const result = await pool.query('SELECT version FROM transcription.migrations WHERE version=2');
+        const result = await pool.query('SELECT version FROM transcription.migrations WHERE version=3');
         if (!result.rowCount) fail('STORAGE_UNAVAILABLE');
       } catch { fail('STORAGE_UNAVAILABLE'); }
     },

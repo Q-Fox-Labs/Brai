@@ -1,14 +1,15 @@
-// ABOUTME: Запускает отключённый внешний исполнитель transcription через JSON-RPC.
-// ABOUTME: Не вызывает провайдеры, не читает credentials и всегда возвращает явную недоступность.
+// ABOUTME: Связывает внешний исполнитель Transcription с закрытым портом Providers.
+// ABOUTME: Без выделенного подключения возвращает явную недоступность.
+import { executeSpeech } from './provider.js';
 import { pathToFileURL } from 'node:url';
 import type { RpcHandlers, RpcMethodMap, RpcServerLimits } from '../../runtime/stdio-rpc.js';
 import { serveRpc } from '../../runtime/stdio-rpc.js';
 import { methodMap, validateDto } from '#transcription-contracts';
 
 type ExternalExecuteParams = Record<string, unknown>;
-type ExternalExecuteResult = { errorCode: 'EXTERNAL_ROUTE_UNAVAILABLE' };
+
 type HealthParams = Record<string, never>;
-type HealthResult = { available: false };
+type HealthResult = { available: boolean };
 type CancelParams = { requestId: string; operationId: string };
 type CancelResult = { accepted: false; stopConfirmed: false };
 
@@ -42,8 +43,12 @@ const methods: RpcMethodMap = Object.fromEntries(
 );
 
 const handlers: RpcHandlers = {
-  execute: (_params: ExternalExecuteParams): ExternalExecuteResult => ({ errorCode: 'EXTERNAL_ROUTE_UNAVAILABLE' }),
-  health: (_params: HealthParams): HealthResult => ({ available: false }),
+  execute: async (params: ExternalExecuteParams) => {
+    if (!params.model) return {errorCode:'EXTERNAL_ROUTE_UNAVAILABLE'};
+    try { return await executeSpeech(params as Parameters<typeof executeSpeech>[0]); }
+    catch { return {errorCode:'GROQ_UNAVAILABLE'}; }
+  },
+  health: (_params: HealthParams): HealthResult => ({ available: Boolean(process.env.TRANSCRIPTION_SPEECH_CONNECTION) }),
   cancel: (_params: CancelParams): CancelResult => ({ accepted: false, stopConfirmed: false }),
 };
 

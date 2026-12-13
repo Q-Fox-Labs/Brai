@@ -69,6 +69,7 @@ class Worker:
         self.peer_released.set()
         self.delivery_journal = None
         self.voice_queue = None
+        self.voice_model = None
         self.delivery_lock = asyncio.Lock()
         self.output_lock = asyncio.Lock()
         self.avatar_tasks = {}
@@ -1212,7 +1213,7 @@ class Worker:
     def _voices(self):
         from .voice_queue import VoiceQueue
         if self.voice_queue is None:
-            self.voice_queue = VoiceQueue(self.delivery_journal)
+            self.voice_queue = VoiceQueue(self.delivery_journal, model=self.voice_model)
         return self.voice_queue
 
     def _delivery_status(self, ident, digest):
@@ -1831,14 +1832,18 @@ async def run(config_path):
     os.environ['BRAI_IDENTITY_MODE'] = 'worker'
     os.environ.pop('BRAI_VOICE_REPLY_EXPERIMENT', None)
     accepted_profile = Path('/opt/brai-profile/profile-config.json')
+    profile = {}
     if accepted_profile.is_file():
         from .native_policy import protected_config
-        if protected_config(accepted_profile).get('brai_voice_reply_experiment') is True:
+        profile = protected_config(accepted_profile)
+        if profile.get('brai_voice_reply_experiment') is True:
             os.environ['BRAI_VOICE_REPLY_EXPERIMENT'] = '1'
     sys.modules['_brai_identity_worker'] = SimpleNamespace(
         call=lambda method, params, timeout: broker_call(method, params, timeout=timeout))
     path, ingress, owner, telegram, egress = load_config(config_path, os.environ)
     worker = Worker(ingress, owner, telegram, publish_delivery_file)
+    from .voice_queue import profile_model
+    worker.voice_model = profile_model(profile)
     worker.release.bootstrap(Path(__file__))
     from .skills import install_policy
     install_policy()

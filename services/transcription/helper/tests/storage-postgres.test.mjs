@@ -48,13 +48,31 @@ test('isolated real PostgreSQL metadata storage', async t => {
       await migrate(owner, env.PGUSER, env.TRANSCRIPTION_TEST_APP_PGUSER, { transactionTimeoutMs: 5000 });
       await migrate(owner, env.PGUSER, env.TRANSCRIPTION_TEST_APP_PGUSER, { transactionTimeoutMs: 5000 });
       await store.ready();
-      assert.equal(await count('migrations'), 2);
-      for (const sql of ['CREATE TABLE transcription.forbidden(id integer)', 'CREATE TABLE public.forbidden(id integer)', 'DROP TABLE transcription.requests', 'TRUNCATE transcription.requests', 'INSERT INTO transcription.migrations(version) VALUES(3)']) {
+      assert.equal(await count('migrations'), 3);
+      for (const sql of ['CREATE TABLE transcription.forbidden(id integer)', 'CREATE TABLE public.forbidden(id integer)', 'DROP TABLE transcription.requests', 'TRUNCATE transcription.requests', 'INSERT INTO transcription.migrations(version) VALUES(4)']) {
         await assert.rejects(app.query(sql), error => error.code === '42501');
       }
       const ownership = (await owner.query("SELECT pg_get_userbyid(relowner) AS role FROM pg_class WHERE relnamespace='transcription'::regnamespace AND relkind='r'")).rows;
       assert.ok(ownership.every(row => row.role === env.PGUSER));
     });
+    await t.test('one report per Groq outage across owners, reset by verified recovery', async () => {
+      await reset();
+      const groq = { modelId: 'whisper-large-v3-turbo', revision: 'v3', profileId: 'groq' };
+      for (const [ownerId, fail, incident] of [['one',true,true],['two',true,false],['two',false,undefined],['two',true,true]]) {
+        const params = accepted(input({ requestedModel: {route:'groq_first',selection:'required',modelId:selector.modelId} }));
+        const user = { ...principal, ownerId, scopeId: ownerId };
+        await store.execute('request.accept', { ...params, principal:user, artifact:{...params.artifact,ownerId},
+          policySnapshot:createPolicySnapshot(settings,true) });
+        const claim = await store.execute('request.claim', { workerId:'worker' });
+        const dispatch = await store.execute('attempt.start', fence(claim));
+        const running = await store.execute('attempt.markRunning', {
+          ...fence(claim, dispatch.attempt.attemptId), expectedRevision:dispatch.request.revision });
+        const finished = await store.execute('attempt.finish', finish(claim, running,
+          fail ? {externalFailure:'GROQ_QUOTA'} : {actualModel:groq}));
+        assert.equal(finished.request.externalIncident, incident);
+      }
+    });
+
     await t.test('concurrent admission records one request and reserves two stable facts', async () => {
       await reset(); const params = input(); const values = await Promise.all(Array.from({ length: 10 }, () => store.execute('request.accept', accepted(params))));
       assert.equal(values.filter(value => value.created).length, 1);
