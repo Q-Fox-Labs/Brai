@@ -10,8 +10,36 @@ export function chatParticipant(chat: AdminChat): string {
   return person?.telegramId || chat.owner.name || chat.owner.telegramId || "Пользователь";
 }
 export type ChatAttachment = { artifactId: string; filename: string; mimeType: string; sizeBytes?: number };
-export type ChatMessage = { id: string; role: "user" | "assistant"; text: string; createdAt: string; authorName?: string; authorUsername?: string; attachments?: ChatAttachment[]; attachmentState?: string; messageType?: string; editedAt?: string | null; richMessage?: unknown; deleted?: boolean };
+export type TelegramEntity = { type: string; offset: number; length: number; url?: string; language?: string };
+export type ChatMessage = {
+  id: string; role: "user" | "assistant"; text: string; createdAt: string; authorName?: string; authorUsername?: string;
+  attachments?: ChatAttachment[]; attachmentState?: string; messageType?: string; editedAt?: string | null; richMessage?: unknown; deleted?: boolean;
+  presentation?: { entities?: TelegramEntity[]; mediaGroupId?: string; captionAboveMedia?: boolean; mediaSpoiler?: boolean };
+};
 export type ChatPage = { source?: "telegram"; messages: ChatMessage[]; nextCursor: string | null; updatesCursor?: string };
+
+/** Собирает уже загруженные сообщения одного чата по подтверждённому Telegram media_group_id. */
+export function groupAdminMessages(messages: ChatMessage[]): ChatMessage[][] {
+  const groups = new Map<string, ChatMessage[]>();
+  const timeline: ChatMessage[][] = [];
+  for (const message of messages) {
+    if (message.deleted) continue;
+    const groupId = message.presentation?.mediaGroupId;
+    if (groupId) {
+      const key = JSON.stringify([message.id.startsWith("-"), message.role, groupId]);
+      const group = groups.get(key);
+      if (group) group.push(message);
+      else {
+        const album = [message];
+        groups.set(key, album);
+        timeline.push(album);
+      }
+    } else if (message.text.length || message.richMessage || message.attachments?.length || message.attachmentState === "pending") {
+      timeline.push([message]);
+    }
+  }
+  return timeline;
+}
 
 /** Отказ HTTP; 401/403 прекращают просмотр и удаляют уже показанные данные. */
 export class AdminChatError extends Error {

@@ -84,7 +84,10 @@ export function createTelegramChatRead({ root, uid, snapshot }) {
           authorName: row.name, authorUsername: row.username,
           telegramId: retired && Number(row.telegram_id) < 0 ? String(archiveBoundary + Number(row.telegram_id)) : row.telegram_id,
           messageType: row.kind,
-          editedAt: row.edited || null, deleted: row.deleted === 1, ...(row.rich && row.rich !== 'null' ? { richMessage: JSON.parse(row.rich) } : {}), attachments: JSON.parse(row.attachments).map(ref).filter(Boolean),
+          editedAt: row.edited || null, deleted: row.deleted === 1,
+          ...(row.rich && row.rich !== 'null' ? { richMessage: JSON.parse(row.rich) } : {}),
+          ...(row.presentation && row.presentation !== '{}' && row.deleted !== 1 ? { presentation: JSON.parse(row.presentation) } : {}),
+          attachments: JSON.parse(row.attachments).map(ref).filter(Boolean),
           attachmentState: 'none', chat: row.chat, thread: row.thread
         })), nextCursor: next, updatesCursor };
       }, { databaseName: 'telegram.sqlite3' });

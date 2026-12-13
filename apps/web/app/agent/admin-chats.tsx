@@ -3,8 +3,9 @@
 // ABOUTME: Опрос читает Hermes через административный API и не отправляет сообщения пользователям.
 import { useEffect, useRef, useState } from "react";
 import WorkspaceFrame from "../shell/workspace-frame";
+import TelegramEntities from "./telegram-entities";
 import TelegramRichMessage from "./telegram-rich";
-import { AdminChatError, chatParticipant, adminChatKey, latestAdminChat, loadAdminChats, mergeAdminMessages, readAdminChat, selectedChatUnavailable, type AdminChat, type ChatMessage, type ChatAttachment, type ChatOwner } from "./admin-chat-client";
+import { AdminChatError, chatParticipant, adminChatKey, groupAdminMessages, latestAdminChat, loadAdminChats, mergeAdminMessages, readAdminChat, selectedChatUnavailable, type AdminChat, type ChatMessage, type ChatAttachment, type ChatOwner } from "./admin-chat-client";
 import "./telegram-observer.css";
 
 type History = { key: string; messages: ChatMessage[]; cursor: string | null; updatesCursor?: string };
@@ -31,34 +32,51 @@ function fileSize(bytes: number | undefined): string {
 }
 
 /** Показывает оригинал медиа и отдельную ссылку на скачивание через проверку доступа. */
-function MessageAttachment({ file, owner }: { file: ChatAttachment; owner: string }) {
+function MessageAttachment({ file, owner, message }: { file: ChatAttachment; owner: string; message: ChatMessage }) {
   const [failed, setFailed] = useState(false), [attempt, setAttempt] = useState(0);
+  const [revealed, setRevealed] = useState(false);
   const download = "/api/admin?" + new URLSearchParams({ operation: "admin-artifacts-download", userId: owner, artifactId: file.artifactId });
   const preview = download + "&preview=1";
   const mime = file.mimeType.toLowerCase().split(";", 1)[0].trim();
   const image = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"].includes(mime);
   const audio = ["audio/ogg", "audio/opus", "audio/mpeg", "audio/mp4", "audio/x-m4a", "audio/webm", "audio/wav", "audio/x-wav", "audio/flac"].includes(mime);
   const video = ["video/mp4", "video/webm", "video/ogg"].includes(mime);
+  const inline = (image || video) && ["photo", "video", "video_note", "animation", "sticker"].includes(message.messageType ?? "");
+  const hidden = !revealed && message.presentation?.mediaSpoiler && (image || video);
   const type = image ? "Изображение" : audio ? "Аудиозапись" : video ? "Видео" : (/\.([a-z0-9]{1,8})$/i.exec(file.filename)?.[1].toUpperCase() || "Файл");
-  return <figure className="tg-attachment">
-    {!failed && image && <a className="tg-media-preview" href={download + "&preview=1"} target="_blank" rel="noopener noreferrer" aria-label={`Открыть изображение ${file.filename}`}><img key={attempt} src={preview} alt={file.filename} loading="lazy" onError={() => setFailed(true)} /></a>}
+  return <figure className="tg-attachment" data-media={inline ? message.messageType : undefined}>
+    {hidden && <button className="tg-media-spoiler" type="button" onClick={() => setRevealed(true)}>Показать вложение</button>}
+    {!hidden && !failed && image && <a className="tg-media-preview" href={preview} target="_blank" rel="noopener noreferrer" aria-label={`Открыть изображение ${file.filename}`}><img key={attempt} src={preview} alt={file.filename} loading="lazy" onError={() => setFailed(true)} /></a>}
     {!failed && audio && <audio key={attempt} controls preload="metadata" src={preview} aria-label={`Аудиозапись ${file.filename}`} onError={() => setFailed(true)} />}
-    {!failed && video && <video key={attempt} controls playsInline preload="metadata" src={preview} aria-label={`Видео ${file.filename}`} onError={() => setFailed(true)} />}
+    {!hidden && !failed && video && <video key={attempt} controls playsInline preload="metadata" src={preview} aria-label={`Видео ${file.filename}`} onError={() => setFailed(true)} />}
     {failed && <div className="tg-media-error" role="status">Не удалось открыть медиа. Можно скачать файл или <button type="button" onClick={() => { setFailed(false); setAttempt(value => value + 1); }}>повторить</button>.</div>}
-    <figcaption><a className="tg-file-card" href={download} download={file.filename} aria-label={`Скачать ${file.filename}`}>
+    {inline && !failed ? !hidden && <a className="tg-media-download" href={download} download={file.filename} aria-label={`Скачать ${file.filename}`}>↓</a> : <figcaption><a className="tg-file-card" href={download} download={file.filename} aria-label={`Скачать ${file.filename}`}>
       <span className="tg-file-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8Z" /><path d="M14 3v5h5M8 13h8M8 17h5" /></svg></span>
       <span className="tg-file-copy"><strong>{file.filename}</strong><span>{[type, fileSize(file.sizeBytes)].filter(Boolean).join(" · ")}</span></span>
       <span className="tg-file-download" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4" /></svg><span>Скачать</span></span>
-    </a></figcaption>
+    </a></figcaption>}
   </figure>;
 }
 
-/** Показывает фактический text/caption Telegram без Markdown и преобразований строки. */
-export function AdminMessageBody({ message, owner }: { message: ChatMessage; owner: string }) {
-  const files = message.attachments ?? [];
-  return <>{message.richMessage ? <TelegramRichMessage value={message.richMessage} hasAttachments={files.length > 0} /> : message.text.length > 0 && <div className="tg-text">{message.text}</div>}
-    {files.length > 0 && <div className="tg-attachments">{files.map(file => <MessageAttachment key={file.artifactId} file={file} owner={owner} />)}</div>}
-    {!files.length && message.attachmentState === "pending" && <p className="tg-muted" role="status">Вложение пока недоступно.</p>}
+/** Сохраняет подписи отдельных элементов и положение общей подписи относительно альбома. */
+export function AdminMessageBody({ message, owner, album = [message] }: { message: ChatMessage; owner: string; album?: ChatMessage[] }) {
+  const captions = album.filter(item => item.text || item.richMessage);
+  const media = album.filter(item => item.attachments?.length || item.attachmentState === "pending");
+  const grid = !!message.presentation?.mediaGroupId && media.length > 1
+    && media.every(item => item.messageType === "photo" || item.messageType === "video");
+  const caption = (item: ChatMessage) => <div className="tg-text" key={item.id}>
+    {item.richMessage
+      ? <TelegramRichMessage value={item.richMessage} hasAttachments={!!item.attachments?.length} fallback={item.text} />
+      : <TelegramEntities text={item.text} entities={item.presentation?.entities} />}
+  </div>;
+  return <>
+    {(media.length ? captions.filter(item => item.richMessage || item.presentation?.captionAboveMedia) : captions).map(caption)}
+    {media.length > 0 && <div className={grid ? "tg-attachments tg-album" : "tg-attachments"}>{media.flatMap(item =>
+      item.attachments?.length
+        ? item.attachments.map(file => <MessageAttachment key={item.id + ":" + file.artifactId} file={file} owner={owner} message={item} />)
+        : [<p className="tg-muted tg-media-missing" role="status" key={item.id}>Вложение пока недоступно.</p>],
+    )}</div>}
+    {media.length > 0 && captions.filter(item => !item.richMessage && !item.presentation?.captionAboveMedia).map(caption)}
   </>;
 }
 
@@ -133,7 +151,12 @@ export default function AdminChats({ userId, active, onUnauthorized, source, emb
         const page = await (source?.latest ?? latestAdminChat)(chat, previous.messages.at(-1)?.id, controller.signal, previous.updatesCursor);
         if (controller.signal.aborted || deniedRef.current) return;
         const current = historyRef.current;
-        if (!follow.current) setNewCount(count => count + page.messages.filter(message => !message.deleted && (message.text.length > 0 || !!message.richMessage || !!message.attachments?.length || message.attachmentState === "pending") && !current.messages.some(old => old.id === message.id)).length);
+        if (!follow.current) {
+          const existing = new Set(current.messages.map(message => message.id));
+          const additions = groupAdminMessages(mergeAdminMessages(current.messages, page.messages))
+            .filter(group => group.every(message => !existing.has(message.id))).length;
+          if (additions) setNewCount(count => count + additions);
+        }
         saveHistory({ key: selectedKey, messages: mergeAdminMessages(current.messages, page.messages), cursor: current.messages.length ? current.cursor : page.nextCursor, updatesCursor: page.updatesCursor ?? current.updatesCursor });
         setMessageError(""); setConnected(true);
       } catch (error) {
@@ -173,9 +196,13 @@ export default function AdminChats({ userId, active, onUnauthorized, source, emb
           {shown.cursor && <button type="button" className="tg-older" disabled={loading} onClick={() => { void older(); }}>Показать более ранние</button>}
           {loading && !shown.messages.length && <p className="tg-muted" role="status">Загружаем сообщения…</p>}
           {!loading && connected && !messageError && !shown.messages.length && <p className="tg-muted" role="status">Точная копия прежней переписки отсутствует. Новые сообщения появятся здесь автоматически. Ранее сохранённые файлы доступны в <a href="/admin">Админке</a>.</p>}
-          {shown.messages.filter(message => !message.deleted && (message.text.length > 0 || !!message.richMessage || !!message.attachments?.length || message.attachmentState === "pending")).map(message => <article className="tg-message" data-direction={message.role === "user" ? "in" : "out"} key={message.id}>
-            <div className="tg-message-meta"><strong>{message.role === "assistant" ? "Brai" : [message.authorName, message.authorUsername ? "@" + message.authorUsername : ""].filter(Boolean).join(" · ") || chatParticipant(selected)}</strong><time>{time(message.createdAt)}</time></div><AdminMessageBody message={message} owner={selected.owner.id} />
-          </article>)}
+          {groupAdminMessages(shown.messages).map(album => {
+            const message = album[0];
+            return <article className="tg-message" data-direction={message.role === "user" ? "in" : "out"} key={message.id}>
+              <div className="tg-message-meta"><strong>{message.role === "assistant" ? "Brai" : [message.authorName, message.authorUsername ? "@" + message.authorUsername : ""].filter(Boolean).join(" · ") || chatParticipant(selected)}</strong><time>{time(message.createdAt)}</time>{album.some(item => item.editedAt) && <span>изменено</span>}</div>
+              <AdminMessageBody message={message} owner={selected.owner.id} album={album} />
+            </article>;
+          })}
         </div>}
       </div>
       {newCount > 0 && <button type="button" className="tg-new" onClick={() => { follow.current = true; setNewCount(0); if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; }}>Новые сообщения: {newCount} ↓</button>}
