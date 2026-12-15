@@ -19,8 +19,9 @@ export function functionalScenario(o:Observation):Scenario|undefined {
  if(o.component_id!=="hermes"||reportTarget(o)!=="DEV"||o.error_code!=="TypeError")return;
  if(!/^Отправить голосовое(?: сообщение)? без подписи в Telegram[.]?$/iu.test(o.operation.trim())||
     /\b(?:RELEASE|PROD)\b/iu.test([o.operation,o.observed,o.expected,o.title,o.steps,o.diagnostic_text].join(" "))||
-    /(?:отключ|выключ|отсутств|не распознан|без расшифровки)/iu.test([o.observed,o.title,o.steps,o.diagnostic_text].join(" "))||
-    !/gateway\/run_inbound\.py:\d+ TypeError: sequence item 0: expected str instance, NoneType found/u.test(o.observed)||
+    !/^DEV Telegram(?:: обработка голосового сообщения прерывается в run_inbound)?$/iu.test(o.title.trim())||
+    (o.steps?.trim()&&!/^Расшифровка готова[.]?$/iu.test(o.steps.trim()))||o.diagnostic_text?.trim()||
+    !/^(?:Вместо ответа общее предупреждение[.] В журнале )?gateway\/run_inbound\.py:\d+ TypeError: sequence item 0: expected str instance, NoneType found[.]?$/u.test(o.observed.trim())||
     !/^текст распознанной речи передан агенту[.]?$/iu.test(o.expected.trim()))return;
  return voice;
 }
@@ -82,16 +83,19 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
     const row=await call("get",{case_id:m.id,limit:1});
     const hints=(row.hints as {review:ReviewHints}).review;
     const c=row.case as {id:string;component_id:string;revision:number;review_state:string};
-    const finding=row.investigation as {state:string;id?:string;applicability:string;result?:CurrentCheck["result"]};
+    const finding=row.investigation as {state:string;prior_provisional_id?:string;id?:string;applicability:string;result?:CurrentCheck["result"]};
     if(c.id!==m.id||c.revision!==m.revision||c.component_id!==set.component||c.review_state==="archived"||
        hints.binding!==m.binding||hints.scenario!==voice||hints.target!==set.target||set.component!=="hermes"||!hints.owner_scope)continue;
+    const own=finding.applicability==="exact"?finding.prior_provisional_id:finding.id;
     if(finding.state==="processed"){
-     if(finding.applicability!=="investigated"||!finding.id||finding.id!==m.previous_investigation_id||
-        finding.result?.verdict==="superseded"||(finding.result?.verdict!=="insufficient_evidence"&&finding.result?.scope.commit_sha===set.current_commit))continue;
+     if(!own||own!==m.previous_investigation_id)continue;
+     if(finding.applicability==="investigated"){
+      if(finding.result?.verdict==="superseded"||(finding.result?.verdict!=="insufficient_evidence"&&finding.result?.scope.commit_sha===set.current_commit))continue;
+     }else if(finding.applicability!=="exact"||finding.result?.scope.commit_sha===set.current_commit)continue;
     }else if(!["pending","failed"].includes(finding.state))continue;
     const key=JSON.stringify([hints.owner_scope,hints.scenario,hints.excluded?m.id:null]);
     const group=groups.get(key)??{scenario:hints.scenario,component:set.component,commit:set.current_commit,covered:[]};
-    group.covered.push({id:m.id,revision:m.revision,binding:m.binding,...(finding.state==="processed"?{previous_investigation_id:finding.id}:{})});
+    group.covered.push({id:m.id,revision:m.revision,binding:m.binding,...(finding.state==="processed"?{previous_investigation_id:own}:{})});
     groups.set(key,group);
    } catch {failed++;}
   }

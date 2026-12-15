@@ -15,13 +15,15 @@ const member=(owner_scope,extra={})=>({id:randomUUID(),revision:1,component:'her
  scenario,target:'DEV',related:[],group_id:null,excluded:false,suspected_type:null,suspected_impact:null,...extra});
 test('recognizes a specific functional claim, never the title alone',async()=>{
  assert.ok(scenario);
- for(const change of [{operation:input.operation+' при отключённом распознавании'},
+ for(const change of [{steps:'Расшифровка не готова, начинаем первое распознавание'},
+  {diagnostic_text:'Без расшифровки'},{observed:'Другой сценарий '+input.observed},{operation:input.operation+' при отключённом распознавании'},
   {observed:'На RELEASE '+input.observed},{title:'RELEASE Telegram'},{observed:'HTTP 503'},{expected:'Другое'},{operation:'Фото'},{error_code:'OTHER'}])
   assert.equal(functionalScenario({...input,...change}),undefined);
  assert.equal(await installedProbe(scenario,{...installed,payloads:{hermes:'/tmp/foreign'}}),null);
 });
 test('one probe across groups, separate proofs per owner, only individually matched cases',async()=>{
- const rows=[member('x'),member('x'),member('y'),member('x',{scenario:undefined})];
+ const prior=randomUUID();
+ const rows=[member('x',{previous_investigation_id:prior}),member('x'),member('y'),member('x',{scenario:undefined})];
  const sets=currentReviewSets(rows,installed);
  sets.find(s=>s.members[0].id===rows[3].id).members[0].scenario=scenario;
  const jobs=new Map(),finished=[];
@@ -29,9 +31,12 @@ test('one probe across groups, separate proofs per owner, only individually matc
  const call=async(op,data)=>{
   if(op==='get'){
    const row=rows.find(c=>c.id===data.case_id);
-   return {case:{id:row.id,revision:1,component_id:'hermes',review_state:'new'},investigation:{state:'pending'},hints:{review:row}};
+   return {case:{id:row.id,revision:1,component_id:'hermes',review_state:'new'},investigation:row===rows[0]?{
+    state:'processed',applicability:'exact',prior_provisional_id:prior,id:randomUUID(),
+    result:{verdict:'confirmed',scope:{commit_sha:'c'.repeat(40)},evidence:[]}}:{state:'pending'},hints:{review:row}};
   }
   if(op==='investigation_claim'){
+   if(data.case_id===rows[0].id)assert.equal(data.previous_investigation_id,prior);
    const id=randomUUID();
    jobs.set(id,data);
    return {state:'running',case_id:data.case_id,case_revision:1,investigation_id:id};

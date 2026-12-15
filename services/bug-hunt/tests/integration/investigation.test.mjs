@@ -348,12 +348,12 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal(prior.prior_provisional_id,secondOpen.investigation_id);
   assert.equal(prior.applicability,'exact');
   const invokeBatch=(op,args)=>op==='list'?Promise.resolve({items:[{id:open.case_id,revision:1,review_state:'new',component_id:'hermes',registered_at:new Date().toISOString()}],next_cursor:null}):invokeCurrent(op,args);
-  const installed={environment:"DEV",components:{hermes:input.observation.commit_sha}};
-  const plan=await snapshotQueue(invokeBatch,new Date(),undefined,installed);
+  const exactInstallation={environment:"DEV",components:{hermes:input.observation.commit_sha}};
+  const plan=await snapshotQueue(invokeBatch,new Date(),undefined,exactInstallation);
   const repeatedBatch=await runBatch(invokeBatch,plan,{failed_components:[],components_without_reader:[],diagnostics:{}},1,
-   ()=>assert.fail(),()=>assert.fail(),randomUUID(),installed);
+   ()=>assert.fail(),()=>assert.fail(),randomUUID(),exactInstallation);
   assert.equal(repeatedBatch.reused,1);
-  assert.equal((await snapshotQueue(invokeBatch,new Date(),undefined,installed)).review_sets.length,0);
+  assert.equal((await snapshotQueue(invokeBatch,new Date(),undefined,exactInstallation)).review_sets.length,0);
   const members=await store.operatorProblems(reviewer,{action:"problem-cases",problem_id:proven.case_id});
   assert.deepEqual(new Set(members.items.map(item=>item.id)),new Set([open.case_id,proven.case_id]));
 
