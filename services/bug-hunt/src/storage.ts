@@ -186,7 +186,7 @@ export function createStore(pool:Pool,options:Options) {
     FROM diagnostics i JOIN bug_case c ON c.id=i.case_id AND c.revision=i.case_revision
     JOIN report original ON (original.case_id,original.owner_id,original.installation_id)=(c.id,c.owner_id,c.installation_id)
     WHERE i.state='completed'
-      AND i.signature_hash=$3 AND i.signature_canonical=$4 AND (i.result->'scope') @> $5::jsonb AND c.review_state <> 'archived'
+      AND NOT EXISTS (SELECT FROM rechecks x WHERE x.id=i.id) AND i.signature_hash=$3 AND i.signature_canonical=$4 AND (i.result->'scope') @> $5::jsonb AND c.review_state <> 'archived'
     ORDER BY i.finished_at DESC,i.id DESC LIMIT 1`,[installationId,row.owner_id,signature.hash,signature.canonical,JSON.stringify(reportedVersions(observation))]);
   if (known?.rowCount){
    const {source_observation,...finding}=known.rows[0];
@@ -354,12 +354,13 @@ export function createStore(pool:Pool,options:Options) {
     try {seal=JSON.parse(seals[0].fact);}catch {throw new Fault("INVALID_ARGUMENT");}
     if(seal?.check_id!==row.batch_id || seal?.proof_hash!==row.current_check.proof_hash)throw new Fault("INVALID_ARGUMENT");
    }
-   const state = result ? "completed" : "failed";
+   // Недоказанный вывод завершает только попытку. Исторические записи доступны для уточнения.
+   const state = result && result.verdict!=="insufficient_evidence" ? "completed" : "failed";
    // Свидетельство одной регистрации не устанавливает причину другого запроса с теми же параметрами.
    const eventBound = result?.evidence.some(fact=>fact.source===requestWitnessSource||fact.source===currentCheckSource);
-   const signature = result && !eventBound && result.verdict !== "obsolete" && result.verdict !== "insufficient_evidence" && matchesInvestigatedVersion(row.observation, result)
+   const signature = state==="completed" && result && !eventBound && result.verdict !== "obsolete" && matchesInvestigatedVersion(row.observation, result)
     ? exactSignature(installationId,row.owner_id,row.observation) : null;
-   await appendDiagnostic(db,{...p,ownerId:row.owner_id},"diagnostic-result",row.id,{state,result,...("total_tokens" in input ? {total_tokens:input.total_tokens} : {}),signature_hash:signature?.hash??null,signature_canonical:signature?.canonical??null});
+   await appendDiagnostic(db,{...p,ownerId:row.owner_id},"diagnostic-result",row.id,{state,result:state==="completed"?result:null,...(result?.verdict==="insufficient_evidence"?{reason:"unverified",attempt:result}:{}),...("total_tokens" in input ? {total_tokens:input.total_tokens} : {}),signature_hash:signature?.hash??null,signature_canonical:signature?.canonical??null});
    return {investigation_id:row.id,case_id:row.case_id,state};
   });
  }

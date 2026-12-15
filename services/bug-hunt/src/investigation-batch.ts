@@ -251,12 +251,8 @@ export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticB
   }
   const missingDiagnostics="unavailable" in diagnostics;
   if (!job.projection) {
-   await call("investigation_complete",{request_id:randomUUID(),investigation_id:job.investigation_id,result:{
-    verdict:"insufficient_evidence",
-    description:"После фильтрации в карточке не осталось описания, доступного расследователю. Для продолжения Bug Hunt сверяет новые привязанные к операции записи журнала и выводы по точным повторам.",
-    scope:{},evidence:[],
-   }});
-   return missingDiagnostics?"completed_without_diagnostics":"completed";
+   await call("investigation_fail",{request_id:randomUUID(),investigation_id:job.investigation_id});
+   return "failed";
   }
   let dispatched=false;
   try {

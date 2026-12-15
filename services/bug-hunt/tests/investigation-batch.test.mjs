@@ -52,6 +52,7 @@ test("batch bounds model overlap, handles exact repeats and leaves unknown outco
   if (operation==="investigation_claim") {
    return {state:"running",replayed:false,investigation_id:id,case_revision:1,projection:id==="unknown"?null:"safe technical details"};
   }
+  if(operation==="investigation_fail" && args.investigation_id==="unknown")return {state:"failed"};
   if (operation==="investigation_complete") {
    completed.push([args.investigation_id,args.result]);
    return {state:"completed"};
@@ -78,12 +79,9 @@ test("batch bounds model overlap, handles exact repeats and leaves unknown outco
   return "failed";
  });
  assert.deepEqual(started.slice().sort(),["a","b","c","read-failed","unsupported"]);
- assert.deepEqual(completed.map(([id])=>id).sort(),["repeat","unknown"]);
- const missing=completed.find(([id])=>id==="unknown")[1];
- assert.equal(missing.verdict,"insufficient_evidence");
- assert.match(missing.description,/После фильтрации/);
+ assert.deepEqual(completed.map(([id])=>id).sort(),["repeat"]);
  assert.ok(providerChecks>1);
- assert.deepEqual(outcome,{as_of:"now",examined:9,candidates:8,reused:1,completed:4,completed_without_diagnostics:3,failed:1,skipped:1,unresolved:2,blocked:0,model_started:5,model_peak:2,blocked_code:null});
+ assert.deepEqual(outcome,{as_of:"now",examined:9,candidates:8,reused:1,completed:3,completed_without_diagnostics:2,failed:2,skipped:1,unresolved:2,blocked:0,model_started:5,model_peak:2,blocked_code:null});
 });
 
 

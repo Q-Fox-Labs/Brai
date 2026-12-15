@@ -213,9 +213,8 @@ async function resolve(job:{investigation_id:string;component:string|null;projec
   // AIDEV-NOTE: Описание очевидца помогает сформулировать проверку. Без прочитанных фактов оно не подтверждает исход.
   const evidence=available ? diagnostics.facts.map(fact=>({source:"ansible:read_brai_bug_hunt_diagnostics",
    observed_at:diagnostics.observed_at,fact:JSON.stringify({since:diagnostics.since,until:diagnostics.until,fact})})) : [];
-  const result = hasDirectEvidence && answer.verdict==="confirmed"
-   ? {verdict:answer.verdict,description:answer.description,...(answer.advice?{advice:answer.advice}:{}),scope:verifiedScope,evidence}
-   : {verdict:"insufficient_evidence",description:answer.description,scope:{},evidence};
+  if(!hasDirectEvidence || answer.verdict!=="confirmed")return await finish("fail");
+  const result={verdict:answer.verdict,description:answer.description,...(answer.advice?{advice:answer.advice}:{}),scope:verifiedScope,evidence};
   try {validateInvestigation("complete",{request_id,investigation_id:job.investigation_id,result});}
   catch {return await finish("fail");}
   return await finish("complete",result);

@@ -117,17 +117,6 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   await assert.rejects(store.remediation(reviewer,{...prepare,priority:"low",request_id:randomUUID()}),{code:"REVISION_CONFLICT"});
   assert.equal(task.investigation_id,job.investigation_id);
   await assert.rejects(store.readRemediation(other,receipt.case_id),{code:"NOT_FOUND"});
-  const installed={action:"installed",request_id:randomUUID(),case_id:receipt.case_id,task_id:task.task_id,
-   change_ref:"fixture-change",installed_version:"fixture-release",verification:"Read now returns ready on the installed fixture."};
-  await assert.rejects(store.remediation(reviewer,{...installed,task_id:randomUUID()}),{code:"REVISION_CONFLICT"});
-  await store.remediation(reviewer,installed);
-  assert.equal((await store.remediation(reviewer,installed)).replayed,true);
-  assert.equal((await store.readRemediation(principal,receipt.case_id)).installation.installed_version,"fixture-release");
-  assert.ok((await store.readInvestigationCard(service,{case_id:receipt.case_id})).hints.review.installed_at);
-  assert.equal((await store.list(principal,{stage:"recheck"},false)).items[0].id,receipt.case_id);
-  assert.equal((await store.list(other,{stage:"recheck"},false)).total,0);
-  await assert.rejects(store.remediation(reviewer,{...installed,verification:"different"}),{code:"IDEMPOTENCY_CONFLICT"});
-  assert.equal('investigation' in await store.get(principal,{case_id:receipt.case_id}),false);
   const secondInput = {...input,request_id:randomUUID()};
   const second = await store.report(principal,secondInput,noEvidence);
   const known = await store.investigationForReport(principal,second.case_id,secondInput);
@@ -138,6 +127,18 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   const legacy=await store.readRemediation(principal,second.case_id,true);
   assert.equal(legacy.state,"prepared");
   assert.equal(Object.hasOwn(legacy,"priority"),false);
+  const installed={action:"installed",request_id:randomUUID(),case_id:receipt.case_id,task_id:task.task_id,
+   change_ref:"fixture-change",installed_version:"fixture-release",verification:"Read now returns ready on the installed fixture."};
+  await assert.rejects(store.remediation(reviewer,{...installed,task_id:randomUUID()}),{code:"REVISION_CONFLICT"});
+  await store.remediation(reviewer,installed);
+  assert.equal((await store.remediation(reviewer,installed)).replayed,true);
+  assert.equal((await store.readRemediation(principal,receipt.case_id)).installation.installed_version,"fixture-release");
+  assert.ok((await store.readInvestigationCard(service,{case_id:receipt.case_id})).hints.review.installed_at);
+  assert.equal((await store.list(principal,{stage:"recheck"},false)).items[0].id,receipt.case_id);
+  assert.equal((await store.list(other,{stage:"recheck"},false)).total,0);
+  assert.notEqual((await store.investigationForReport(principal,second.case_id,secondInput)).applicability,'exact');
+  await assert.rejects(store.remediation(reviewer,{...installed,verification:"different"}),{code:"IDEMPOTENCY_CONFLICT"});
+  assert.equal('investigation' in await store.get(principal,{case_id:receipt.case_id}),false);
   const changedInput = {request_id:randomUUID(),observation:{...input.observation,commit_sha:'b'.repeat(40)}};
   const changed = await store.report(principal,changedInput,noEvidence);
   assert.equal((await store.investigationForReport(principal,changed.case_id,changedInput)).applicability,'none');
@@ -207,7 +208,7 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
 
   for (const [index, change] of [
    {scope:{commit_sha:'f'.repeat(40)}},
-   {verdict:'insufficient_evidence'},
+
   ].entries()) {
    const observation={...input.observation,operation:'scoped advice '+index};
    const record=await store.report(principal,{request_id:randomUUID(),observation},noEvidence);
@@ -350,14 +351,25 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   const claimOpen=extra=>store.claimInvestigation(service,{case_id:open.case_id,request_id:randomUUID(),batch_id:randomUUID(),...extra});
   const firstOpen=await claimOpen({});
   const insufficient={verdict:"insufficient_evidence",scope:{},description:"No event",evidence:[]};
-  await store.finishInvestigation(service,"complete",{request_id:randomUUID(),investigation_id:firstOpen.investigation_id,result:insufficient});
+  const rejected=await store.finishInvestigation(service,"complete",{request_id:randomUUID(),investigation_id:firstOpen.investigation_id,result:insufficient});
+  assert.equal(rejected.state,"failed");
+  assert.equal((await store.readInvestigationCard(service,{case_id:open.case_id})).investigation.state,"failed");
+  // Восстанавливаем формат сохранённого старой версией вывода только в одноразовой базе.
+  const legacyOpen=async job=>owner.query(`INSERT INTO verification_mutation
+   (installation_id,owner_id,actor_id,operation,request_id,input_hash,result)
+   SELECT installation_id,owner_id,actor_id,'diagnostic-result',request_id,input_hash,
+     jsonb_build_object('state','completed','result',$2::jsonb,'at',clock_timestamp())
+   FROM verification_mutation WHERE operation='diagnostic-job' AND request_id=$1`,
+   [job.investigation_id,JSON.stringify(insufficient)]);
+  const initialLegacy=await claimOpen({});
+  await legacyOpen(initialLegacy);
   assert.equal((await claimOpen({})).state,"no_work");
   assert.equal((await claimOpen({previous_investigation_id:randomUUID()})).state,"no_work");
-  const repeatClaim={previous_investigation_id:firstOpen.investigation_id};
+  const repeatClaim={previous_investigation_id:initialLegacy.investigation_id};
   const concurrently=await Promise.all([claimOpen(repeatClaim),claimOpen(repeatClaim)]);
   assert.equal(concurrently.filter(j=>j.state==="running").length,1);
   const secondOpen=concurrently.find(j=>j.state==="running");
-  await store.finishInvestigation(service,"complete",{request_id:randomUUID(),investigation_id:secondOpen.investigation_id,result:insufficient});
+  await legacyOpen(secondOpen);
   assert.equal((await claimOpen(repeatClaim)).state,"no_work");
   const proven=await store.report(principal,{...openInput,request_id:randomUUID()},noEvidence);
   const proofJob=await store.claimInvestigation(service,{case_id:proven.case_id,request_id:randomUUID()});
