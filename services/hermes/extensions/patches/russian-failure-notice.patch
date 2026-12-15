@@ -51,16 +51,11 @@ diff --git a/gateway/run_turn.py b/gateway/run_turn.py
                  # Re-point the Telegram topic binding at the fresh session, or the binding-heal walk
                  # switches the next message back onto the bloated child and re-triggers exhaustion
                  # forever. No-op on non-topic lanes.
-@@ -1927,6 +1961,18 @@
+@@ -1927,6 +1961,13 @@
              response = ""
 
          adapter = self._delivery_adapter_for(source)
 +        # AIDEV-NOTE: обработать ошибку до озвучивания и финальной доставки.
-+        # Служебная строка прерывания не является частью ответа модели.
-+        interrupted = (agent_result.get("interrupted") and isinstance(response, str)
-+                       and response.lstrip().startswith(("Operation interrupted:", "Operation interrupted during retry ")))
-+        if interrupted and not agent_result.get("failed"):
-+            response = "⚠️ Обработка запроса прервалась. Если ответ ещё нужен, напишите «продолжай»."
 +        telegram_failure = (agent_result.get("failed") or
 +                            (agent_result.get("partial") and agent_result.get("error")))
 +        if telegram_failure:
@@ -106,7 +101,7 @@ diff --git a/gateway/run_turn.py b/gateway/run_turn.py
 diff --git a/gateway/run_turn_runner.py b/gateway/run_turn_runner.py
 --- a/gateway/run_turn_runner.py
 +++ b/gateway/run_turn_runner.py
-@@ -1721,7 +1721,12 @@
+@@ -1721,7 +1721,14 @@
              from agent.notification_presentation import notification_turn
              import brai_files
              with notification_turn(agent, muted=ctx.mute_notification_reply, session_id=ctx.session_id or ""), brai_files.inbound_handoff(ctx.source, ctx.inbound_message_id, inline_images=getattr(self, "_brai_inline_images", ())):
@@ -116,16 +111,18 @@ diff --git a/gateway/run_turn_runner.py b/gateway/run_turn_runner.py
 +                    with suppress(Exception):
 +                        from gateway.russian_failure_notice import connection_kind
 +                        result["brai_connection_kind"] = connection_kind(getattr(agent, "provider", None), getattr(agent, "base_url", None))
++                from gateway.russian_failure_notice import localize_interruption
++                localize_interruption(result)
 +                return result
          finally:
              unregister_gateway_notify(session_key)
              # Cancel pending clarify entries so blocked agent threads don't hang past the end of the
-@@ -1979,6 +1984,12 @@
+@@ -1979,6 +1986,12 @@
              "tools": ctx.tools_holder[0] or [],
              "history_offset": history_offset, "compacted_in_place": compacted_in_place, "session_id": effective_session_id,
              **usage,
 +            **{key: result[key] for key in (
-+                "brai_connection_kind", "brai_delivered_partial", "brai_partial_already_delivered", "brai_failure_kind", "brai_subscription_limit",
++                "brai_interruption_notice", "brai_connection_kind", "brai_delivered_partial", "brai_partial_already_delivered", "brai_failure_kind", "brai_subscription_limit",
 +                "failure_resets_at", "billing_unverified", "billing_block", "free_tier",
 +                "brai_http_status", "brai_attempts", "brai_error_provider", "brai_error_model",
 +                "brai_original_error", "brai_request_tokens", "brai_context_window", "compaction_disabled", "failure_retryable",
@@ -137,7 +134,7 @@ diff --git a/gateway/russian_failure_notice.py b/gateway/russian_failure_notice.
 new file mode 100644
 --- /dev/null
 +++ b/gateway/russian_failure_notice.py
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,215 @@
 +# ABOUTME: Готовит русские сообщения о сбоях для Telegram.
 +# ABOUTME: Использует классификацию движка и сохраняет безопасные данные для проверки.
 +"""Пояснения для Telegram не управляют повторами и сессиями."""
@@ -152,6 +149,16 @@ new file mode 100644
 +import time
 +from ipaddress import ip_address
 +from urllib.parse import urlsplit
++
++
++def localize_interruption(result):
++    """Заменить служебный ответ до потоковой доставки, озвучивания и оформления."""
++    if not isinstance(result, dict) or not result.get("interrupted"):
++        return
++    text = result.get("final_response")
++    if isinstance(text, str) and text.lstrip().startswith(("Operation interrupted:", "Operation interrupted during retry ")):
++        result["final_response"] = "⚠️ Обработка запроса прервалась. Если ответ ещё нужен, напишите «продолжай»."
++        result["brai_interruption_notice"] = True
 +
 +
 +ACCESS_FAILURE = 'Не могу ответить без доступа к модели. Попросите администратора восстановить доступ.'
@@ -9724,7 +9731,7 @@ diff --git a/gateway/run_turn.py b/gateway/run_turn.py
 +            with suppress(Exception):
 +                if _has_delivered(_partial):
 +                    response["brai_partial_already_delivered"] = True
-+        if response.get("failed"):
++        if response.get("failed") or response.get("brai_interruption_notice"):
              return
          _final = response.get("final_response") or ""
          _is_empty_sentinel = not _final or _final == "(empty)"
@@ -9740,7 +9747,7 @@ diff --git a/gateway/run_turn.py b/gateway/run_turn.py
 +            return None
          adapter = self._delivery_adapter_for(source)
          # AIDEV-NOTE: обработать ошибку до озвучивания и финальной доставки.
-         # Служебная строка прерывания не является частью ответа модели.
+         telegram_failure = (agent_result.get("failed") or
 diff --git a/hermes_cli/cli_chat_turn_mixin.py b/hermes_cli/cli_chat_turn_mixin.py
 --- a/hermes_cli/cli_chat_turn_mixin.py
 +++ b/hermes_cli/cli_chat_turn_mixin.py
@@ -9824,3 +9831,14 @@ diff --git a/locales/ru.yaml b/locales/ru.yaml
      no_credentials: "⚠️ Не удалось обработать сообщение. Обратитесь к администратору."
    skills:
      disabled: "Навык «{name}» установлен, но выключен. Для включения обратитесь к администратору."
+diff --git a/gateway/run_turn.py b/gateway/run_turn.py
+--- a/gateway/run_turn.py
++++ b/gateway/run_turn.py
+@@ -2570,5 +2570,7 @@
+             result = await self._run_in_executor_with_context(run_sync)
++            from gateway.russian_failure_notice import localize_interruption
++            localize_interruption(result)
+
+             response = result.get("final_response", "") if result else ""
+             if not response and result and result.get("error"):
+                 response = t("gateway.shared.error_prefix", error=result["error"])

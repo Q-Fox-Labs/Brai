@@ -1216,7 +1216,24 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(duplicate)
         runner._send_voice_reply.assert_not_awaited()
 
+        mark = next(node for node in cls.body if isinstance(node, ast.AsyncFunctionDef)
+                    and node.name == '_run_agent_mark_streamed_delivery')
+        exec(compile(ast.Module(body=[mark], type_ignores=[]), '<candidate>', 'exec',
+                     flags=__import__('__future__').annotations.compiler_flag), scope)
+        runner._run_agent_edit_streamed_message = AsyncMock()
+        runner._run_agent_stream_confirmed_final_delivery = lambda *a, **kw: False
+        stream = types.SimpleNamespace(final_content_delivered=True, delivered_final_matches=lambda text: False,
+                                       adapter=object(), message_id='71')
+        ctx = types.SimpleNamespace(stream_consumer_holder=[stream], source=object(), session_key='s')
+
         async def deliver(text, **flags):
+            flags['final_response'] = text
+            module.localize_interruption(flags)
+            if flags.get('brai_interruption_notice'):
+                await scope['_run_agent_mark_streamed_delivery'](runner, flags, ctx)
+                runner._run_agent_edit_streamed_message.assert_not_awaited()
+                self.assertFalse(flags.get('already_sent'))
+            text = flags['final_response']
             runner._send_voice_reply.reset_mock()
             answer = await scope['_hmwa_deliver_turn_response'](
                 runner, object(), types.SimpleNamespace(platform='telegram'),
