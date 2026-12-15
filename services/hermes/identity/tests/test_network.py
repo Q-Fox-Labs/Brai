@@ -521,6 +521,38 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
         helper.write_text("raise RuntimeError('tampered helper')")
         self.assertNotEqual(subprocess.run(argv, cwd=evil, env=environment, capture_output=True, timeout=5).returncode, 0)
 
+    async def test_login_required_reaches_model_client_without_retryable_outage(self):
+        provider = self.codex_provider()
+        helper = Path(self.tmp.name) / "owner.py"
+        provider.update(python=sys.executable, workerDir=self.tmp.name, helperPath=str(helper))
+        self.config["provider"] = provider
+        spawn = asyncio.create_subprocess_exec
+
+        async def local_process(*args, **kwargs):
+            # Тест уже запущен от владельца временного каталога, без смены групп.
+            for key in ("user", "group", "extra_groups"):
+                kwargs.pop(key)
+            return await spawn(*args, **kwargs)
+
+        for reason, expected in (("LOGIN_REQUIRED", 401), ("ACCESS_EXPIRED", 401),
+                                 ("TIMEOUT", 503), ("REJECTED", 503)):
+            helper.write_text("from pathlib import Path\n"
+                              "class OwnerError(ValueError): pass\n"
+                              "def owner_paths(home, codex): return Path(home), Path(codex)\n"
+                              f"def resolve(): raise OwnerError('CODEX_OWNER_{reason}')\n")
+            provider["helperSha256"] = hashlib.sha256(helper.read_bytes()).hexdigest()
+            with self.subTest(reason=reason), patch.object(
+                    egress, "_codex_parameters", return_value=(provider["uid"], provider["gid"])), patch.object(
+                    egress.asyncio, "create_subprocess_exec", local_process):
+                reader, writer = await self.request(
+                    b"POST /model/v1/responses HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}")
+                response = await reader.read()
+                writer.close()
+                await writer.wait_closed()
+                self.assertTrue(response.startswith(f"HTTP/1.1 {expected} ".encode()), response)
+                self.assertNotIn(b"CODEX_OWNER", response)
+                self.assertEqual(self.received, [])
+
     async def test_codex_resolver_failure_fails_closed(self):
         async def failure(provider):
             raise egress.Rejected(503)

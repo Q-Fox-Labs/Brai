@@ -51,12 +51,16 @@ diff --git a/gateway/run_turn.py b/gateway/run_turn.py
                  # Re-point the Telegram topic binding at the fresh session, or the binding-heal walk
                  # switches the next message back onto the bloated child and re-triggers exhaustion
                  # forever. No-op on non-topic lanes.
-@@ -1927,6 +1961,14 @@
+@@ -1927,6 +1961,18 @@
              response = ""
 
          adapter = self._delivery_adapter_for(source)
 +        # AIDEV-NOTE: обработать ошибку до озвучивания и финальной доставки.
-+        from gateway.run import _gateway_platform_value
++        # Служебная строка прерывания не является частью ответа модели.
++        interrupted = (agent_result.get("interrupted") and isinstance(response, str)
++                       and response.lstrip().startswith(("Operation interrupted:", "Operation interrupted during retry ")))
++        if interrupted and not agent_result.get("failed"):
++            response = "⚠️ Обработка запроса прервалась. Если ответ ещё нужен, напишите «продолжай»."
 +        telegram_failure = (agent_result.get("failed") or
 +                            (agent_result.get("partial") and agent_result.get("error")))
 +        if telegram_failure:
@@ -133,7 +137,7 @@ diff --git a/gateway/russian_failure_notice.py b/gateway/russian_failure_notice.
 new file mode 100644
 --- /dev/null
 +++ b/gateway/russian_failure_notice.py
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,205 @@
 +# ABOUTME: Готовит русские сообщения о сбоях для Telegram.
 +# ABOUTME: Использует классификацию движка и сохраняет безопасные данные для проверки.
 +"""Пояснения для Telegram не управляют повторами и сессиями."""
@@ -150,16 +154,17 @@ new file mode 100644
 +from urllib.parse import urlsplit
 +
 +
++ACCESS_FAILURE = 'Не могу ответить без доступа к модели. Попросите администратора восстановить доступ.'
 +_COPY = {
-+    'overloaded': 'Сейчас не удалось обработать запрос. Попробуйте позже.',
++    'overloaded': 'Не удалось получить ответ. Попробуйте позже.',
 +    'server_error': 'Не удалось завершить запрос. Попробуйте позже.',
 +    'timeout': 'Не удалось вовремя получить ответ. Попробуйте позже.',
 +    'retry_limit': 'Не удалось завершить запрос. Попробуйте продолжить позже.',
 +    'stream_drop': 'Ответ прервался. Попробуйте продолжить позже.',
 +    'rate_limit': 'Сейчас слишком много запросов. Попробуйте позже.',
 +    'upstream_rate_limit': 'Сейчас слишком много запросов. Попробуйте позже.',
-+    'auth': 'Не удалось получить доступ для выполнения запроса. Обратитесь к администратору.',
-+    'auth_permanent': 'Не удалось получить доступ для выполнения запроса. Обратитесь к администратору.',
++    'auth': ACCESS_FAILURE,
++    'auth_permanent': ACCESS_FAILURE,
 +    'billing': 'Не удалось выполнить запрос из-за ограничений подписки. Проверьте её условия.',
 +    'billing_unverified': 'Не удалось выполнить запрос. Причина пока неизвестна.',
 +    'upstream_blocked': 'Не удалось завершить запрос. Попробуйте позже.',
@@ -207,8 +212,6 @@ new file mode 100644
 +_UNKNOWN = 'Не удалось завершить запрос. Причина пока неизвестна. Попробуйте позже.'
 +
 +# Классификация остаётся в диагностике; пользователю нужны последствия.
-+_TITLES = {code: '⚠️ **Не удалось завершить запрос**' for code in _COPY}
-+_DEFAULT_TITLE = '⚠️ **Не удалось завершить запрос**'
 +_MODEL_CODES = frozenset(_COPY) - {
 +    'loop_error', 'interpreter_shutdown', 'session_busy', 'disk_full',
 +    'compression_deferred', 'context_reset',
@@ -293,8 +296,8 @@ new file mode 100644
 +        if kind not in {'local', 'external', 'unknown'}:
 +            kind = connection_kind(result.get('provider'), result.get('base_url'))
 +        message = _message_for_connection(code, kind)
-+    title = '⏳ **Лимит подписки**' if code == 'subscription_limit' else _TITLES.get(code, _DEFAULT_TITLE)
-+    lines = [title, message]
++    icon = '⏳' if code == 'subscription_limit' else '⚠️'
++    lines = [f'{icon} {message}']
 +    resets_at = surface.get('resets_at', result.get('failure_resets_at'))
 +    clock = time.time() if now is None else now
 +    if (code in {'rate_limit', 'upstream_rate_limit', 'free_tier_rate_limited', 'subscription_limit'}
@@ -304,7 +307,6 @@ new file mode 100644
 +        hours, remaining_minutes = divmod(minutes, 60)
 +        duration = f'{hours} ч {remaining_minutes} мин.' if hours and remaining_minutes else f'{hours} ч.' if hours else f'{minutes} мин.'
 +        lines.append(f'До снятия ограничения — примерно {duration}')
-+    lines.append('⚠️ **Работа не завершена.**')
 +    if partial:
 +        lines.append('Некоторые действия могли уже выполниться. Перед повтором проверьте их результат.')
 +    status = status_code if type(status_code) is int else result.get('brai_http_status')
@@ -9686,7 +9688,7 @@ diff --git a/gateway/run.py b/gateway/run.py
 diff --git a/gateway/run.py b/gateway/run.py
 --- a/gateway/run.py
 +++ b/gateway/run.py
-@@ -658,10 +658,8 @@
+@@ -658,10 +658,11 @@
 -
 +
  def _gateway_provider_error_reply(text: str) -> str:
@@ -9697,6 +9699,9 @@ diff --git a/gateway/run.py b/gateway/run.py
 -    return t("gateway.errors.provider_kept_failing")
 +    """Сохранить диагностику и объяснить сбой без внутреннего устройства."""
 +    logger.warning("Gateway provider failure: %s", _redact_gateway_user_facing_secrets(text))
++    if _GATEWAY_AUTH_ERROR_RE.search(text) and not _GATEWAY_RATE_LIMIT_RE.search(text):
++        from gateway.russian_failure_notice import ACCESS_FAILURE
++        return f"⚠️ {ACCESS_FAILURE}"
 +    return "⚠️ Не удалось завершить запрос."
 -
 +
@@ -9735,7 +9740,7 @@ diff --git a/gateway/run_turn.py b/gateway/run_turn.py
 +            return None
          adapter = self._delivery_adapter_for(source)
          # AIDEV-NOTE: обработать ошибку до озвучивания и финальной доставки.
-         from gateway.run import _gateway_platform_value
+         # Служебная строка прерывания не является частью ответа модели.
 diff --git a/hermes_cli/cli_chat_turn_mixin.py b/hermes_cli/cli_chat_turn_mixin.py
 --- a/hermes_cli/cli_chat_turn_mixin.py
 +++ b/hermes_cli/cli_chat_turn_mixin.py

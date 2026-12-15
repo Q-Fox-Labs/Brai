@@ -455,7 +455,14 @@ spec=importlib.util.spec_from_file_location('_brai_codex_owner',helper)
 owner=importlib.util.module_from_spec(spec);spec.loader.exec_module(owner)
 owner.HOME,owner.CODEX_HOME=owner.owner_paths(p['ownerHome'],p['codexHome'])
 owner.BINARY=Path(p['codex']);owner.LOCK=owner.CODEX_HOME/'hermes-owner.lock'
-v=owner.resolve();print(json.dumps({'access':v['api_key'],'account':v['account_id']}))
+try:
+    v=owner.resolve()
+except owner.OwnerError as error:
+    if str(error) not in ('CODEX_OWNER_LOGIN_REQUIRED','CODEX_OWNER_ACCESS_EXPIRED'):
+        raise
+    print(json.dumps({'error':'login_required'}))
+else:
+    print(json.dumps({'access':v['api_key'],'account':v['account_id']}))
 """
 
 
@@ -478,6 +485,9 @@ async def _codex_credentials(provider):
         if status != 0:
             raise Rejected(503)
         value = json.loads(raw)
+        # AIDEV-NOTE: 503 запускает ожидание восстановления. Вход требует отдельного действия.
+        if value == {"error": "login_required"}:
+            raise Rejected(401)
         access, account = value["access"], value["account"]
         if (not isinstance(access, str) or not isinstance(account, str)
                 or not access or not account or len(access) > 12000 or len(account) > 1024

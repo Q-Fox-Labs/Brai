@@ -579,10 +579,15 @@ class FailureNoticeTest(unittest.TestCase):
         formatter = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
                          and node.name == '_gateway_provider_error_reply')
         exec(compile(ast.fix_missing_locations(ast.Module(body=[formatter], type_ignores=[])), '<candidate>', 'exec'), scope)
+        patterns = [n for n in tree.body if isinstance(n, ast.Assign)
+                    and getattr(n.targets[0], 'id', '') in ('_GATEWAY_AUTH_ERROR_RE', '_GATEWAY_RATE_LIMIT_RE')]
+        exec(compile(ast.Module(body=patterns, type_ignores=[]), '<candidate>', 'exec'), scope)
         scope['_looks_like_gateway_provider_error'] = lambda text: True
         with self.assertLogs('notice-test', 'WARNING') as diagnostic:
             text = prepare('telegram', 'warn', DiagnosticText('Provider authentication failed: SECRET API key'))
-        self.assertEqual(text, '⚠️ Не удалось завершить запрос.')
+            quota = prepare('telegram', 'warn', DiagnosticText('Provider authentication failed: quota exhausted (429)'))
+        self.assertEqual(text, '⚠️ ' + self.notice.ACCESS_FAILURE)
+        self.assertNotIn('администратора', quota)
         self.assertNotIn('SECRET', ' '.join(diagnostic.output))
         self.assertIn('Provider authentication failed', ' '.join(diagnostic.output))
 
@@ -590,8 +595,9 @@ class FailureNoticeTest(unittest.TestCase):
         for code in self.notice._COPY:
             with self.subTest(code=code):
                 text = self.render(code, result={'brai_connection_kind':'external'})
-                self.assertTrue(text.startswith(self.notice._TITLES[code] + '\n\n'))
-                self.assertIn('Работа не завершена', text)
+                self.assertEqual(text, '⚠️ ' + self.notice._COPY[code])
+                self.assertEqual(text.count('⚠️'), 1)
+                self.assertNotIn('Работа не завершена', text)
                 for detail in ('Код:', code, 'HTTP', 'номер в журнале', 'сторонний сервис', 'локальное подключение'):
                     self.assertNotIn(detail.lower(), text.lower())
         text = self.render('overloaded', result={'brai_connection_kind':'external'}, partial=True)
@@ -641,8 +647,12 @@ class FailureNoticeTest(unittest.TestCase):
             self.assertIn('Попробуйте', text)
 
     def test_error_meaning_and_unverified_billing(self):
-        self.assertIn('не удалось обработать запрос', self.render('overloaded'))
-        self.assertIn('не удалось получить доступ', self.render('auth').lower())
+        self.assertEqual(self.render('overloaded'), '⚠️ Не удалось получить ответ. Попробуйте позже.')
+        for code in ('auth', 'auth_permanent'):
+            text = self.render(code)
+            self.assertIn('без доступа к модели', text)
+            self.assertIn('администратора', text)
+            self.assertNotIn('позже', text)
         text = self.render('billing', billing_unverified=True)
         self.assertIn('Причина пока неизвестна', text)
         self.assertNotIn('подписк', text.lower())
@@ -992,6 +1002,21 @@ class FailureNoticeTest(unittest.TestCase):
                    and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)}
         self.assertEqual(reasons - set(self.notice._COPY), {'unknown'})
 
+    def test_access_refusal_skips_recovery_but_temporary_outage_can_retry(self):
+        if not __import__('os').environ.get('HERMES_TEST_ENGINE'):
+            self.skipTest('HERMES_TEST_ENGINE is required for the real classifier')
+        from agent.error_classifier import classify_api_error
+        from agent.turn_recovery_autorecover import ladder_eligible
+        agent = types.SimpleNamespace(_auto_recovery_cycles=1, _has_content_after_think_block=bool)
+        for status, reason, retry in ((401, 'auth', False), (503, 'overloaded', True)):
+            with self.subTest(status=status):
+                error = Exception(f'Error code: {status}')
+                error.status_code = status
+                verdict = classify_api_error(error, provider='custom', base_url='http://127.0.0.1:18080/model/v1')
+                self.assertEqual(verdict.reason.value, reason)
+                self.assertEqual(verdict.retryable, retry)
+                self.assertEqual(ladder_eligible(agent, verdict), retry)
+
     def test_real_classifier_and_gateway_wrapper(self):
         engine = __import__('os').environ.get('HERMES_TEST_ENGINE')
         if not engine:
@@ -1179,7 +1204,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
                                         'agent.error_surface':classifier}), self.assertLogs('notice-test', 'WARNING'):
             reply = await scope['_hmwa_deliver_turn_response'](runner, object(), types.SimpleNamespace(platform='telegram'),
                 types.SimpleNamespace(session_id='x'), 's', 1, result, [], 'ChatGPT hermes setup', '', False)
-        self.assertIn('Не удалось получить доступ', reply)
+        self.assertIn('без доступа к модели', reply)
         self.assertNotIn('ChatGPT', reply)
         runner._send_voice_reply.assert_awaited_once_with(unittest.mock.ANY, reply)
         runner._send_voice_reply.reset_mock()
@@ -1190,6 +1215,27 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
                 [], 'previously delivered', '', False)
         self.assertIsNone(duplicate)
         runner._send_voice_reply.assert_not_awaited()
+
+        async def deliver(text, **flags):
+            runner._send_voice_reply.reset_mock()
+            answer = await scope['_hmwa_deliver_turn_response'](
+                runner, object(), types.SimpleNamespace(platform='telegram'),
+                types.SimpleNamespace(session_id='x'), 's', 1, flags, [], text, '', False)
+            runner._send_voice_reply.assert_awaited_once_with(unittest.mock.ANY, answer)
+            return answer
+
+        for diagnostic in (
+            'Operation interrupted: retrying API call after error (retry 2/3).',
+            'Operation interrupted: waiting for the provider to recover (cycle 5/5).',
+            'Operation interrupted: handling API error (SECRET).',
+            'Operation interrupted during retry (SECRET, attempt 2/3).',
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                reply = await deliver(diagnostic, interrupted=True)
+                self.assertIn('Обработка запроса прервалась', reply)
+                self.assertNotRegex(reply, '[a-zA-Z0-9]')
+                self.assertEqual(await deliver(diagnostic, interrupted=False), diagnostic)
+        self.assertEqual(await deliver('Начало ответа', interrupted=True), 'Начало ответа')
 
 
 if __name__ == '__main__':
