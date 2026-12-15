@@ -77,6 +77,16 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   const reviewed=await store.list(principal,{stage:'confirmed'},false);
   assert.equal(reviewed.items[0].progress,'confirmed');
   assert.equal(reviewed.items[0].review_state,'new');
+  const pass=randomUUID();
+  const page={request_id:randomUUID(),cycle_id:pass,recheck:[job.investigation_id]};
+  await assert.rejects(store.recordInvestigationCycle(principal,page),{code:'FORBIDDEN'});
+  await store.recordInvestigationCycle(service,page);
+  assert.equal((await store.list(principal,{stage:'recheck'},false)).total,0);
+  await store.recordInvestigationCycle(service,{...cycle,request_id:pass});
+  assert.equal((await store.list(principal,{stage:'recheck'},false)).total,1);
+  assert.equal((await store.list(principal,{stage:'confirmed'},false)).total,0);
+  await store.recordInvestigationCycle(service,{...cycle,request_id:randomUUID()});
+  assert.equal((await store.list(principal,{stage:'recheck'},false)).total,0);
   assert.equal((await store.list(principal,{},false)).items[0].progress,undefined);
   assert.equal((await store.getWithInvestigation(principal,{case_id:receipt.case_id})).investigation.state,'processed');
   assert.deepEqual((await store.getWithInvestigation(principal,{case_id:receipt.case_id})).investigation.result,result);
@@ -113,6 +123,9 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   await store.remediation(reviewer,installed);
   assert.equal((await store.remediation(reviewer,installed)).replayed,true);
   assert.equal((await store.readRemediation(principal,receipt.case_id)).installation.installed_version,"fixture-release");
+  assert.ok((await store.readInvestigationCard(service,{case_id:receipt.case_id})).hints.review.installed_at);
+  assert.equal((await store.list(principal,{stage:"recheck"},false)).items[0].id,receipt.case_id);
+  assert.equal((await store.list(other,{stage:"recheck"},false)).total,0);
   await assert.rejects(store.remediation(reviewer,{...installed,verification:"different"}),{code:"IDEMPOTENCY_CONFLICT"});
   assert.equal('investigation' in await store.get(principal,{case_id:receipt.case_id}),false);
   const secondInput = {...input,request_id:randomUUID()};
@@ -268,6 +281,11 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   await store.recordProblemInstallation(reviewer,installGroup);
   assert.equal((await store.recordProblemInstallation(reviewer,installGroup)).replayed,true);
   assert.equal((await store.problemTask(reviewer,{problem_id:groupTask.problem_id})).installation.installed_version,"fixture-v2");
+  const rechecking=await store.list(reviewer,{stage:"recheck",limit:50},true);
+  for(const member of (await store.operatorProblems(reviewer,{action:"problem-cases",problem_id:groupTask.problem_id})).items){
+   assert.ok(rechecking.items.some(row=>row.id===member.id&&row.progress==="recheck"));
+   assert.ok((await store.readInvestigationCard(service,{case_id:member.id})).hints.review.installed_at);
+  }
   assert.ok(!(await store.operatorProblems(reviewer,{action:"problems",limit:100})).items.some(row=>row.id===groupTask.problem_id));
   assert.equal((await store.operatorProblems(reviewer,{action:"problem-cases",problem_id:groupTask.problem_id})).items.length,2);
   const addLaterFinding=async(operation,fact,source='functional-check:catalog-fixture')=>{
@@ -312,14 +330,17 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   await store.remediation(reviewer,{action:"installed",request_id:randomUUID(),case_id:reviewCovered[1].id,task_id:reviewedTasks[0].task_id,
    installed_version:currentCommit,change_ref:"fixture commit",verification:"fixture deployed"});
   assert.equal((await store.readRemediation(reviewer,reviewCovered[0].id)).state,"installed");
+  for(const member of reviewCovered)assert.ok((await store.readInvestigationCard(service,{case_id:member.id})).hints.review.installed_at);
+  await assert.rejects(applyCurrentCheck(invokeCurrent,shared,currentInstallation),/CURRENT_CHECK_PRECEDES_INSTALLATION/);
   const newVersion="d".repeat(40);
-  const recurrent={...shared,check_id:randomUUID(),commit_sha:newVersion,result:{...shared.result,scope:{commit_sha:newVersion}},covered:[]};
+  const recurrent={...shared,check_id:randomUUID(),commit_sha:newVersion,result:{...shared.result,scope:{commit_sha:newVersion},evidence:shared.result.evidence.map(e=>({...e,observed_at:new Date().toISOString()}))},covered:[]};
   for(const member of reviewCovered){
    const card=await store.readInvestigationCard(service,{case_id:member.id});
    recurrent.covered.push({...member,previous_investigation_id:card.investigation.id});
   }
   assert.equal((await applyCurrentCheck(invokeCurrent,recurrent,{environment:"DEV",components:{hermes:newVersion}})).completed,2);
   const again=await store.readInvestigationCard(service,{case_id:reviewCovered[0].id});
+  assert.equal(again.hints.review.installed_at,undefined);
   const newTask=await store.remediation(reviewer,{action:"prepare",request_id:randomUUID(),case_id:reviewCovered[0].id,investigation_id:again.investigation.id});
   assert.notEqual(newTask.task_id,reviewedTasks[0].task_id);assert.equal(newTask.state,"prepared");
 

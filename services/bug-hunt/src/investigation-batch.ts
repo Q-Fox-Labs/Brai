@@ -109,9 +109,14 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   }
   const target="hints" in detail && detail.hints.review?.target;
   const current=installed?.components[card.component_id];
-  const stale=installed && current && (target===installed.environment || (target==="unspecified"&&priorEnvironment===installed.environment)) &&
+  const afterInstallation="hints" in detail && !!detail.hints.review?.installed_at;
+  // Сама запись установки — только повод проверить. Версию берём из принятой квитанции.
+  const previousOnTarget=installed && (target===installed.environment || (target==="unspecified"&&priorEnvironment===installed.environment));
+  const stale=installed &&
    detail.investigation.state==="processed" && detail.investigation.applicability==="investigated" &&
-   previous?.verdict!=="insufficient_evidence" && previous?.verdict!=="superseded" && previous?.scope.commit_sha!==current;
+   previous && !["insufficient_evidence","superseded","obsolete"].includes(previous.verdict) &&
+   (afterInstallation || (previousOnTarget && !!current && previous.scope.commit_sha!==current) ||
+    (previous.verdict==="confirmed" && (!previousOnTarget || !current)));
   if (!waiting(detail) && !stale && !["running","outcome_unknown"].includes(detail.investigation.state)) continue;
   if ("hints" in detail && detail.hints.has_correction)corrected.push(card.id);
   if ("hints" in detail && detail.hints.review) {

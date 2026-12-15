@@ -143,7 +143,15 @@ async function main() {
     const interrupted=Math.max(0,outcome.unresolved-(input.snapshot.outcome_unknown??0));
     outcome.unresolved=cycle.remaining;
     outcome.failed+=automatic.failed+interrupted;
-    if(!input.snapshot.partial)await invoke("cycle",{request_id:randomUUID(),...cycle});
+    if(!input.snapshot.partial){
+     // Публикация счётчиков делает видимыми только страницы полностью записанного прохода.
+     const cycle_id=randomUUID();
+     const pending=[...new Set(after.review_sets?.flatMap(set=>set.members.flatMap(item=>
+      item.previous_investigation_id?[item.previous_investigation_id]:[])))];
+     for(let i=0;i<pending.length;i+=limits.maxPage)
+      await invoke("cycle",{request_id:randomUUID(),cycle_id,recheck:pending.slice(i,i+limits.maxPage)});
+     await invoke("cycle",{request_id:cycle_id,...cycle});
+    }
    }
    console.log(JSON.stringify({...outcome,superseded,current_checks:currentChecks,automatic}));
    return;

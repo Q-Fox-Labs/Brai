@@ -38,6 +38,25 @@ const diagnosticRows=`WITH RECURSIVE diagnostics AS (
       (job.installation_id,job.owner_id,job.actor_id,job.request_id)
    AND done.operation='diagnostic-result'
  WHERE job.installation_id=$1 AND ($2::text IS NULL OR job.owner_id=$2) AND job.operation='diagnostic-job'
+), installations AS (
+ SELECT v.owner_id,(m->>'investigation_id')::uuid AS investigation_id,v.result->>'recorded_at' AS installed_at
+ FROM verification_mutation v CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN v.operation='problem-installed' THEN v.result->'members' END) AS m
+ WHERE v.installation_id=$1 AND v.operation='problem-installed' AND m->>'verdict'='confirmed'
+ UNION ALL
+ SELECT task.owner_id,d.id,v.result->>'recorded_at' FROM verification_mutation v
+ JOIN verification_mutation task ON task.installation_id=v.installation_id AND task.owner_id=v.owner_id
+  AND task.request_id=v.request_id AND task.operation='remediation-task' AND task.result->>'task_id'=v.result->>'task_id'
+ JOIN diagnostics d ON d.owner_id=v.owner_id AND (d.id::text=task.result->>'investigation_id'
+  OR (d.current_check IS NOT NULL AND task.request_id='current-check:'||d.batch_id))
+ WHERE v.installation_id=$1 AND v.operation='remediation-installed'
+), rechecks AS (
+ SELECT DISTINCT waiting.id::uuid AS id FROM verification_mutation page
+ JOIN (SELECT request_id,actor_id,owner_id FROM verification_mutation WHERE installation_id=$1 AND operation='diagnostic-cycle'
+       ORDER BY (result->>'at')::timestamptz DESC LIMIT 1) last_cycle
+  ON page.result->>'cycle_id'=last_cycle.request_id AND page.actor_id=last_cycle.actor_id AND page.owner_id=last_cycle.owner_id
+ CROSS JOIN LATERAL jsonb_array_elements_text(page.result->'recheck') waiting(id)
+ WHERE page.installation_id=$1 AND page.operation='diagnostic-recheck'
+ UNION SELECT investigation_id FROM installations
 )`;
 function dates(row:Record<string,any>):Record<string,any> {
  return Object.fromEntries(Object.entries(row).map(([k,v])=>[k,v instanceof Date?v.toISOString():v]));
@@ -143,10 +162,12 @@ export function createStore(pool:Pool,options:Options) {
   return {...task,...(priority ? {priority} : {}),state:installation?"installed":"prepared",installation:installation??null};
  }
  async function investigation(db:PoolClient, row:Record<string,any>, observation:Observation,worker=false) {
-  const state = await db.query(`${diagnosticRows} SELECT id,case_id,state,result,finished_at FROM diagnostics
+  const state = await db.query(`${diagnosticRows} SELECT id,case_id,state,result,finished_at,
+     (SELECT max(installed_at::timestamptz) FROM installations x WHERE x.investigation_id=diagnostics.id AND x.owner_id=diagnostics.owner_id) AS installed_at FROM diagnostics
     WHERE case_id=$3 AND case_revision=$4
     ORDER BY created_at DESC,id DESC LIMIT 1`,[installationId,row.owner_id,row.id,row.revision]);
   const current = state.rows[0];
+  if(current && (!worker||!current.installed_at))delete current.installed_at;
   if (current?.state === "completed" && current.result.verdict !== "insufficient_evidence") {
    const result: DiagnosticResult = current.result;
    // Старые результаты также читаются через проверку области применимости.
@@ -247,12 +268,14 @@ export function createStore(pool:Pool,options:Options) {
      // AIDEV-NOTE: Считаем итоги только текущей ревизии. Фильтр применяется до курсора и LIMIT.
      const scoped=[installationId,operator?null:p.ownerId,...values.slice(2)];
      const stage=input.stage==="active"?"progress IN ('pending','running','failed','outcome_unknown','insufficient_evidence')":
-      input.stage==="confirmed"?"progress='confirmed'":input.stage==="closed"?
+      input.stage==="recheck"?"progress='recheck'":input.stage==="confirmed"?"progress='confirmed'":input.stage==="closed"?
       "progress IN ('archived','fixed','obsolete','expected_behavior','superseded')":"true";
      const query=diagnosticRows+`,
-      latest AS (SELECT DISTINCT ON (owner_id,case_id,case_revision) owner_id,case_id,case_revision,state,result
+      latest AS (SELECT DISTINCT ON (owner_id,case_id,case_revision) id,owner_id,case_id,case_revision,state,result
        FROM diagnostics ORDER BY owner_id,case_id,case_revision,created_at DESC,id DESC),
       queue AS (SELECT c.*,CASE WHEN c.review_state='archived' THEN 'archived'
+       WHEN d.state='completed' AND d.result->>'verdict' IN ('confirmed','fixed','expected_behavior')
+        AND EXISTS (SELECT FROM rechecks x WHERE x.id=d.id) THEN 'recheck'
        WHEN d.state='completed' THEN coalesce(d.result->>'verdict','failed')
        ELSE coalesce(d.state,'pending') END AS progress
        FROM (SELECT ${columns} FROM bug_case WHERE ${where}) c
@@ -263,7 +286,7 @@ export function createStore(pool:Pool,options:Options) {
           (SELECT * FROM visible WHERE $4::timestamptz IS NULL OR (registered_at,id)<($4::timestamptz,$5::uuid)
            ORDER BY registered_at DESC,id DESC LIMIT $${values.length+1}) page) AS items`;
      const {rows:[{total,items:found}]}=await db.query(query,[...scoped,limit+1]);
-     const items:Record<string,any>[]=(found??[]).slice(0,limit).map((row:Record<string,any>)=>dates({...row,registered_at:new Date(row.registered_at),updated_at:new Date(row.updated_at)}));
+     const items:Record<string,any>[]=(found??[]).slice(0,limit).map((row:Record<string,any>)=>dates({...row,...(row.progress==="recheck"&&input.stage!=="recheck"?{progress:"pending"}:{}),registered_at:new Date(row.registered_at),updated_at:new Date(row.updated_at)}));
      const last=items.at(-1);
      return {items,total,next_cursor:found?.length>limit&&last?cursors.encode({at:last.registered_at,id:last.id,binding}):null};
     }
@@ -463,6 +486,12 @@ export function createStore(pool:Pool,options:Options) {
    const input=request as {request_id:string}&Record<string,unknown>;
    return mutation(p,"diagnostic-cycle",input,async db=>{
     const {request_id,...counts}=input;
+    if(input.cycle_id){
+     await db.query(`INSERT INTO verification_mutation(installation_id,owner_id,actor_id,operation,request_id,input_hash,result)
+      VALUES($1,$2,$3,'diagnostic-recheck',$4,$5,$6::jsonb)`,
+      [installationId,p.ownerId,p.actorId,request_id,digest(input),JSON.stringify(counts)]);
+     return {recorded:true};
+    }
     await db.query(`INSERT INTO verification_mutation(installation_id,owner_id,actor_id,operation,request_id,input_hash,result)
      VALUES($1,$2,$3,'diagnostic-cycle',$4,$5,$6::jsonb||jsonb_build_object('at',clock_timestamp()))`,
      [installationId,p.ownerId,p.actorId,request_id,digest(input),JSON.stringify(counts)]);
@@ -597,7 +626,8 @@ export function createStore(pool:Pool,options:Options) {
      [installationId,row.owner_id,id,observation.supersedes_report_id??null,reports.rows[0].actor_id,row.source,reports.rows[0].id]);
     const group=grouping.rows[0],labels={...group.labels,...group.override};
     const family=operationFamily(observation);
-    const review={...(family?{family:createHmac("sha256",cursorKey).update(canonical(["review-family",installationId,row.owner_id,family])).digest("hex")}:{}),
+    const finding=await investigation(db,row,observation,true);
+    const review={...("installed_at" in finding&&finding.installed_at?{installed_at:finding.installed_at}:{}),...(family?{family:createHmac("sha256",cursorKey).update(canonical(["review-family",installationId,row.owner_id,family])).digest("hex")}:{}),
      scenario:functionalScenario(observation),owner_scope:createHmac("sha256",cursorKey).update(canonical(["current-review",installationId,row.owner_id])).digest("hex"),
      binding:createHmac("sha256",cursorKey).update(canonical(["review-report",installationId,row.owner_id,id,revision,observation])).digest("hex"),
      target:reportTarget(observation),observed_target_hint:observedTargetHint(observation),source:row.source,group_id:group.group_id,excluded:group.excluded,related:group.related,
@@ -611,7 +641,7 @@ export function createStore(pool:Pool,options:Options) {
      client_occurred_at:observation.client_occurred_at??null,
      ...(/^[A-Z][A-Z0-9_:.\-]{2,95}$/.test(observation.error_code??"")?{error_code:observation.error_code}:{}),
      ...(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(observation.run_id??"")?{correlation_id:observation.run_id}:{}),
-    },investigation:await investigation(db,row,observation,true)};
+    },investigation:finding};
    },true);
   },
   /** Отмечает границу внешнего эффекта до запуска модели. */
@@ -676,7 +706,8 @@ export function createStore(pool:Pool,options:Options) {
       WHERE c.installation_id=$1 AND ($2::text IS NULL OR c.owner_id=$2) AND c.review_state <> 'archived'
         AND ($3::uuid IS NULL OR c.id=$3) AND ($4::text IS NULL OR c.component_id=$4) AND ($6::int IS NULL OR c.revision=$6)
         AND COALESCE((SELECT (i.state='failed' AND $5::uuid IS NULL) OR
-          ($5::uuid IS NOT NULL AND i.id=$5 AND i.state='completed' AND (i.result->>'verdict'='insufficient_evidence' OR ($7::text IS NOT NULL AND (i.result->'scope'->>'commit_sha') IS DISTINCT FROM $7)))
+          ($5::uuid IS NOT NULL AND i.id=$5 AND i.state='completed' AND (i.result->>'verdict'='insufficient_evidence' OR ($7::text IS NOT NULL AND ((i.result->'scope'->>'commit_sha') IS DISTINCT FROM $7 OR
+           EXISTS (SELECT FROM installations x WHERE x.owner_id=i.owner_id AND x.investigation_id=i.id)))))
           FROM diagnostics i WHERE i.case_id=c.id AND i.case_revision=c.revision
           ORDER BY i.created_at DESC,i.id DESC LIMIT 1),$5::uuid IS NULL)
       ORDER BY (SELECT max(i.finished_at) FROM diagnostics i WHERE i.case_id=c.id

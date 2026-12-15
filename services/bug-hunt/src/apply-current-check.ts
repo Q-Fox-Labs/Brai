@@ -54,6 +54,9 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
    (hints.target!=="unspecified"&&hints.target!==check.environment)||(owner&&owner!==hints.owner_scope))throw Error("CURRENT_CHECK_SCOPE_CHANGED");
   owner=hints.owner_scope;
   const finding=row.investigation as {id?:string;state?:string;result?:DiagnosticResult};
+  // Никогда не засчитываем квитанцию, полученную до установки, в качестве повторной проверки.
+  if(hints.installed_at && (!Number.isFinite(Date.parse(hints.installed_at)) ||
+      check.result.evidence.some(e=>!(Date.parse(e.observed_at)>Date.parse(hints.installed_at!)))))throw Error("CURRENT_CHECK_PRECEDES_INSTALLATION");
   const alreadyRecorded=finding.result?.evidence.some(entry=>entry.source===currentCheckSource&&entry.fact===result.evidence.at(-1)!.fact);
   actions.push({item,alreadyRecorded,failedAttempt:finding.state==="failed"?finding.id:undefined});
  }

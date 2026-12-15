@@ -19,9 +19,11 @@ export const resultSchema = object({
 }, ["verdict", "description", "evidence", "scope"]);
 
 const count={type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER};
+const totals={request_id:uuid,planned:count,groups:count,completed:count,remaining:count,failed:count,
+ location:count,component:count,scenario:count,probes:count,ambiguous:count};
 export const investigationSchemas = {
- cycle: object({request_id:uuid,planned:count,groups:count,completed:count,remaining:count,failed:count,
-  location:count,component:count,scenario:count,probes:count,ambiguous:count}),
+ cycle:{oneOf:[object(totals),object({request_id:uuid,cycle_id:uuid,
+  recheck:{type:"array",items:uuid,uniqueItems:true,minItems:1,maxItems:limits.maxPage}})]},
  list: schemas.list,
  card: object({case_id: uuid}),
  corrections: object({request_id:uuid,case_ids:{type:"array",minItems:1,maxItems:limits.maxPage,uniqueItems:true,items:uuid}}),

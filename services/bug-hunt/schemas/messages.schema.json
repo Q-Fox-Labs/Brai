@@ -270,6 +270,7 @@
         "stage": {
           "enum": [
             "active",
+            "recheck",
             "confirmed",
             "closed",
             "all"
@@ -520,6 +521,7 @@
         },
         "progress": {
           "enum": [
+            "recheck",
             "pending",
             "running",
             "failed",

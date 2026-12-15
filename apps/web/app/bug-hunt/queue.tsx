@@ -1,7 +1,7 @@
 // ABOUTME: Показывает очередь, поиск и фильтры без смены выбранной карточки.
 // ABOUTME: Ручной просмотр и решение расследователя отображаются независимо.
 import { useEffect, useRef, useState } from "react";
-import { Archive, ArrowDown, Check, ChevronRight, Inbox, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
+import { Archive, ArrowDown, Check, ChevronRight, Inbox, RefreshCw, RotateCw, Search, SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { BugHuntError, type BugHuntRequest } from "./api";
 import { OperatorStatistics } from "./operator";
@@ -15,12 +15,13 @@ const noFilters: Filter = { component: "", source: "", from: "", to: "" };
 const views = [
   { id: "active", label: "В работе", icon: Inbox },
   { id: "confirmed", label: "Подтверждены", icon: Check },
+  { id: "recheck", label: "На перепроверке", icon: RotateCw },
   { id: "closed", label: "Архив", icon: Archive },
-  { id: "", label: "Все", icon: null },
+  { id: "", label: "Все заявки", icon: null },
 ] as const;
 type View = typeof views[number]["id"];
 const labels: Record<string,string> = {
-  pending:"В очереди", running:"Проверяется", failed:"Сбой проверки", outcome_unknown:"Сверка запуска",
+  recheck:"Повторная проверка", pending:"В очереди", running:"Проверяется", failed:"Сбой проверки", outcome_unknown:"Сверка запуска",
   insufficient_evidence:"Нужна проверка", confirmed:"Подтверждено", fixed:"Исправлено",
   expected_behavior:"Штатно", obsolete:"Неактуально", superseded:"Уточнено", archived:"В архиве",
 };
@@ -29,7 +30,7 @@ const labels: Record<string,string> = {
 export function Progress({ progress, review }: { progress?: string; review: ReviewState }) {
   const value = review === "archived" ? "archived" : progress;
   if (!value || !labels[value]) return <span className="bh-muted">Ручной статус · {states[review]}</span>;
-  const state = ["failed","insufficient_evidence","outcome_unknown","pending"].includes(value) ? "new" :
+  const state = ["recheck","failed","insufficient_evidence","outcome_unknown","pending"].includes(value) ? "new" :
     ["running","confirmed"].includes(value) ? "triaged" : "archived";
   return <span className="bh-status" data-state={state} title={`Ручной статус · ${states[review]}`}><span aria-hidden="true" />{labels[value]}</span>;
 }
@@ -45,6 +46,8 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
   const [legacy, setLegacy] = useState(false);
   const [view, setView] = useState<View>("active");
   const [problems, setProblems] = useState(admin);
+  const [briefs, setBriefs] = useState(false);
+  const [noRecheck, setNoRecheck] = useState(false);
   const showingProblems = admin && problems && !showGroups;
   const [query, setQuery] = useState("");
   const [submitted, setSubmitted] = useState("");
@@ -92,7 +95,9 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
     }).catch((failure: Error) => {
       if (controller.signal.aborted) return;
       if (!legacy && !submitted && !selectedCursor && failure instanceof BugHuntError && failure.code === "INVALID_ARGUMENT") {
-        setLegacy(true); setView(""); return;
+        if (view === "recheck") { setNoRecheck(true); setView("active"); }
+        else { setLegacy(true); setView(""); }
+        return;
       }
       setError(failure.message);
     })
@@ -106,20 +111,25 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
     <h1 className="sr-only">{admin ? "Bug Hunt" : "Наблюдения"}</h1>
     <div className="bh-queue-nav">
       <nav className="bh-views" aria-label="Разделы наблюдений">
-        {admin && <button type="button" aria-pressed={showingProblems} onClick={() => { setProblems(true); if (showGroups) onToggleGroups(); }}>Проблемы</button>}
-        {views.filter(item => !legacy || !item.id).map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-pressed={!showingProblems && !showGroups && view === id}
+        {admin && <button type="button" aria-pressed={showingProblems && !briefs} onClick={() => { setBriefs(false); setProblems(true); if (showGroups) onToggleGroups(); }}>Активные проблемы</button>}
+        {admin && <button type="button" aria-pressed={showingProblems && briefs} onClick={() => {
+          setBriefs(true); setProblems(true); if (showGroups) onToggleGroups();
+        }}>К исправлению</button>}
+        {views.filter(item => (!legacy || !item.id) && !(admin && item.id === "confirmed") && !(noRecheck && item.id === "recheck")).map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-pressed={!showingProblems && !showGroups && view === id}
           onClick={() => { setProblems(false); if (showGroups) onToggleGroups(); if (view !== id) { setMore(null); setView(id); setQuery(""); setSubmitted(""); } }}>{Icon && <Icon aria-hidden="true" />}{label}</button>)}
-        {admin && <button type="button" aria-pressed={showGroups} onClick={()=>{if(!showGroups)onToggleGroups();}}>Статистика</button>}
+        {admin && <button type="button" aria-pressed={showGroups} onClick={()=>{if(!showGroups)onToggleGroups();}}>Состояние Bug Hunt</button>}
         {!admin && <button type="button" aria-pressed={showGroups} onClick={() => { if (!showGroups) onToggleGroups(); }}>Повторы</button>}
       </nav>
-      <Button variant="ghost" size="icon" title={showGroups ? (admin ? "Обновить статистику" : "Обновить повторы") : showingProblems ? "Обновить проблемы" : "Обновить очередь"}
-        aria-label={showGroups ? (admin ? "Обновить статистику" : "Обновить повторы") : showingProblems ? "Обновить проблемы" : "Обновить очередь"} disabled={loading && !showGroups && !showingProblems} onClick={refresh}><RefreshCw /></Button>
+      <Button variant="ghost" size="icon" title={showGroups ? (admin ? "Обновить состояние" : "Обновить повторы") : showingProblems ? "Обновить проблемы" : "Обновить очередь"}
+        aria-label={showGroups ? (admin ? "Обновить состояние" : "Обновить повторы") : showingProblems ? "Обновить проблемы" : "Обновить очередь"} disabled={loading && !showGroups && !showingProblems} onClick={refresh}><RefreshCw /></Button>
     </div>
     {showGroups && admin && <OperatorStatistics request={request} refresh={reload+refreshed} />}
     {showGroups && !admin && <Repeats request={request} refresh={reload} selected={selected} locked={locked} onOpen={onSelect}
       onShowAll={() => { clearFilters(); setView(""); onToggleGroups(); }} />}
-    {showingProblems && <Problems request={request} refresh={reload+refreshed} onOpen={onSelect} locked={locked}/>}
+    {showingProblems && <Problems key={String(briefs)} briefs={briefs} request={request} refresh={reload+refreshed} onOpen={onSelect} locked={locked}/>}
     {!showGroups && !showingProblems && <>
+      {noRecheck && !legacy && <p className="bh-query" role="status">Установленная версия сервиса пока не поддерживает очередь перепроверки.</p>}
+      {view==="recheck" && <p className="bh-query">После установки или смены версии Bug Hunt проверяет исходное действие. Прежний результат остаётся в истории.</p>}
       {legacy && <p role="status" className="bh-query">Текущая версия сервиса показывает только ручной статус. Откройте карточку для просмотра расследования.</p>}
       <div className="bh-tools">
         <form className="bh-search" onSubmit={event => {

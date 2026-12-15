@@ -75,7 +75,10 @@ export const problemMembers = `, latest AS (
 )`;
 
 export const problemListQuery = `SELECT problem_id AS id,title,member_count,confirmed_count,updated_at
- FROM problems p WHERE NOT EXISTS (SELECT FROM verification_mutation done
+ FROM problems p WHERE EXISTS (SELECT FROM members m
+  WHERE m.owner_id=p.owner_id AND m.problem_id=p.problem_id AND m.verdict='confirmed' AND m.review_state<>'archived'
+    AND NOT EXISTS (SELECT FROM rechecks r WHERE r.id=m.investigation_id))
+ AND NOT EXISTS (SELECT FROM verification_mutation done
   WHERE done.installation_id=$1 AND done.owner_id=p.owner_id AND done.operation='problem-installed'
   AND done.request_id=p.task_id::text) AND ($3::timestamptz IS NULL OR (updated_at,problem_id)<($3::timestamptz,$4::uuid))
  ORDER BY updated_at DESC,problem_id DESC LIMIT $5`;

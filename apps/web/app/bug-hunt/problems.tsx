@@ -45,7 +45,8 @@ function useProblemPage<T extends {id: string}>(request: BugHuntRequest, problem
   </>};
 }
 
-export function Problems({request, refresh, onOpen, locked}: {
+export function Problems({request, refresh, onOpen, locked, briefs = false}: {
+  briefs?: boolean;
   request: BugHuntRequest; refresh: number; onOpen: (id: string) => void; locked: boolean;
 }) {
   const [selected, setSelected] = useState<string | null>(null);
@@ -62,18 +63,25 @@ export function Problems({request, refresh, onOpen, locked}: {
   }
   return selected
     ? <ProblemDetail key={selected+refresh} id={selected} request={request} refresh={refresh} onBack={() => navigate(null)} onOpen={onOpen} locked={locked}/>
-    : <ProblemList key={refresh} request={request} refresh={refresh} onSelect={navigate}/>;
+    : <ProblemList key={refresh} briefs={briefs} request={request} refresh={refresh} onSelect={navigate}/>;
 }
 
-function ProblemList({request, refresh, onSelect}: {request: BugHuntRequest; refresh: number; onSelect: (id: string) => void}) {
+function ProblemList({request, refresh, onSelect, briefs}: {briefs: boolean; request: BugHuntRequest; refresh: number; onSelect: (id: string) => void}) {
   const {page, footer} = useProblemPage<Problem>(request, null, refresh);
-  return <section className="bh-problems"><h2>Подтверждённые проблемы</h2>
+  const [expanded, setExpanded] = useState<string | null>(null);
+  return <section className="bh-problems"><h2>{briefs ? "Ожидают исправления" : "Активные проблемы"}</h2>
+    {briefs && <p className="bh-muted">Одно поручение на проблему. Исправление запускает человек. После установки запишите изменение и версию для повторной проверки.</p>}
     {page && !page.items.length && <p className="bh-muted">Подтверждённых проблем пока нет.</p>}
     <ul className="bh-list">{page?.items.map(p => <li key={p.id}>
       <a href={problemLink(p.id)} onClick={event => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault(); onSelect(p.id);
       }}><span><strong>{p.title}</strong><small>{observationCount(p.member_count)} · {formatDate(p.updated_at, true)}</small></span><ArrowRight aria-hidden="true"/></a>
+      {briefs && <div className="bh-brief-row">
+        <Button variant="outline" aria-expanded={expanded===p.id} onClick={()=>setExpanded(expanded===p.id?null:p.id)}>
+          {expanded===p.id?"Свернуть":"Открыть поручение"}</Button>
+        {expanded===p.id && <ProblemBrief id={p.id} request={request}/>}
+      </div>}
     </li>)}</ul>{footer}
   </section>;
 }
@@ -89,6 +97,7 @@ function ProblemDetail({id,request,refresh,onBack,onOpen,locked}: {id: string;re
     <ul className="bh-problem-members">{page?.items.map(m => <li key={m.id}>
       <strong>{m.title}</strong>
       <small>{sources[m.source] ?? m.source} · {m.component_id} · {formatDate(m.updated_at)}</small>
+      {m.scope?.commit_sha && <small>Проверенная версия <code title={m.scope.commit_sha}>{m.scope.commit_sha.slice(0,12)}</code></small>}
       <div className="bh-actions"><Button variant="outline" disabled={locked} onClick={() => onOpen(m.id)}>Исходная заявка</Button>
         {m.investigation_id && <Button variant="outline" aria-expanded={expanded === m.id}
           onClick={() => setExpanded(expanded === m.id ? null : m.id)}>Расследование</Button>}</div>
@@ -217,8 +226,9 @@ function ProblemBrief({id,request}: {id:string;request:BugHuntRequest}) {
     {legacy && <p className="bh-muted">Результат установки можно записать в исходной заявке.</p>}
     {task?.installation ? <dl className="bh-facts">
       <div><dt>Изменение</dt><dd>{task.installation.change_ref}</dd></div>
-      <div><dt>Проверенная установленная версия</dt><dd>{task.installation.installed_version}</dd></div>
-      <div><dt>Результат</dt><dd>{task.installation.verification}</dd></div>
+      <div><dt>Указанная версия установки</dt><dd>{task.installation.installed_version}</dd></div>
+      <div><dt>Проверка при установке</dt><dd>{task.installation.verification}</dd></div>
+      <div><dt>Дальше</dt><dd>Bug Hunt повторно проверит исходные заявки. Если сбой подтвердится, проблема вернётся в работу.</dd></div>
     </dl> : task && <details><summary>Записать результат после установки</summary>
       <form className="bh-fix-form" onSubmit={e=>{e.preventDefault();void record();}}>
         <label>Ссылка или ID изменения<input required value={change} disabled={busy||!!pending.current} onChange={e=>setChange(e.target.value)}/></label>

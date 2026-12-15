@@ -7,6 +7,7 @@ export {reportTarget} from "./projection.js";
 export interface InstalledVersions {environment:string;components:Record<string,string>;payloads?:Record<string,string>}
 
 export interface ReviewHints {
+ installed_at?:string;
  family?:string;
  scenario?:string;
  owner_scope:string;
@@ -32,7 +33,7 @@ export interface ReviewSet {
  representative:string;
  current_commit?:string;
  target:ReportTarget;
- members:{scenario?:string;id:string;revision:number;previous_investigation_id?:string;binding:string;source:string;observed_target_hint?:ReviewHints["observed_target_hint"];group_id:string|null;suspected_type:string|null}[];
+ members:{installed_at?:string;scenario?:string;id:string;revision:number;previous_investigation_id?:string;binding:string;source:string;observed_target_hint?:ReviewHints["observed_target_hint"];group_id:string|null;suspected_type:string|null}[];
  component:string;
 }
 
@@ -69,7 +70,7 @@ export function currentReviewSets(cases:ReviewCase[],installed?:InstalledVersion
  const families=new Map<string,ReviewCase[]>();
  for(const card of [...cases].sort((a,b)=>a.id.localeCompare(b.id))){
   const own=byCase.get(card.id)!;
-  if(!card.excluded && (card.family||card.scenario) && !own.some(item=>item.excluded)){
+  if(!card.excluded && (card.family||card.scenario)){
    const key=JSON.stringify([card.owner_scope,card.component,card.target,card.observed_target_hint,
     card.scenario,card.scenario?undefined:card.family]);
    const anchor=families.get(key);
@@ -83,7 +84,7 @@ export function currentReviewSets(cases:ReviewCase[],installed?:InstalledVersion
   for(const id of card.related){
    const other=byCase.get(id);
    if(!other||other===own||other[0].owner_scope!==card.owner_scope||other[0].component!==card.component||other[0].target!==card.target||
-    other.some(item=>item.excluded)||own.some(item=>item.excluded))continue;
+    other[0].excluded)continue;
    adjacent.get(own)!.add(other);
    adjacent.get(other)!.add(own);
   }
@@ -107,7 +108,7 @@ export function currentReviewSets(cases:ReviewCase[],installed?:InstalledVersion
   const version=installed?.environment===first.target?installed.components[first.component]:undefined;
   sets.push({representative:first.id,target:first.target,component:first.component,
    ...(version&&/^[0-9a-f]{40}$/.test(version)?{current_commit:version}:{}),
-   members:members.sort(rank).map(({id,revision,binding,source,group_id,suspected_type,previous_investigation_id,observed_target_hint,scenario})=>({id,revision,...(scenario?{scenario}:{}),binding,source,group_id,suspected_type,...(observed_target_hint?{observed_target_hint}:{}),...(previous_investigation_id?{previous_investigation_id}:{})}))});
+   members:members.sort(rank).map(({id,revision,binding,source,group_id,suspected_type,previous_investigation_id,observed_target_hint,scenario,installed_at})=>({id,revision,...(installed_at?{installed_at}:{}),...(scenario?{scenario}:{}),binding,source,group_id,suspected_type,...(observed_target_hint?{observed_target_hint}:{}),...(previous_investigation_id?{previous_investigation_id}:{})}))});
  }
  return sets;
 }

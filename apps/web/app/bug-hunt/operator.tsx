@@ -157,6 +157,8 @@ export function OperatorStatistics({request,refresh}:{request:BugHuntRequest;ref
    <dl className="bh-facts">
     <div><dt>Завершено заявок за проход</dt><dd>{cycle.completed} из {cycle.planned} · групп {cycle.groups} · запусков сценариев {cycle.probes}</dd></div>
     <div><dt>Осталось на проверке</dt><dd>{cycle.remaining} · ошибок выполнения {cycle.failed}</dd></div>
+    {cycle.planned>0 && <div><dt>Совместный разбор</dt><dd>{cycle.planned} заявок в {cycle.groups} группах. На {cycle.planned-cycle.groups} меньше отдельных проверок в плане.</dd></div>}
+    {!!cycle.remaining && !cycle.completed && <div><dt>Нет продвижения</dt><dd className="bh-error">За проход ни одна заявка не получила решения. Проверьте источники и доступность сценариев.</dd></div>}
     {!!cycle.remaining && <div><dt>Что ещё проверить</dt><dd>Неясна установка — {cycle.ambiguous}. Другой контур — {cycle.location}. Нет версии компонента — {cycle.component}. Нужен результат сценария — {cycle.scenario}.</dd></div>}
    </dl>
   </> : <p className="bh-muted">Пока нет отчёта о полном проходе очереди</p>}

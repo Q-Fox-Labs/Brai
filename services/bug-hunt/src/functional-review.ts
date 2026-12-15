@@ -88,9 +88,9 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
        hints.binding!==m.binding||hints.scenario!==voice||hints.target!==set.target||set.component!=="hermes"||!hints.owner_scope)continue;
     const own=finding.applicability==="exact"?finding.prior_provisional_id:finding.id;
     if(finding.state==="processed"){
-     if(!own||own!==m.previous_investigation_id)continue;
+     if(!own||own!==m.previous_investigation_id||m.installed_at!==hints.installed_at)continue;
      if(finding.applicability==="investigated"){
-      if(finding.result?.verdict==="superseded"||(finding.result?.verdict!=="insufficient_evidence"&&finding.result?.scope.commit_sha===set.current_commit))continue;
+      if(finding.result?.verdict==="superseded"||(!m.installed_at&&finding.result?.verdict!=="insufficient_evidence"&&finding.result?.scope.commit_sha===set.current_commit))continue;
      }else if(finding.applicability!=="exact"||finding.result?.scope.commit_sha===set.current_commit)continue;
     }else if(!["pending","failed"].includes(finding.state))continue;
     const key=JSON.stringify([hints.owner_scope,hints.scenario,hints.excluded?m.id:null]);
