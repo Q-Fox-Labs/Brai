@@ -1,0 +1,62 @@
+// ABOUTME: Проверяет однократное выполнение группового сценария и контроль незавершённого разбора.
+// ABOUTME: Заголовок, версия из плана и похожее сообщение не заменяют проверенное основание.
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {functionalScenario,executeFunctionalReviews,cycleSummary,installedProbe} from '../dist/functional-review.js';
+import {currentReviewSets} from '../dist/current-review.js';
+
+const input={component_id:'hermes',title:'DEV Telegram',operation:'Отправить голосовое без подписи в Telegram',
+ observed:'gateway/run_inbound.py:101 TypeError: sequence item 0: expected str instance, NoneType found',
+ expected:'Текст распознанной речи передан агенту',error_code:'TypeError'};
+const scenario=functionalScenario(input);
+const installed={environment:'DEV',components:{hermes:'a'.repeat(40)}};
+const member=(owner_scope,extra={})=>({id:randomUUID(),revision:1,component:'hermes',owner_scope,source:'codex',binding:'e'.repeat(64),
+ scenario,target:'DEV',related:[],group_id:null,excluded:false,suspected_type:null,suspected_impact:null,...extra});
+test('recognizes a specific functional claim, never the title alone',async()=>{
+ assert.ok(scenario);
+ for(const change of [{title:'RELEASE Telegram'},{observed:'HTTP 503'},{expected:'Другое'},{operation:'Фото'},{error_code:'OTHER'}])
+  assert.equal(functionalScenario({...input,...change}),undefined);
+ assert.equal(await installedProbe(scenario,{...installed,payloads:{hermes:'/tmp/foreign'}}),null);
+});
+test('one probe across groups, separate proofs per owner, only individually matched cases',async()=>{
+ const rows=[member('x'),member('x'),member('y'),member('x',{scenario:undefined})];
+ const sets=currentReviewSets(rows,installed);
+ sets.find(s=>s.members[0].id===rows[3].id).members[0].scenario=scenario;
+ const jobs=new Map(),finished=[];
+ let probes=0;
+ const call=async(op,data)=>{
+  if(op==='get'){
+   const row=rows.find(c=>c.id===data.case_id);
+   return {case:{id:row.id,revision:1,component_id:'hermes',review_state:'new'},investigation:{state:'pending'},hints:{review:row}};
+  }
+  if(op==='investigation_claim'){
+   const id=randomUUID();
+   jobs.set(id,data);
+   return {state:'running',case_id:data.case_id,case_revision:1,investigation_id:id};
+  }
+  assert.equal(op,'investigation_complete');
+  finished.push(jobs.get(data.investigation_id));
+  return {state:'completed',case_id:finished.at(-1).case_id};
+ };
+ const actual=await executeFunctionalReviews(call,sets,installed,async()=>{
+  probes++;
+  return {verdict:'fixed',description:'Тест пройден',fact:'Значение соответствует контракту'};
+ });
+ assert.equal(probes,1);
+ assert.deepEqual(actual,{executed:1,checked:2,completed:3,failed:0});
+ assert.deepEqual(new Set(finished.map(j=>j.case_id)),new Set(rows.slice(0,3).map(c=>c.id)));
+ assert.equal(new Set(finished.filter(j=>j.case_id!==rows[2].id).map(j=>j.batch_id)).size,1);
+ assert.equal(new Set(finished.map(j=>j.batch_id)).size,2);
+ const changed={...installed,components:{hermes:'b'.repeat(40)}};
+ assert.equal((await executeFunctionalReviews(call,sets,changed,()=>assert.fail())).executed,0);
+ assert.equal((await executeFunctionalReviews(call,sets,installed,async()=>{throw Error('probe unavailable')})).completed,0);
+ assert.equal(finished.length,3);
+});
+test('a silent pass over an unresolved plan is not success',()=>{
+ const rows=[member('x'),member('x',{component:'other'}),member('x',{target:'mixed'}),member('x',{target:'RELEASE'})];
+ const sets=currentReviewSets(rows,installed);
+ assert.deepEqual(cycleSummary(sets,sets,installed,0,0),{groups:4,planned:4,completed:0,failed:0,remaining:4,probes:0,
+  component:1,scenario:1,location:1,ambiguous:1});
+ assert.equal(cycleSummary(sets,[],installed,1,0).completed,4);
+});

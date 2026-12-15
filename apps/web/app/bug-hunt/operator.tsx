@@ -1,4 +1,6 @@
 // ABOUTME: Показывает поручение по подтверждённому сбою и показатели установленного Bug Hunt.
+// ABOUTME: Разделяет результат обработки очереди и статистику отдельных попыток.
+import {formatDate} from "./model";
 import {useEffect,useRef,useState} from "react";
 import {Button} from "@/components/ui/button";
 import {BugHuntError,type BugHuntRequest} from "./api";
@@ -133,7 +135,8 @@ export function Remediation({detail,userId,reviewer,request}:{detail:Detail;user
  </section>;
 }
 
-type Stats={observations:number;repeats:number;repeat_groups:number;completed_attempts:number;mean_seconds:number|null;
+type Stats={cycle?:{at:string;groups:number;planned:number;remaining:number;completed:number;failed:number;
+ location:number;ambiguous:number;component:number;scenario:number;probes:number};observations:number;repeats:number;repeat_groups:number;completed_attempts:number;mean_seconds:number|null;
  classified:number;compared:number;agreed:number;dispatched:number;metered:number;total_tokens:string|null};
 
 export function OperatorStatistics({request,refresh}:{request:BugHuntRequest;refresh:number}) {
@@ -147,7 +150,17 @@ export function OperatorStatistics({request,refresh}:{request:BugHuntRequest;ref
  },[request,refresh]);
  if(error)return <p role="alert" className="bh-error">{error}</p>;
  if(!stats)return <p role="status">Загружаем показатели…</p>;
- return <section className="bh-card-section"><h2>Статистика установки</h2><dl className="bh-facts">
+ const cycle=stats.cycle;
+ return <section className="bh-card-section"><h2>Работа автоматического разбора</h2>
+  {cycle ? <>
+   <p className={cycle.failed||cycle.remaining?"bh-error":"bh-muted"}>{formatDate(cycle.at)} · {cycle.failed||cycle.remaining?"Разбор не завершён":"Очередь обработана"}</p>
+   <dl className="bh-facts">
+    <div><dt>Завершено заявок за проход</dt><dd>{cycle.completed} из {cycle.planned} · групп {cycle.groups} · запусков сценариев {cycle.probes}</dd></div>
+    <div><dt>Осталось на проверке</dt><dd>{cycle.remaining} · ошибок выполнения {cycle.failed}</dd></div>
+    {!!cycle.remaining && <div><dt>Что ещё проверить</dt><dd>Неясна установка — {cycle.ambiguous}. Другой контур — {cycle.location}. Нет версии компонента — {cycle.component}. Нужен результат сценария — {cycle.scenario}.</dd></div>}
+   </dl>
+  </> : <p className="bh-muted">Пока нет отчёта о полном проходе очереди</p>}
+  <h2>Статистика установки</h2><dl className="bh-facts">
   <div><dt>Повторные наблюдения сверх первого в группе</dt><dd>{stats.repeats} из {stats.observations}, групп с повторами — {stats.repeat_groups}</dd></div>
   <div><dt>Среднее время завершённого расследования</dt><dd>{stats.mean_seconds===null?"Нет завершённых попыток":Math.round(stats.mean_seconds)+" с · попыток "+stats.completed_attempts}</dd></div>
   <div><dt>Совпадение типа Jev с ручной оценкой</dt><dd>{stats.compared?stats.agreed+" из "+stats.compared:"Нет сопоставимых оценок"} · классифицировано карточек {stats.classified}</dd></div>

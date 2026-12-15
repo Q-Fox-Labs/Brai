@@ -111,12 +111,12 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   const stale=installed && current && (target===installed.environment || (target==="unspecified"&&priorEnvironment===installed.environment)) &&
    detail.investigation.state==="processed" && detail.investigation.applicability==="investigated" &&
    previous?.verdict!=="insufficient_evidence" && previous?.verdict!=="superseded" && previous?.scope.commit_sha!==current;
-  if (!waiting(detail) && !stale) continue;
+  if (!waiting(detail) && !stale && !["running","outcome_unknown"].includes(detail.investigation.state)) continue;
   if ("hints" in detail && detail.hints.has_correction)corrected.push(card.id);
   if ("hints" in detail && detail.hints.review) {
    reviewCases.push({...detail.hints.review,previous_investigation_id:stale?detail.investigation.id:provisionalId(detail),id:card.id,revision:detail.case.revision,component:card.component_id});
   }
-  if(stale)continue;
+  if(stale||!waiting(detail))continue;
   // Без старого ID операции просмотр исторического журнала не даст привязанного свидетельства.
   if (provisionalId(detail) && "hints" in detail && (!detail.hints.correlation_id || !detail.hints.error_code)) continue;
   const observedAt="hints" in detail?detail.hints.client_occurred_at:detail.report.observation.client_occurred_at;

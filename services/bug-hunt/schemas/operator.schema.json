@@ -332,6 +332,69 @@
     "summary-response": {
       "type": "object",
       "properties": {
+        "cycle": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "planned": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "groups": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "completed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "remaining": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "failed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "location": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "component": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "scenario": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "probes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ambiguous": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "planned",
+            "groups",
+            "completed",
+            "remaining",
+            "failed",
+            "location",
+            "component",
+            "scenario",
+            "probes",
+            "ambiguous",
+            "at"
+          ]
+        },
         "observations": {
           "type": "integer",
           "minimum": 0

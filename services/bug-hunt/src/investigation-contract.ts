@@ -18,7 +18,10 @@ export const resultSchema = object({
  advice: object({kind: {enum: ["correct_path", "workaround", "stop"]}, text}),
 }, ["verdict", "description", "evidence", "scope"]);
 
+const count={type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER};
 export const investigationSchemas = {
+ cycle: object({request_id:uuid,planned:count,groups:count,completed:count,remaining:count,failed:count,
+  location:count,component:count,scenario:count,probes:count,ambiguous:count}),
  list: schemas.list,
  card: object({case_id: uuid}),
  corrections: object({request_id:uuid,case_ids:{type:"array",minItems:1,maxItems:limits.maxPage,uniqueItems:true,items:uuid}}),
@@ -46,6 +49,7 @@ export type Fail = {request_id: string; investigation_id: string; total_tokens?:
 const ajv = new Ajv.default();
 addFormats.default(ajv);
 const validators = {
+ cycle: ajv.compile(investigationSchemas.cycle),
  list: ajv.compile(investigationSchemas.list),
  card: ajv.compile(investigationSchemas.card),
  corrections: ajv.compile(investigationSchemas.corrections),

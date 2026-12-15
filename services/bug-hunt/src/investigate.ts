@@ -4,6 +4,7 @@ import {mkdtemp,rm} from "node:fs/promises";
 import {createHash, randomUUID} from "node:crypto";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {executeFunctionalReviews,cycleSummary} from "./functional-review.js";
 import {currentAuthority} from "./current-authority.js";
 import {applyCurrentCheck} from "./apply-current-check.js";
 import {readPrivate} from "./config.js";
@@ -91,11 +92,12 @@ async function main() {
   }
   if (action==="plan") {
    const snapshot=await snapshotQueue(call,new Date(),input.case_ids,config.installation_queue===true?currentAuthority()?.installation:undefined);
-   console.log(JSON.stringify({snapshot,windows:diagnosticWindows(snapshot)}));
+   console.log(JSON.stringify({snapshot:{...snapshot,...(input.case_ids?{partial:true}:{})},windows:diagnosticWindows(snapshot)}));
    return;
   }
   if (action==="batch") {
    const authority=config.installation_queue===true?currentAuthority():null;
+   if(config.installation_queue===true&&!authority)throw Error("MISSING_ACCEPTED_INSTALLATION");
    const planned=new Set<string>((input.snapshot.review_sets??[]).flatMap((set:{members:{id:string}[]})=>set.members.map(member=>member.id)));
    let superseded=0;
    if(config.installation_queue===true){
@@ -117,6 +119,7 @@ async function main() {
     currentChecks.reused+=outcome.reused;
     currentChecks.unavailable+=outcome.unavailable;
    }
+   const automatic=authority?await executeFunctionalReviews(call,input.snapshot.review_sets??[],authority.installation):null;
    const outcome=await runBatch(call,input.snapshot,input.diagnostic_batch,input.parallelism,checkProvider,async(job,facts,onDispatch)=>{
     let isolated:NativeProcessProfile|undefined;
     try {
@@ -132,7 +135,16 @@ async function main() {
      await rm(isolated.stateRoot,{recursive:true,force:true});
     }
    },config.installation_queue===true?randomUUID():undefined,authority?.installation);
-   console.log(JSON.stringify({...outcome,superseded,current_checks:currentChecks}));
+   if(authority&&automatic){
+    // Результат проверяем повторным чтением. Пропущенная или частично записанная группа не считается закрытой.
+    const after=await snapshotQueue(call,new Date(input.snapshot.as_of),[...planned],authority.installation);
+    const cycle=cycleSummary(input.snapshot.review_sets??[],after.review_sets??[],authority.installation,
+     automatic.executed,outcome.failed+outcome.unresolved+outcome.blocked+currentChecks.failed+automatic.failed);
+    outcome.unresolved+=cycle.remaining;
+    outcome.failed+=automatic.failed;
+    if(!input.snapshot.partial)await invoke("cycle",{request_id:randomUUID(),...cycle});
+   }
+   console.log(JSON.stringify({...outcome,superseded,current_checks:currentChecks,automatic}));
    return;
   }
   const job=input.job;

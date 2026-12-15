@@ -1,9 +1,10 @@
 // ABOUTME: Показывает исходное наблюдение, происхождение и доступные файлы.
+// ABOUTME: Ручной просмотр и решение расследователя отображаются независимо.
 import { useEffect, useState, type ReactNode } from "react";
 import { Clipboard, Download, FileText, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatDate, sources, states, uuid, type Detail } from "./model";
-import { ReviewStatus } from "./queue";
+import { Progress, ReviewStatus } from "./queue";
 
 const metadata = [
   ["error_code", "Код ошибки"], ["component_version", "Версия компонента"], ["commit_sha", "Коммит"],
@@ -17,7 +18,7 @@ const diagnosticStates: Record<string, string> = {
 export const verdicts: Record<string, string> = {
   confirmed: "Дефект подтверждён", expected_behavior: "Ожидаемое поведение",
   superseded: "Заменено уточнением источника", obsolete: "Неактуально для проверенной установки",
-  fixed: "Исправлено в проверенной версии", insufficient_evidence: "Исход пока не установлен",
+  fixed: "Исправлено в проверенной версии", insufficient_evidence: "Нужна повторная проверка",
 };
 const adviceLabels: Record<string, string> = { correct_path: "Как выполнить действие", workaround: "Обходной путь", stop: "Когда стоит остановиться" };
 
@@ -91,7 +92,7 @@ export function Diagnosis({ detail, onSelect }: { detail: Detail; onSelect: (id:
 
 export function CardReference({ detail }: { detail: Detail }) {
   return <header className="bh-card-reference">
-    <ReviewStatus state={detail.case.review_state} />
+    <Progress progress={detail.investigation?.result?.verdict ?? detail.investigation?.state} review={detail.case.review_state} />
     <h2>{detail.case.title}</h2>
   </header>;
 }
@@ -111,7 +112,7 @@ export function Observation({ detail, userId, reload, refreshing, admin, diagnos
   }
   return <>
     <header className="bh-card-heading">
-      <div className="bh-card-meta"><ReviewStatus state={card.review_state} /><span><code>{card.component_id}</code> / {sources[card.source] ?? card.source}</span></div>
+      <div className="bh-card-meta"><Progress progress={detail.investigation?.result?.verdict ?? detail.investigation?.state} review={card.review_state} /><span><code>{card.component_id}</code> / {sources[card.source] ?? card.source}</span></div>
       <h2>{card.title}</h2>
       <div className="bh-card-meta">
         <time dateTime={card.registered_at}>{formatDate(card.registered_at)}</time>

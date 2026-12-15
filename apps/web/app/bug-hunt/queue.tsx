@@ -1,8 +1,9 @@
 // ABOUTME: Показывает очередь, поиск и фильтры без смены выбранной карточки.
+// ABOUTME: Ручной просмотр и решение расследователя отображаются независимо.
 import { useEffect, useRef, useState } from "react";
 import { Archive, ArrowDown, Check, ChevronRight, Inbox, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { BugHuntRequest } from "./api";
+import { BugHuntError, type BugHuntRequest } from "./api";
 import { OperatorStatistics } from "./operator";
 import { Problems } from "./problems";
 import { Repeats } from "./repeats";
@@ -12,11 +13,26 @@ import { formatDate, mergePage, sources, states, type Coverage, type Page, type 
 type Filter = { component: string; source: string; from: string; to: string };
 const noFilters: Filter = { component: "", source: "", from: "", to: "" };
 const views = [
-  { id: "new", label: "Новые", icon: Inbox },
-  { id: "triaged", label: "Разобранные", icon: Check },
-  { id: "archived", label: "Архив", icon: Archive },
+  { id: "active", label: "В работе", icon: Inbox },
+  { id: "confirmed", label: "Подтверждены", icon: Check },
+  { id: "closed", label: "Архив", icon: Archive },
   { id: "", label: "Все", icon: null },
-] satisfies { id: ReviewState | ""; label: string; icon: typeof Inbox | null }[];
+] as const;
+type View = typeof views[number]["id"];
+const labels: Record<string,string> = {
+  pending:"В очереди", running:"Проверяется", failed:"Сбой проверки", outcome_unknown:"Сверка запуска",
+  insufficient_evidence:"Нужна проверка", confirmed:"Подтверждено", fixed:"Исправлено",
+  expected_behavior:"Штатно", obsolete:"Неактуально", superseded:"Уточнено", archived:"В архиве",
+};
+
+/** Статус текущей ревизии. Решение человека доступно отдельно в истории. */
+export function Progress({ progress, review }: { progress?: string; review: ReviewState }) {
+  const value = review === "archived" ? "archived" : progress;
+  if (!value || !labels[value]) return <span className="bh-muted">Ручной статус · {states[review]}</span>;
+  const state = ["failed","insufficient_evidence","outcome_unknown","pending"].includes(value) ? "new" :
+    ["running","confirmed"].includes(value) ? "triaged" : "archived";
+  return <span className="bh-status" data-state={state} title={`Ручной статус · ${states[review]}`}><span aria-hidden="true" />{labels[value]}</span>;
+}
 
 export function ReviewStatus({ state }: { state: ReviewState }) {
   return <span className="bh-status" data-state={state}><span aria-hidden="true" />{states[state]}</span>;
@@ -26,7 +42,8 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
   admin: boolean; request: BugHuntRequest; selected: string | null; onSelect: (id: string) => void;
   locked: boolean; refreshed: number; showGroups: boolean; onToggleGroups: () => void;
 }) {
-  const [view, setView] = useState<ReviewState | "">(admin ? "new" : "");
+  const [legacy, setLegacy] = useState(false);
+  const [view, setView] = useState<View>("active");
   const [problems, setProblems] = useState(admin);
   const showingProblems = admin && problems && !showGroups;
   const [query, setQuery] = useState("");
@@ -53,7 +70,6 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
     setError("");
     if (!isMore) { setPage(null); setCoverage(null); }
     const parameters: QueueFilters = {
-      ...(view && { review_state: view }),
       ...(filters.component && { component_id: filters.component }),
       ...(filters.source && { source: filters.source }),
       ...(filters.from && { registered_from: new Date(filters.from).toISOString() }),
@@ -65,7 +81,7 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
     const response: Promise<Page<Summary | SearchRow> & { coverage?: Coverage }> = admin && submitted
       ? searchOperatorPage(request, submitted, parameters, selectedCursor, controller.signal)
       : request(operation, {
-          filters: parameters, limit: 20, ...(selectedCursor && { cursor: selectedCursor }), ...(fullText && { query: submitted }),
+          ...(!fullText && !legacy && {stage: view || "all"}), filters: parameters, limit: 20, ...(selectedCursor && { cursor: selectedCursor }), ...(fullText && { query: submitted }),
         }, controller.signal);
     void response.then(next => {
       if (controller.signal.aborted) return;
@@ -73,10 +89,16 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
         ? { ...next, items: mergePage(previous.items, next.items, item => "case_id" in item ? item.case_id : item.id) }
         : next);
       setCoverage(next.coverage ?? null);
-    }).catch((failure: Error) => { if (!controller.signal.aborted) setError(failure.message); })
+    }).catch((failure: Error) => {
+      if (controller.signal.aborted) return;
+      if (!legacy && !submitted && !selectedCursor && failure instanceof BugHuntError && failure.code === "INVALID_ARGUMENT") {
+        setLegacy(true); setView(""); return;
+      }
+      setError(failure.message);
+    })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [request, admin, view, submitted, filters, reload, refreshed, more, requestKey, showGroups, showingProblems]);
+  }, [request, admin, legacy, view, submitted, filters, reload, refreshed, more, requestKey, showGroups, showingProblems]);
 
   function refresh() { setMore(null); setReload(value => value + 1); }
   function clearFilters() { setDraft(noFilters); setFilters(noFilters); setQuery(""); setSubmitted(""); setMore(null); setFilterError(""); }
@@ -85,8 +107,8 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
     <div className="bh-queue-nav">
       <nav className="bh-views" aria-label="Разделы наблюдений">
         {admin && <button type="button" aria-pressed={showingProblems} onClick={() => { setProblems(true); if (showGroups) onToggleGroups(); }}>Проблемы</button>}
-        {views.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-pressed={!showingProblems && !showGroups && view === id}
-          onClick={() => { setProblems(false); if (showGroups) onToggleGroups(); if (view !== id) { setMore(null); setView(id); } }}>{Icon && <Icon aria-hidden="true" />}{admin && id === "new" ? "К разбору" : label}</button>)}
+        {views.filter(item => !legacy || !item.id).map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-pressed={!showingProblems && !showGroups && view === id}
+          onClick={() => { setProblems(false); if (showGroups) onToggleGroups(); if (view !== id) { setMore(null); setView(id); setQuery(""); setSubmitted(""); } }}>{Icon && <Icon aria-hidden="true" />}{label}</button>)}
         {admin && <button type="button" aria-pressed={showGroups} onClick={()=>{if(!showGroups)onToggleGroups();}}>Статистика</button>}
         {!admin && <button type="button" aria-pressed={showGroups} onClick={() => { if (!showGroups) onToggleGroups(); }}>Повторы</button>}
       </nav>
@@ -98,11 +120,12 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
       onShowAll={() => { clearFilters(); setView(""); onToggleGroups(); }} />}
     {showingProblems && <Problems request={request} refresh={reload+refreshed} onOpen={onSelect} locked={locked}/>}
     {!showGroups && !showingProblems && <>
+      {legacy && <p role="status" className="bh-query">Текущая версия сервиса показывает только ручной статус. Откройте карточку для просмотра расследования.</p>}
       <div className="bh-tools">
         <form className="bh-search" onSubmit={event => {
           event.preventDefault();
           const next = query.trim();
-          if (next !== submitted) { setMore(null); setSubmitted(next); }
+          if (next !== submitted) { setMore(null); setSubmitted(next); if (next) setView(""); }
           if (filtersOpen) setFiltersOpen(false);
         }}>
           <Search aria-hidden="true" />
@@ -134,14 +157,14 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
       <section aria-label="Список наблюдений" aria-busy={loading} className="bh-results">
         <div className="bh-results-head">
           <span>Наблюдение</span>
-          <span aria-live="polite">{loading && !page ? "Загрузка…" : page ? `Показано ${page.items.length}` : ""}</span>
+          <span aria-live="polite">{loading && !page ? "Загрузка…" : page ? `Показано ${page.items.length}${page.total == null ? "" : " из " + page.total}` : ""}</span>
         </div>
         {locked && <p className="bh-query" role="status">Завершите запрос в открытой карточке, чтобы перейти к другому наблюдению</p>}
         {submitted && <p className="bh-query">Поиск по «{submitted}» {coverage && coverage.indexed_reports !== coverage.total_reports && <span> · В индексе {coverage.indexed_reports} из {coverage.total_reports}</span>}</p>}
         {error && <div className="bh-empty"><p className="bh-error" role="alert">{error}</p><Button variant="outline" onClick={refresh}>Загрузить заново</Button></div>}
         {!loading && !error && page?.items.length === 0 && <div className="bh-empty">
           <Inbox aria-hidden="true" />
-          <h2>{filterCount || submitted ? "Ничего не найдено" : view === "new" ? admin ? "Очередь разбора пуста" : "Новых наблюдений нет" : "Здесь пока пусто"}</h2>
+          <h2>{filterCount || submitted ? "Ничего не найдено" : view === "active" ? "Очередь разбора пуста" : "Здесь пока пусто"}</h2>
           {filterCount || submitted ? <Button variant="outline" onClick={clearFilters}>Сбросить поиск и фильтры</Button>
             : view && <Button variant="outline" onClick={() => { setMore(null); setView(""); }}>Все наблюдения</Button>}
         </div>}
@@ -160,7 +183,7 @@ export function Queue({ admin, request, selected, onSelect, locked, refreshed, s
               <span className="bh-row-text"><strong>{item.title}</strong>
                 <span>{isSearch ? item.snippet : <><code>{item.component_id}</code><span aria-hidden="true"> / </span>{sources[item.source] ?? item.source}</>}</span>
               </span>
-              {!isSearch && <span className="bh-row-meta"><ReviewStatus state={item.review_state} /><time dateTime={item.registered_at} title={formatDate(item.registered_at)}>{formatDate(item.registered_at, true)}</time></span>}
+              {!isSearch && <span className="bh-row-meta"><Progress progress={item.progress} review={item.review_state} /><time dateTime={item.registered_at} title={formatDate(item.registered_at)}>{formatDate(item.registered_at, true)}</time></span>}
               <ChevronRight className="bh-row-arrow" aria-hidden="true" />
             </button></li>;
           })}

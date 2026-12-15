@@ -7,6 +7,7 @@ import type {RemediationInput} from "./operator.js";
 import {Fault,RequestContentConflict,canonical,type Principal,type Observation,type ReportInput,type GetInput,type ListInput} from "./contracts.js";
 import {enqueueProcessing} from "./processing-store.js";
 import {assertReviewTransition,type Store} from "./domain.js";
+import {functionalScenario} from "./functional-review.js";
 import {currentCheckSource} from "./apply-current-check.js";
 import {reportTarget} from "./current-review.js";
 import {exactSignature,observedTargetHint,prepareExternalProjection} from "./projection.js";
@@ -232,16 +233,41 @@ export function createStore(pool:Pool,options:Options) {
   async list(p,input,operator){
    return transaction(async db=>{
     const filters=input.filters??{},limit=input.limit??20;
-    const binding=digest({owner:p.ownerId,operator,filters,kind:"list"});
+    const binding=digest({owner:p.ownerId,operator,filters,kind:"list",...(input.stage?{stage:input.stage}:{})});
     const cursor=cursors.decode(input.cursor,binding);
     const values:unknown[]=[installationId,p.ownerId,operator,cursor?.at??null,cursor?.id??null];
-    let where="installation_id=$1 AND (owner_id=$2 OR $3::boolean) AND ($4::timestamptz IS NULL OR (registered_at,id)<($4::timestamptz,$5::uuid))";
+    let where="installation_id=$1 AND (owner_id=$2 OR $3::boolean)";
     const fields={review_state:"review_state",component_id:"component_id",source:"source",registered_from:"registered_at >=",registered_to:"registered_at <="};
     for(const [name,value] of Object.entries(filters)){
      values.push(value);
      const field=fields[name as keyof typeof fields];
      where+=" AND "+field+(name.startsWith("registered_")?" ":" = ")+"$"+values.length;
     }
+    if(input.stage){
+     // AIDEV-NOTE: Считаем итоги только текущей ревизии. Фильтр применяется до курсора и LIMIT.
+     const scoped=[installationId,operator?null:p.ownerId,...values.slice(2)];
+     const stage=input.stage==="active"?"progress IN ('pending','running','failed','outcome_unknown','insufficient_evidence')":
+      input.stage==="confirmed"?"progress='confirmed'":input.stage==="closed"?
+      "progress IN ('archived','fixed','obsolete','expected_behavior','superseded')":"true";
+     const query=diagnosticRows+`,
+      latest AS (SELECT DISTINCT ON (owner_id,case_id,case_revision) owner_id,case_id,case_revision,state,result
+       FROM diagnostics ORDER BY owner_id,case_id,case_revision,created_at DESC,id DESC),
+      queue AS (SELECT c.*,CASE WHEN c.review_state='archived' THEN 'archived'
+       WHEN d.state='completed' THEN coalesce(d.result->>'verdict','failed')
+       ELSE coalesce(d.state,'pending') END AS progress
+       FROM (SELECT ${columns} FROM bug_case WHERE ${where}) c
+       LEFT JOIN latest d ON (c.owner_id,c.id,c.revision)=(d.owner_id,d.case_id,d.case_revision)),
+      visible AS (SELECT * FROM queue WHERE ${stage})
+      SELECT (SELECT count(*)::int FROM visible) AS total,
+        (SELECT json_agg(page ORDER BY registered_at DESC,id DESC) FROM
+          (SELECT * FROM visible WHERE $4::timestamptz IS NULL OR (registered_at,id)<($4::timestamptz,$5::uuid)
+           ORDER BY registered_at DESC,id DESC LIMIT $${values.length+1}) page) AS items`;
+     const {rows:[{total,items:found}]}=await db.query(query,[...scoped,limit+1]);
+     const items:Record<string,any>[]=(found??[]).slice(0,limit).map((row:Record<string,any>)=>dates({...row,registered_at:new Date(row.registered_at),updated_at:new Date(row.updated_at)}));
+     const last=items.at(-1);
+     return {items,total,next_cursor:found?.length>limit&&last?cursors.encode({at:last.registered_at,id:last.id,binding}):null};
+    }
+    where+=" AND ($4::timestamptz IS NULL OR (registered_at,id)<($4::timestamptz,$5::uuid))";
     values.push(limit+1);
     const rows=await db.query("SELECT "+columns+" FROM bug_case WHERE "+where+" ORDER BY registered_at DESC,id DESC LIMIT $"+values.length,values);
     const items=rows.rows.slice(0,limit).map(dates),last=items.at(-1);
@@ -430,6 +456,19 @@ export function createStore(pool:Pool,options:Options) {
     return {items,next_cursor:rows.length>limit&&last?cursors.encode({at:last.updated_at,id:last.id,binding}):null};
    },true);
   },
+  /** Сохраняет только счётчики полного прохода, без содержимого заявок. */
+  async recordInvestigationCycle(p:Principal,request:unknown){
+   if(!p.installationInvestigator)throw new Fault("FORBIDDEN");
+   validateInvestigation("cycle",request);
+   const input=request as {request_id:string}&Record<string,unknown>;
+   return mutation(p,"diagnostic-cycle",input,async db=>{
+    const {request_id,...counts}=input;
+    await db.query(`INSERT INTO verification_mutation(installation_id,owner_id,actor_id,operation,request_id,input_hash,result)
+     VALUES($1,$2,$3,'diagnostic-cycle',$4,$5,$6::jsonb||jsonb_build_object('at',clock_timestamp()))`,
+     [installationId,p.ownerId,p.actorId,request_id,digest(input),JSON.stringify(counts)]);
+    return {recorded:true};
+   });
+  },
   async operatorSummary(p:Principal) {
    if (!p.reviewer || p.source!=="web") throw new Fault("FORBIDDEN");
    return transaction(async db=>{
@@ -449,6 +488,8 @@ export function createStore(pool:Pool,options:Options) {
       (sent.installation_id,sent.owner_id,sent.actor_id,sent.request_id) AND done.operation='diagnostic-result'
      WHERE sent.installation_id=$1 AND sent.operation='diagnostic-dispatch'
     ) SELECT
+     (SELECT result FROM verification_mutation WHERE installation_id=$1 AND operation='diagnostic-cycle'
+      ORDER BY (result->>'at')::timestamptz DESC LIMIT 1) AS cycle,
      (SELECT count(*)::int FROM bug_case WHERE installation_id=$1) AS observations,
      (SELECT coalesce(sum(members-1),0)::int FROM groups) AS repeats,
      (SELECT count(*)::int FROM groups WHERE members>1) AS repeat_groups,
@@ -461,7 +502,8 @@ export function createStore(pool:Pool,options:Options) {
      (SELECT count(tokens)::int FROM dispatches) AS metered,
      (SELECT sum(tokens::bigint)::text FROM dispatches) AS total_tokens
      FROM diagnostics`,[installationId,null]);
-    return query.rows[0];
+    const {cycle,...summary}=query.rows[0];
+    return cycle?{...summary,cycle}:summary;
    },true);
   },
   /** Действия оператора привязаны к исходной карточке и неизменяемому заключению. */
@@ -554,7 +596,7 @@ export function createStore(pool:Pool,options:Options) {
        ORDER BY 1) AS related`,
      [installationId,row.owner_id,id,observation.supersedes_report_id??null,reports.rows[0].actor_id,row.source,reports.rows[0].id]);
     const group=grouping.rows[0],labels={...group.labels,...group.override};
-    const review={owner_scope:createHmac("sha256",cursorKey).update(canonical(["current-review",installationId,row.owner_id])).digest("hex"),
+    const review={scenario:functionalScenario(observation),owner_scope:createHmac("sha256",cursorKey).update(canonical(["current-review",installationId,row.owner_id])).digest("hex"),
      binding:createHmac("sha256",cursorKey).update(canonical(["review-report",installationId,row.owner_id,id,revision,observation])).digest("hex"),
      target:reportTarget(observation),observed_target_hint:observedTargetHint(observation),source:row.source,group_id:group.group_id,excluded:group.excluded,related:group.related,
      suspected_type:labels.suspected_type??null,suspected_impact:labels.suspected_impact??null};

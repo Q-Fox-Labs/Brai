@@ -1,15 +1,16 @@
 // ABOUTME: Контракты очереди и общие подписи для наблюдений Bug Hunt.
+// ABOUTME: Ручной просмотр и решение расследователя отображаются независимо.
 export type ReviewState = "new" | "triaged" | "archived";
 export type Summary = {
   id: string; owner_id: string; title: string; component_id: string; source: string;
-  review_state: ReviewState; revision: number; registered_at: string;
+  progress?: string; review_state: ReviewState; revision: number; registered_at: string;
 };
 export type Review = {
   id: string; explanation: string; old_state: ReviewState; new_state: ReviewState; registered_at: string;
 };
 export type Coverage = { state: string; indexed_reports: number; total_reports: number };
 export type SearchRow = { case_id: string; title: string; snippet: string };
-export type Page<T> = { items: T[]; next_cursor: string | null };
+export type Page<T> = { total?: number; items: T[]; next_cursor: string | null };
 export type Detail = {
   case: Summary;
   report: { id: string; observation: Record<string, string | null | string[]> };
