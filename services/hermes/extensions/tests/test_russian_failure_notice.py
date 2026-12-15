@@ -1175,6 +1175,44 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('terminal', text)
                 self.assertNotIn('vision_analyze', text)
 
+    async def test_background_error_is_not_announced_as_success(self):
+        import os
+        from unittest.mock import AsyncMock, Mock
+        candidate = os.environ.get('HERMES_TEST_CANDIDATE')
+        if not candidate:
+            self.skipTest('HERMES_TEST_CANDIDATE is required for background delivery')
+        tree = ast.parse((Path(candidate) / 'gateway/run_turn.py').read_text())
+        method = next(node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)
+                      and node.name == '_run_background_task_inner')
+        scope = {'logger': logging.getLogger('notice-test'),
+                 '_telegram_failure_explanation': gateway_function()}
+        exec(compile(ast.Module(body=[method], type_ignores=[]), '<candidate>', 'exec',
+                     flags=__import__('__future__').annotations.compiler_flag), scope)
+        run = Mock()
+        run._redact_gateway_user_facing_secrets.side_effect = lambda value: value
+        run._sanitize_gateway_final_response.side_effect = lambda platform, value: value
+        classifier = Mock()
+        classifier.build_error_surface_from_result.return_value = {'code': 'auth'}
+        source = types.SimpleNamespace(chat_id='42', platform='telegram')
+        runner, adapter = Mock(), AsyncMock()
+        runner._delivery_adapter_for.return_value = adapter
+        runner._resolve_session_agent_runtime.return_value = ('model', {'api_key': 'fixture'})
+        runner._resolve_turn_toolsets.return_value = ([], [])
+        for result, expected in (
+            ({'interrupted': True, 'final_response': 'Operation interrupted: retrying API call after error (retry 2/3).'}, 'прервалась'),
+            ({'failed': True, 'error': 'Unauthorized', 'final_response': 'SECRET'}, 'без доступа к модели'),
+        ):
+            adapter.reset_mock()
+            runner._run_in_executor_with_context = AsyncMock(return_value=result)
+            with patch.dict('sys.modules', {'gateway.run': run, 'run_agent': Mock(),
+                                            'gateway.russian_failure_notice': notice_module(),
+                                            'agent.error_surface': classifier}):
+                await scope['_run_background_task_inner'](runner, 'task', source, 'task-id')
+            adapter.send.assert_awaited_once()
+            text = adapter.send.await_args.kwargs['content']
+            self.assertIn(expected, text)
+            self.assertNotRegex(text, '✅|выполнена|[a-zA-Z]')
+
     async def test_failure_is_translated_before_voice_and_final_delivery(self):
         import contextlib
         from unittest.mock import AsyncMock
@@ -1252,7 +1290,8 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('Обработка запроса прервалась', reply)
                 self.assertNotRegex(reply, '[a-zA-Z0-9]')
                 self.assertEqual(await deliver(diagnostic, interrupted=False), diagnostic)
-        self.assertEqual(await deliver('Начало ответа', interrupted=True), 'Начало ответа')
+        for partial in ('Начало ответа', 'Operation interrupted: это пример сообщения'):
+            self.assertEqual(await deliver(partial, interrupted=True), partial)
 
 
 if __name__ == '__main__':

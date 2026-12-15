@@ -134,7 +134,7 @@ diff --git a/gateway/russian_failure_notice.py b/gateway/russian_failure_notice.
 new file mode 100644
 --- /dev/null
 +++ b/gateway/russian_failure_notice.py
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,221 @@
 +# ABOUTME: Готовит русские сообщения о сбоях для Telegram.
 +# ABOUTME: Использует классификацию движка и сохраняет безопасные данные для проверки.
 +"""Пояснения для Telegram не управляют повторами и сессиями."""
@@ -156,7 +156,13 @@ new file mode 100644
 +    if not isinstance(result, dict) or not result.get("interrupted"):
 +        return
 +    text = result.get("final_response")
-+    if isinstance(text, str) and text.lstrip().startswith(("Operation interrupted:", "Operation interrupted during retry ")):
++    if isinstance(text, str) and text.lstrip().startswith((
++        "Operation interrupted: retrying API call after error (",
++        "Operation interrupted: waiting for the provider to recover (",
++        "Operation interrupted: handling API error (",
++        "Operation interrupted: retrying empty response from model (",
++        "Operation interrupted during retry (",
++    )):
 +        result["final_response"] = "⚠️ Обработка запроса прервалась. Если ответ ещё нужен, напишите «продолжай»."
 +        result["brai_interruption_notice"] = True
 +
@@ -9834,10 +9840,22 @@ diff --git a/locales/ru.yaml b/locales/ru.yaml
 diff --git a/gateway/run_turn.py b/gateway/run_turn.py
 --- a/gateway/run_turn.py
 +++ b/gateway/run_turn.py
-@@ -2570,5 +2570,7 @@
+@@ -2570,5 +2570,19 @@
              result = await self._run_in_executor_with_context(run_sync)
 +            from gateway.russian_failure_notice import localize_interruption
 +            localize_interruption(result)
++            if result and (result.get("failed") or result.get("error")):
++                notice = _telegram_failure_explanation(
++                    "", source, result=result, partial=bool(result.get("partial")),
++                )
++                await adapter.send(chat_id=source.chat_id, content=notice, metadata=_thread_metadata)
++                return
++            if result and result.get("interrupted"):
++                from gateway.run import _sanitize_gateway_final_response
++                text = _sanitize_gateway_final_response(source.platform, result.get("final_response") or "")
++                if text:
++                    await adapter.send(chat_id=source.chat_id, content=text, metadata=_thread_metadata)
++                return
 
              response = result.get("final_response", "") if result else ""
              if not response and result and result.get("error"):
