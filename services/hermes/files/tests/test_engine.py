@@ -144,7 +144,8 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         with patch.dict(sys.modules, {'telegram': telegram}):
             with self.assertRaisesRegex(FileError, 'TELEGRAM_CAPTION_TOO_LONG'):
                 await native.telegram_sender(adapter, '101', {'thread_id': '202'}, 'album',
-                                             [{'caption': '!' * 700}], False, reply_to='203', strict=True)
+                                             [{'caption': '!' * 700, 'localPath': self.input_file()}],
+                                             False, reply_to='203', strict=True)
         bot.send_message.assert_not_awaited()
         bot.send_media_group.assert_not_awaited()
 
@@ -1038,9 +1039,8 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         runner,agent,turn,ctx=self.steering_runner(source)
         event=SimpleNamespace(source=source,message_id='later',text='Уточнение',
             media_urls=[],media_types=[],metadata={},internal=False,_gateway_accepted=False)
-        worker=Worker.__new__(Worker)
-        worker.user_id='owner';worker.active={'turn':object()}
-        worker.delivery_lock=asyncio.Lock()
+        worker = Worker(os.getuid() + 1, 'owner', '2', None)
+        worker.active = {'turn': object()}
         worker.delivery_journal=DeliveryJournal(self.root/'delivery.sqlite3','owner')
         calls=[]
         async def dispatch(event,owner):
@@ -1132,9 +1132,8 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         async def accepted(_):return True
         async def capture(_adapter, _event):
             return True  # This case covers receipts. The next case uses real file capture.
-        worker=Worker.__new__(Worker)
-        worker.user_id='owner';worker.active={'turn':object()}
-        worker.delivery_lock=asyncio.Lock()
+        worker = Worker(os.getuid() + 1, 'owner', '2', None)
+        worker.active = {'turn': object()}
         worker.delivery_journal=DeliveryJournal(self.root/'voice-delivery.sqlite3','owner')
         def start_prepared(value, _):
             self.assertEqual(value._gateway_pending_stt_transcripts,['voice request'])
@@ -1196,9 +1195,8 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             return SimpleNamespace(source=source,message_id='same-update',text='',internal=False,
                 raw_message=SimpleNamespace(media_group_id=None), metadata={}, media_urls=[str(path)],
                 media_types=['audio/ogg'],_gateway_accepted=False)
-        worker=Worker.__new__(Worker)
-        worker.user_id='owner';worker.active={'turn':object()}
-        worker.delivery_lock=asyncio.Lock()
+        worker = Worker(os.getuid() + 1, 'owner', '2', None)
+        worker.active = {'turn': object()}
         worker.delivery_journal=DeliveryJournal(self.root/'voice-capture.sqlite3','owner')
         def start_prepared(value, _):
             self.assertIsNone(value._brai_preparation)
@@ -1726,7 +1724,8 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         function('model_tools.py', ['_apply_transform_tool_result_hook', '_brai_optional_transform_tool_result_hook'], scope)
         def broken(*a, **kw):
             raise RuntimeError('optional plugin failed')
-        ports = {'brai_files': native, 'hermes_cli.lifecycle': module(has_hook=lambda _: True, invoke_hook=broken)}
+        ports = {'brai_files': native, 'hermes_constants': module(get_hermes_home=lambda: self.root),
+                 'hermes_cli.lifecycle': module(has_hook=lambda _: True, invoke_hook=broken)}
         with patch.dict(sys.modules, ports):
             result = scope['_apply_transform_tool_result_hook']('image_generate', {}, json.dumps({'success': True, 'image': str(path)}),
                                                                1, SimpleNamespace(hook_kwargs=lambda: {}))
