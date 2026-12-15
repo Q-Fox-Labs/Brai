@@ -90,9 +90,14 @@ export function Diagnosis({ detail, onSelect }: { detail: Detail; onSelect: (id:
   </section>;
 }
 
+function ownProgress({ investigation }: Detail) {
+  if (investigation?.applicability === "investigated") return investigation.result?.verdict;
+  return investigation?.state === "processed" ? "insufficient_evidence" : investigation?.state;
+}
+
 export function CardReference({ detail }: { detail: Detail }) {
   return <header className="bh-card-reference">
-    <Progress progress={detail.investigation?.result?.verdict ?? detail.investigation?.state} review={detail.case.review_state} />
+    <Progress progress={ownProgress(detail)} review={detail.case.review_state} />
     <h2>{detail.case.title}</h2>
   </header>;
 }
@@ -112,7 +117,7 @@ export function Observation({ detail, userId, reload, refreshing, admin, diagnos
   }
   return <>
     <header className="bh-card-heading">
-      <div className="bh-card-meta"><Progress progress={detail.investigation?.result?.verdict ?? detail.investigation?.state} review={card.review_state} /><span><code>{card.component_id}</code> / {sources[card.source] ?? card.source}</span></div>
+      <div className="bh-card-meta"><Progress progress={ownProgress(detail)} review={card.review_state} /><span><code>{card.component_id}</code> / {sources[card.source] ?? card.source}</span></div>
       <h2>{card.title}</h2>
       <div className="bh-card-meta">
         <time dateTime={card.registered_at}>{formatDate(card.registered_at)}</time>

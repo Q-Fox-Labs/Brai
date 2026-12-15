@@ -17,9 +17,11 @@ type Probe=(scenario:Scenario,installation:InstalledVersions)=>Promise<Receipt |
 /** Определяет проверяемое утверждение внутри сервиса, без передачи текста в план. */
 export function functionalScenario(o:Observation):Scenario|undefined {
  if(o.component_id!=="hermes"||reportTarget(o)!=="DEV"||o.error_code!=="TypeError")return;
- if(!/голосов\p{L}* без подписи/iu.test(o.operation)||! /Telegram/i.test(o.operation)||
+ if(!/^Отправить голосовое(?: сообщение)? без подписи в Telegram[.]?$/iu.test(o.operation.trim())||
+    /\b(?:RELEASE|PROD)\b/iu.test([o.operation,o.observed,o.expected,o.title,o.steps,o.diagnostic_text].join(" "))||
+    /(?:отключ|выключ|отсутств|не распознан|без расшифровки)/iu.test([o.observed,o.title,o.steps,o.diagnostic_text].join(" "))||
     !/gateway\/run_inbound\.py:\d+ TypeError: sequence item 0: expected str instance, NoneType found/u.test(o.observed)||
-    !/текст распознанной речи передан агенту/iu.test(o.expected))return;
+    !/^текст распознанной речи передан агенту[.]?$/iu.test(o.expected.trim()))return;
  return voice;
 }
 
@@ -27,6 +29,10 @@ export function functionalScenario(o:Observation):Scenario|undefined {
 // Никакие импорты, декораторы или другие части пакета Hermes не выполняются.
 const voiceFixture=`
 import ast, asyncio, hashlib, json, sys, types
+with open(sys.argv[1]+"/services/hermes/identity/native.patch","rb") as stream:
+    patch=hashlib.sha256(stream.read()).hexdigest()
+if patch!="6f4471b53ee0a7442992655ef69e673ed29e3e7e0e9cd92dc9085b7022f13635":
+    raise ValueError("UNQUALIFIED_INBOUND_CALLER")
 with open(sys.argv[1]+"/services/hermes/files/native.py",encoding="utf-8") as stream:
     data=stream.read()
 [method]=[m for m in ast.parse(data).body if isinstance(m,ast.AsyncFunctionDef) and m.name=="transcribe_voice_once"]
@@ -46,7 +52,7 @@ try:
     verdict="fixed"
 except TypeError:
     verdict="confirmed"
-print(json.dumps(dict(verdict=verdict,sha256=digest)))
+print(json.dumps(dict(verdict=verdict,sha256=digest,patch=patch)))
 `;
 
 /** Путь к пакету берётся только из файла оператора установки. */
@@ -54,11 +60,11 @@ export async function installedProbe(scenario:Scenario,installed:InstalledVersio
  const path=installed.payloads?.hermes;
  if(scenario!==voice||installed.environment!=="DEV"||!path||!/^\/opt\/brai-components\/dev\/hermes\/[a-f0-9]{64}$/.test(path))return null;
  const {stdout}=await promisify(execFile)("/usr/bin/python3",["-I","-S","-B","-c",voiceFixture,path],{env:{}});
- const {verdict,sha256}=JSON.parse(stdout);
+ const {verdict,sha256,patch}=JSON.parse(stdout);
  if(!["confirmed","fixed"].includes(verdict)||!/^[0-9a-f]{64}$/.test(sha256))throw Error("INVALID_PROBE_RESULT");
  return {verdict,description:verdict==="fixed"?"Готовая расшифровка голосового сообщения без подписи передаётся агенту строкой.":
   "Вместо текста для агента возвращается None. Соединение строк вызвало TypeError.",
-  fact:JSON.stringify({scenario,sha256,operation:"transcribe_voice_once",synthetic:true,caption:false,transcribed_again:false,join:verdict==="fixed"?"string":"TypeError"})};
+  fact:JSON.stringify({scenario,sha256,patch,operation:"transcribe_voice_once",synthetic:true,caption:false,transcribed_again:false,join:verdict==="fixed"?"string":"TypeError"})};
 }
 
 /** Переиспользует один запуск, разделяя доказательства разных владельцев. */
@@ -92,11 +98,13 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
  }
  const probes=new Map<Scenario,Promise<Receipt|null>>();
  let completed=0,checked=0;
+ const executed=new Set<Scenario>();
  for(const group of groups.values()){
   try {
    if(!probes.has(group.scenario))probes.set(group.scenario,probe(group.scenario,installed));
    const proof=await probes.get(group.scenario);
-   if(!proof)continue;
+   if(!proof){failed++;continue;}
+   executed.add(group.scenario);
    const {covered,component,commit}=group;
    const result=await applyCurrentCheck(call,{check_id:randomUUID(),component,commit_sha:commit,environment:"DEV",covered,
     result:{verdict:proof.verdict,description:proof.description,scope:{commit_sha:commit},
@@ -105,7 +113,7 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
    checked++;
   } catch {failed++;}
  }
- return {executed:probes.size,checked,completed,failed};
+ return {executed:executed.size,checked,completed,failed};
 }
 
 /** Итог одного окна регистрации. Оставшиеся заявки считаются поимённо, без суммирования попыток. */

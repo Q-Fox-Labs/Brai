@@ -9,7 +9,7 @@ import {currentReviewSets,type ReviewCase,type InstalledVersions,type ReviewHint
 
 export type CallTool = (tool:string,args:Record<string,unknown>)=>Promise<Record<string,unknown>>;
 type Card = {id:string; owner_id:string; installation_id:string; component_id:string; revision:number; review_state:string; registered_at:string};
-type Investigation = {id?:string;state:string; applicability:string; result?:DiagnosticResult};
+type Investigation = {prior_provisional_id?:string;id?:string;state:string; applicability:string; result?:DiagnosticResult};
 type CardDetail = {case:Card; investigation:Investigation} & (
  {report:{observation:Observation}} |
  {hints:{review?:ReviewHints;has_correction?:boolean;has_projection:boolean;signature:string|null;client_occurred_at:string|null;error_code?:string;correlation_id?:string;contract_ref?:string;reported_commit?:string}}
@@ -29,6 +29,7 @@ async function get(call:CallTool,id:string) {
 }
 function provisionalId(card:CardDetail) {
  const investigation=card.investigation;
+ if(investigation.applicability==="exact"&&investigation.prior_provisional_id)return investigation.prior_provisional_id;
  return investigation.state==="processed" && investigation.applicability==="investigated" &&
   investigation.result?.verdict==="insufficient_evidence" ? investigation.id : undefined;
 }
@@ -118,7 +119,7 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   }
   if(stale||!waiting(detail))continue;
   // Без старого ID операции просмотр исторического журнала не даст привязанного свидетельства.
-  if (provisionalId(detail) && "hints" in detail && (!detail.hints.correlation_id || !detail.hints.error_code)) continue;
+  if (provisionalId(detail) && detail.investigation.applicability!=="exact" && "hints" in detail && (!detail.hints.correlation_id || !detail.hints.error_code)) continue;
   const observedAt="hints" in detail?detail.hints.client_occurred_at:detail.report.observation.client_occurred_at;
   const signature="hints" in detail?detail.hints.signature:
    exactSignature(card.installation_id,card.owner_id,detail.report.observation)?.hash??null;
@@ -209,7 +210,7 @@ export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticB
   const expected=currentRef && currentRef===card.contract_ref && component===diagnostics.component && since===diagnostics.since && until===diagnostics.until && card.error_code==="IDEMPOTENCY_CONFLICT" && card.correlation_id
    ? expectedReportRejection(diagnostics,currentRef,reportedCommit) : null;
   const previous=provisionalId(detail);
-  if (previous) {
+  if (previous && !known) {
    const sameWindow=component===diagnostics.component && since===diagnostics.since && until===diagnostics.until;
    if (!batchId || !sameWindow || (!expected && (!hasProjection || !hasNewEvent(detail.investigation.result!,diagnostics)))) return "skipped";
   }
@@ -229,7 +230,7 @@ export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticB
    // AIDEV-NOTE: Успех нельзя кешировать на пакет: доступ может пропасть между двумя запросами.
    if(providerCheck===check) providerCheck=undefined;
   }
-  const job=await call("investigation_claim",{request_id:randomUUID(),case_id:card.id,...(batchId?{batch_id:batchId}:{}),...(previous?{previous_investigation_id:previous}:{})}) as unknown as Job;
+  const job=await call("investigation_claim",{request_id:randomUUID(),case_id:card.id,...(batchId?{batch_id:batchId,expected_case_revision:card.revision}:{}),...(previous?{previous_investigation_id:previous}:{})}) as unknown as Job;
   if (job.state!=="running" || job.replayed) return "skipped";
   if (job.case_revision!==card.revision) {
    await call("investigation_fail",{request_id:randomUUID(),investigation_id:job.investigation_id});

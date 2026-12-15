@@ -140,8 +140,9 @@ async function main() {
     const after=await snapshotQueue(call,new Date(input.snapshot.as_of),[...planned],authority.installation);
     const cycle=cycleSummary(input.snapshot.review_sets??[],after.review_sets??[],authority.installation,
      automatic.executed,outcome.failed+outcome.unresolved+outcome.blocked+currentChecks.failed+automatic.failed);
-    outcome.unresolved+=cycle.remaining;
-    outcome.failed+=automatic.failed;
+    const interrupted=Math.max(0,outcome.unresolved-(input.snapshot.outcome_unknown??0));
+    outcome.unresolved=cycle.remaining;
+    outcome.failed+=automatic.failed+interrupted;
     if(!input.snapshot.partial)await invoke("cycle",{request_id:randomUUID(),...cycle});
    }
    console.log(JSON.stringify({...outcome,superseded,current_checks:currentChecks,automatic}));

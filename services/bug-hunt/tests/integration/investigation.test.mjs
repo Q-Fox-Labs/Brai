@@ -8,6 +8,7 @@ import {migrate} from '../../dist/migrate.js';
 import {createStore} from '../../dist/storage.js';
 import {canonical,RequestContentConflict} from '../../dist/contracts.js';
 import {validateOperator} from '../../dist/operator.js';
+import {runBatch,snapshotQueue} from '../../dist/investigation-batch.js';
 import {applyCurrentCheck} from '../../dist/apply-current-check.js';
 import {requestWitnessSource} from '../../dist/investigation-contract.js';
 
@@ -323,7 +324,7 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.notEqual(newTask.task_id,reviewedTasks[0].task_id);assert.equal(newTask.state,"prepared");
 
   // Старый открытый вывод получает доказательство без участия автора обращения.
-  const openInput={request_id:randomUUID(),observation:{...input.observation,operation:"open-followup-fixture"}};
+  const openInput={request_id:randomUUID(),observation:{...input.observation,operation:"DEV open-followup-fixture"}};
   const open=await store.report(principal,openInput,noEvidence);
   const claimOpen=extra=>store.claimInvestigation(service,{case_id:open.case_id,request_id:randomUUID(),batch_id:randomUUID(),...extra});
   const firstOpen=await claimOpen({});
@@ -343,6 +344,18 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   const resolved=await store.investigationForReport(principal,open.case_id,openInput);
   assert.equal(resolved.applicability,"exact");
   assert.equal(resolved.id,proofJob.investigation_id);
+  const prior=(await store.readInvestigationCard(service,{case_id:open.case_id})).investigation;
+  assert.equal(prior.prior_provisional_id,secondOpen.investigation_id);
+  assert.equal(prior.applicability,'exact');
+  const invokeBatch=(op,args)=>op==='list'?Promise.resolve({items:[{id:open.case_id,revision:1,review_state:'new',component_id:'hermes',registered_at:new Date().toISOString()}],next_cursor:null}):invokeCurrent(op,args);
+  const installed={environment:"DEV",components:{hermes:input.observation.commit_sha}};
+  const plan=await snapshotQueue(invokeBatch,new Date(),undefined,installed);
+  const repeatedBatch=await runBatch(invokeBatch,plan,{failed_components:[],components_without_reader:[],diagnostics:{}},1,
+   ()=>assert.fail(),()=>assert.fail(),randomUUID(),installed);
+  assert.equal(repeatedBatch.reused,1);
+  assert.equal((await snapshotQueue(invokeBatch,new Date(),undefined,installed)).review_sets.length,0);
+  const members=await store.operatorProblems(reviewer,{action:"problem-cases",problem_id:proven.case_id});
+  assert.deepEqual(new Set(members.items.map(item=>item.id)),new Set([open.case_id,proven.case_id]));
 
   const legacyInput={request_id:randomUUID(),observation:{...input.observation,operation:"historical provider failure"}};
   const legacyCard=await store.report(principal,legacyInput,noEvidence);

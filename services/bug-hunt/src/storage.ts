@@ -142,7 +142,7 @@ export function createStore(pool:Pool,options:Options) {
   const priority=includePriority && records.rows.find(row=>row.operation==="remediation-priority")?.result.priority;
   return {...task,...(priority ? {priority} : {}),state:installation?"installed":"prepared",installation:installation??null};
  }
- async function investigation(db:PoolClient, row:Record<string,any>, observation:Observation) {
+ async function investigation(db:PoolClient, row:Record<string,any>, observation:Observation,worker=false) {
   const state = await db.query(`${diagnosticRows} SELECT id,case_id,state,result,finished_at FROM diagnostics
     WHERE case_id=$3 AND case_revision=$4
     ORDER BY created_at DESC,id DESC LIMIT 1`,[installationId,row.owner_id,row.id,row.revision]);
@@ -169,7 +169,7 @@ export function createStore(pool:Pool,options:Options) {
     ORDER BY i.finished_at DESC,i.id DESC LIMIT 1`,[installationId,row.owner_id,signature.hash,signature.canonical,JSON.stringify(reportedVersions(observation))]);
   if (known?.rowCount){
    const {source_observation,...finding}=known.rows[0];
-   if(reportTarget(source_observation)===reportTarget(observation))return {state:provisional?"processed":processing,applicability:"exact",...dates(finding)};
+   if(reportTarget(source_observation)===reportTarget(observation))return {state:provisional?"processed":processing,applicability:"exact",...dates(finding),...(worker&&provisional?{prior_provisional_id:current.id}:{})};
   }
   if(provisional) return provisional;
   const similar = await db.query(`${diagnosticRows} SELECT i.case_id FROM group_membership own
@@ -609,7 +609,7 @@ export function createStore(pool:Pool,options:Options) {
      client_occurred_at:observation.client_occurred_at??null,
      ...(/^[A-Z][A-Z0-9_:.\-]{2,95}$/.test(observation.error_code??"")?{error_code:observation.error_code}:{}),
      ...(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(observation.run_id??"")?{correlation_id:observation.run_id}:{}),
-    },investigation:await investigation(db,row,observation)};
+    },investigation:await investigation(db,row,observation,true)};
    },true);
   },
   /** Отмечает границу внешнего эффекта до запуска модели. */

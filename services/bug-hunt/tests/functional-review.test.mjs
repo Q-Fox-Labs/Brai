@@ -15,7 +15,8 @@ const member=(owner_scope,extra={})=>({id:randomUUID(),revision:1,component:'her
  scenario,target:'DEV',related:[],group_id:null,excluded:false,suspected_type:null,suspected_impact:null,...extra});
 test('recognizes a specific functional claim, never the title alone',async()=>{
  assert.ok(scenario);
- for(const change of [{title:'RELEASE Telegram'},{observed:'HTTP 503'},{expected:'Другое'},{operation:'Фото'},{error_code:'OTHER'}])
+ for(const change of [{operation:input.operation+' при отключённом распознавании'},
+  {observed:'На RELEASE '+input.observed},{title:'RELEASE Telegram'},{observed:'HTTP 503'},{expected:'Другое'},{operation:'Фото'},{error_code:'OTHER'}])
   assert.equal(functionalScenario({...input,...change}),undefined);
  assert.equal(await installedProbe(scenario,{...installed,payloads:{hermes:'/tmp/foreign'}}),null);
 });
@@ -48,6 +49,9 @@ test('one probe across groups, separate proofs per owner, only individually matc
  assert.deepEqual(new Set(finished.map(j=>j.case_id)),new Set(rows.slice(0,3).map(c=>c.id)));
  assert.equal(new Set(finished.filter(j=>j.case_id!==rows[2].id).map(j=>j.batch_id)).size,1);
  assert.equal(new Set(finished.map(j=>j.batch_id)).size,2);
+ const missing=await executeFunctionalReviews(call,sets,installed);
+ assert.equal(missing.executed,0);
+ assert.ok(missing.failed>0);
  const changed={...installed,components:{hermes:'b'.repeat(40)}};
  assert.equal((await executeFunctionalReviews(call,sets,changed,()=>assert.fail())).executed,0);
  assert.equal((await executeFunctionalReviews(call,sets,installed,async()=>{throw Error('probe unavailable')})).completed,0);

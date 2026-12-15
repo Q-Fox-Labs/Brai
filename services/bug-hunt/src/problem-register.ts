@@ -7,11 +7,26 @@ export const problemMembers = `, latest AS (
  SELECT c.id,c.owner_id,c.title,c.source,c.component_id,c.review_state,c.registered_at,
         CASE WHEN d.state='completed' AND d.result IS NOT NULL THEN d.id END AS investigation_id,
         d.result->>'verdict' AS verdict,d.result->'scope' AS scope,d.batch_id,d.current_check,
+        CASE WHEN d.current_check IS NOT NULL AND d.result->'evidence'->0->>'source'='hermes:telegram:prepared-voice-join'
+          AND c.component_id='hermes' AND NOT coalesce((SELECT excluded_from_auto FROM grouping_decision
+            WHERE installation_id=c.installation_id AND owner_id=c.owner_id AND case_id=c.id ORDER BY revision DESC LIMIT 1),false)
+          THEN md5(jsonb_build_array(c.installation_id,c.owner_id,c.component_id,d.result->'scope',
+                 d.result->'evidence'->0->>'source',d.result->'evidence'->0->>'fact')::text)::uuid END AS scenario_id,
         (attested.result->>'problem_id')::uuid AS attested_problem,attested.result->>'explanation' AS explanation
  FROM bug_case c LEFT JOIN latest d ON (d.owner_id,d.case_id,d.case_revision)=(c.owner_id,c.id,c.revision)
  LEFT JOIN verification_mutation attested ON attested.installation_id=c.installation_id AND attested.owner_id=c.owner_id
   AND attested.actor_id=d.actor_id AND attested.request_id=d.id::text AND attested.operation='diagnostic-problem-link'
  WHERE c.installation_id=$1
+), repeats AS (
+ SELECT c.owner_id,c.id,first_value(c.id) OVER proof AS representative,count(*) OVER proof AS amount
+ FROM cases c JOIN latest d ON d.owner_id=c.owner_id AND d.id=c.investigation_id
+ WHERE c.verdict='confirmed' AND c.review_state<>'archived' AND d.signature_hash IS NOT NULL
+   AND d.signature_canonical IS NOT NULL AND d.signature_canonical::jsonb->'values'->>'target_environment' IN ('DEV','RELEASE','PROD')
+   AND c.attested_problem IS NULL AND NOT coalesce((SELECT excluded_from_auto FROM grouping_decision
+     WHERE installation_id=$1 AND owner_id=c.owner_id AND case_id=c.id ORDER BY revision DESC LIMIT 1),false)
+   AND NOT EXISTS (SELECT FROM group_membership WHERE installation_id=$1 AND owner_id=c.owner_id AND case_id=c.id AND method='manual')
+ WINDOW proof AS (PARTITION BY c.owner_id,d.signature_hash,d.signature_canonical,d.result
+    ORDER BY d.finished_at,d.id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
 ), replaced AS (
  SELECT c.owner_id,c.id,(v.result->>'successor')::uuid AS successor
  FROM cases c JOIN verification_mutation v ON v.installation_id=$1 AND v.owner_id=c.owner_id
@@ -21,8 +36,10 @@ export const problemMembers = `, latest AS (
  SELECT c.owner_id,c.id,m.group_id AS link FROM cases c JOIN group_membership m
  ON (m.installation_id,m.owner_id,m.case_id)=($1,c.owner_id,c.id) WHERE m.method='manual'
  UNION ALL
- SELECT c.owner_id,c.id,c.batch_id::uuid FROM cases c
+ SELECT c.owner_id,c.id,coalesce(c.scenario_id,c.batch_id::uuid) FROM cases c
  WHERE c.current_check->>'representative' IS NOT NULL AND c.batch_id IS NOT NULL AND c.verdict='confirmed'
+ UNION ALL
+ SELECT owner_id,id,representative FROM repeats WHERE amount>1
  UNION ALL
  SELECT owner_id,id,attested_problem FROM cases WHERE verdict='confirmed' AND attested_problem IS NOT NULL
 ), adjacent AS (
