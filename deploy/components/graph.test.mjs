@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readlinkSync, cpSy
 import { join, dirname, resolve } from 'node:path';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { discover, fingerprints, checkGroupFingerprint, sourceFiles } from './graph.mjs';
-import { execute } from './cli.mjs';
+import { execute, verifyWorktreeDependencies } from './cli.mjs';
 const repository=resolve(import.meta.dirname,'../..');
 function put(root,path,text) {mkdirSync(dirname(join(root,path)),{recursive:true});writeFileSync(join(root,path),text,{mode:0o644});}
 function descriptor(id) {
@@ -110,6 +110,37 @@ test('fresh consumer builds unchanged dependency output without packaging it',as
  assert.equal(readFileSync(join(result[0].artifact.path,'services/provider/dist/publisher.mjs'),'utf8'),'export const ready=true;');
  await execute(root,'build',['consumer'],{includeDependencies:true});
  assert.equal(readFileSync(join(root,'services/provider/build-count'),'utf8'),'1');
+});
+test('managed worktrees require a current dependency generation before compilation',t=>{
+ const root=fixture(t),path=join(root,'linked'),calls=[];
+ mkdirSync(path);
+ const stale=(file,args)=>{calls.push([file,...args]);return {status:1,stderr:'DEPENDENCY_SYSTEM_LIBRARY_CHANGED'};};
+ verifyWorktreeDependencies(path,stale);
+ assert.deepEqual(calls,[]);
+ put(root,'.brai-verify-worktrees','');
+ assert.throws(()=>verifyWorktreeDependencies(path,stale),/WORKTREE_DEPENDENCIES_INVALID: DEPENDENCY_SYSTEM_LIBRARY_CHANGED/);
+ assert.deepEqual(calls.pop(),['brai-worktree-prepare','--check',path]);
+ verifyWorktreeDependencies(path,()=>({status:0}));
+ verifyWorktreeDependencies(join(path,'tmp'),stale);
+ assert.deepEqual(calls,[]);
+});
+for(const grouped of [false,true]) test('nested checks pin the base commit and invalidate receipts on movement, groups='+grouped,async t=>{
+ const root=fixture(t),d=add(root,'probe');d.commands.build=null;
+ d.commands.check='sh tests.mjs';d.commands.checkTools=['sh'];
+ if(grouped)d.commands.checkGroups=[{id:'checked',command:d.commands.check,tools:['sh'],excludedInputs:[],extraInputs:[]}];
+ save(root,'probe',d);
+ put(root,'services/probe/tests.mjs','echo "$BRAI_COMPONENT_CHECK_BASE" >> ../../tmp/bases\n');
+ const git=(...args)=>execFileSync('git',['-C',root,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{encoding:'utf8'}).trim();
+ const expected=[];
+ for(const name of ['dev','release']) {
+  git('commit','--allow-empty','-qm',name);
+  expected.push(git('rev-parse','HEAD'));
+  git('update-ref','refs/remotes/origin/release','HEAD');
+  const check=()=>execute(root,'check',['probe'],{base:'refs/remotes/origin/release'});
+  assert.equal((await check())[0].checkProof,'executed');
+  assert.equal((await check())[0].checkProof,'cached');
+ }
+ assert.deepEqual(readFileSync(join(root,'tmp/bases'),'utf8').trim().split('\n'),expected);
 });
 test('check receipt is reused only for unchanged successful inputs',async t=>{
  const root=fixture(t);const d=add(root,'probe');d.commands.check='sh tests.mjs';d.commands.checkTools=['sh'];save(root,'probe',d);

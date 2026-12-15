@@ -209,6 +209,8 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
             if not result.get('failed') and not result.get('partial') and not result.get('error'):
                 self.entry.resume_pending = False
             return 'native'
+        # Проверяем вызов нативного обработчика под обеими обёртками восстановления.
+        self.native_resume = AsyncMock()
         self.runner = NS(
             _hmwa_shape_agent_response=shape,
             async_session_store=NS(mark_resume_pending=mark),
@@ -221,7 +223,7 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
             _session_state=lambda key: self.slot,
             _persist_active_agents=lambda: None,
             _retain_background_task=self.tasks.append,
-            _run_startup_resume_event=AsyncMock(),
+            _run_startup_resume_event=self.native_resume,
         )
         self.worker.runner, self.worker.adapter = self.runner, self.adapter
         self.worker._install_failure_recovery(self.runner)
@@ -234,7 +236,7 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(event.internal)
             self.assertEqual(event.text, '')
             self.assertEqual(key, 'session')
-        self.runner._run_startup_resume_event.side_effect = resume
+        self.native_resume.side_effect = resume
         token = input_delivery.set(IDENT)
         try:
             await self.runner._hmwa_shape_agent_response({'failed': True}, self.source, [], self.entry, 'session')
@@ -249,30 +251,33 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
             await self.worker._retry_failed_sessions()
         self.assertEqual(len(self.tasks), 1)
         await asyncio.gather(*self.tasks)
-        self.runner._run_startup_resume_event.assert_awaited_once()
+        self.native_resume.assert_awaited_once()
         await self.runner._hmwa_shape_agent_response({'failed': False, 'completed': True}, self.source, [], self.entry, 'session')
         self.assertEqual(self.worker.delivery_journal.continuation('session')['input_id'], IDENT)
 
     async def test_recovered_turn_has_ephemeral_shutdown_route_only_while_running(self):
         from identity.scope import ephemeral_input, delivery_scope
-        started, release = asyncio.Event(), asyncio.Event()
+        started, release = asyncio.get_running_loop().create_future(), asyncio.Event()
         async def resume(adapter, event, key):
-            started.set()
+            started.set_result(None)
             await release.wait()
-        self.runner._run_startup_resume_event.side_effect = resume
+        self.native_resume.side_effect = resume
         task = asyncio.create_task(self.worker._resume_failed_turn(
             self.runner, self.adapter, NS(source=self.source), 'session', IDENT))
-        await started.wait()
-        with self.worker.shutdown_notice_scope('session') as allowed:
-            self.assertTrue(allowed)
-            self.assertEqual(ephemeral_input.get(), IDENT)
-            self.assertIsNone(delivery_scope.get())
-        self.assertIsNone(ephemeral_input.get())
-        self.worker.chat_states[('42', '7')]['paused'] = True
-        with self.worker.shutdown_notice_scope('session') as allowed:
-            self.assertFalse(allowed)
-        release.set()
-        await task
+        try:
+            await asyncio.wait((started, task), return_when=asyncio.FIRST_COMPLETED)
+            self.assertFalse(task.done(), 'Восстановление завершилось до вызова обработчика')
+            with self.worker.shutdown_notice_scope('session') as allowed:
+                self.assertTrue(allowed)
+                self.assertEqual(ephemeral_input.get(), IDENT)
+                self.assertIsNone(delivery_scope.get())
+            self.assertIsNone(ephemeral_input.get())
+            self.worker.chat_states[('42', '7')]['paused'] = True
+            with self.worker.shutdown_notice_scope('session') as allowed:
+                self.assertFalse(allowed)
+        finally:
+            release.set()
+            await task
         with self.worker.shutdown_notice_scope('session') as allowed:
             self.assertFalse(allowed)
 
@@ -467,14 +472,13 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.runner._mark_durable_active_turn = AsyncMock(return_value=True)
         self.runner._peek_session_state = lambda key: self.slot
         self.runner._release_running_agent_state = Mock()
-        original = self.runner._run_startup_resume_event
         async def resume(adapter, event, key):
             self.assertEqual(input_delivery.get(), IDENT)
             self.assertTrue(continuation_turn.get())
             with self.worker.shutdown_notice_scope(key) as allowed:
                 self.assertTrue(allowed)
                 self.assertEqual(ephemeral_input.get(), IDENT)
-        original.side_effect = resume
+        self.native_resume.side_effect = resume
         self.worker._install_restart_recovery(self.runner)
         event = NS(source=self.source, _brai_chat_generation=3)
         token = input_delivery.set(IDENT)
@@ -484,14 +488,14 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
             input_delivery.reset(token)
         self.worker.delivery_journal = DeliveryJournal(Path(self.tmp.name) / 'delivery.sqlite3', 'owner')
         await self.runner._run_startup_resume_event(self.adapter, NS(source=self.source), 'session')
-        original.assert_awaited_once()
+        self.native_resume.assert_awaited_once()
         self.worker.chat_states[('42', '7')]['generation'] = 4
         await self.runner._run_startup_resume_event(self.adapter, NS(source=self.source), 'session')
-        original.assert_awaited_once()
+        self.native_resume.assert_awaited_once()
         self.worker.chat_states[('42', '7')]['generation'] = 3
         self.worker.peer.call.side_effect = PermissionError('revoked')
         await self.runner._run_startup_resume_event(self.adapter, NS(source=self.source), 'session')
-        original.assert_awaited_once()
+        self.native_resume.assert_awaited_once()
         self.assertIsNone(input_delivery.get())
 
     async def test_restart_delivers_saved_final_without_reexecuting_model(self):
@@ -504,10 +508,9 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.runner._peek_session_state = lambda key: self.slot
         self.runner._release_running_agent_state = Mock()
         self.runner.async_session_store.clear_resume_pending = AsyncMock()
-        original = self.runner._run_startup_resume_event
         self.worker._install_restart_recovery(self.runner)
         await self.runner._run_startup_resume_event(self.adapter, NS(source=self.source), 'session')
-        original.assert_not_awaited()
+        self.native_resume.assert_not_awaited()
         self.runner.async_session_store.clear_resume_pending.assert_awaited_once_with('session')
         self.assertEqual(self.worker.delivery_journal.pending_outputs()[0]['id'], output)
 
@@ -519,15 +522,14 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.runner._peek_session_state = lambda key: self.slot
         self.runner._release_running_agent_state = lambda key: setattr(self.slot.turn, 'agent', None)
         self.worker.peer.call.side_effect = [ConnectionError('temporary'), {'allowed': True}]
-        original = self.runner._run_startup_resume_event
         self.worker._install_restart_recovery(self.runner)
         await self.runner._run_startup_resume_event(self.adapter, NS(source=self.source), 'session')
         self.assertTrue(self.entry.resume_pending)
-        original.assert_not_awaited()
+        self.native_resume.assert_not_awaited()
         with patch('identity.native_policy.principal', return_value={'role': 'user'}):
             await self.worker._retry_failed_sessions()
         await asyncio.gather(*self.tasks)
-        original.assert_awaited_once()
+        self.native_resume.assert_awaited_once()
 
     async def test_saved_composed_response_bypasses_model_on_restart(self):
         self.worker.delivery_journal.save_continuation('session', IDENT, 3)
@@ -539,9 +541,10 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
         async def resume(adapter, event, key):
             self.assertEqual(event.message_id, '71')
             self.assertEqual(await self.runner._handle_message_with_agent(event, event.source, key), 'answer MEDIA:file')
-        self.runner._run_startup_resume_event.side_effect = resume
+        self.native_resume.side_effect = resume
         self.worker._install_restart_recovery(self.runner)
         await self.runner._run_startup_resume_event(self.adapter, NS(source=self.source), 'session')
+        self.native_resume.assert_awaited_once()
         model.assert_not_awaited()
 
     async def test_interrupted_stream_and_exhausted_retries_resume_without_followup(self):
@@ -552,7 +555,7 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.tasks.clear()
                 self.entry.resume_pending = False
                 self.worker.delivery_journal.clear_continuation('session')
-                self.runner._run_startup_resume_event.reset_mock()
+                self.native_resume.reset_mock()
                 token = input_delivery.set(IDENT)
                 try:
                     with self.assertLogs('identity.worker', 'INFO') as records:
@@ -565,7 +568,7 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.gather(*self.tasks)
                 finally:
                     input_delivery.reset(token)
-                self.runner._run_startup_resume_event.assert_awaited_once()
+                self.native_resume.assert_awaited_once()
                 self.assertEqual(len(self.tasks), 1)
                 self.assertIn('HERMES_FAILED_TURN_RECOVERY_MARKED session=session binding=True', '\n'.join(records.output))
                 self.assertIn('HERMES_FAILED_TURN_RECOVERY_STARTED session=session', '\n'.join(records.output))
@@ -589,7 +592,7 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
         with patch('identity.native_policy.principal', return_value={'role': 'user'}):
             await self.worker._retry_failed_sessions()
             await asyncio.gather(*self.tasks)
-        self.runner._run_startup_resume_event.assert_awaited_once()
+        self.native_resume.assert_awaited_once()
 
     async def test_ordinary_restart_also_has_no_new_expiry(self):
         self.worker.delivery_journal.save_continuation('session', IDENT, 3)
@@ -598,7 +601,7 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
         with patch('identity.native_policy.principal', return_value={'role': 'user'}):
             await self.worker._retry_failed_sessions()
             await asyncio.gather(*self.tasks)
-        self.runner._run_startup_resume_event.assert_awaited_once()
+        self.native_resume.assert_awaited_once()
 
     async def test_prepared_old_response_restarts_after_new_turn(self):
         from gateway.config import Platform
@@ -613,11 +616,10 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.runner._peek_session_state = lambda key: self.slot
         self.runner._release_running_agent_state = Mock()
         self.adapter._session_tasks = {'session': NS(done=lambda: False)}
-        original = self.runner._run_startup_resume_event
         async def resume(adapter, event, key):
             self.assertEqual(event._brai_ready_response, 'old response')
             self.assertEqual(event.message_id, '71')
-        original.side_effect = resume
+        self.native_resume.side_effect = resume
         self.worker._install_restart_recovery(self.runner)
         with patch('identity.native_policy.principal', return_value={'role': 'user'}):
             await self.worker._retry_failed_sessions()
@@ -625,7 +627,7 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.adapter._session_tasks.clear()
             await self.worker._retry_failed_sessions()
         await asyncio.gather(*self.tasks)
-        original.assert_awaited_once()
+        self.native_resume.assert_awaited_once()
         self.assertEqual(self.worker.delivery_journal.continuation('session')['input_id'], newer)
 
     @unittest.skipUnless(os.environ.get('HERMES_TEST_ENGINE'), 'Pinned native engine required')
@@ -930,7 +932,7 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
             with patch('identity.native_policy.principal', return_value={'role': 'user'}):
                 await self.worker._retry_failed_sessions()
                 await asyncio.gather(*self.tasks)
-            self.runner._run_startup_resume_event.assert_awaited_once()
+            self.native_resume.assert_awaited_once()
             self.entry.resume_pending = False
             self.worker.delivery_journal.clear_continuation('session')
             await self.runner._hmwa_shape_agent_response(
@@ -986,7 +988,7 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 patch('identity.native_policy.principal', return_value={'role': 'user'}):
             await scope['_return_notice_watcher'](fake)
             await asyncio.gather(*self.tasks)
-        self.runner._run_startup_resume_event.assert_awaited_once()
+        self.native_resume.assert_awaited_once()
         scope['logger'].warning.assert_called_once_with('Return notice remains pending error=%s', 'ValueError')
 
 
