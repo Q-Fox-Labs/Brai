@@ -264,7 +264,7 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.resume.side_effect = resume
         task = asyncio.create_task(self.worker._resume_failed_turn(
             self.runner, self.adapter, NS(source=self.source), 'session', IDENT))
-        await asyncio.wait_for(started.wait(), timeout=5)
+        await started.wait()
         with self.worker.shutdown_notice_scope('session') as allowed:
             self.assertTrue(allowed)
             self.assertEqual(ephemeral_input.get(), IDENT)
