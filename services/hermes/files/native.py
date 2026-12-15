@@ -680,13 +680,15 @@ def voice_transcription_operation():
 
 
 async def transcribe_voice_once(event, path, transcribe, *providers):
-    """Share one transcription of a clip throughout the life of its inbound event."""
+    """Переиспользовать результат распознавания записи в пределах входящего сообщения."""
     if event is None:
         return await transcribe(path, *providers)
     operation = getattr(event, '_brai_voice_operations', {}).get(path)
     prepared = getattr(event, '_brai_voice_texts', {})
     if operation in prepared:
-        return prepared[operation], None
+        # AIDEV-NOTE: Как в _transcribe_one_clip, для эха нужен исходный текст, для агента — цитата.
+        transcript = prepared[operation]
+        return transcript, f'"{transcript}"'
     cache = getattr(event, '_brai_voice_transcription_tasks', None)
     if cache is None:
         cache = event._brai_voice_transcription_tasks = {}

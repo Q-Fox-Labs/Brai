@@ -986,7 +986,7 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await queue.prepare(event, ident, digest))
             self.assertTrue(await native.accept_event(event))
             try:
-                self.assertEqual(await native.transcribe_voice_once(event, event.media_urls[0], None), ('Готово',None))
+                self.assertEqual(await native.transcribe_voice_once(event, event.media_urls[0], None), ('Готово', '"Готово"'))
                 self.assertEqual(calls, [event._brai_voice_operations[event.media_urls[0]]])
                 self.assertEqual(sum(m == 'files.publish' for m,_ in self.backend.calls), 1)
             finally:

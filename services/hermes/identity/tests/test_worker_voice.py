@@ -80,7 +80,7 @@ class VoiceRecovery(unittest.IsolatedAsyncioTestCase):
                 await queue.delivery
                 queue = reopen()
                 self.assertTrue(await queue.prepare(event, ident, digest))
-                self.assertEqual(await transcribe_voice_once(event, str(source), None), ('Готово', None))
+                self.assertEqual(await transcribe_voice_once(event, str(source), None), ('Готово', '"Готово"'))
                 queue.flush()
                 await queue.delivery
                 queue.flush()
