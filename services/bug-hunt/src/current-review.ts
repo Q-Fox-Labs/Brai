@@ -1,11 +1,13 @@
 // ABOUTME: Планирует совместную проверку функциональных наблюдений одной установки.
 // ABOUTME: Предложения сходства помогают выбрать материал и не переносят вердикт.
+import type {Observation} from "./contracts.js";
 import type {ReportTarget} from "./projection.js";
 export {reportTarget} from "./projection.js";
 
 export interface InstalledVersions {environment:string;components:Record<string,string>;payloads?:Record<string,string>}
 
 export interface ReviewHints {
+ family?:string;
  scenario?:string;
  owner_scope:string;
  binding:string;
@@ -34,12 +36,28 @@ export interface ReviewSet {
  component:string;
 }
 
+/** Ключ совместного поиска. Никогда не используется для переноса заключения. */
+export function operationFamily(o:Observation):string|undefined {
+ const op=o.operation.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu," ");
+ const code=o.error_code?.trim().toUpperCase().replace(/^HTTP[ _-]?(\d{3})$/,"HTTP_$1");
+ const text=[o.title,op,o.observed].join(" ");
+ if(!op)return;
+ if(/\bbb thread background-tasks stop\b/u.test(op)&&/\brunning\b/iu.test(text)&&
+    /\b(?:404|background_task_not_running)\b/iu.test(text))return "bb:background-tasks:stop:stale";
+ if(/\bweb_extract\b/iu.test(text)&&/\bsearch[-_ ]only\b/iu.test(text))return "web_extract:search-only";
+ if(o.component_id==="dialogues"&&code&&/^HTTP_\d{3}$/.test(code)&&
+    /\bdialogues_(?:exchange|context_ack)\b|\bMCP\b/iu.test(text))return "dialogues:mcp:"+code;
+ if(!code||code==="UNKNOWN"||!/[A-Z0-9]/u.test(code))return;
+ return JSON.stringify([op,code]);
+}
+
 /** Сохраняет принятые группы и берёт только прямых соседей представителя. */
 export function currentReviewSets(cases:ReviewCase[],installed?:InstalledVersions):ReviewSet[] {
  const clusters=new Map<string,ReviewCase[]>();
  const byCase=new Map<string,ReviewCase[]>();
  for(const card of cases){
-  const key=JSON.stringify([card.owner_scope,card.component,card.target,card.group_id??card.id]);
+  const key=JSON.stringify([card.owner_scope,card.component,card.target,card.excluded?"excluded":"group",
+   card.excluded?card.id:card.group_id??card.id]);
   const cluster=clusters.get(key)??[];
   cluster.push(card);
   clusters.set(key,cluster);
@@ -47,8 +65,20 @@ export function currentReviewSets(cases:ReviewCase[],installed?:InstalledVersion
  }
  const adjacent=new Map<ReviewCase[],Set<ReviewCase[]>>();
  for(const cluster of clusters.values()) adjacent.set(cluster,new Set());
- for(const card of cases){
+ // Для каждой семьи используем звезду, чтобы одинаковые заявки не создавали квадратичный граф.
+ const families=new Map<string,ReviewCase[]>();
+ for(const card of [...cases].sort((a,b)=>a.id.localeCompare(b.id))){
   const own=byCase.get(card.id)!;
+  if(!card.excluded && (card.family||card.scenario) && !own.some(item=>item.excluded)){
+   const key=JSON.stringify([card.owner_scope,card.component,card.target,card.observed_target_hint,
+    card.scenario,card.scenario?undefined:card.family]);
+   const anchor=families.get(key);
+   if(!anchor)families.set(key,own);
+   else if(anchor!==own){
+    adjacent.get(anchor)!.add(own);
+    adjacent.get(own)!.add(anchor);
+   }
+  }
   if(card.excluded)continue;
   for(const id of card.related){
    const other=byCase.get(id);

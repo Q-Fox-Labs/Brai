@@ -123,3 +123,19 @@ test('an interrupted claim reconciled as failed receives a fresh stable request'
  await assert.rejects(applyCurrentCheck(call,proof(),manifest,new Set([cid])),/simulated/);
  assert.equal((await applyCurrentCheck(call,proof(),manifest,new Set([cid]))).completed,1);
 });
+
+import {operationFamily} from '../dist/current-review.js';
+test('group the same failing MCP route before analysis even in independent singleton groups',()=>{
+ const base={title:'MCP',component_id:'dialogues',operation:'dialogues_exchange snapshot',observed:'forbidden',error_code:'HTTP_403'};
+ const family=operationFamily(base);
+ assert.ok(family);
+ assert.equal(operationFamily({...base,error_code:'HTTP 403',operation:'dialogues_exchange finish'}),family);
+ const rows=[item('a',{family,group_id:'g1'}),item('b',{family,group_id:'g2',suspected_impact:'critical'}),
+  item('c',{family:operationFamily({...base,error_code:'HTTP_503'})}),item('d',{family,excluded:true,group_id:'g2'}),
+  item('e',{family,owner_scope:'other'}),item('f',{family,target:'RELEASE'}),item('g',{family,component:'hermes'})];
+ const sets=currentReviewSets(rows);
+ assert.deepEqual(sets,currentReviewSets(rows.reverse()));
+ assert.equal(sets.length,6);
+ assert.deepEqual(sets[0].members.map(m=>m.id),['b','a']);
+ assert.equal(sets[0].members[0].family,undefined);
+});

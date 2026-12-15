@@ -9,7 +9,7 @@ import {enqueueProcessing} from "./processing-store.js";
 import {assertReviewTransition,type Store} from "./domain.js";
 import {functionalScenario} from "./functional-review.js";
 import {currentCheckSource} from "./apply-current-check.js";
-import {reportTarget} from "./current-review.js";
+import {operationFamily,reportTarget} from "./current-review.js";
 import {exactSignature,observedTargetHint,prepareExternalProjection} from "./projection.js";
 import {requestWitnessSource,validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
 
@@ -596,7 +596,9 @@ export function createStore(pool:Pool,options:Options) {
        ORDER BY 1) AS related`,
      [installationId,row.owner_id,id,observation.supersedes_report_id??null,reports.rows[0].actor_id,row.source,reports.rows[0].id]);
     const group=grouping.rows[0],labels={...group.labels,...group.override};
-    const review={scenario:functionalScenario(observation),owner_scope:createHmac("sha256",cursorKey).update(canonical(["current-review",installationId,row.owner_id])).digest("hex"),
+    const family=operationFamily(observation);
+    const review={...(family?{family:createHmac("sha256",cursorKey).update(canonical(["review-family",installationId,row.owner_id,family])).digest("hex")}:{}),
+     scenario:functionalScenario(observation),owner_scope:createHmac("sha256",cursorKey).update(canonical(["current-review",installationId,row.owner_id])).digest("hex"),
      binding:createHmac("sha256",cursorKey).update(canonical(["review-report",installationId,row.owner_id,id,revision,observation])).digest("hex"),
      target:reportTarget(observation),observed_target_hint:observedTargetHint(observation),source:row.source,group_id:group.group_id,excluded:group.excluded,related:group.related,
      suspected_type:labels.suspected_type??null,suspected_impact:labels.suspected_impact??null};
