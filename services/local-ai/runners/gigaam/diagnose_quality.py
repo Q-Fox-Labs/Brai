@@ -20,8 +20,8 @@ import wave
 from pathlib import Path
 from typing import Any, Callable
 
-MODEL_REVISION = "cec030b4c4f35d928e4a9044a3bdb29ebd499fac"
-VAD_REVISION = "e66f3d3b9eb0873085418a7b813d3b369bf160bb"
+MODEL_REVISION = "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b"
+VAD_REVISION = "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b"
 UPSTREAM_REPOSITORY = "salute-developers/GigaAM"
 UPSTREAM_REVISION = "7447938d791c4f3e643386ee22c33777004293a5"
 SOURCE_FILES = {"tests/test_loading.py", "gigaam/utils.py"}

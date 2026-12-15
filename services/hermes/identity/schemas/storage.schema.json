@@ -120,7 +120,9 @@
         "area": {
           "enum": [
             "project",
-            "artifact"
+            "artifact",
+            "docker",
+            "publication"
           ]
         },
         "project": {
@@ -144,6 +146,9 @@
         "cursor": {
           "type": "string",
           "minLength": 1
+        },
+        "includeManaged": {
+          "const": true
         }
       }
     },
@@ -181,7 +186,9 @@
               "items": {
                 "enum": [
                   "project",
-                  "artifact"
+                  "artifact",
+                  "docker",
+                  "publication"
                 ]
               }
             },
@@ -230,7 +237,9 @@
                   "area": {
                     "enum": [
                       "project",
-                      "artifact"
+                      "artifact",
+                      "docker",
+                      "publication"
                     ]
                   },
                   "purpose": {
@@ -264,7 +273,10 @@
                     "type": "string"
                   },
                   "modified": {
-                    "type": "string"
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 }
               }

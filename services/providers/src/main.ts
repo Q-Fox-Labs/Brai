@@ -1,6 +1,7 @@
 // ABOUTME: Собирает v0/v1 NATS, PG journal и один LiteLLM egress в одной программе.
 // ABOUTME: Без PG запускает только прежний v0; миграции и платный health не выполняет.
 import { createChatHttp } from "./chat-http.js";
+import { groqSpeech } from './groq.js';
 import { artifactsPort } from "./artifacts.js";
 import { connectBroker, monitorBroker } from "./nats-connection.js";
 import { registerProviders } from "./nats.js";
@@ -22,11 +23,14 @@ const broker=monitorBroker(nc);
 const observationStore=PROVIDERS_DATABASE_URL?postgresObservation(PROVIDERS_DATABASE_URL):undefined;
 const js=nc.jetstream();
 const observation=observationStore?createObservation(observationStore,historySender(nc,broker.ready),event=>{if(!broker.ready())return Promise.reject(Error('NATS_UNAVAILABLE'));return js.publish('brai.alerts.v1.ingest',new TextEncoder().encode(JSON.stringify(event)),{msgID:event.id,timeout:OBSERVATION_LIMITS.timeoutMs});},broker.ready):undefined;
-const operations=store?createOperations(store,liteLLMDecidePort(LITELLM_URL,guard,LITELLM_API_KEY),{deadlineMs:Number(process.env.PROVIDERS_JEV_DEADLINE_MS ?? "30000"),chatPort:liteLLMChatPort(LITELLM_URL,guard,LITELLM_API_KEY),chatDeadlineMs:Number(process.env.PROVIDERS_CHAT_DEADLINE_MS??"90000"),imagePort:liteLLMImagePort(LITELLM_URL,guard,LITELLM_API_KEY),artifacts:process.env.PROVIDERS_ARTIFACTS_INTERNAL_ORIGIN&&process.env.PROVIDERS_ARTIFACTS_UPLOAD_ORIGIN?artifactsPort(nc,{internalOrigin:process.env.PROVIDERS_ARTIFACTS_INTERNAL_ORIGIN,uploadOrigin:process.env.PROVIDERS_ARTIFACTS_UPLOAD_ORIGIN},broker.ready):undefined}):undefined;
+const artifacts=process.env.PROVIDERS_ARTIFACTS_INTERNAL_ORIGIN&&process.env.PROVIDERS_ARTIFACTS_UPLOAD_ORIGIN?artifactsPort(nc,{internalOrigin:process.env.PROVIDERS_ARTIFACTS_INTERNAL_ORIGIN,uploadOrigin:process.env.PROVIDERS_ARTIFACTS_UPLOAD_ORIGIN},broker.ready):undefined;
+const speech=process.env.PROVIDERS_GROQ_FREE_ZDR_APPROVED==='1' && process.env.GROQ_API_KEY && artifacts?.audio
+  ? groqSpeech(process.env.GROQ_API_KEY,artifacts.audio) : undefined;
+const operations=store?createOperations(store,liteLLMDecidePort(LITELLM_URL,guard,LITELLM_API_KEY),{deadlineMs:Number(process.env.PROVIDERS_JEV_DEADLINE_MS ?? "30000"),chatPort:liteLLMChatPort(LITELLM_URL,guard,LITELLM_API_KEY),chatDeadlineMs:Number(process.env.PROVIDERS_CHAT_DEADLINE_MS??"90000"),imagePort:liteLLMImagePort(LITELLM_URL,guard,LITELLM_API_KEY),artifacts}):undefined;
 await operations?.resumeOutputs();
 const v0=process.env.PROVIDERS_V0_ENABLED==="0"?undefined:await registerProviders(nc,liteLLMPort(LITELLM_URL,guard,LITELLM_API_KEY));
 await observation?.tick();
-const v1=operations?await registerProvidersV1(nc,operations,{inboxPrefix:process.env.PROVIDERS_INBOX_PREFIX,diagnostics:()=>observation!.status(),connected:broker.ready}):undefined;
+const v1=operations?await registerProvidersV1(nc,operations,{speech,inboxPrefix:process.env.PROVIDERS_INBOX_PREFIX,diagnostics:()=>observation!.status(),connected:broker.ready}):undefined;
 let stopping=false;
 const http=process.env.PROVIDERS_HTTP_PORT?createChatHttp(operations??(()=>{throw new Error('HTTP_REQUIRES_PG');})(),[{token:process.env.PROVIDERS_HTTP_TOKEN??'',ownerId:process.env.PROVIDERS_HTTP_OWNER_ID??'',connectionId:process.env.PROVIDERS_HTTP_CONNECTION_ID??''}],readiness({
   connected:()=>!stopping&&broker.ready(),

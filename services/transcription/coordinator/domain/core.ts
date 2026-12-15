@@ -1,6 +1,7 @@
 // ABOUTME: Реализует прикладные правила запросов и fenced исполнения transcription.
 // ABOUTME: Все внешние операции передаются портами; текст живёт только в ограниченной памяти процесса.
 import { createHash, randomUUID } from 'node:crypto';
+import { groqFirst, groqSelector } from '../../runtime/groq.js';
 import { setTimeout as wait } from 'node:timers/promises';
 import { assertDto, methodMap } from '#transcription-contracts';
 import type { IncidentKey } from '../../notifications.js';
@@ -39,6 +40,7 @@ export type CoordinatorConfig = {
   maxExecuteConcurrency: number;
   leaseRenewIntervalMs: number;
   defaultExecutionTimeoutMs: number;
+  dependencyTimeoutMs: number;
   resultTtlMs: number;
   maxResultCount: number;
   maxResultBytes: number;
@@ -78,6 +80,7 @@ function publicView(request: any): any {
     requestId: request.requestId,
     requestedModel: request.requestedModel,
     actualModel: request.actualModel,
+    ...(request.externalFailure ? { externalFailure: request.externalFailure, externalIncident: request.externalIncident === true } : {}),
     taskState: request.taskState,
     resultState: request.resultState,
     revision: request.revision,
@@ -254,14 +257,17 @@ export function createCoordinator(options: {
     const policyBody = {
       version: settings.policyVersion,
       defaultLocalModel: settings.defaultLocalModel,
-      externalEnabled: false,
+      externalEnabled: input.requestedModel?.route === 'groq_first',
       allowReplacement: false,
     };
     const policySnapshot = { ...policyBody, sha256: sha256(policyBody) };
     const artifact = validate('ArtifactMetadata', await ports.artifacts.get({ artifactId: params.audioArtifactId }));
     if (artifact.artifactId.toLowerCase() !== params.audioArtifactId.toLowerCase()) throw new CoordinatorFault('ARTIFACT_NOT_READY');
     if (artifact.ownerId !== principal.ownerId) throw new CoordinatorFault('ARTIFACT_OWNER_MISMATCH');
-    const selectedModel = await selectModel(params, settings);
+    const selectedModel = await selectModel(params, settings).catch(error => {
+      if (!policyBody.externalEnabled) throw error;
+      return null;
+    });
     const accepted = await ownerCall<any>(ports.helper, helperMethods, 'request.accept', {
       principal,
       input: params,
@@ -367,6 +373,7 @@ export function createCoordinator(options: {
       fenceGeneration: claim.fenceGeneration,
       expectedRevision,
       outcome: fields.outcome,
+      ...(fields.externalFailure ? { externalFailure: fields.externalFailure } : {}),
       actualModel: fields.actualModel ?? null,
       usage: fields.usage ?? null,
       cost: fields.cost ?? null,
@@ -396,7 +403,7 @@ export function createCoordinator(options: {
       return true;
     }
 
-    if (request.requestedModel?.route !== 'external' && request.selectedModel === null) {
+    if (request.requestedModel?.route !== 'external' && !groqFirst(request) && request.selectedModel === null) {
       await attemptFinish(claim, attemptId, start.request.revision, {
         outcome: 'failed', errorCode: 'MODEL_UNAVAILABLE', resultState: 'not_ready',
       });
@@ -438,6 +445,7 @@ export function createCoordinator(options: {
     renew();
 
     let response: any;
+    let externalFailure: string | undefined;
     let outcome: 'succeeded' | 'failed' | 'outcome_unknown' = 'outcome_unknown';
     let actualModel: any = null;
     let usage: any = null;
@@ -467,7 +475,31 @@ export function createCoordinator(options: {
           model: request.selectedModel,
           deadlineAt: effectiveDeadlineAt,
         };
-        while (!leaseLost) {
+        if (groqFirst(request)) {
+          // AIDEV-NOTE: Бюджет запроса к зависимости оставляет локальному исполнителю
+          // исходный срок задания. Поздний ответ не меняет выбранный результат.
+          const deadline = Math.min(Date.parse(effectiveDeadlineAt), now() + config.dependencyTimeoutMs);
+          try {
+            const remote = await ownerCall<any>(ports.external, externalMethods, 'execute', {
+              ...input, model: groqSelector, deadlineAt: new Date(deadline).toISOString(),
+            });
+            if (remote.errorCode) externalFailure = remote.errorCode;
+            else if (remote.requestId === input.requestId && remote.operationId === attemptId
+              && sameSelector(remote.actualModel, groqSelector) && remote.text.trim() && !remote.text.includes('\0')
+              && utf8Size({ requestId: input.requestId, text: remote.text, segments: remote.segments,
+                actualModel: remote.actualModel }) <= config.maxResultBytes) response = remote;
+            else externalFailure = 'GROQ_INVALID_RESULT';
+          } catch {
+            externalFailure = 'GROQ_UNAVAILABLE';
+          }
+          if (renewal) await renewal;
+          if (leaseLost || leaseExpiresAt <= now()) return false;
+          if (!response && !input.model) {
+            outcome = 'failed';
+            failure = 'MODEL_UNAVAILABLE';
+          }
+        }
+        while (!leaseLost && !response && input.model) {
           try {
             response = await ownerCall<any>(ports.local, localMethods, 'execute', input);
             break;
@@ -495,7 +527,7 @@ export function createCoordinator(options: {
           failure = 'REQUEST_OUTCOME_UNKNOWN';
         } else if (response) {
           actualModel = response.actualModel;
-          if (!sameSelector(response.actualModel, request.selectedModel)) {
+          if (!sameSelector(response.actualModel, groqFirst(request) && !externalFailure ? groqSelector : request.selectedModel)) {
             outcome = 'failed';
             failure = 'MODEL_MISMATCH';
           } else {
@@ -524,7 +556,7 @@ export function createCoordinator(options: {
     if (leaseLost) return false;
     if (outcome !== 'succeeded') {
       await attemptFinish(claim, attemptId, currentRevision, {
-        outcome, actualModel, usage, cost, durationMs,
+        outcome, actualModel, usage, cost, durationMs, externalFailure,
         errorCode: failure ?? 'REQUEST_OUTCOME_UNKNOWN', resultState: 'not_ready',
       });
       return true;
@@ -535,7 +567,7 @@ export function createCoordinator(options: {
     for (const [id, entry] of results) if (entry.expiresAt <= now()) deleteResult(results, id);
     if (bytes > config.maxResultBytes || results.size >= config.maxResultCount || resultBytes() + bytes > config.maxTotalResultBytes) {
       await attemptFinish(claim, attemptId, currentRevision, {
-        outcome: 'failed', actualModel, usage, cost, durationMs,
+        outcome: 'failed', actualModel, usage, cost, durationMs, externalFailure,
         errorCode: 'RESULT_TOO_LARGE', resultState: 'not_ready',
       });
       return true;
@@ -549,7 +581,7 @@ export function createCoordinator(options: {
     results.set(request.requestId, entry);
     try {
       await attemptFinish(claim, attemptId, currentRevision, {
-        outcome: 'succeeded', actualModel, usage, cost, durationMs,
+        outcome: 'succeeded', actualModel, usage, cost, durationMs, externalFailure,
         resultState: 'available', resultExpiresAt: new Date(expiresAt).toISOString(),
         bufferOwnerInstanceId: config.instanceId,
       });

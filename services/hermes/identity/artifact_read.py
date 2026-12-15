@@ -100,6 +100,28 @@ def peer_uid(peer):
 
 async def receive_artifact(params, timeout=120):
     """Получить ровно один root-issued O_RDONLY FD; закрыть всё при любой отмене."""
+    async def validate(fd, metadata):
+        if metadata.get('artifactId') != params['artifactId']:
+            raise PermissionError('Artifact request rejected')
+        await verify(fd, metadata)
+    return await receive_descriptor('ingress.open-artifact', params, validate, timeout)
+
+
+async def receive_project_file(params, version):
+    from .project_file_delivery import OPEN_METHOD, metadata_valid
+
+    async def validate(fd, metadata):
+        info = os.fstat(fd)
+        if (set(metadata) != {'filename', 'mimeType', 'sizeBytes', 'version'}
+                or not metadata_valid(metadata, version) or metadata['mimeType'] != 'application/octet-stream'
+                or fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY
+                or not stat.S_ISREG(info.st_mode) or info.st_size != metadata['sizeBytes']):
+            raise PermissionError('Invalid project file descriptor')
+
+    return await receive_descriptor(OPEN_METHOD, params, validate, 120)
+
+
+async def receive_descriptor(method, params, validate, timeout):
     path = os.environ.get('BRAI_IDENTITY_BROKER', '')
     if not path.startswith('/'):
         raise PermissionError('Broker unavailable')
@@ -115,7 +137,7 @@ async def receive_artifact(params, timeout=120):
                     raise PermissionError('Unexpected broker UID')
                 request_id = uuid.uuid4().hex
                 wire = json.dumps({'jsonrpc': '2.0', 'id': request_id,
-                    'method': 'ingress.open-artifact', 'params': params}).encode() + b'\n'
+                    'method': method, 'params': params}).encode() + b'\n'
                 if len(wire) > MAX_FRAME:
                     raise ValueError('Artifact request too large')
                 await loop.sock_sendall(peer, wire)
@@ -142,11 +164,10 @@ async def receive_artifact(params, timeout=120):
                 response = json.loads(frame)
                 if (not isinstance(response, dict) or set(response) != {'jsonrpc', 'id', 'result'}
                         or response['jsonrpc'] != '2.0' or response['id'] != request_id
-                        or len(descriptors) != 1 or not isinstance(response['result'], dict)
-                        or response['result'].get('artifactId') != params['artifactId']):
+                        or len(descriptors) != 1 or not isinstance(response['result'], dict)):
                     raise PermissionError('Artifact request rejected')
                 metadata = response['result']
-                await verify(descriptors[0], metadata)
+                await validate(descriptors[0], metadata)
                 stream = ArtifactReader(descriptors[0], metadata['filename'])
                 descriptors.clear()
                 return metadata, stream

@@ -253,6 +253,9 @@ class DeliveryJournal:
             if changed != 1:
                 raise ValueError('DELIVERY_INPUT_STATE_CHANGED')
 
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='voice_jobs'").fetchone():
+                db.execute('UPDATE voice_jobs SET ready=NULL WHERE id=? AND digest=?', (ident, digest))
+
     def decline_input(self, ident, digest):
         """Native явно не принял input: разрешить последующую передачу, не заявляя обработку."""
         self.identity(ident, digest)

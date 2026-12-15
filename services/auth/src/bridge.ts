@@ -19,9 +19,10 @@ export async function bridge(operation:Operation,payload:unknown,origin:string,h
  if(!body||typeof body!=="object"||Array.isArray(body))throw new Error("Invalid body");
  const b=body as Record<string,unknown>;
  if(operation==="sso-issue"||operation==="sso-redeem")return sso(operation,headers,b,origin,handler,cfg);
- const allowed=operation==="send-code"?["email"]:operation==="verify-code"?["email","otp"]:[];
- if(Object.keys(b).some(k=>!allowed.includes(k))||allowed.some(k=>typeof b[k]!=="string"))throw new Error("Invalid body fields");
- if(allowed.includes("email")&&(String(b.email).length>320||!/^\S+@\S+\.\S+$/.test(String(b.email))))throw new Error("Invalid email");
+ const required=operation==="send-code"?["email"]:operation==="verify-code"?["email","otp"]:[];
+ const allowed=operation==="session"?["scope"]:required;
+ if(Object.keys(b).some(k=>!allowed.includes(k))||required.some(k=>typeof b[k]!=="string"))throw new Error("Invalid body fields");
+ if(required.includes("email")&&(String(b.email).length>320||!/^\S+@\S+\.\S+$/.test(String(b.email))))throw new Error("Invalid email");
  if(operation==="verify-code"&&!/^\d{6}$/.test(String(b.otp)))throw new Error("Invalid OTP");
  if(operation!=="session"&&!headers.has("origin"))throw new Error("Origin required");
  const path={"send-code":"/email-otp/send-verification-otp","verify-code":"/sign-in/email-otp",session:"/get-session","sign-out":"/sign-out"}[operation];

@@ -9,6 +9,7 @@ export const ARTIFACT_LIMITS=Object.freeze({textBytes:65536,outputBytes:16777216
 export type TextArtifact={artifactId:string;text:string};
 export type PendingOutput={ownerId:string;operationId:string;inputHash:string;requestId:string;bytes:Buffer;sha256:string;expiresAt:number};
 export interface ArtifactPort {
+  audio?(ownerId:string,id:string,signal:AbortSignal):Promise<{bytes:Buffer;extension:string}>;
   text(ownerId:string,artifactIds:string[],signal:AbortSignal):Promise<TextArtifact[]>;
   save(output:PendingOutput,signal:AbortSignal):Promise<{artifactId:string;status:'ready';sizeBytes:number;sha256:string}>;
 }
@@ -34,6 +35,23 @@ export function artifactsPort(nc:Pick<NatsConnection,'request'>,config:{internal
   const get=async(id:string,signal:AbortSignal)=>await call(subjects.get,{artifactId:id},signal) as Artifact;
   function ready(a:Artifact,owner:string){if(a.ownerId!==owner||a.status!=='ready'||a.deletedAt||!a.internalUrl||a.sizeBytes===null||a.sha256===null)throw new Error('ARTIFACT_NOT_READY');}
   return {
+    async audio(owner,id,signal){
+      const timeout=AbortSignal.any([signal,AbortSignal.timeout(ARTIFACT_LIMITS.timeoutMs)]);
+      const a=await get(id,timeout);
+      ready(a,owner);
+      const extension=new Map([['audio/ogg','ogg'],['audio/wav','wav'],['audio/flac','flac'],['audio/mpeg','mp3']]).get(a.mimeType??'');
+      // AIDEV-NOTE: Свободный тариф Groq принимает до 25 МБ за один запрос.
+      if(!extension||a.artifactId!==id||!a.sizeBytes||a.sizeBytes>25_000_000)throw new Error('INVALID_AUDIO');
+      const address=url(a.internalUrl!,internal,new RegExp('^/files/'+id+'$','i'));
+      const res=await fetch(address,{redirect:'error',signal:timeout});
+      if(!res.ok){await res.body?.cancel();throw new Error('ARTIFACT_HTTP');}
+      const bytes=await boundedBytes(res.body,a.sizeBytes);
+      if(bytes.length!==a.sizeBytes||sha(bytes)!==a.sha256)throw new Error('ARTIFACT_HASH');
+      const after=await get(id,timeout);
+      ready(after,owner);
+      if(after.artifactId!==id||after.sha256!==a.sha256||after.mimeType!==a.mimeType||after.internalUrl!==a.internalUrl||after.sizeBytes!==a.sizeBytes)throw new Error('ARTIFACT_CHANGED');
+      return {bytes,extension};
+    },
     async text(owner,ids,signal){
       try{let total=0;const out:TextArtifact[]=[];
         for(const id of ids){const timeout=AbortSignal.any([signal,AbortSignal.timeout(ARTIFACT_LIMITS.timeoutMs)]);const a=await get(id,timeout);ready(a,owner);if(a.artifactId.toLowerCase()!==id.toLowerCase())throw new Error('ARTIFACT_ID');

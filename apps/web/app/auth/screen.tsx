@@ -63,7 +63,7 @@ function TelegramLogin({ busy, onVerifyOtp }: { busy: boolean; onVerifyOtp: (ema
  const normalized = code.toUpperCase().replace(/[ -]/g, "");
  return <Card className="m-0 w-full backdrop-blur-md sm:max-w-md" style={authDarkThemeStyle} render={<form onSubmit={submit} />}>
   <CardHeader><CardTitle>Вход в Brai</CardTitle><CardDescription>Попросите Брая прислать код входа</CardDescription></CardHeader>
-  <CardContent><Field data-invalid={Boolean(error)}><FieldLabel htmlFor="telegram-login-code">Код</FieldLabel><Input id="telegram-login-code" autoComplete="one-time-code" value={code} disabled={busy || pending} onChange={event => setCode(event.target.value)} aria-invalid={Boolean(error)} />{error && <FieldError>{error}</FieldError>}</Field><p className="mt-4 text-xs leading-relaxed text-muted-foreground">Администраторы этой установки могут просматривать ваши чаты, память и файлы.</p></CardContent>
+  <CardContent><Field data-invalid={Boolean(error)}><FieldLabel htmlFor="telegram-login-code">Код</FieldLabel><Input id="telegram-login-code" autoComplete="one-time-code" value={code} disabled={busy || pending} onChange={event => setCode(event.target.value)} aria-invalid={Boolean(error)} />{error && <FieldError>{error}</FieldError>}</Field><p className="mt-4 text-xs leading-relaxed text-muted-foreground">Создатель этой установки может просматривать ваши чаты, память и файлы.</p></CardContent>
   <CardFooter><Button className="w-full" disabled={busy || pending || (!checking && !/^[0-9A-HJKMNP-TV-Z]{12}$/.test(normalized))}>{checking ? "Проверить вход" : "Войти"}</Button></CardFooter>
  </Card>;
 }

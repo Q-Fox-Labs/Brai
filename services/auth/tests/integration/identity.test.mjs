@@ -153,7 +153,7 @@ test("registry, codes, invitations and last admin survive concurrent requests",a
   const adminAccount=(await getIdentity(runtime,owner)).telegramIds[0];
   assert.equal((await getIdentity(runtime,owner)).telegramIds.length,1);
   assert.equal(await unlinkTelegram(runtime,adminAccount,adminAccount),false);
-  assert.equal(await issueCode(runtime,secret,adminAccount),null);
+  assert.ok(await issueCode(runtime,secret,adminAccount));
   for(const [index,issue] of [issueCode,issueTelegramLink].entries()){
    const telegramId=String(48001+index),application="fixture-issuance-"+index;
    const raceUser=await provision(runtime,secret,{requestId:randomUUID(),telegramId,role:'user',status:'active',profileId:'fixture-issuance-'+index});

@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 export type Role = "creator" | "admin" | "user" | "guest";
 export type Operation = { id: string; requestId: string; kind: "prepare" | "stop"; state: "pending" | "running" | "succeeded" | "failed" | "cancelled" };
 export type TelegramProfile = { telegramId: string; name: string; username: string | null; avatar: string | null };
-export type User = { id: string; name: string; role: Role; status: "active" | "blocked" | "provisioning"; telegramId: string | null; telegramIds?: string[]; profileId: string | null; lifecycle?: Operation | null; profiles?: TelegramProfile[] };
+export type User = { id: string; name: string; role: Role; status: "active" | "blocked" | "provisioning"; telegramId?: string | null; telegramIds?: string[]; profileId?: string | null; lifecycle?: Operation | null; profiles?: TelegramProfile[] };
 
 export const ROLE_NAMES: Record<Role, string> = { creator: "Создатель", admin: "Администратор", user: "Пользователь", guest: "Гость" };
 export const inProgress = (operation?: Operation | null) => operation?.state === "pending" || operation?.state === "running";

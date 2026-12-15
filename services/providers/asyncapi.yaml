@@ -7,6 +7,18 @@ info:
   description: Изолированный синхронный decide, без дедупликации и повторов вычисления.
 defaultContentType: application/json
 channels:
+  brai.providers.v1.audio.transcribe:
+    description: Только доверенный Transcription. Одна отправка аудио владельца в Groq.
+    subscribe:
+      operationId: speech
+      message:
+        payload:
+          $ref: './schemas/v1.schema.json#/definitions/speechRequest'
+    publish:
+      operationId: speechReply
+      message:
+        payload:
+          $ref: './schemas/v1.schema.json#/definitions/speechResult'
   brai.providers.v0.invoke.decide:
     description: >-
       NATS Services brai_providers, queue brai_providers. Request-reply на inbox caller.

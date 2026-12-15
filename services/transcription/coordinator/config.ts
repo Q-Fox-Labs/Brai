@@ -71,6 +71,7 @@ export function loadCoordinatorConfig(env: NodeJS.ProcessEnv = process.env): Coo
   const workerId = required(env, 'TRANSCRIPTION_WORKER_ID');
   if (!validateDto('OwnerId', instanceId) || !validateDto('OwnerId', workerId)) invalid();
   const domain: CoordinatorConfig = {
+    dependencyTimeoutMs: p('DEPENDENCY_REQUEST_TIMEOUT_MS', true),
     instanceId, workerId, maxExecuteConcurrency: p('MAX_EXECUTE_CONCURRENCY'),
     leaseRenewIntervalMs: p('LEASE_RENEW_INTERVAL_MS', true), defaultExecutionTimeoutMs: p('DEFAULT_EXECUTION_TIMEOUT_MS', true),
     resultTtlMs: p('RESULT_TTL_MS', true), maxResultCount: p('MAX_RESULT_COUNT'),
@@ -109,6 +110,8 @@ export function loadCoordinatorConfig(env: NodeJS.ProcessEnv = process.env): Coo
     p(suffix, suffix.endsWith('_MS'));
     helper[`TRANSCRIPTION_${suffix}`] = required(env, `TRANSCRIPTION_${suffix}`);
   }
+  const speech = natsSettings(env, 'TRANSCRIPTION_PROVIDERS_NATS_', true);
+  if (speech && !speech.user && !speech.token) invalid();
   const localAi = natsSettings(env, 'TRANSCRIPTION_LOCAL_AI_NATS_', true);
   const local = { ...rpc };
   if (localAi) {
@@ -134,7 +137,7 @@ export function loadCoordinatorConfig(env: NodeJS.ProcessEnv = process.env): Coo
     dependencyTimeoutMs: p('DEPENDENCY_REQUEST_TIMEOUT_MS', true), maxCatalogItems: p('MAX_CATALOG_ITEMS'), catalogPageSize: p('CATALOG_PAGE_SIZE'),
     rpcFrameBytes: Number(rpc.TRANSCRIPTION_RPC_FRAME_BYTES), rpcConcurrentRequests: Number(rpc.TRANSCRIPTION_RPC_CONCURRENT_REQUESTS),
     rpcControlTimeoutMs: p('RPC_CONTROL_TIMEOUT_MS', true), childShutdownTimeoutMs: p('CHILD_SHUTDOWN_TIMEOUT_MS', true),
-    children: { helper, local, external: { ...rpc } }, ...(localAi ? { localAi } : {}),
+    children: { helper, local, external: { ...rpc, ...(speech ? { TRANSCRIPTION_SPEECH_CONNECTION: JSON.stringify(speech) } : {}) } }, ...(localAi ? { localAi } : {}),
     recovery: { instanceId, workerId, recoveryMaxBatches: p('RECOVERY_MAX_BATCHES'), recoveryCycleTimeoutMs: p('RECOVERY_CYCLE_TIMEOUT_MS', true),
       recoveryPollIntervalMs: p('RECOVERY_POLL_INTERVAL_MS', true), historyMaxDeliveries: p('HISTORY_MAX_DELIVERIES'),
       historyPollIntervalMs: p('HISTORY_POLL_INTERVAL_MS', true), pumpPollIntervalMs: p('PUMP_POLL_INTERVAL_MS', true) },

@@ -1,59 +1,39 @@
 {
   "profileId": "gigaam_pytorch",
-  "modelId": "gigaam-v3-e2e-ctc",
+  "modelId": "gigaam-v4-ctc",
   "operation": "transcribe",
   "acceptedAudioContainers": ["WAV", "FLAC", "MP3", "OGG", "M4A"],
   "source": {
-    "repository": "ai-sage/GigaAM-v3",
-    "revision": "cec030b4c4f35d928e4a9044a3bdb29ebd499fac",
+    "repository": "ai-sage/GigaAM-v4",
+    "revision": "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b",
     "files": [
       {
         "path": "config.json",
-        "bytes": 1623,
-        "sha256": "3dbcd2ebe1a572cb9a9945eeb3faf8b59180d408e61a61ecda44db30421e7251"
+        "bytes": 5517,
+        "sha256": "e4fb0cf68ebe043cd456409352c311c8e946d3fc3a8dd3d7239925ba36020588"
       },
       {
         "path": "modeling_gigaam.py",
-        "bytes": 49135,
-        "sha256": "269be43b635b1e510115baa2a843c5cbaa052e8adf0be30dc133a2ba5b5f2d86"
+        "bytes": 177771,
+        "sha256": "dc0b2b56e98c55dddcce2ec6400ea8df3958883a700c153a869577bcf4f52db8"
       },
       {
-        "path": "pytorch_model.bin",
-        "bytes": 442405251,
-        "sha256": "9801f83ef3979779982c4f83ec1c234d7571e8c1a5aa2bfc0b09ceb97a16cd75"
+        "path": "model.safetensors",
+        "bytes": 472290154,
+        "sha256": "f82cd5d3ef5158ac0318a21c207129da04040a191ca1c49078192826e3c01eed"
       },
       {
-        "path": "tokenizer.model",
-        "bytes": 240941,
-        "sha256": "0b9a1960898fbfdf5424ab852ea17445eb3da960fba23e977ff100eb0054fbc8"
+        "path": "vad_config.json",
+        "bytes": 767,
+        "sha256": "a2668614c2e0f8385115b6676c10c4cc02eb105bec4b4982582c56838c4b1141"
+      },
+      {
+        "path": "vad.safetensors",
+        "bytes": 5378188,
+        "sha256": "fd8dfeba717992416d7f76689977c4ae9e9cc99737c1853ed625355b9f2bf692"
       }
     ]
   },
-  "auxiliarySources": [
-    {
-      "repository": "pyannote/segmentation-3.0",
-      "revision": "e66f3d3b9eb0873085418a7b813d3b369bf160bb",
-      "manifest": "runners/gigaam/vad_manifest.json",
-      "installedManifest": "manifest.json",
-      "files": [
-        {
-          "path": "config.yaml",
-          "bytes": 399,
-          "sha256": "fa65a47a751602f04cc570135007d76859b69e8f9f1bfdf5878a5145980d4263"
-        },
-        {
-          "path": "LICENSE",
-          "bytes": 1061,
-          "sha256": "63a777ad4b3c7aed4b260b084d8fb49ec781c46c70c6b599ca5d2402ef7ebe50"
-        },
-        {
-          "path": "pytorch_model.bin",
-          "bytes": 5905440,
-          "sha256": "da85c29829d4002daedd676e012936488234d9255e65e86dfab9bec6b1729298"
-        }
-      ]
-    }
-  ],
   "engine": {
     "kind": "python-stdin-stdout-jsonrpc",
     "executable": "python",

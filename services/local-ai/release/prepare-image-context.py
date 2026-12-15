@@ -51,7 +51,7 @@ EXCLUDED_PARTS = {"tests", "__pycache__", ".pytest_cache", ".mypy_cache"}
 EXCLUDED_SUFFIXES = {".pyc", ".pyo"}
 LOCK_SHA256 = "840176c57ae94bb8ed8b75117f36e973ddb38a8dc02ad8cf11ef1d0a13fc230e"
 LLAMA_IMAGE = "ghcr.io/ggml-org/llama.cpp@sha256:7533d5f6c853a3f3284ffa8763bb89db346c8156831a009b6e23ea32be9b9571"
-MODEL_REVISION = "cec030b4c4f35d928e4a9044a3bdb29ebd499fac"
+MODEL_REVISION = "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b"
 
 
 def digest(path: Path) -> str:
@@ -237,7 +237,7 @@ def main() -> int:
     if model.name != "gigaam_pytorch":
         raise ValueError("model source must use the canonical gigaam_pytorch directory name")
     expected_model = {entry["path"]: entry for entry in model_manifest["files"]}
-    if set(expected_model) != {"config.json", "modeling_gigaam.py", "pytorch_model.bin", "tokenizer.model"}:
+    if set(expected_model) != {"config.json", "modeling_gigaam.py", "model.safetensors", "vad_config.json", "vad.safetensors"}:
         raise ValueError("unexpected pinned model manifest file set")
     model_entries = list(model.iterdir())
     if {path.name for path in model_entries} != set(expected_model) or any(path.is_symlink() or not path.is_file() for path in model_entries):

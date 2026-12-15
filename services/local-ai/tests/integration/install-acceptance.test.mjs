@@ -23,11 +23,11 @@ import {
 } from './install-acceptance-helper.mjs';
 
 const REQUIRED = process.env.BRAI_LOCAL_AI_INSTALL_ACCEPTANCE_REQUIRED === '1';
-const MODEL_ID = 'gigaam-v3-e2e-ctc';
+const MODEL_ID = 'gigaam-v4-ctc';
 const PROFILE_ID = 'gigaam_pytorch';
-const REPOSITORY = 'ai-sage/GigaAM-v3';
-const REVISION = 'cec030b4c4f35d928e4a9044a3bdb29ebd499fac';
-const TOTAL_BYTES = 442_696_950;
+const REPOSITORY = 'ai-sage/GigaAM-v4';
+const REVISION = '5b81216afa29c8b5a1a3e64c424c8416e18c1e5b';
+const TOTAL_BYTES = 477_852_397;
 const MAX_ATTEMPT_MS = 900_000;
 const TMPFS_MAGIC = 0x01021994;
 const { Pool } = pg;
@@ -240,7 +240,7 @@ function chooseAcceptedProfile() {
   const profile = profiles.find(item => item.profileId === PROFILE_ID);
   check(Boolean(profile), 'ACCEPTED_PROFILE_PRESENT');
   check(profile.modelId === MODEL_ID && profile.repository === REPOSITORY && profile.revision === REVISION, 'ACCEPTED_PROFILE_PIN');
-  check(profile.files.length === 4 && profile.record.limits.maxAudioSeconds === null, 'ACCEPTED_PROFILE_LIMITS');
+  check(profile.files.length === 5 && profile.record.limits.maxAudioSeconds === null, 'ACCEPTED_PROFILE_LIMITS');
   check(validateSchema('ModelRecord', profile.record), 'ACCEPTED_PROFILE_RECORD_SCHEMA');
   check(profile.record.files.length === profile.files.length && profile.files.every(file => profile.record.files.some(recordFile => recordFile.path === file.path
     && recordFile.sizeBytes === file.bytes && recordFile.sha256 === file.sha256)), 'ACCEPTED_PROFILE_RECORD_FILES');

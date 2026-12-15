@@ -140,15 +140,30 @@ test('raw image generation/dynamic tool/savedPath payloads never create results 
 });
 
 test('results have no arbitrary 100-count cap and metadata deadline stops remaining reads', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
   const ids = Array.from({ length: 120 }, (_, n) => n.toString(16).padStart(8, '0') + '-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
   const full = ids.map(artifactId => `[file](<${root}/${artifactId}/result.png>)`).join('\n');
   const f = fixture(full); t.after(() => f.app.close());
   for (const artifactId of ids) f.artifacts.set(artifactId, { ...f.artifacts.get(id), artifactId, requestId: artifactId, internalUrl: 'http://private-artifacts/files/' + artifactId });
-  const view = await f.app.request(command); assert.equal(view.items[0].results.length, 120); assert.equal(view.items[0].resultCount, 120);
-  const helper = createResults(f.native, { ...f.config.artifacts, timeoutMs: 50 }, ownerId, { ...f.outputPort, request: async (...args) => { await new Promise(resolve => setTimeout(resolve, Math.min(30, args[2].timeoutMs))); return f.outputPort.request(...args); } });
-  const start = performance.now(), from = f.calls.length;
+  const view = await f.app.request(command);
+  assert.deepEqual(view.items[0].results.map(result => result.artifactId), ids);
+  assert.equal(view.items[0].resultCount, 120);
+  assert.equal(view.items[0].resultsState, 'ready');
+  const from = f.calls.length;
+  const helper = createResults(f.native, { ...f.config.artifacts, timeoutMs: 50 }, ownerId, { ...f.outputPort, request: async (subject, value, options) => {
+    now += Math.min(30, options.timeoutMs);
+    return f.outputPort.request(subject, value, options);
+  } });
   const result = await helper.decorate(command, [{ id: 'message', turnId: 'turn', type: 'agentMessage', text: '', resultCount: 120 }]);
-  assert.ok(performance.now() - start < 110); assert.equal(result[0].results.length, 120); assert.equal(result[0].resultsState, 'unavailable'); assert.ok(f.calls.slice(from).filter(call => call.subject === subjects.get).length <= 1);
+  assert.deepEqual(f.calls.slice(from).map(({ subject, options }) => ({ subject, timeoutMs: options.timeoutMs })), [
+    { subject: subjects.outputList, timeoutMs: 50 },
+    { subject: subjects.get, timeoutMs: 20 },
+  ]);
+  assert.equal(now, 50);
+  assert.deepEqual(result[0].results.map(file => file.artifactId), ids);
+  assert.equal(result[0].resultsState, 'unavailable');
+  assert.ok(result[0].results.every(file => file.state === 'unavailable' && !file.previewUrl && !file.downloadUrl));
 });
 
 test('rotated generation rejects late descriptors and invalid trusted result config fails before use', async t => {

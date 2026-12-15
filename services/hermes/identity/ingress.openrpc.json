@@ -3,9 +3,41 @@
   "info": {
     "title": "Brai trusted Telegram ingress chat control",
     "version": "1.0.0",
-    "description": "JSON-RPC 2.0 newline frames via ingressControlSocket. Только root peer UID=0; path protected root parent with ingress-only ACL, socket mode0600 owned by ingress. До16 соединений,64 RPC tasks на соединение, кадр до1MiB, connection lifetime30s. Control ограничивает response32KiB и timeout10s. Timeout не снимает committed pause. Повтор того же состояния идемпотентен; повторное audit требуется публичным Control. Не создаёт worker connection."
+    "description": "JSON-RPC 2.0 newline frames via ingressControlSocket. Только peer UID=0. Родительский каталог принадлежит root, socket mode0600 принадлежит ingress. До 16 соединений и 64 задач RPC на соединение, кадр до 1 МиБ. Клиент Control для chats.control ограничивает ответ 32 КиБ и ожидание 10 секундами. Таймаут сохраняет приостановку. Повтор того же состояния идемпотентен. Публичный Control отдельно аудирует повторы."
   },
   "methods": [
+    {
+      "name": "storage.project-file",
+      "description": "Root Broker просит отправить файл только в исходный личный чат и тему и получает квитанцию. Ingress запрашивает у Broker одноразовый FD и подтверждает права перед Bot API. Журнал не повторяет отправку с неизвестным результатом.",
+      "paramStructure": "by-name",
+      "params": [
+        {"name": "uid", "required": true, "schema": {"type": "integer", "minimum": 1}},
+        {"name": "ticket", "required": true, "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-]{43}$"}},
+        {"name": "operation", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
+        {"name": "userId", "required": true, "schema": {"type": "string", "minLength": 1}},
+        {"name": "profileId", "required": true, "schema": {"type": "string", "minLength": 1}},
+        {"name": "role", "required": true, "schema": {"enum": ["user", "creator", "admin"]}},
+        {"name": "generation", "required": true, "schema": {"type": "integer", "minimum": 0}},
+        {"name": "turnId", "required": true, "schema": {"type": "string", "minLength": 1, "maxLength": 128}},
+        {"name": "inputId", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
+        {"name": "chat", "required": true, "schema": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"}},
+        {"name": "thread", "required": true, "schema": {"type": "string", "pattern": "^([1-9][0-9]{0,19})?$"}},
+        {"name": "message", "required": true, "schema": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"}},
+        {"name": "version", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+      ],
+      "result": {
+        "name": "delivery",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status"],
+          "properties": {
+            "status": {"enum": ["sent", "unavailable", "rejected", "outcome_unknown"]},
+            "messageId": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"}
+          }
+        }
+      }
+    },
     {
       "name": "chats.control",
       "paramStructure": "by-name",

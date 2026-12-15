@@ -98,6 +98,7 @@ class FileStore:
                   position INTEGER NOT NULL, caption TEXT NOT NULL, path TEXT NOT NULL,
                   artifact TEXT, ref TEXT);
                 CREATE TABLE IF NOT EXISTS groups (identity TEXT PRIMARY KEY, admitted TEXT);
+                CREATE TABLE IF NOT EXISTS durable_voice_items (identity TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS admissions (identity TEXT PRIMARY KEY, route TEXT NOT NULL, groups TEXT NOT NULL, state TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS deliveries (identity TEXT PRIMARY KEY, payload TEXT NOT NULL, state TEXT NOT NULL, receipts TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS delivery_latest (fingerprint TEXT PRIMARY KEY, identity TEXT NOT NULL);
@@ -376,7 +377,7 @@ class FileStore:
                 db.execute("INSERT OR REPLACE INTO aliases VALUES (?,?,?)", (result["localPath"], ref["artifactId"], canonical(ref)))
             return result
 
-    def ingest(self, source, item_id, path, position=0, caption="", group_id=None, *, audio_mime="", chat_generation=None):
+    def ingest(self, source, item_id, path, position=0, caption="", group_id=None, *, audio_mime="", chat_generation=None, durable_voice=False):
         """Сохранить элемент по исходной identity до сборки альбома; порядок не входит в ключ файла."""
         required = {"platform", "account", "chat", "thread", "sender"}
         if (set(source) != required or any(not isinstance(v, str) for v in source.values())
@@ -398,6 +399,9 @@ class FileStore:
                     origin['chatGeneration'] = chat_generation
                 db.execute("INSERT OR IGNORE INTO items VALUES (?,?,?,?,?,?,NULL,NULL)",
                            (identity, group, canonical(origin), position, caption, str(path)))
+                if durable_voice:
+                    # Telegram owns retries even if publication crashes before Artifacts confirms.
+                    db.execute("INSERT OR IGNORE INTO durable_voice_items VALUES(?)", (identity,))
                 if row and audio_mime:
                     previous = json.loads(row['source'])
                     if 'audioMime' not in previous:
@@ -729,7 +733,7 @@ def delivery_plan(items, mode="files", *, supports_album=True):
             "batches": [{"kind": "album" if album and len(chunk) > 1 else "single", "items": chunk} for chunk in chunks]}
 
 
-async def deliver(store, delivery_id, items, sender, mode="files", *, supports_album=True):
+async def deliver(store, delivery_id, items, sender, mode="files", *, supports_album=True, preflight=None):
     """Отправить подготовленный набор; неизвестный исход никогда автоматически не повторяется."""
     payload = canonical({"items": items, "mode": mode})
     plan = delivery_plan(items, mode, supports_album=supports_album)
@@ -744,6 +748,8 @@ async def deliver(store, delivery_id, items, sender, mode="files", *, supports_a
         lease = store.materialize([item["file"] for item in items], delivery_id)
         files = await asyncio.to_thread(lease.__enter__)
         try:
+            if preflight is not None:
+                await preflight(items, files)
             with store.db() as db:
                 db.execute("INSERT INTO deliveries VALUES (?,?,?,?)", (delivery_id, payload, "prepared", "[]"))
             receipts, offset = [], 0

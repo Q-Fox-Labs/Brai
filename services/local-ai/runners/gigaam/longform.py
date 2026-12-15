@@ -1,4 +1,4 @@
-# ABOUTME: Загружает локальную PyAnnote VAD-модель и адаптирует ответ GigaAM longform.
+# ABOUTME: Адаптирует сегменты GigaAM v4 и проверяет прежние комплекты VAD для v3.
 # ABOUTME: Сегменты сохраняют реальные смещения VAD и проверяются в шкале исходной записи.
 
 from __future__ import annotations
@@ -199,6 +199,16 @@ def transcribe_longform(
     upstream_segments = operation(str(audio_path))
     if diagnostic_stage is not None:
         diagnostic_stage("longform_normalize")
+    if isinstance(upstream_segments, dict):
+        # AIDEV-NOTE: У v4 два результата. Выбираем текст с пунктуацией.
+        items = getattr(upstream_segments.get("e2e"), "segments", None)
+        if not isinstance(items, list):
+            raise InvalidLongformResult("нет сегментов e2e")
+        upstream_segments = [
+            {"transcription": getattr(item, "text", None),
+             "boundaries": (getattr(item, "start", None), getattr(item, "end", None))}
+            for item in items
+        ]
     if not isinstance(upstream_segments, list):
         raise InvalidLongformResult("результат upstream longform некорректен")
 

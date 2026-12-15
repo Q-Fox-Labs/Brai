@@ -61,7 +61,8 @@ export async function transcribeFile(config, runtime, { input, output, timeoutMs
     : await call('publish_file', { path: input, requestId: `hermes-stt:${randomUUID()}` }, true);
   if (cachedId && (published.artifactId !== cachedId || published.localPath !== input)) throw fault('INVALID_UPSTREAM_RESPONSE');
   if (!validateDto('Uuid', published?.artifactId) || !AUDIO_TYPES.has(published.mimeType)) throw fault('INVALID_UPSTREAM_RESPONSE');
-  const requestedModel = { route: 'local', selection: 'required', modelId: model.modelId };
+  const groq = { modelId: 'whisper-large-v3-turbo', revision: 'v3', profileId: 'groq' };
+  const requestedModel = { route: 'groq_first', selection: 'required', modelId: model.modelId };
   const submitted = await call('transcription_request_submit', {
     clientIdempotencyKey: randomUUID(), audioArtifactId: published.artifactId, requestedModel, deadlineAt,
   }, true);
@@ -72,8 +73,9 @@ export async function transcribeFile(config, runtime, { input, output, timeoutMs
   while (true) {
     if (!validateDto('PublicSubmitResult', current) || current.request.requestId !== requestId) throw fault('INVALID_UPSTREAM_RESPONSE');
     const request = current.request;
-    if (request.requestedModel?.route !== 'local' || request.requestedModel.selection !== 'required'
-      || request.requestedModel.modelId !== model.modelId || request.actualModel && !sameModel(request.actualModel, model)) throw fault('MODEL_MISMATCH');
+    if (request.requestedModel?.route !== requestedModel.route || request.requestedModel.selection !== 'required'
+      || request.requestedModel.modelId !== model.modelId || request.actualModel && !sameModel(request.actualModel, model)
+      && (request.externalFailure || !sameModel(request.actualModel, groq))) throw fault('MODEL_MISMATCH');
     if (request.taskState === 'outcome_unknown' || request.resultState === 'delivery_unknown') throw fault('OUTCOME_UNKNOWN');
     if (['failed', 'cancelled'].includes(request.taskState)) throw fault(request.errorCode ?? 'TRANSCRIPTION_FAILED');
     if (['lost', 'expired'].includes(request.resultState)) throw fault('RESULT_UNAVAILABLE');
@@ -85,7 +87,7 @@ export async function transcribeFile(config, runtime, { input, output, timeoutMs
   const result = await call('transcription_result_get', { requestId });
   if (!validateDto('ResultGetResult', result)) throw fault('INVALID_UPSTREAM_RESPONSE');
   if (result.state !== 'available') throw fault(result.state === 'delivery_unknown' ? 'OUTCOME_UNKNOWN' : 'RESULT_UNAVAILABLE');
-  if (result.result.requestId !== requestId || !sameModel(result.result.actualModel, model)) throw fault('MODEL_MISMATCH');
+  if (result.result.requestId !== requestId || !sameModel(result.result.actualModel, current.request.actualModel ?? model)) throw fault('MODEL_MISMATCH');
   const text = result.result.text;
   if (!text.trim()) throw fault('EMPTY_TRANSCRIPT');
   if (Buffer.byteLength(text, 'utf8') > 1_048_576) throw fault('RESULT_TOO_LARGE');

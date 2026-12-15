@@ -70,8 +70,8 @@ node services/hermes/tools.mjs
   },
   "stt": {
     "model": {
-      "modelId": "gigaam-v3-e2e-ctc",
-      "revision": "cec030b4c4f35d928e4a9044a3bdb29ebd499fac",
+      "modelId": "gigaam-v4-ctc",
+      "revision": "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b",
       "profileId": "gigaam_pytorch"
     }
   }
@@ -83,6 +83,8 @@ node services/hermes/tools.mjs
 Конфигурация publisher описана в [PUBLISHER.md](../agent/PUBLISHER.md). Его `resultRoot` должен совпадать с `BRAI_TELEGRAM_RESULT_ROOT`; `allowedReadRoots` включают только рабочие каталоги Hermes, которые можно публиковать. Не добавляйте секретные каталоги. Веса моделей и базы сервисов не относятся к результатам агента.
 
 ## Файлы во всех режимах
+
+Для Telegram файловый адаптер преобразует статический WebP в JPEG при явной отправке как фото. Используется штатный FFmpeg. Копия живёт в памяти, а журнал доставки ссылается на исходный файл. [Правила передачи](files/CONTRACT.md).
 
 Все пользовательские файлы постоянно хранятся в Artifacts. Общий адаптер и обязательный patch движка подключаются Ansible из принятой поставки для каналов, CLI/API, cron и дочерних агентов. Явные наборы сохраняют порядок, подписи и способ выдачи. [Контракт и приёмка](files/CONTRACT.md).
 

@@ -416,6 +416,77 @@
         "richMessage": {
           "type": "object",
           "description": "Фактический RichMessage.blocks из Telegram receipt. Не HTML и не Markdown отправленного запроса."
+        },
+        "presentation": {
+          "$ref": "#/definitions/TelegramPresentation"
+        }
+      }
+    },
+    "TelegramPresentation": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Поля отображения из допущенного Telegram update или успешного Bot API receipt.",
+      "properties": {
+        "entities": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "offset", "length"],
+            "properties": {
+              "type": {"type": "string"},
+              "offset": {"type": "integer", "minimum": 0, "description": "Смещение в единицах UTF-16."},
+              "length": {"type": "integer", "minimum": 1, "description": "Длина в единицах UTF-16."},
+              "url": {"type": "string"},
+              "language": {"type": "string"},
+              "userId": {"type": "string", "pattern": "^[1-9][0-9]*$"}
+            }
+          }
+        },
+        "mediaGroupId": {"type": "string", "minLength": 1},
+        "captionAboveMedia": {"type": "boolean"},
+        "mediaSpoiler": {"type": "boolean"},
+        "replyToId": {"type": "string", "pattern": "^-?[1-9][0-9]*$"},
+        "buttons": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["text", "url"],
+              "properties": {"text": {"type": "string"}, "url": {"type": ["string", "null"]}}
+            }
+          }
+        },
+        "summary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": {"enum": ["poll", "contact", "venue", "location", "dice"]},
+            "question": {"type": "string"},
+            "is_closed": {"type": "boolean"},
+            "total_voter_count": {"type": "integer"},
+            "options": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["text", "votes"],
+                "properties": {"text": {"type": "string"}, "votes": {"type": "integer"}}
+              }
+            },
+            "first_name": {"type": "string"},
+            "last_name": {"type": ["string", "null"]},
+            "phone_number": {"type": "string"},
+            "title": {"type": "string"},
+            "address": {"type": "string"},
+            "latitude": {"type": "number"},
+            "longitude": {"type": "number"},
+            "emoji": {"type": "string"},
+            "value": {"type": "integer"}
+          }
         }
       }
     },

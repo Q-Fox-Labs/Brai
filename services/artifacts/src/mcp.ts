@@ -40,7 +40,7 @@ const tools: Tool[] = [
 ];
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
-const serviceErrorCodes = new Map([['INVALID_ARGUMENT', 400], ['NOT_FOUND', 404], ['CONFLICT', 409], ['PAYLOAD_TOO_LARGE', 413], ['LIMIT_EXCEEDED', 413], ['OVERLOADED', 429], ['INTERNAL', 500], ['STORAGE_UNAVAILABLE', 503], ['SHARING_NOT_CONFIGURED', 503]]);
+const serviceErrorCodes = new Map([['INVALID_ARGUMENT', 400], ['NOT_FOUND', 404], ['CONFLICT', 409], ['DELETE_DATA_UNVERIFIED', 409], ['PAYLOAD_TOO_LARGE', 413], ['LIMIT_EXCEEDED', 413], ['OVERLOADED', 429], ['INTERNAL', 500], ['STORAGE_UNAVAILABLE', 503], ['SHARING_NOT_CONFIGURED', 503]]);
 const localErrorCodes = new Set(['CANCELLED', 'NATS_TIMEOUT', 'NATS_UNAVAILABLE', 'INVALID_RESPONSE', 'REQUEST_TIMEOUT', 'FORBIDDEN', 'STOPPING', 'SESSION_NOT_FOUND', 'INVALID_SESSION', 'DUPLICATE_REQUEST', 'TRANSPORT_ERROR']);
 const loopback = new Set(['127.0.0.1', '::1', 'localhost']);
 

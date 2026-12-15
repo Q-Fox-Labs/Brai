@@ -7,6 +7,10 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 /** Возвращает публичные данные аккаунта; сессионный токен не покидает сервер. */
 export async function GET(request: Request) {
- try { const session = await requireSession(request); return Response.json({ user: publicUser(session.user) }, { headers: { "Cache-Control": "no-store" } }); }
+ try {
+  const scope = new URL(request.url).searchParams.get("scope") === "admin-storage" ? "admin-storage" : undefined;
+  const session = await requireSession(request, scope);
+  return Response.json({ user: publicUser(session.user) }, { headers: { "Cache-Control": "no-store" } });
+ }
  catch (error) { return failure(error); }
 }

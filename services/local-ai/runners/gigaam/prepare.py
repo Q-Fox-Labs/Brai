@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# ABOUTME: Загружает и проверяет публичный неизменяемый snapshot GigaAM-v3 e2e CTC.
+# ABOUTME: Загружает и проверяет публичный неизменяемый snapshot GigaAM-v4 CTC.
 # ABOUTME: Использует только стандартную библиотеку и не читает учётные данные Hugging Face.
 
 from __future__ import annotations

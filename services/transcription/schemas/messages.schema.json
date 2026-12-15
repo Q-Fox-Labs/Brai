@@ -66,11 +66,30 @@
     "IdentityDelegateParams": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["method", "params", "principal"],
+      "required": [
+        "method",
+        "params",
+        "principal"
+      ],
       "properties": {
-        "method": {"type": "string", "enum": ["request.submit", "request.get", "request.cancel", "models.list", "settings.get", "settings.set", "result.get"]},
-        "params": {"type": "object"},
-        "principal": {"$ref": "#/definitions/TrustedPrincipal"}
+        "method": {
+          "type": "string",
+          "enum": [
+            "request.submit",
+            "request.get",
+            "request.cancel",
+            "models.list",
+            "settings.get",
+            "settings.set",
+            "result.get"
+          ]
+        },
+        "params": {
+          "type": "object"
+        },
+        "principal": {
+          "$ref": "#/definitions/TrustedPrincipal"
+        }
       }
     },
     "TrustedPrincipal": {
@@ -175,11 +194,15 @@
           "type": "string",
           "enum": [
             "local",
-            "external"
+            "external",
+            "groq_first"
           ]
         },
         "modelId": {
           "$ref": "#/definitions/SelectorId"
+        },
+        "reportIncident": {
+          "const": true
         },
         "selection": {
           "type": "string",
@@ -194,7 +217,10 @@
           "if": {
             "properties": {
               "route": {
-                "const": "local"
+                "enum": [
+                  "local",
+                  "groq_first"
+                ]
               }
             },
             "required": [
@@ -282,7 +308,7 @@
           ]
         },
         "externalEnabled": {
-          "const": false
+          "type": "boolean"
         },
         "allowReplacement": {
           "const": false
@@ -640,6 +666,16 @@
         },
         "inputMetadata": {
           "$ref": "#/definitions/InputMetadata"
+        },
+        "externalIncident": { "type": "boolean" },
+        "externalFailure": {
+          "enum": [
+            "EXTERNAL_ROUTE_UNAVAILABLE",
+            "GROQ_QUOTA",
+            "GROQ_REJECTED",
+            "GROQ_INVALID_RESULT",
+            "GROQ_UNAVAILABLE"
+          ]
         }
       }
     },
@@ -706,6 +742,16 @@
         },
         "updatedAt": {
           "$ref": "#/definitions/Timestamp"
+        },
+        "externalIncident": { "type": "boolean" },
+        "externalFailure": {
+          "enum": [
+            "EXTERNAL_ROUTE_UNAVAILABLE",
+            "GROQ_QUOTA",
+            "GROQ_REJECTED",
+            "GROQ_INVALID_RESULT",
+            "GROQ_UNAVAILABLE"
+          ]
         }
       }
     },
@@ -1409,6 +1455,15 @@
               "type": "null"
             }
           ]
+        },
+        "externalFailure": {
+          "enum": [
+            "EXTERNAL_ROUTE_UNAVAILABLE",
+            "GROQ_QUOTA",
+            "GROQ_REJECTED",
+            "GROQ_INVALID_RESULT",
+            "GROQ_UNAVAILABLE"
+          ]
         }
       }
     },
@@ -1949,16 +2004,29 @@
       }
     },
     "ExternalExecuteResult": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "errorCode"
-      ],
-      "properties": {
-        "errorCode": {
-          "const": "EXTERNAL_ROUTE_UNAVAILABLE"
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "errorCode"
+          ],
+          "properties": {
+            "errorCode": {
+              "enum": [
+                "EXTERNAL_ROUTE_UNAVAILABLE",
+                "GROQ_QUOTA",
+                "GROQ_REJECTED",
+                "GROQ_INVALID_RESULT",
+                "GROQ_UNAVAILABLE"
+              ]
+            }
+          }
+        },
+        {
+          "$ref": "#/definitions/LocalExecuteResult"
         }
-      }
+      ]
     },
     "ExternalHealthResult": {
       "type": "object",
@@ -1968,7 +2036,7 @@
       ],
       "properties": {
         "available": {
-          "const": false
+          "type": "boolean"
         }
       }
     },
@@ -2057,7 +2125,8 @@
               "type": "string",
               "enum": [
                 "local",
-                "external"
+                "external",
+                "groq_first"
               ]
             },
             {

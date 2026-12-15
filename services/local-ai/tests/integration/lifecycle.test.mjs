@@ -52,13 +52,13 @@ test('GigaAM adapter uses newline JSON-RPC, matches IDs, and maps segment field 
   const root = await mkdtemp(join(tmpdir(), 'local-ai-gigaam-test-'));
   const originalTmpdir = process.env.TMPDIR;
   process.env.TMPDIR = root;
-  const source = `const readline=require('node:readline');const r=readline.createInterface({input:process.stdin});r.on('line',l=>{const q=JSON.parse(l);let result=q.method==='health'?{ready:true,model_id:'gigaam-v3-e2e-ctc',revision:'rev-giga',vad_revision:'vad-rev'}:{text:'hello',segments:[{start_seconds:0.25,end_seconds:1.5,text:'hello'}]};process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:q.id,result})+'\\n')});`;
+  const source = `if(process.argv[1]!==process.argv[2]||process.argv[1]==="/local/vad")process.exit(2);const readline=require('node:readline');const r=readline.createInterface({input:process.stdin});r.on('line',l=>{const q=JSON.parse(l);let result=q.method==='health'?{ready:true,model_id:'gigaam-v4-ctc',revision:'rev-giga',vad_revision:'rev-giga'}:{text:'hello',segments:[{start_seconds:0.25,end_seconds:1.5,text:'hello'}]};process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:q.id,result})+'\\n')});`;
   const factory = createProfileRuntimeFactory({ profiles: {
     llama_cpp: { ...common(process.execPath, ['-e', 'process.exit(2)']), host: '127.0.0.1', port: () => 1, dimensions: 1024, contextTokens: 2048, maxBatchTokens: 2048, queryInstruction: 'unused' },
-    gigaam_pytorch: { ...common(process.execPath, ['-e', source]), vadModelPath: '/local/vad', vadRevision: 'vad-rev', threads: 2, longformMaximumSeconds: 40, audioDecodeTimeoutSeconds: 15 },
+    gigaam_pytorch: { ...common(process.execPath, ['-e', source, '{{modelPath}}', '{{vadModelPath}}']), vadModelPath: '/local/vad', vadRevision: 'vad-rev', threads: 2, longformMaximumSeconds: 40, audioDecodeTimeoutSeconds: 15 },
   } });
-  const model = { model: { modelId: 'gigaam-v3-e2e-ctc', revision: 'rev-giga', profileId: 'gigaam_pytorch' }, installation: {
-    modelId: 'gigaam-v3-e2e-ctc', revision: 'rev-giga', profileId: 'gigaam_pytorch', directory: root,
+  const model = { model: { modelId: 'gigaam-v4-ctc', revision: 'rev-giga', profileId: 'gigaam_pytorch' }, installation: {
+    modelId: 'gigaam-v4-ctc', revision: 'rev-giga', profileId: 'gigaam_pytorch', directory: root,
     files: [{ path: 'config.json', sizeBytes: 5, sha256: '0'.repeat(64) }], installedAt: new Date().toISOString(),
   } };
   const runtime = await factory.open(model, context());

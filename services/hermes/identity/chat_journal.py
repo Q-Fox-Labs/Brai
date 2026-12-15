@@ -21,9 +21,10 @@ from .ordinary_admission import group_chat_id, message_thread
 
 _scope = ContextVar('brai_telegram_journal_scope', default=None)
 _log = logging.getLogger(__name__)
-_METHODS = ('send_message', 'edit_message_text', 'edit_message_caption', 'send_photo',
+_METHODS = ('send_message', 'edit_message_text', 'edit_message_caption', 'edit_message_reply_markup', 'send_photo',
             'send_audio', 'send_voice', 'send_video', 'send_video_note', 'send_animation', 'send_document',
-            'send_media_group', 'delete_message', 'do_api_request')
+            'send_media_group', 'send_sticker', 'send_location', 'send_venue', 'send_contact',
+            'send_poll', 'send_dice', 'delete_message', 'do_api_request')
 
 
 def _stamp(value):
@@ -45,6 +46,59 @@ def _message(value):
         if type(data.get(key)) in (int, float):
             data[key] = datetime.fromtimestamp(data[key], timezone.utc)
     return SimpleNamespace(**data)
+
+
+def _presentation(message, entities):
+    """Сохранить поля отображения, подтверждённые Telegram."""
+    result = {}
+    if entities:
+        result['entities'] = []
+        for entity in entities:
+            data = entity if isinstance(entity, dict) else entity.to_dict()
+            visible = {key: data[key] for key in ('type', 'offset', 'length', 'url', 'language') if key in data}
+            if data.get('type') == 'text_mention':
+                user_id = _field(data.get('user'), 'id')
+                if type(user_id) is int and user_id > 0:
+                    visible['userId'] = str(user_id)
+            result['entities'].append(visible)
+    group = getattr(message, 'media_group_id', None)
+    if isinstance(group, str) and group:
+        result['mediaGroupId'] = group
+    extra = getattr(message, 'api_kwargs', None) or {}
+    if (getattr(message, 'show_caption_above_media', None) or extra.get('show_caption_above_media')) is True:
+        result['captionAboveMedia'] = True
+    if getattr(message, 'has_media_spoiler', None) is True:
+        result['mediaSpoiler'] = True
+    replied = getattr(message, 'reply_to_message', None)
+    replied_id = _field(replied, 'message_id')
+    if type(replied_id) is int and replied_id > 0:
+        result['replyToId'] = str(replied_id)
+    keyboard = _field(getattr(message, 'reply_markup', None), 'inline_keyboard')
+    if keyboard:
+        result['buttons'] = [[{'text': _field(button, 'text'), 'url': _field(button, 'url')}
+                              for button in row if isinstance(_field(button, 'text'), str)] for row in keyboard]
+    for kind, fields in (
+        ('poll', ('question', 'total_voter_count', 'is_closed')),
+        ('contact', ('first_name', 'last_name', 'phone_number')),
+        ('venue', ('title', 'address')), ('location', ('latitude', 'longitude')),
+        ('dice', ('emoji', 'value')),
+    ):
+        value = getattr(message, kind, None)
+        if value:
+            summary = {'kind': kind, **{key: _field(value, key) for key in fields}}
+            if kind == 'poll':
+                summary['options'] = [{'text': _field(option, 'text'), 'votes': _field(option, 'voter_count')}
+                                      for option in _field(value, 'options') or ()]
+            if kind == 'venue':
+                location = _field(value, 'location')
+                summary.update(latitude=_field(location, 'latitude'), longitude=_field(location, 'longitude'))
+            result['summary'] = summary
+            break
+    return result
+
+
+def _field(value, key):
+    return value.get(key) if isinstance(value, dict) else getattr(value, key, None)
 
 
 class IdentityJournal:
@@ -87,7 +141,7 @@ class IdentityJournal:
               telegram_id TEXT NOT NULL, direction TEXT NOT NULL, name TEXT NOT NULL,
               username TEXT NOT NULL, text TEXT NOT NULL, at TEXT, edited TEXT,
               kind TEXT NOT NULL, attachments TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
-              rich TEXT NOT NULL DEFAULT 'null', UNIQUE(chat,telegram_id));
+              rich TEXT NOT NULL DEFAULT 'null', presentation TEXT NOT NULL DEFAULT '{}', UNIQUE(chat,telegram_id));
             CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, message INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS chat_pauses(
               chat TEXT NOT NULL, thread TEXT NOT NULL, paused INTEGER NOT NULL,
@@ -105,9 +159,15 @@ class IdentityJournal:
               operation_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, payload TEXT NOT NULL,
               receipt TEXT NOT NULL, occurred_at TEXT NOT NULL);
         """)
-        if 'rich' not in {row[1] for row in db.execute('PRAGMA table_info(messages)')}:
-            db.execute("ALTER TABLE messages ADD COLUMN rich TEXT NOT NULL DEFAULT 'null'")
-            db.commit()
+        columns = {row[1] for row in db.execute('PRAGMA table_info(messages)')}
+        if not {'rich', 'presentation'}.issubset(columns):
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                columns = {row[1] for row in db.execute('PRAGMA table_info(messages)')}
+                if 'rich' not in columns:
+                    db.execute("ALTER TABLE messages ADD COLUMN rich TEXT NOT NULL DEFAULT 'null'")
+                if 'presentation' not in columns:
+                    db.execute("ALTER TABLE messages ADD COLUMN presentation TEXT NOT NULL DEFAULT '{}'")
         if 'resume_after' not in {row[1] for row in db.execute('PRAGMA table_info(chat_pauses)')}:
             db.execute('ALTER TABLE chat_pauses ADD COLUMN resume_after INTEGER NOT NULL DEFAULT 0')
             db.commit()
@@ -360,9 +420,10 @@ class IdentityJournal:
         if thread == '1':
             thread = ''
         kind = next((key for key in ('photo', 'voice', 'audio', 'video', 'video_note', 'animation', 'document',
-                                     'sticker', 'location', 'contact', 'poll')
+                                     'sticker', 'venue', 'location', 'contact', 'poll', 'dice')
                      if getattr(message, key, None)), 'text')
         text = getattr(message, 'text', None)
+        entities_field = 'entities' if text is not None else 'caption_entities'
         if text is None:
             text = getattr(message, 'caption', None)
         if not isinstance(text, str):
@@ -372,19 +433,28 @@ class IdentityJournal:
             rich = rich.to_dict()
         if rich is not None:
             kind = 'rich'
+        presentation = _presentation(message, getattr(message, entities_field, None))
         db = self.database(profile)
         try:
             with db:
+                db.execute('BEGIN IMMEDIATE')
                 old = db.execute('SELECT * FROM messages WHERE chat=? AND telegram_id=?', (chat, mid)).fetchone()
+                if old and old['deleted']:
+                    return
                 if old and old['thread']:
                     thread = old['thread']
+                if old and 'mediaGroupId' not in presentation:
+                    group = json.loads(old['presentation']).get('mediaGroupId')
+                    if group:
+                        presentation['mediaGroupId'] = group
                 attachments = list(refs) or (json.loads(old['attachments']) if old else [])
                 values = (chat, thread, mid, direction, name, username, text, _stamp(getattr(message, 'date', None)),
                           _stamp(getattr(message, 'edit_date', None)), kind,
                           json.dumps(attachments, ensure_ascii=False, separators=(',', ':')), 0,
-                          json.dumps(rich, ensure_ascii=False, separators=(',', ':')))
+                          json.dumps(rich, ensure_ascii=False, separators=(',', ':')),
+                          json.dumps(presentation, ensure_ascii=False, separators=(',', ':'), sort_keys=True))
                 fields = ('chat', 'thread', 'telegram_id', 'direction', 'name', 'username', 'text',
-                          'at', 'edited', 'kind', 'attachments', 'deleted', 'rich')
+                          'at', 'edited', 'kind', 'attachments', 'deleted', 'rich', 'presentation')
                 if old and old['edited'] and (not values[8] or old['edited'] > values[8]):
                     return
                 if old and all(old[key] == value for key, value in zip(fields, values)):
@@ -408,7 +478,7 @@ class IdentityJournal:
                 row = db.execute('SELECT id FROM messages WHERE chat=? AND telegram_id=? AND deleted=0',
                                  (str(chat), str(mid))).fetchone()
                 if row:
-                    db.execute("UPDATE messages SET deleted=1,text='',attachments='[]',rich='null' WHERE id=?", (row['id'],))
+                    db.execute("UPDATE messages SET deleted=1,text='',attachments='[]',rich='null',presentation='{}' WHERE id=?", (row['id'],))
                     db.execute('INSERT INTO changes(message) VALUES(?)', (row['id'],))
         finally:
             db.close()
@@ -462,7 +532,7 @@ class IdentityJournal:
                         refs = []
                         media = any(getattr(message, key, None) for key in
                                     ('photo', 'voice', 'audio', 'video', 'video_note', 'animation', 'document'))
-                        if media and active and active[0] is self and active[2]:
+                        if media and not endpoint.startswith('edit') and active and active[0] is self and active[2]:
                             key = (chat, str(message.message_id))
                             if key not in active[3]:
                                 file = active[2].pop(0)

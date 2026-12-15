@@ -8,7 +8,7 @@ import { hermesTelegramBotUsername, telegramObserverEnabled, webAgentMode } from
 export const metadata = { title: "Админка · Brai" };
 /** Проверяет актуальную сессию до передачи административного экрана. */
 export default async function AdminPage() {
- const session = await loadAccountSession(await headers());
+ const session = await loadAccountSession(await headers(), "admin-storage");
  if (session.status !== "authenticated") redirect("/auth");
  if ((session.user.role !== "creator" && session.user.role !== "admin") || session.user.status !== "active") redirect("/");
  return <Account initialSession={session} agentMode={webAgentMode()} telegramBotUsername={hermesTelegramBotUsername()} telegramObserverEnabled={telegramObserverEnabled()} />;

@@ -18,7 +18,7 @@ const hooks = {
  useCallback: (callback: unknown) => callback,
  useEffect: () => {},
 };
-function formOperations() {
+function formOperations(telegramIdentity = false) {
  const module = { exports: {} as { default: (props: unknown) => { type: (props: unknown) => { type: unknown; props: { onRequestOtp: (email: string) => Promise<unknown>; onVerifyOtp: (email: string, otp: string) => Promise<void> } }; props: unknown } } };
  new Function("require", "module", "exports", compiled)((name: string) => {
   if (name === "react") return hooks;
@@ -29,11 +29,28 @@ function formOperations() {
   if (name.startsWith("./") || name.startsWith("@/")) return {};
   return require(name);
  }, module, module.exports);
- const account = module.exports.default({ initialSession: { status: "anonymous" } });
+ const account = module.exports.default({ initialSession: { status: "anonymous" }, telegramIdentity });
  const form = account.type(account.props);
  assert.equal(form.type, AuthScreen);
  return form.props;
 }
+
+test("Telegram verification checks the restricted session without consuming a second code", async () => {
+ const originalFetch = globalThis.fetch;
+ const calls: string[] = [];
+ globalThis.fetch = async (input, init) => {
+  const url = String(input); calls.push(url);
+  if (url.endsWith("verify-code")) {
+   assert.deepEqual(JSON.parse(String(init?.body)), { code: "0123456789AB" });
+   return Response.json({ success: true });
+  }
+  return Response.json({ user: { id: "fixture", role: "admin", status: "active" } });
+ };
+ try {
+  await formOperations(true).onVerifyOtp("", "0123456789AB");
+  assert.deepEqual(calls, ["/api/auth/verify-code", "/api/auth/session?scope=admin-storage"]);
+ } finally { globalThis.fetch = originalFetch; }
+});
 
 test("accepted code is not consumed again when session temporarily fails and the user retries", async () => {
  const originalFetch = globalThis.fetch;

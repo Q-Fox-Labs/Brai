@@ -1,10 +1,11 @@
 # ABOUTME: Проверяет личный STT через broker без настоящей модели и Telegram.
 # ABOUTME: Проверяет контракт Transcription, связь квитанции с файлом и отсутствие output при отказе.
 import json
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import shlex
+import sqlite3
 import sys
 import subprocess
 import tempfile
@@ -20,7 +21,7 @@ from identity.transcribe import PART_TIMEOUT, main, transcribe_audio, transcribe
 MODEL = {'modelId': 'selected-model', 'revision': 'selected-revision', 'profileId': 'selected-profile'}
 AID = '11111111-1111-4111-8111-111111111111'
 RID = '22222222-2222-4222-8222-222222222222'
-REQUESTED_MODEL = {'route': 'local', 'selection': 'required', 'modelId': MODEL['modelId']}
+REQUESTED_MODEL = {'route': 'groq_first', 'selection': 'required', 'modelId': MODEL['modelId']}
 
 
 def submitted(args, *, state='succeeded'):
@@ -82,7 +83,7 @@ class TranscriptionTests(unittest.TestCase):
         args = self.calls[1][1]['args']
         self.assertEqual(self.calls[1][1]['name'], 'transcription_request_submit')
         self.assertEqual(args['audioArtifactId'], AID)
-        self.assertEqual(args['requestedModel'], {'route':'local', 'selection':'required', 'modelId': MODEL['modelId']})
+        self.assertEqual(args['requestedModel'], {'route':'groq_first', 'selection':'required', 'modelId': MODEL['modelId']})
         self.assertIsNotNone(datetime.fromisoformat(args['deadlineAt']).utcoffset())
         self.assertNotIn('ownerId', args)
         self.assertNotIn('token', json.dumps(self.calls))
@@ -244,6 +245,182 @@ class AudioPartTests(unittest.TestCase):
         self.assertEqual(len(lengths), 4)
         self.assertTrue(all(length <= 170 * RATE for length in lengths))
         self.assertEqual(source.read_bytes(), original)
+
+    def test_telegram_single_part_waits_for_slow_recognition(self):
+        source = self.home / 'diary.wav'
+        with wave.open(str(source), 'wb') as wav:
+            wav.setparams((2, 2, 48000, 0, 'NONE', 'not compressed'))
+            for _ in range(120):
+                wav.writeframesraw(bytes(48000 * 2 * 2))
+        self.assertGreater(source.stat().st_size, 20 * 1024 ** 2)
+        elapsed = 0
+        submissions = []
+
+        def advance(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        def call(method, params, **kwargs):
+            if method == 'files.publish':
+                self.assertEqual(params['path'], str(source))
+                return {'artifactId': AID, 'mimeType': 'audio/wav'}
+            if params['name'] == 'transcription_request_submit':
+                submissions.append(params['args'])
+                deadline = datetime.fromisoformat(params['args']['deadlineAt'])
+                self.assertGreater((deadline - datetime.now(timezone.utc)).total_seconds(), 386)
+                return submitted(params['args'], state='accepted')
+            if params['name'] == 'transcription_request_get':
+                self.assertEqual(params['args'], {'requestId': RID})
+                return submitted(params['args'], state='running' if elapsed < 386 else 'succeeded')
+            self.assertEqual(params, {'name': 'transcription_result_get', 'args': {'requestId': RID}})
+            return recognized('Запись дневника')
+
+        with patch.dict(os.environ, {'HERMES_HOME': str(self.home)}), patch('identity.transcribe.time') as clock:
+            clock.monotonic.side_effect = lambda: elapsed
+            clock.sleep.side_effect = advance
+            transcribe_audio(source, self.output, MODEL, call=call, operation_id='a' * 64)
+        self.assertEqual(len(submissions), 1)
+        self.assertEqual(elapsed, 386)
+        self.assertEqual(self.output.read_text(), 'Запись дневника')
+
+    def test_telegram_replays_lost_submission_and_keeps_text_at_deadline(self):
+        """Продолжить с той же квитанцией и не запрашивать уже полученный текст."""
+        source = self.make_audio('voice.ogg', 33)
+        operation = 'c' * 64
+        submissions = []
+        events = []
+
+        def call(method, params, **kwargs):
+            events.append(method if method == 'files.publish' else params['name'])
+            if method == 'files.publish':
+                return {'artifactId': AID, 'mimeType': 'audio/ogg'}
+            if params['name'] == 'transcription_request_submit':
+                submissions.append(params['args'])
+                if len(submissions) == 1:
+                    raise ConnectionError('lost submit receipt')
+                return submitted(params['args'])
+            self.assertEqual(params, {'name': 'transcription_result_get', 'args': {'requestId': RID}})
+            clock.monotonic.return_value = PART_TIMEOUT
+            return recognized('Получено на границе срока')
+
+        with patch.dict(os.environ, {'HERMES_HOME': str(self.home)}), patch('identity.transcribe.time') as clock:
+            clock.monotonic.return_value = 0
+            with self.assertRaises(ConnectionError):
+                transcribe_audio(source, self.output, MODEL, call=call, operation_id=operation)
+            self.assertFalse(self.output.exists())
+            transcribe_audio(source, self.output, MODEL, call=call, operation_id=operation)
+            other = self.home / 'after-restart.txt'
+            transcribe_audio(source, other, MODEL, call=call, operation_id=operation)
+        self.assertEqual(events, ['files.publish', 'transcription_request_submit',
+                                  'transcription_request_submit', 'transcription_result_get'])
+        self.assertEqual(submissions[0], submissions[1])
+        self.assertEqual(self.output.read_text(), 'Получено на границе срока')
+        self.assertEqual(other.read_bytes(), self.output.read_bytes())
+
+    def test_lost_submit_keeps_original_reporting_flag_after_restore(self):
+        import shutil
+        source = self.make_audio('restore.wav', 1)
+        operation = '9' * 64
+        submissions = []
+
+        def respond(method, params, **kwargs):
+            if method == 'files.publish':
+                return {'artifactId': AID, 'mimeType': 'audio/wav'}
+            if params['name'] == 'transcription_request_submit':
+                submissions.append(params['args'])
+                if len(submissions) == 1:
+                    raise ConnectionError()
+                return submitted(params['args'])
+            return recognized('готово')
+
+        with patch.dict(os.environ, HERMES_HOME=str(self.home)):
+            with self.assertRaises(ConnectionError):
+                transcribe_audio(source, self.output, MODEL, call=respond, operation_id=operation)
+        checkpoint, = (self.home / 'workspace' / '.stt-progress').glob('*.sqlite3')
+        with sqlite3.connect(checkpoint) as db:
+            db.execute('ALTER TABLE parts DROP COLUMN report')
+        restored = self.home / 'restored'
+        shutil.copytree(self.home / 'workspace', restored / 'workspace')
+        recovered = restored / 'copy.wav'
+        shutil.copyfile(source, recovered)
+        with patch.dict(os.environ, HERMES_HOME=str(restored)):
+            transcribe_audio(recovered, self.output, MODEL, call=respond, operation_id=operation, report_incidents=True)
+        self.assertEqual(submissions, [submissions[0]] * 2)
+        self.assertNotIn('reportIncident', submissions[1]['requestedModel'])
+
+    def test_v3_lost_submit_is_reconciled_after_switching_to_v4(self):
+        from identity.transcribe import V3_MODEL
+        source = self.make_audio('migration.wav', 1)
+        operation = '8' * 64
+        submissions = []
+
+        def respond(method, params, **kwargs):
+            if method == 'files.publish':
+                return {'artifactId': AID, 'mimeType': 'audio/wav'}
+            if params['name'] == 'transcription_request_submit':
+                submissions.append(params['args'])
+                if len(submissions) == 1:
+                    raise ConnectionError()
+                value = submitted(params['args'])
+                value['request']['actualModel'] = V3_MODEL
+                return value
+            result = recognized('готово')
+            result['result']['actualModel'] = V3_MODEL
+            return result
+
+        with patch.dict(os.environ, HERMES_HOME=str(self.home)):
+            with self.assertRaises(ConnectionError):
+                transcribe_audio(source, self.output, V3_MODEL, call=respond, operation_id=operation)
+            checkpoint, = (self.home / 'workspace' / '.stt-progress').glob('*.sqlite3')
+            with sqlite3.connect(checkpoint) as db:
+                db.execute('UPDATE job SET model=NULL')
+                db.execute('ALTER TABLE parts DROP COLUMN route')
+                db.execute('ALTER TABLE parts DROP COLUMN selector')
+            submissions[0]['requestedModel']['route'] = 'local'
+            transcribe_audio(source, self.output, {**MODEL, 'modelId':'gigaam-v4-ctc'},
+                             call=respond, operation_id=operation, report_incidents=True)
+            self.assertEqual(self.output.read_text(), 'готово')
+            self.assertEqual(submissions, [submissions[0]] * 2)
+
+    def test_resumed_telegram_receipt_keeps_its_original_deadline(self):
+        source = self.make_audio('old.wav', 1)
+        operation = 'b' * 64
+        def interrupted(method, params, **kwargs):
+            if method == 'files.publish':
+                return {'artifactId': AID, 'mimeType': 'audio/wav'}
+            if params['name'] == 'transcription_request_submit':
+                return submitted(params['args'], state='running')
+            raise ConnectionError('interrupted poll')
+
+        with patch.dict(os.environ, {'HERMES_HOME': str(self.home)}), patch('identity.transcribe.time.sleep'):
+            with self.assertRaises(ConnectionError):
+                transcribe_audio(source, self.output, MODEL, call=interrupted, operation_id=operation)
+            checkpoint, = (self.home / 'workspace' / '.stt-progress').glob('*.sqlite3')
+            for seconds in (90, -1):
+                deadline = datetime.now(timezone.utc) + timedelta(seconds=seconds)
+                with sqlite3.connect(checkpoint) as db:
+                    db.execute('UPDATE parts SET deadline=?', (deadline.isoformat(),))
+                reads = []
+                def running(method, params, **kwargs):
+                    self.assertEqual(params, {'name': 'transcription_request_get', 'args': {'requestId': RID}})
+                    self.assertFalse(reads, 'polling continued past the saved deadline')
+                    reads.append(kwargs)
+                    if seconds > 0:
+                        self.assertLessEqual(kwargs['timeout'], seconds)
+                        raise TimeoutError()
+                    return submitted(params['args'], state='running')
+                with self.assertRaises(TimeoutError):
+                    transcribe_audio(source, self.output, MODEL, call=running, operation_id=operation)
+                self.assertEqual(len(reads), 1)
+                self.assertFalse(self.output.exists())
+            def completed(method, params, **kwargs):
+                self.assertEqual(params['args'], {'requestId': RID})
+                if params['name'] == 'transcription_request_get':
+                    return submitted(params['args'])
+                self.assertEqual(params['name'], 'transcription_result_get')
+                return recognized('Готово')
+            transcribe_audio(source, self.output, MODEL, call=completed, operation_id=operation)
+            self.assertEqual(self.output.read_text(), 'Готово')
 
     def test_long_audio_combines_results_and_stops_on_failed_part(self):
         source = self.make_audio('long.ogg', 181)

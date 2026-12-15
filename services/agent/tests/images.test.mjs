@@ -242,19 +242,32 @@ test('unresolved new exact clientId is unavailable rather than legacy, and not-s
   const x = fixture(); await x.create(); x.setHook(method => { if (method === 'turn/start') throw Object.assign(new Error('capacity'), { code: 'CAPACITY_EXHAUSTED', outcome: 'not-sent' }); });
   await assert.rejects(x.app.request(base), e => e.outcome === 'not-sent'); assert.equal([...x.refs.values()][0].state, 'not-sent'); const notSentReplay = x.restart(); await assert.rejects(x.app.request(notSentReplay), e => e.outcome === 'not-sent'); assert.equal(x.calls.filter(call => call.method === 'turn/start').length, 1); x.app.close();
 });
-test('slow multiattachment NATS reads share one model phase budget and never reserve/send late', async () => {
+test('slow multiattachment NATS reads share one model phase budget and never reserve/send late', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
   const f = fixture(); f.config.artifacts.timeoutMs = 100; const command = f.restart(); await f.create();
-  // AIDEV-NOTE: Первый read тратит больше половины бюджета; второй проверяет остаток без хрупкого ожидания третьего.
-  const timeouts = [], readDelay = 70, transport = createArtifactsPort({ request: async (subject, raw, options) => {
-    const value = JSON.parse(Buffer.from(raw).toString()); const delay = subject === artifactSubjects.get ? readDelay : 0;
-    timeouts.push(options.timeout);
-    await new Promise((resolve, reject) => setTimeout(() => options.timeout < delay ? reject(Object.assign(new Error('TIMEOUT'), { code: 'TIMEOUT' })) : resolve(), Math.min(delay, options.timeout)));
-    return { data: Buffer.from(JSON.stringify(await f.artifactPort.originalRequest(subject, value))) };
+  t.after(() => f.app.close());
+  const requests = [], readDelay = 70, original = f.artifactPort.request;
+  const transport = createArtifactsPort({ request: async (subject, raw, { timeout }) => {
+    requests.push({ subject, timeout });
+    if (subject === artifactSubjects.get) {
+      now += Math.min(readDelay, timeout);
+      if (timeout < readDelay) throw Object.assign(new Error('TIMEOUT'), { code: 'TIMEOUT' });
+    }
+    const value = JSON.parse(Buffer.from(raw).toString());
+    return { data: Buffer.from(JSON.stringify(await original(subject, value))) };
   } }, 100);
-  f.artifactPort.originalRequest = f.artifactPort.request; f.artifactPort.request = transport.request;
-  const start = performance.now(); await assert.rejects(f.app.request({ ...command, attachments: Array(8).fill(pair) }), e => e.outcome === 'not-sent');
-  assert.ok(performance.now() - start < 220); assert.ok(timeouts.at(-1) < readDelay, JSON.stringify(timeouts)); assert.equal(f.refs.size, 0);
-  await new Promise(resolve => setTimeout(resolve, 60)); assert.equal(f.calls.filter(call => call.method === 'turn/start').length, 0); f.app.close();
+  f.artifactPort.request = transport.request;
+  await assert.rejects(f.app.request({ ...command, attachments: Array(8).fill(pair) }), error => error.code === 'TIMEOUT' && error.outcome === 'not-sent');
+  await new Promise(setImmediate);
+  assert.deepEqual(requests, [
+    { subject: artifactSubjects.referenceGet, timeout: 100 },
+    { subject: artifactSubjects.get, timeout: 100 },
+    { subject: artifactSubjects.get, timeout: 30 },
+  ]);
+  assert.equal(now, 100);
+  assert.equal(f.refs.size, 0);
+  assert.equal(f.calls.filter(call => call.method === 'turn/start').length, 0);
 });
 test('stalled HTTP body uses remaining phase budget; late metadata/generation cannot send', async () => {
   const f = fixture(); f.config.artifacts.timeoutMs = 100; const command = f.restart(); await f.create(); const original = f.artifactPort.request;

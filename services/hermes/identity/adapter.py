@@ -190,11 +190,11 @@ def make_adapter(config, platform, peer, publish_file):
                         if streaming and not explicit:
                             batches, checked = _streamed_batches(items, result.media_files, event.source,
                                 getattr(result, 'force_document_attachments', False))
-                            brai_files.validate_telegram(checked)
-                        elif getattr(result, 'force_document_attachments', False):
-                            items = [{**item, 'presentation': 'document'} for item in items]
-                        if not streaming or explicit:
-                            brai_files.validate_telegram(items)
+                        else:
+                            if getattr(result, 'force_document_attachments', False):
+                                items = [{**item, 'presentation': 'document'} for item in items]
+                            checked = items
+                        await brai_files.preflight_telegram_queue(checked)
                         set_ids = sorted({item['_setId'] for item in items if '_setId' in item})
                         public_items = [{key: value for key, value in item.items() if key != '_setId'} for item in items]
                         cleanup_identity = brai_files.key([brai_files.source_of(event),
