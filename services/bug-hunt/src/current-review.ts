@@ -10,6 +10,7 @@ export interface ReviewHints {
  previous_binding?:string;
  installed_at?:string;
  family?:string;
+ lookup_component?:string;
  scenario?:string;
  owner_scope:string;
  binding:string;
@@ -34,7 +35,7 @@ export interface ReviewSet {
  representative:string;
  current_commit?:string;
  target:ReportTarget;
- members:{installed_at?:string;scenario?:string;id:string;revision:number;previous_investigation_id?:string;binding:string;source:string;observed_target_hint?:ReviewHints["observed_target_hint"];group_id:string|null;suspected_type:string|null}[];
+ members:{reported_component?:string;installed_at?:string;scenario?:string;id:string;revision:number;previous_investigation_id?:string;binding:string;source:string;observed_target_hint?:ReviewHints["observed_target_hint"];group_id:string|null;suspected_type:string|null}[];
  component:string;
 }
 
@@ -47,13 +48,29 @@ export function operationFamily(o:Observation):string|undefined {
  if(/\bbb thread background-tasks stop\b/u.test(op)&&/\brunning\b/iu.test(text)&&
     /\b(?:404|background_task_not_running)\b/iu.test(text))return "bb:background-tasks:stop:stale";
  if(/\bweb_extract\b/iu.test(text)&&/\bsearch[-_ ]only\b/iu.test(text))return "web_extract:search-only";
- if(o.component_id==="dialogues"&&code&&/^HTTP_\d{3}$/.test(code)&&
-    /\bdialogues_(?:exchange|context_ack)\b|\bMCP\b/iu.test(text))return "dialogues:mcp:"+code;
+ if(/\btranscription_request_submit\b/u.test(op)&&/\boutcome_unknown\b/iu.test(text)&&
+    /\bnot_ready\b/iu.test(text)&&/\b(?:INVALID_ARGUMENT|actualModel[ =:]+null)\b/iu.test(text))
+  return "transcription:submit:outcome-unknown";
+ if(/\bdialogues_(?:exchange|context_ack)\b/iu.test(op) || (o.component_id==="dialogues"&&/\bMCP\b/iu.test(text))){
+  const status=code?.match(/^HTTP_(\d{3})$/)?.[1]??o.observed.match(/\bHTTP[ _-]?(\d{3})\b/iu)?.[1];
+  if(status)return "dialogues:mcp:HTTP_"+status;
+ }
  // Нет кода ошибки — сравниваем точную операцию с ожидаемым результатом.
  // Один лишь общий текст «сбой» не должен связывать разные действия.
  if(!code||code==="UNKNOWN"||!/[A-Z0-9]/u.test(code))
   return o.expected?.trim()?JSON.stringify([op,null,o.expected.normalize("NFKC").trim().replace(/\s+/gu," ")]):undefined;
  return JSON.stringify([op,code]);
+}
+
+/** Подсказка для совместного поиска. Владельца и версию заявки определяют отдельно. */
+export function lookupComponent(o:Observation,family:string|undefined) {
+ if(o.component_id!=="unknown")return;
+ if(family==="bb:background-tasks:stop:stale")return "bb";
+ if(family==="transcription:submit:outcome-unknown")return "transcription";
+ if(family?.startsWith("dialogues:mcp:HTTP_"))return "dialogues";
+}
+function searchComponent(c:ReviewCase) {
+ return c.component==="unknown" && c.family && !c.scenario && !c.excluded && c.lookup_component || c.component;
 }
 
 /** Группа из интерфейса сохраняется. Для общей проверки выделяем совпадающие условия. */
@@ -66,7 +83,7 @@ export function currentReviewSets(cases:ReviewCase[],installed?:InstalledVersion
  const clusters=new Map<string,ReviewCase[]>();
  const byCase=new Map<string,ReviewCase[]>();
  for(const card of cases){
-  const key=JSON.stringify([card.owner_scope,card.component,card.target,card.excluded?"excluded":"group",
+  const key=JSON.stringify([card.owner_scope,searchComponent(card),card.target,card.excluded?"excluded":"group",
    card.excluded?card.id:card.group_id??card.id,condition(card),card.observed_target_hint]);
   const cluster=clusters.get(key)??[];
   cluster.push(card);
@@ -80,7 +97,7 @@ export function currentReviewSets(cases:ReviewCase[],installed?:InstalledVersion
  for(const card of [...cases].sort((a,b)=>a.id.localeCompare(b.id))){
   const own=byCase.get(card.id)!;
   if(!card.excluded && (card.family||card.scenario)){
-   const key=JSON.stringify([card.owner_scope,card.component,card.target,card.observed_target_hint,
+   const key=JSON.stringify([card.owner_scope,searchComponent(card),card.target,card.observed_target_hint,
     card.scenario,card.scenario?undefined:card.family]);
    const anchor=families.get(key);
    if(!anchor)families.set(key,own);
@@ -92,7 +109,7 @@ export function currentReviewSets(cases:ReviewCase[],installed?:InstalledVersion
   if(card.excluded)continue;
   for(const id of card.related){
    const other=byCase.get(id);
-   if(!other||other===own||other[0].owner_scope!==card.owner_scope||other[0].component!==card.component||other[0].target!==card.target||
+   if(!other||other===own||other[0].owner_scope!==card.owner_scope||searchComponent(other[0])!==searchComponent(card)||other[0].target!==card.target||
     other[0].excluded)continue;
    if(JSON.stringify(condition(card))!==JSON.stringify(condition(other[0])) ||
       (card.observed_target_hint && other[0].observed_target_hint && card.observed_target_hint!==other[0].observed_target_hint))continue;
@@ -121,10 +138,12 @@ export function currentReviewSets(cases:ReviewCase[],installed?:InstalledVersion
    members.push(...other);
   }
   const first=cluster[0];
-  const version=installed?.environment===first.target?installed.components[first.component]:undefined;
-  sets.push({representative:first.id,target:first.target,component:first.component,
+  const component=searchComponent(first);
+  const version=installed?.environment===first.target && members.every(m=>m.component===component)
+   ? installed.components[component] : undefined;
+  sets.push({representative:first.id,target:first.target,component,
    ...(version&&/^[0-9a-f]{40}$/.test(version)?{current_commit:version}:{}),
-   members:members.sort(rank).map(({id,revision,binding,source,group_id,suspected_type,previous_investigation_id,observed_target_hint,scenario,installed_at})=>({id,revision,...(installed_at?{installed_at}:{}),...(scenario?{scenario}:{}),binding,source,group_id,suspected_type,...(observed_target_hint?{observed_target_hint}:{}),...(previous_investigation_id?{previous_investigation_id}:{})}))});
+   members:members.sort(rank).map(({component:reported,id,revision,binding,source,group_id,suspected_type,previous_investigation_id,observed_target_hint,scenario,installed_at})=>({id,revision,...(reported!==component?{reported_component:reported}:{}),...(installed_at?{installed_at}:{}),...(scenario?{scenario}:{}),binding,source,group_id,suspected_type,...(observed_target_hint?{observed_target_hint}:{}),...(previous_investigation_id?{previous_investigation_id}:{})}))});
  }
  return sets;
 }

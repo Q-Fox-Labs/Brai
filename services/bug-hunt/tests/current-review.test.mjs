@@ -191,3 +191,36 @@ test('a case without a location cannot join two conflicting location hints',()=>
  rows[0].related.reverse();
  assert.deepEqual(sets,currentReviewSets(rows.reverse()));
 });
+
+import {lookupComponent} from '../dist/current-review.js';
+import {reviewLocation} from '../dist/projection.js';
+test('named APIs group unknown reporters without assigning them an installed version',()=>{
+ for(const [component,operation,observed,other] of [
+  ['bb','bb thread background-tasks stop','list running, HTTP 404','running background_task_not_running'],
+  ['dialogues','dialogues_exchange','HTTP 503','MCP HTTP 503'],
+  ['transcription','transcription_request_submit','outcome_unknown not_ready actualModel=null','outcome_unknown not_ready INVALID_ARGUMENT']
+ ]){
+  const make=(id,component_id,observed,extra={})=>{
+   const o={component_id,operation,title:'failure',observed};
+   const family=operationFamily(o);
+   return item(id,{component:component_id,family,lookup_component:lookupComponent(o,family),...extra});
+  };
+  const sets=currentReviewSets([make('a',component,observed),make('b','unknown',other),
+   make('c','unknown',other,{excluded:true}),make('d','unknown',other,{scenario:'unrelated'}),
+   make('e','unknown',other,{owner_scope:'other'}),make('f','other',other)],{environment:'DEV',components:{[component]:version}});
+  assert.equal(sets.length,5);
+  const set=sets.find(g=>g.members.length===2);
+  assert.equal(set.component,component);
+  assert.equal(set.current_commit,undefined);
+  assert.deepEqual(set.members.map(m=>[m.id,m.reported_component]),[['a',undefined],['b','unknown']]);
+ }
+});
+test('environment in the details restricts evidence without attributing a version',()=>{
+ const o={title:'Ошибка',operation:'brai-dev release',observed:'Принятый RELEASE остановил подготовку'};
+ assert.equal(reportTarget(o),'unspecified');
+ assert.equal(reviewLocation(o),'RELEASE');
+ assert.equal(reportTarget({...o,title:'DEV'}),'mixed');
+ assert.equal(reportTarget({...o,steps:'Повтор на PROD'}),'mixed');
+ assert.equal(reportTarget({...o,deployment_revision:'DEV@a'}),'DEV');
+ assert.equal(reviewLocation({...o,observed:'Нет ответа'}),undefined);
+});

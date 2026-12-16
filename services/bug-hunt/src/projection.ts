@@ -6,13 +6,32 @@ import type { Observation } from "./contracts.js";
 export type ReportTarget="DEV"|"RELEASE"|"PROD"|"unspecified"|"mixed";
 
 /** Старые обращения могут называть несколько контуров. Такое указание требует проверки. */
-export function reportTarget(observation:Observation):ReportTarget {
+function declaredTarget(observation:Observation):ReportTarget {
  const revision = /^(DEV|RELEASE|PROD)@[a-zA-Z0-9][a-zA-Z0-9._-]*$/.exec(observation.deployment_revision ?? "");
  if (revision) return revision[1] as ReportTarget;
  const text=[observation.title,observation.operation].join(" ");
  const mentioned=new Set(text.match(/\b(?:DEV|RELEASE|PROD)\b/g)??[]);
  if(mentioned.size!==1)return mentioned.size?"mixed":"unspecified";
  return [...mentioned][0] as ReportTarget;
+}
+
+// Контекст может запретить вывод по чужой установке, но сам по себе не выбирает версию.
+function mentions(o:Observation){
+ return new Set([o.observed,o.steps,o.diagnostic_text,o.deployment_revision].join(" ").match(/\b(?:DEV|RELEASE|PROD)\b/g)??[]);
+}
+export function reportTarget(o:Observation):ReportTarget {
+ const declared=declaredTarget(o);
+ if(/^(DEV|RELEASE|PROD)@[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(o.deployment_revision??""))return declared;
+ const names=mentions(o);
+ if(declared!=="unspecified")names.add(declared);
+ return names.size>1?"mixed":declared;
+}
+
+/** Даже косвенное упоминание установки требует сверки с источником операции. */
+export function reviewLocation(o:Observation) {
+ if(reportTarget(o)!=="unspecified")return;
+ const [name]=mentions(o);
+ return name as "DEV"|"RELEASE"|"PROD"|undefined;
 }
 
 /** A reported location directs a reviewer to evidence. It cannot assign an installation. */
@@ -66,7 +85,7 @@ export function exactSignature(installationId: string, ownerId: string, observat
   const value = observation[field];
   if (value !== undefined) values[field] = typeof value === "string" ? normalize(value) : value;
  }
- const target=reportTarget(observation);
+ const target=declaredTarget(observation);
  if(target!=="unspecified")values.target_environment=target;
  values.evidence_artifact_ids = observation.evidence_artifact_ids ?? [];
  const canonical = JSON.stringify({ installationId, ownerId, values });

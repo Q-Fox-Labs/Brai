@@ -239,7 +239,7 @@ export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticB
   const target="hints" in detail?detail.hints.review?.target:undefined;
   const hints="hints" in detail?detail.hints:undefined;
   const localTarget=target===installed?.environment;
-  if(hints?.review?.installed_at || (installed && (!version || (!localTarget && target!=="unspecified"))))return "skipped";
+  if(hints?.review?.installed_at || (installed && hints?.review?.observed_target_hint && hints.review.observed_target_hint!==installed.environment) || (installed && (!version || (!localTarget && target!=="unspecified"))))return "skipped";
   const known=detail.investigation.applicability==="exact" && detail.investigation.result &&
    (!installed || (localTarget && detail.investigation.result.scope.commit_sha===version)) && detail.investigation.result;
   const hasProjection="hints" in detail?detail.hints.has_projection:

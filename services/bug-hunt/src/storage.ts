@@ -9,8 +9,8 @@ import {enqueueProcessing} from "./processing-store.js";
 import {assertReviewTransition,type Store} from "./domain.js";
 import {functionalScenario,reviewedScenario} from "./functional-review.js";
 import {currentCheckSource} from "./apply-current-check.js";
-import {operationFamily,reportTarget} from "./current-review.js";
-import {exactSignature,observedTargetHint,prepareExternalProjection} from "./projection.js";
+import {lookupComponent,operationFamily,reportTarget} from "./current-review.js";
+import {exactSignature,reviewLocation,prepareExternalProjection} from "./projection.js";
 import {resolvedTarget,currentEventSource,requestWitnessSource,validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
 
 import {matchingCorrections} from "./source-corrections.js";
@@ -362,7 +362,7 @@ export function createStore(pool:Pool,options:Options) {
     const target=reportTarget(row.observation);
     if(!p.installationInvestigator || !row.batch_id || row.current_check || dispatched.rowCount || result.advice ||
        !version || !deployment || deployment[2]!==version || (target!=="unspecified" && target!==deployment[1]) ||
-       inventory.length!==1 || removed.length!==1)throw new Fault("INVALID_ARGUMENT");
+       (reviewLocation(row.observation) && reviewLocation(row.observation)!==deployment[1]) || inventory.length!==1 || removed.length!==1)throw new Fault("INVALID_ARGUMENT");
     let receipt;
     try {receipt=JSON.parse(inventory[0].fact);}catch{throw new Fault("INVALID_ARGUMENT");}
     // The installation investigator has read the accepted inventory and checked the removal against this exact report.
@@ -383,7 +383,7 @@ export function createStore(pool:Pool,options:Options) {
     const target=reportTarget(row.observation);
     if(events.length!==1 || !p.installationInvestigator || !row.batch_id || row.current_check ||
        !sha || !/^[a-f0-9]{40}$/.test(sha) || (target!=="DEV" && target!=="unspecified") ||
-       events[0].fact!==JSON.stringify({environment:"DEV",commit_sha:sha}) ||
+       (reviewLocation(row.observation) && reviewLocation(row.observation)!=="DEV") || events[0].fact!==JSON.stringify({environment:"DEV",commit_sha:sha}) ||
        !result.evidence.some(item=>item.source==="ansible:read_brai_bug_hunt_diagnostics"))
      throw new Fault("INVALID_ARGUMENT");
    }
@@ -391,7 +391,7 @@ export function createStore(pool:Pool,options:Options) {
    if(result && (row.current_check || seals.length)){
     if(!p.installationInvestigator || !row.current_check || seals.length!==1 || result.scope.commit_sha!==row.current_check.commit_sha)throw new Fault("INVALID_ARGUMENT");
     const binding=createHmac("sha256",cursorKey).update(canonical(["review-report",installationId,row.owner_id,row.case_id,row.revision,row.observation])).digest("hex");
-    const hint=observedTargetHint(row.observation);
+    const hint=reviewLocation(row.observation);
     const tool=row.current_check.tool_revision;
     if(tool && (result.scope.deployment_revision!==tool || result.scope.component_version!==row.current_check.component_version))
      throw new Fault("INVALID_ARGUMENT");
@@ -685,7 +685,7 @@ export function createStore(pool:Pool,options:Options) {
     const finding=await investigation(db,row,observation,true);
     // Предыдущая проверка только выбирает сценарий. После установки повторяем его на новом пакете.
     let target=reportTarget(observation),scenario=functionalScenario(observation);
-    const observed_target_hint=observedTargetHint(observation);
+    const observed_target_hint=reviewLocation(observation);
     if((component_id==="dialogues" || component_id==="hermes" || component_id==="agent") &&
        (target==="DEV" || target==="unspecified") && (!observed_target_hint || observed_target_hint==="DEV")){
      const history=await db.query(`${diagnosticRows} SELECT result,current_check FROM diagnostics
@@ -706,7 +706,7 @@ export function createStore(pool:Pool,options:Options) {
     const previousBinding="investigation_revision" in finding && typeof finding.investigation_revision==="number"
      ? reportBinding(finding.investigation_revision) : undefined;
     const review={...(previousBinding?{previous_binding:previousBinding}:{}),...("installed_at" in finding&&finding.installed_at?{installed_at:finding.installed_at}:{}),...(family?{family:createHmac("sha256",cursorKey).update(canonical(["review-family",installationId,row.owner_id,family])).digest("hex")}:{}),
-     scenario,owner_scope:createHmac("sha256",cursorKey).update(canonical(["current-review",installationId,row.owner_id])).digest("hex"),
+     lookup_component:lookupComponent(observation,family),scenario,owner_scope:createHmac("sha256",cursorKey).update(canonical(["current-review",installationId,row.owner_id])).digest("hex"),
      binding:reportBinding(revision),
      target,observed_target_hint,source:row.source,group_id:group.group_id,excluded:group.excluded,related:group.related,
      suspected_type:labels.suspected_type??null,suspected_impact:labels.suspected_impact??null};
