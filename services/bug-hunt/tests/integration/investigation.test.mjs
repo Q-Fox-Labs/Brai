@@ -247,6 +247,23 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   const invokeCurrent=(operation,args)=>operation==="get"?store.readInvestigationCard(service,{case_id:args.case_id}):
    operation==="investigation_claim"?store.claimInvestigation(service,args):store.finishInvestigation(service,"complete",args);
   const currentInstallation={environment:"DEV",components:{hermes:currentCommit}};
+  // У старой проверки мог быть SHA, но не было удостоверения установки и сценария.
+  const historical=await store.report(principal,{request_id:randomUUID(),observation:{...input.observation,
+   title:"DEV legacy environment",operation:"legacy-run-environment"}},noEvidence);
+  const unsealed=await store.claimInvestigation(service,{case_id:historical.case_id,request_id:randomUUID(),batch_id:randomUUID()});
+  await store.finishInvestigation(service,"complete",{request_id:randomUUID(),investigation_id:unsealed.investigation_id,result});
+  const oldEnvironmentCard=await store.readInvestigationCard(service,{case_id:historical.case_id});
+  const sameVersion={...shared,check_id:randomUUID(),commit_sha:result.scope.commit_sha,
+   result:{...result,scope:{...result.scope,deployment_revision:"DEV@"+result.scope.commit_sha}},
+   covered:[{id:historical.case_id,revision:oldEnvironmentCard.case.revision,binding:oldEnvironmentCard.hints.review.binding,previous_investigation_id:unsealed.investigation_id}]};
+  const sameInstall={environment:"DEV",components:{hermes:result.scope.commit_sha}};
+  assert.equal((await applyCurrentCheck(invokeCurrent,sameVersion,sameInstall)).completed,1);
+  const rechecked=await store.readInvestigationCard(service,{case_id:historical.case_id});
+  assert.notEqual(rechecked.investigation.id,unsealed.investigation_id);
+  const repeatedProbe={...sameVersion,check_id:randomUUID(),covered:[{...sameVersion.covered[0],previous_investigation_id:rechecked.investigation.id}],
+   result:{...sameVersion.result,evidence:[{...result.evidence[0],fact:"New attempt under identical conditions"}]}};
+  assert.equal((await applyCurrentCheck(invokeCurrent,repeatedProbe,sameInstall)).unavailable,1);
+
   assert.equal((await applyCurrentCheck(invokeCurrent,shared,currentInstallation)).completed,2);
   assert.equal((await applyCurrentCheck(invokeCurrent,shared,currentInstallation)).reused,2);
   await assert.rejects(store.operatorProblems(principal,{action:'problems'}),{code:'FORBIDDEN'});

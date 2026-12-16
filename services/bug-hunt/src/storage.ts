@@ -789,6 +789,11 @@ export function createStore(pool:Pool,options:Options) {
           ($5::uuid IS NOT NULL AND i.id=$5 AND i.state='completed' AND (i.result->>'verdict'='insufficient_evidence' OR ($7::text IS NOT NULL AND ((CASE WHEN $7 LIKE 'DEV@tool:%' THEN i.result->'scope'->>'deployment_revision'
              ELSE i.result->'scope'->>'commit_sha' END) IS DISTINCT FROM $7 OR
            ($8::text IS NOT NULL AND (i.result->'scope'->>'component_version') IS DISTINCT FROM $8) OR
+           -- Только новая проверка с доказательством
+           -- может уточнить прежнее подтверждение на том же коммите без отметки установки.
+           ($6::int IS NOT NULL AND i.result->>'verdict'='confirmed' AND i.current_check IS NULL AND NOT EXISTS (
+             SELECT FROM jsonb_array_elements(i.result->'evidence') e
+              WHERE e->>'source' IN ('${currentCheckSource}','${currentEventSource}'))) OR
            EXISTS (SELECT FROM installations x WHERE x.owner_id=i.owner_id AND x.investigation_id=i.id)))))
           FROM diagnostics i WHERE i.case_id=c.id AND i.case_revision=c.revision
           ORDER BY i.created_at DESC,i.id DESC LIMIT 1),$5::uuid IS NULL)
