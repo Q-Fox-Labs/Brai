@@ -126,7 +126,7 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
      if(finding.applicability==="investigated"){
       if(finding.result?.verdict==="superseded"||(!m.installed_at&&finding.result?.verdict!=="insufficient_evidence"&&finding.result?.scope.commit_sha===set.current_commit))continue;
      }else if(finding.applicability!=="exact"||finding.result?.scope.commit_sha===set.current_commit)continue;
-    }else if(!["pending","failed"].includes(finding.state))continue;
+    }else if(!["pending","failed","outcome_unknown"].includes(finding.state))continue;
     const key=JSON.stringify([hints.owner_scope,hints.scenario,hints.excluded?m.id:null]);
     const group=groups.get(key)??{scenario:m.scenario,component:set.component,commit:set.current_commit,covered:[]};
     group.covered.push({id:m.id,revision:m.revision,binding:m.binding,...(finding.state==="processed"?{previous_investigation_id:own}:{})});

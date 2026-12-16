@@ -260,3 +260,16 @@ test('подтверждённый контур события не теряет
  assert.equal(retry.review_sets.length,1);
  assert.equal(retry.candidates.length,0);
 });
+
+test("fingerprint changes reopen external failures independently of the host",async()=>{
+ const card={id:"tool",review_state:"new",revision:1,component_id:"unknown"};
+ const review={target:"unspecified",owner_scope:"scope",binding:"sig",related:[]};
+ const scope={deployment_revision:"DEV@tool:fixture:"+"a".repeat(64),component_version:"fixture/1"};
+ const investigation={id:"checked",state:"processed",applicability:"investigated",result:{verdict:"confirmed",scope,
+  evidence:[{source:"bug-hunt:current-functional-check",fact:JSON.stringify({environment:"DEV"})},{source:"fixture",fact:"trace"}]}};
+ const call=async op=>op==="list"?{items:[card]}:{case:card,hints:{review},investigation};
+ const pass=sha256=>snapshotQueue(call,new Date(),undefined,{environment:"DEV",components:{unknown:"b".repeat(40)},
+  tools:{fixture:{sha256,version:scope.component_version}}});
+ assert.equal((await pass("a".repeat(64))).review_sets.length,0);
+ assert.equal((await pass("c".repeat(64))).review_sets.length,1);
+});

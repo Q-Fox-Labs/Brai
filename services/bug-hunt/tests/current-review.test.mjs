@@ -139,3 +139,29 @@ test('group the same failing MCP route before analysis even in independent singl
  assert.deepEqual(sets[0].members.map(m=>m.id),['b','a']);
  assert.equal(sets[0].members[0].family,undefined);
 });
+
+test("external tool proof binds version and digest without a Brai commit",async()=>{
+ const check=proof(),w=worker();
+ check.tool="fixture";delete check.commit_sha;
+ const tool={sha256:"b".repeat(64),version:"fixture/1.0"};
+ const installation={...manifest,tools:{fixture:tool}};
+ check.result.scope={deployment_revision:"DEV@tool:fixture:"+tool.sha256,component_version:tool.version};
+ await assert.rejects(applyCurrentCheck(w.call,check,manifest),/INVALID/);
+ await assert.rejects(applyCurrentCheck(w.call,{...check,commit_sha:version},installation),/INVALID/);
+ await assert.rejects(applyCurrentCheck(w.call,check,{...installation,tools:{fixture:{...tool,version:"different"}}}),/INVALID/);
+ assert.equal(w.writes.length,0);
+ assert.equal((await applyCurrentCheck(w.call,check,installation)).completed,2);
+ assert.equal(w.writes[0].current_check.tool_revision,check.result.scope.deployment_revision);
+ assert.equal(w.writes[0].current_check.commit_sha,undefined);
+});
+
+test("mixed environments need a separate operation binding to actual evidence",async()=>{
+ const w=worker({target:"mixed"}),check=proof();
+ const binding={environment:"DEV",operation:"scan",source:"missing"};
+ const record={source:"operator:verified-target",observed_at:check.result.evidence[0].observed_at,fact:JSON.stringify(binding)};
+ check.result.evidence.push(record);
+ await assert.rejects(applyCurrentCheck(w.call,check,manifest),/SCOPE_CHANGED/);
+ assert.equal(w.writes.length,0);
+ record.fact=JSON.stringify({...binding,source:check.result.evidence[0].source});
+ assert.equal((await applyCurrentCheck(w.call,check,manifest)).completed,2);
+});

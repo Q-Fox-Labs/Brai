@@ -18,6 +18,11 @@ export const resultSchema = object({
  advice: object({kind: {enum: ["correct_path", "workaround", "stop"]}, text}),
 }, ["verdict", "description", "evidence", "scope"]);
 
+const proof={representative:uuid,proof_hash:{type:"string",pattern:"^[a-f0-9]{64}$"}};
+const currentCheck={oneOf:[
+ object({...proof,commit_sha:{type:"string",pattern:"^[a-f0-9]{40}$"}}),
+ object({...proof,tool_revision:{type:"string",pattern:"^DEV@tool:[a-z][a-z0-9.-]{0,63}:[a-f0-9]{64}$"},component_version:text}),
+]};
 const count={type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER};
 const totals={request_id:uuid,planned:count,groups:count,completed:count,remaining:count,failed:count,
  location:count,component:count,scenario:count,probes:count,ambiguous:count};
@@ -30,7 +35,7 @@ export const investigationSchemas = {
  link: object({request_id:uuid,representative:uuid,investigation_ids:{type:"array",minItems:2,uniqueItems:true,items:uuid},explanation:text}),
  recover: object({request_id: uuid}),
  dispatch: object({request_id:uuid,investigation_id:uuid,dispatch_id:uuid},["request_id","investigation_id"]),
- claim: object({request_id: uuid, batch_id: uuid, current_check:object({representative:uuid,proof_hash:{type:"string",pattern:"^[a-f0-9]{64}$"},commit_sha:{type:"string",pattern:"^[a-f0-9]{40}$"}}), expected_case_revision:{type:"integer",minimum:1,maximum:2147483647}, previous_investigation_id: uuid, case_id: uuid, component: {enum:["agent","hermes"]}}, ["request_id"]),
+ claim: object({request_id: uuid, batch_id: uuid, current_check:currentCheck, expected_case_revision:{type:"integer",minimum:1,maximum:2147483647}, previous_investigation_id: uuid, case_id: uuid, component: {enum:["agent","hermes"]}}, ["request_id"]),
  complete: object({request_id: uuid, investigation_id: uuid, result: resultSchema,total_tokens:{type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER}},["request_id","investigation_id","result"]),
  fail: object({request_id: uuid, investigation_id: uuid, total_tokens:{type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER}}, ["request_id","investigation_id"]),
 };
@@ -45,7 +50,18 @@ export type DiagnosticResult = {
  scope: Partial<Record<"component_version" | "commit_sha" | "deployment_revision", string>>;
  advice?: {kind: "correct_path" | "workaround" | "stop"; text: string};
 };
-export type Claim = {request_id: string; batch_id?:string; current_check?:{representative:string;proof_hash:string;commit_sha:string}; expected_case_revision?:number; previous_investigation_id?:string; case_id?: string; component?: "agent"|"hermes"};
+/** Противоречивые упоминания контуров разрешает только отдельная привязка по свидетельству операции. */
+export function resolvedTarget(result:DiagnosticResult,environment:string) {
+ const records=result.evidence.filter(item=>item.source==="operator:verified-target");
+ if(records.length!==1)return false;
+ try {
+  const binding=JSON.parse(records[0].fact);
+  return binding.environment===environment && typeof binding.operation==="string" && !!binding.operation.trim() &&
+   typeof binding.source==="string" && result.evidence.some(e=>e!==records[0] && e.source===binding.source &&
+    e.source!=="bug-hunt:current-functional-check" && e.fact.trim());
+ } catch{return false;}
+}
+export type Claim = {request_id: string; batch_id?:string; current_check?:{representative:string;proof_hash:string;commit_sha?:string;tool_revision?:string;component_version?:string}; expected_case_revision?:number; previous_investigation_id?:string; case_id?: string; component?: "agent"|"hermes"};
 export type Complete = {request_id: string; investigation_id: string; result: DiagnosticResult; total_tokens?:number};
 export type Fail = {request_id: string; investigation_id: string; total_tokens?:number};
 

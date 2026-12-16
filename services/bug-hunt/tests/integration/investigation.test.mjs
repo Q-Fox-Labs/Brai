@@ -524,5 +524,30 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   retirement.evidence.push({source:sealSource,fact:seal,observed_at:retirement.evidence[0].observed_at});
   await assert.rejects(completeRetirement({...retirement,description:'Altered statement'}),{code:'INVALID_ARGUMENT'});
   assert.equal((await completeRetirement(retirement)).state,'completed');
+  const deferred=await store.readInvestigationCard(service,{case_id:once.case_id});
+  assert.equal(deferred.investigation.id,submitted.investigation_id);
+  const checkedAfterUnknown=await store.claimInvestigation(service,{case_id:once.case_id,request_id:randomUUID(),batch_id:randomUUID(),
+   expected_case_revision:deferred.case.revision,current_check:{representative:once.case_id,proof_hash:"b".repeat(64),commit_sha:currentCommit}});
+  assert.equal(checkedAfterUnknown.state,"running");
+  await assert.rejects(store.markInvestigationDispatch(service,{request_id:randomUUID(),
+   investigation_id:checkedAfterUnknown.investigation_id}),{code:"REVISION_CONFLICT"});
+  await store.finishInvestigation(service,"fail",{request_id:randomUUID(),investigation_id:checkedAfterUnknown.investigation_id});
+  assert.equal((await store.readInvestigationCard(service,{case_id:once.case_id})).investigation.check_only,true);
+  assert.equal((await store.claimInvestigation(service,{request_id:randomUUID(),case_id:once.case_id})).state,"no_work");
+  // Проверяем внешний клиент отдельно от версии установки, в которую записано наблюдение.
+  const ext=await observationFor(principal,"external fixture client");
+  const toolCard=await store.readInvestigationCard(service,{case_id:ext.case_id});
+  const publishTool=(digit,previous_investigation_id)=>{
+   const sha256=digit.repeat(64),version="fixture/"+digit;
+   const scope={component_version:version,deployment_revision:"DEV@tool:fixture:"+sha256};
+   return applyCurrentCheck(invokeCurrent,{check_id:randomUUID(),component:"hermes",environment:"DEV",tool:"fixture",
+    covered:[{id:ext.case_id,revision:1,binding:toolCard.hints.review.binding,...(previous_investigation_id?{previous_investigation_id}:{})}],
+    result:{...result,scope}},{environment:"DEV",components:{},tools:{fixture:{version,sha256}}});
+  };
+  assert.equal((await publishTool("1")).completed,1);
+  const externalFinding=(await store.readInvestigationCard(service,{case_id:ext.case_id})).investigation;
+  assert.equal(externalFinding.result.scope.commit_sha,undefined);
+  assert.equal((await publishTool("1",externalFinding.id)).unavailable,1);
+  assert.equal((await publishTool("2",externalFinding.id)).completed,1);
  } finally {await Promise.all([owner.end(),app.end()]);}
 });

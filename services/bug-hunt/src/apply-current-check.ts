@@ -2,13 +2,13 @@
 // ABOUTME: Совпадение группы, оценки сходства или класса не разрешает закрыть карточку.
 import {createHash} from "node:crypto";
 import {canonical} from "./contracts.js";
-import {validateInvestigation,type DiagnosticResult} from "./investigation-contract.js";
+import {resolvedTarget,validateInvestigation,type DiagnosticResult} from "./investigation-contract.js";
 import type {CallTool} from "./investigation-batch.js";
-import type {ReviewHints} from "./current-review.js";
+import type {ReviewHints,InstalledVersions} from "./current-review.js";
 
 interface Covered {id:string; revision:number; binding:string; previous_investigation_id?:string}
 export interface CurrentCheck {
- check_id:string; component:string; environment:"DEV"|"RELEASE"|"PROD"; commit_sha:string;
+ check_id:string; component:string; environment:"DEV"|"RELEASE"|"PROD"; commit_sha?:string; tool?:string;
  result:DiagnosticResult; covered:Covered[];
 }
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -22,12 +22,26 @@ function operationId(value:unknown) {
  return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join("-");
 }
 
+/** У внешнего инструмента проверяем отпечаток исполняемого файла или опубликованной схемы. */
+export function matchesInstallation(check:CurrentCheck,installation:InstalledVersions) {
+ const scope=check.result?.scope;
+ if(!scope || installation.environment!==check.environment)return false;
+ if(check.tool===undefined){
+  return !!check.commit_sha && /^[a-f0-9]{40}$/.test(check.commit_sha) &&
+   installation.components[check.component]===check.commit_sha && scope.commit_sha===check.commit_sha;
+ }
+ const tool=installation.tools?.[check.tool];
+ return installation.environment==="DEV" && /^[a-z][a-z0-9.-]{0,63}$/.test(check.tool) &&
+  !!tool && /^[a-f0-9]{64}$/.test(tool.sha256) && !!tool.version?.trim() && scope.component_version===tool.version &&
+  check.commit_sha===undefined && scope.commit_sha===undefined &&
+  scope.deployment_revision==="DEV@tool:"+check.tool+":"+tool.sha256;
+}
+
 /** Доверенный оператор передаёт проверенную версию отдельно от квитанции и отчётов. */
-export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,installation:{environment:string;components:Record<string,string>},selected?:Set<string>) {
+export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,installation:InstalledVersions,selected?:Set<string>) {
  if(!check||!uuid.test(check.check_id)||!Array.isArray(check.covered)||!check.covered.length||
   !["DEV","RELEASE","PROD"].includes(check.environment)||installation.environment!==check.environment||
-  !/^[a-f0-9]{40}$/.test(check.commit_sha)||installation.components[check.component]!==check.commit_sha||
-  !check.result||check.result.scope?.commit_sha!==check.commit_sha||!["confirmed","fixed","expected_behavior"].includes(check.result.verdict)||
+  !matchesInstallation(check,installation)||!["confirmed","fixed","expected_behavior"].includes(check.result.verdict)||
   !Array.isArray(check.result.evidence)||!check.result.evidence.length||
   check.result.evidence.some(entry=>entry.source===currentCheckSource))throw Error("CURRENT_CHECK_INVALID");
  const ids=new Set<string>();
@@ -38,7 +52,9 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
  }
  const members=[...check.covered].sort((a,b)=>a.id.localeCompare(b.id));
  const representative=members[0].id;
- const proofHash=createHash("sha256").update(canonical([check.check_id,check.component,check.environment,check.commit_sha,check.result,members])).digest("hex");
+ const identity=check.tool ? {tool_revision:check.result.scope.deployment_revision,component_version:check.result.scope.component_version}
+  : {commit_sha:check.commit_sha};
+ const proofHash=createHash("sha256").update(canonical([check.check_id,check.component,check.environment,check.commit_sha??identity.tool_revision,check.result,members])).digest("hex");
  const result={...check.result,evidence:[...check.result.evidence,{source:currentCheckSource,
   observed_at:check.result.evidence[0].observed_at,fact:JSON.stringify({check_id:check.check_id,environment:check.environment,proof_hash:proofHash})}]};
  validateInvestigation("complete",{request_id:check.check_id,investigation_id:check.check_id,result});
@@ -51,21 +67,22 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
   const hints=(row.hints as {review?:ReviewHints})?.review;
   if(!hints||!hints.owner_scope||details.id!==item.id||details.component_id!==check.component||details.revision!==item.revision||
    hints.binding!==item.binding||details.review_state==="archived"||
-   (hints.target!=="unspecified"&&hints.target!==check.environment)||(owner&&owner!==hints.owner_scope))throw Error("CURRENT_CHECK_SCOPE_CHANGED");
+   (hints.target!=="unspecified"&&hints.target!==check.environment&&
+    !(hints.target==="mixed"&&resolvedTarget(result,check.environment)))||(owner&&owner!==hints.owner_scope))throw Error("CURRENT_CHECK_SCOPE_CHANGED");
   owner=hints.owner_scope;
   const finding=row.investigation as {id?:string;state?:string;result?:DiagnosticResult};
   // Никогда не засчитываем квитанцию, полученную до установки, в качестве повторной проверки.
   if(hints.installed_at && (!Number.isFinite(Date.parse(hints.installed_at)) ||
       check.result.evidence.some(e=>!(Date.parse(e.observed_at)>Date.parse(hints.installed_at!)))))throw Error("CURRENT_CHECK_PRECEDES_INSTALLATION");
   const alreadyRecorded=finding.result?.evidence.some(entry=>entry.source===currentCheckSource&&entry.fact===result.evidence.at(-1)!.fact);
-  actions.push({item,alreadyRecorded,failedAttempt:finding.state==="failed"?finding.id:undefined});
+  actions.push({item,alreadyRecorded,failedAttempt:["failed","outcome_unknown"].includes(finding.state??"")?finding.id:undefined});
  }
  let completed=0,reused=0,unavailable=0;
  for(const {item,alreadyRecorded,failedAttempt} of actions){
   if(alreadyRecorded){reused++;continue;}
   const key=[check.check_id,item.id,item.revision,...(failedAttempt?[failedAttempt]:[])];
   const job=await call("investigation_claim",{request_id:operationId([...key,"claim"]),batch_id:check.check_id,
-   case_id:item.id,expected_case_revision:item.revision,current_check:{representative,proof_hash:proofHash,commit_sha:check.commit_sha},...(!failedAttempt&&item.previous_investigation_id?{previous_investigation_id:item.previous_investigation_id}:{})});
+   case_id:item.id,expected_case_revision:item.revision,current_check:{representative,proof_hash:proofHash,...identity},...(!failedAttempt&&item.previous_investigation_id?{previous_investigation_id:item.previous_investigation_id}:{})});
   if(job.state==="no_work"){unavailable++;continue;}
   if(job.state!=="running"||job.case_id!==item.id||job.case_revision!==item.revision)throw Error("CURRENT_CHECK_CLAIM_CHANGED");
   const done=await call("investigation_complete",{request_id:operationId([...key,"complete"]),investigation_id:job.investigation_id,result});

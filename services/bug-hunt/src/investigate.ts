@@ -6,7 +6,7 @@ import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {executeFunctionalReviews,cycleSummary} from "./functional-review.js";
 import {currentAuthority} from "./current-authority.js";
-import {applyCurrentCheck} from "./apply-current-check.js";
+import {applyCurrentCheck,matchesInstallation} from "./apply-current-check.js";
 import {readPrivate} from "./config.js";
 import {canonical,limits} from "./contracts.js";
 import {currentEventSource,resultSchema,validateInvestigation} from "./investigation-contract.js";
@@ -109,7 +109,7 @@ async function main() {
    }
    const currentChecks={checked:0,completed:0,reused:0,unavailable:0,failed:0};
    for(const check of authority?.checks??[]){
-    if(authority!.installation.components[check.component]!==check.commit_sha||!check.covered.some(item=>planned.has(item.id)))continue;
+    if(!matchesInstallation(check,authority!.installation)||!check.covered.some(item=>planned.has(item.id)))continue;
     let outcome;
     try {outcome=await applyCurrentCheck(call,check,authority!.installation,planned);}
     catch {currentChecks.failed++;continue;}

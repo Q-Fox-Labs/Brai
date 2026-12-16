@@ -11,7 +11,7 @@ import {functionalScenario} from "./functional-review.js";
 import {currentCheckSource} from "./apply-current-check.js";
 import {operationFamily,reportTarget} from "./current-review.js";
 import {exactSignature,observedTargetHint,prepareExternalProjection} from "./projection.js";
-import {currentEventSource,requestWitnessSource,validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
+import {resolvedTarget,currentEventSource,requestWitnessSource,validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
 
 import {matchingCorrections} from "./source-corrections.js";
 import {problemMembers,problemListQuery,problemCasesQuery,problemFindingQuery,problemTaskQuery} from "./problem-register.js";
@@ -170,7 +170,7 @@ export function createStore(pool:Pool,options:Options) {
   return {...task,...(priority ? {priority} : {}),state:installation?"installed":"prepared",installation:installation??null};
  }
  async function investigation(db:PoolClient, row:Record<string,any>, observation:Observation,worker=false) {
-  const state = await db.query(`${diagnosticRows} SELECT id,case_id,state,result,finished_at,
+  const state = await db.query(`${diagnosticRows} SELECT id,case_id,state,result,finished_at,current_check IS NOT NULL AS check_only,
      EXISTS (SELECT FROM rechecks x WHERE x.id=diagnostics.id) AS recheck,
      (SELECT x.installed_at FROM installation_times x WHERE
        (x.owner_id,x.case_id,x.case_revision)=(diagnostics.owner_id,diagnostics.case_id,diagnostics.case_revision)
@@ -178,6 +178,7 @@ export function createStore(pool:Pool,options:Options) {
     WHERE case_id=$3 AND case_revision=$4
     ORDER BY created_at DESC,id DESC LIMIT 1`,[installationId,row.owner_id,row.id,row.revision]);
   const current = state.rows[0];
+  if(current && (!worker||!current.check_only||current.state!=="failed"))delete current.check_only;
   if(current && (!worker||!current.installed_at))delete current.installed_at;
   if(current && (worker||!current.recheck))delete current.recheck;
   if (current?.state === "completed" && current.result.verdict !== "insufficient_evidence") {
@@ -193,6 +194,8 @@ export function createStore(pool:Pool,options:Options) {
   const signature = exactSignature(installationId,row.owner_id,observation);
   const provisional=current?.state==="completed" ? {...dates(current),state:"processed",applicability:"investigated",
    result:{verdict:current.result.verdict,description:current.result.description,scope:current.result.scope,evidence:current.result.evidence}} : null;
+  if(worker && (processing==="outcome_unknown" || current?.check_only))return {state:processing,id:current.id,applicability:"none",check_only:true,
+   ...(current.installed_at?{installed_at:current.installed_at}:{})};
   if(worker && current?.installed_at && processing!=="pending")return {state:processing,id:current.id,applicability:"none",installed_at:current.installed_at};
   if (row.review_state === "archived") return provisional ?? {state:processing, applicability:"none"};
   const known = signature && await db.query(`${diagnosticRows} SELECT i.id,i.case_id,i.result,i.finished_at,original.observation AS source_observation
@@ -383,9 +386,15 @@ export function createStore(pool:Pool,options:Options) {
    const seals=result?.evidence.filter(item=>item.source===currentCheckSource)??[];
    if(result && (row.current_check || seals.length)){
     if(!p.installationInvestigator || !row.current_check || seals.length!==1 || result.scope.commit_sha!==row.current_check.commit_sha)throw new Fault("INVALID_ARGUMENT");
+    const tool=row.current_check.tool_revision;
+    if(tool && (result.scope.deployment_revision!==tool || result.scope.component_version!==row.current_check.component_version))
+     throw new Fault("INVALID_ARGUMENT");
     let seal;
     try {seal=JSON.parse(seals[0].fact);}catch {throw new Fault("INVALID_ARGUMENT");}
-    if(seal?.check_id!==row.batch_id || seal?.proof_hash!==row.current_check.proof_hash)throw new Fault("INVALID_ARGUMENT");
+    if(seal?.check_id!==row.batch_id || seal?.proof_hash!==row.current_check.proof_hash ||
+       !["DEV","RELEASE","PROD"].includes(seal.environment) || (tool && seal.environment!=="DEV") ||
+       (reportTarget(row.observation)!=="unspecified" && reportTarget(row.observation)!==seal.environment &&
+        !(reportTarget(row.observation)==="mixed" && resolvedTarget(result,seal.environment))))throw new Fault("INVALID_ARGUMENT");
    }
    // Недоказанный вывод завершает только попытку. Исторические записи доступны для уточнения.
    const state = result && result.verdict!=="insufficient_evidence" ? "completed" : "failed";
@@ -711,12 +720,12 @@ export function createStore(pool:Pool,options:Options) {
    validateInvestigation("dispatch",request);
    const input=request as Fail & {dispatch_id?:string};
    return mutation(p,"diagnostic-dispatch",input,async db=>{
-    const job=await db.query(`${diagnosticRows} SELECT i.owner_id,i.state,c.revision,i.case_revision
+    const job=await db.query(`${diagnosticRows} SELECT i.owner_id,i.state,c.revision,i.case_revision,i.current_check
       FROM diagnostics i JOIN bug_case c ON c.id=i.case_id AND c.owner_id=i.owner_id AND c.installation_id=$1
       WHERE i.id=$3 AND i.actor_id=$4 AND c.review_state<>'archived' FOR UPDATE OF c`,[installationId,null,input.investigation_id,p.actorId]);
     const row=job.rows[0];
     if(!row)throw new Fault("NOT_FOUND");
-    if(row.state!=="running" || row.revision!==row.case_revision)throw new Fault("REVISION_CONFLICT");
+    if(row.current_check || row.state!=="running" || row.revision!==row.case_revision)throw new Fault("REVISION_CONFLICT");
     await appendDiagnostic(db,{...p,ownerId:row.owner_id},"diagnostic-dispatch",input.investigation_id,{state:"dispatching",dispatch_id:input.dispatch_id??input.investigation_id});
     return {state:"dispatching"};
    });
@@ -766,14 +775,16 @@ export function createStore(pool:Pool,options:Options) {
       ) r ON true
       WHERE c.installation_id=$1 AND ($2::text IS NULL OR c.owner_id=$2) AND c.review_state <> 'archived'
         AND ($3::uuid IS NULL OR c.id=$3) AND ($4::text IS NULL OR c.component_id=$4) AND ($6::int IS NULL OR c.revision=$6)
-        AND COALESCE((SELECT (i.state='failed' AND $5::uuid IS NULL) OR
-          ($5::uuid IS NOT NULL AND i.id=$5 AND i.state='completed' AND (i.result->>'verdict'='insufficient_evidence' OR ($7::text IS NOT NULL AND ((i.result->'scope'->>'commit_sha') IS DISTINCT FROM $7 OR
+        AND COALESCE((SELECT (i.state='failed' AND $5::uuid IS NULL AND (i.current_check IS NULL OR $7::text IS NOT NULL)) OR
+          (i.state='outcome_unknown' AND $5::uuid IS NULL AND $7::text IS NOT NULL) OR
+          ($5::uuid IS NOT NULL AND i.id=$5 AND i.state='completed' AND (i.result->>'verdict'='insufficient_evidence' OR ($7::text IS NOT NULL AND ((CASE WHEN $7 LIKE 'DEV@tool:%' THEN i.result->'scope'->>'deployment_revision'
+             ELSE i.result->'scope'->>'commit_sha' END) IS DISTINCT FROM $7 OR
            EXISTS (SELECT FROM installations x WHERE x.owner_id=i.owner_id AND x.investigation_id=i.id)))))
           FROM diagnostics i WHERE i.case_id=c.id AND i.case_revision=c.revision
           ORDER BY i.created_at DESC,i.id DESC LIMIT 1),$5::uuid IS NULL)
       ORDER BY (SELECT max(i.finished_at) FROM diagnostics i WHERE i.case_id=c.id
         AND i.case_revision=c.revision AND i.state='failed') NULLS FIRST,
-        c.registered_at,c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED`,[installationId,p.installationInvestigator?null:p.ownerId,input.case_id??null,input.component??null,input.previous_investigation_id??null,input.expected_case_revision??null,input.current_check?.commit_sha??null]);
+        c.registered_at,c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED`,[installationId,p.installationInvestigator?null:p.ownerId,input.case_id??null,input.component??null,input.previous_investigation_id??null,input.expected_case_revision??null,input.current_check?.commit_sha??input.current_check?.tool_revision??null]);
     if (!selected.rowCount) return {state:"no_work"};
     const {id:caseId,owner_id:ownerId,revision,observation,registered_at} = selected.rows[0];
     if(input.current_check){

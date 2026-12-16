@@ -2,14 +2,14 @@
 // ABOUTME: Повторы одной сигнатуры разбираются последовательно внутри группы.
 import {randomUUID} from "node:crypto";
 import {limits,type Observation} from "./contracts.js";
-import {currentEventSource,requestWitnessSource,type DiagnosticResult} from "./investigation-contract.js";
+import {resolvedTarget,currentEventSource,requestWitnessSource,type DiagnosticResult} from "./investigation-contract.js";
 import {exactSignature,prepareExternalProjection} from "./projection.js";
 
 import {currentReviewSets,type ReviewCase,type InstalledVersions,type ReviewHints,type ReviewSet} from "./current-review.js";
 
 export type CallTool = (tool:string,args:Record<string,unknown>)=>Promise<Record<string,unknown>>;
 type Card = {id:string; owner_id:string; installation_id:string; component_id:string; revision:number; review_state:string; registered_at:string};
-type Investigation = {prior_provisional_id?:string;id?:string;state:string; applicability:string; result?:DiagnosticResult};
+type Investigation = {check_only?:boolean;prior_provisional_id?:string;id?:string;state:string; applicability:string; result?:DiagnosticResult};
 type CardDetail = {case:Card; investigation:Investigation} & (
  {report:{observation:Observation}} |
  {hints:{review?:ReviewHints;has_correction?:boolean;has_projection:boolean;signature:string|null;client_occurred_at:string|null;error_code?:string;correlation_id?:string;contract_ref?:string;reported_commit?:string}}
@@ -36,7 +36,7 @@ function provisionalId(card:CardDetail) {
   investigation.result?.verdict==="insufficient_evidence" ? investigation.id : undefined;
 }
 
-const waiting = (card:CardDetail)=>card.case.review_state!=="archived" &&
+const waiting = (card:CardDetail)=>!card.investigation.check_only && card.case.review_state!=="archived" &&
  (card.investigation.state==="pending" || card.investigation.state==="failed" ||
   ("hints" in card && Boolean(provisionalId(card))));
 
@@ -110,7 +110,10 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   if(reviewedEnvironment){
    try {priorEnvironment=JSON.parse(reviewedEnvironment.fact).environment;} catch { /* Legacy evidence. */ }
   }
-  const target="hints" in detail && detail.hints.review?.target;
+  const reportedTarget="hints" in detail && detail.hints.review?.target;
+  const target=reportedTarget==="mixed" && previous && priorEnvironment &&
+   reviewedEnvironment?.source==="bug-hunt:current-functional-check" && resolvedTarget(previous,priorEnvironment)
+   ? priorEnvironment : reportedTarget;
   const current=installed?.components[card.component_id];
   const afterInstallation="hints" in detail && !!detail.hints.review?.installed_at;
   // Сама запись установки — только повод проверить. Версию берём из принятой квитанции.
@@ -119,13 +122,19 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   const scopedReceipt=reviewedEnvironment?.source==="bug-hunt:current-functional-check" && !!priorEnvironment && (target===priorEnvironment || target==="unspecified") &&
    !!previous?.scope.commit_sha && previous.scope.deployment_revision===priorEnvironment+"@"+previous.scope.commit_sha &&
    previous.evidence.some(item=>item!==reviewedEnvironment);
+  const tool=previous?.scope?.deployment_revision?.match(/^DEV@tool:([a-z][a-z0-9.-]{0,63}):([a-f0-9]{64})$/);
+  const toolReceipt=tool && reviewedEnvironment?.source==="bug-hunt:current-functional-check" &&
+   priorEnvironment==="DEV" && (target==="unspecified" || target==="DEV") && !previous?.scope.commit_sha &&
+   !!previous?.scope.component_version && previous.evidence.some(item=>item!==reviewedEnvironment);
+  const currentTool=toolReceipt && installed?.tools?.[tool[1]];
   const previousOnTarget=installed && (target===installed.environment || (target==="unspecified"&&priorEnvironment===installed.environment));
   const stale=installed &&
    detail.investigation.state==="processed" && detail.investigation.applicability==="investigated" &&
    previous && !["insufficient_evidence","superseded","obsolete"].includes(previous.verdict) &&
-   (afterInstallation || (previousOnTarget && !!current && previous.scope.commit_sha!==current) ||
-    (previous.verdict==="confirmed" && (!previousOnTarget || !current) && !scopedReceipt));
-  if (!waiting(detail) && !stale && !["running","outcome_unknown"].includes(detail.investigation.state)) continue;
+   (afterInstallation || (toolReceipt ? (!!currentTool && (currentTool.sha256!==tool[2] || currentTool.version!==previous.scope.component_version)) :
+    (previousOnTarget && !!current && previous.scope.commit_sha!==current) ||
+    (previous.verdict==="confirmed" && (!previousOnTarget || !current) && !scopedReceipt)));
+  if (!waiting(detail) && !detail.investigation.check_only && !stale && !["running","outcome_unknown"].includes(detail.investigation.state)) continue;
   if ("hints" in detail && detail.hints.has_correction)corrected.push(card.id);
   if ("hints" in detail && detail.hints.review) {
    reviewCases.push({...detail.hints.review,previous_investigation_id:stale?detail.investigation.id:provisionalId(detail),id:card.id,revision:detail.case.revision,component:card.component_id});
