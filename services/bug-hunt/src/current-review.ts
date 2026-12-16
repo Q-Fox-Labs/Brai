@@ -110,8 +110,13 @@ export function currentReviewSets(cases:ReviewCase[],installed?:InstalledVersion
   if(taken.has(cluster))continue;
   taken.add(cluster);
   const members=[...cluster];
-  for(const other of adjacent.get(cluster)!){
+  let hint=cluster[0].observed_target_hint;
+  const neighbors=[...adjacent.get(cluster)!].sort((a,b)=>rank(a[0],b[0]));
+  for(const other of neighbors){
    if(taken.has(other))continue;
+   const candidate=other[0].observed_target_hint;
+   if(hint && candidate && hint!==candidate)continue;
+   hint??=candidate;
    taken.add(other);
    members.push(...other);
   }

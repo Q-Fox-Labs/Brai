@@ -135,7 +135,7 @@ test('operator check retries after failure and tracks the tool independently fro
  const receipt={sha256:'f'.repeat(64),version:'tested'};
  const installation={environment:'DEV',components:{agent:'1'.repeat(40)},tools:{[mixedTool]:receipt}};
  let finding={state:'processed',applicability:'investigated',id:randomUUID(),result:{verdict:'confirmed',
-  scope:{commit_sha:'2'.repeat(40)},evidence:[{source:'functional-check:dev:mixed-ordinary'},{source:'bug-hunt:current-functional-check',fact:'{"environment":"DEV"}'}]}};
+  scope:{commit_sha:installation.components.agent},evidence:[{source:'functional-check:dev:mixed-ordinary'},{source:'bug-hunt:current-functional-check',fact:'{"environment":"DEV"}'}]}};
  let writes=0;
  const call=async(op,args)=>{
   if(op==='list')return {items:[card]};
@@ -153,6 +153,9 @@ test('operator check retries after failure and tracks the tool independently fro
  };
  const plan=async()=> (await snapshotQueue(call,new Date(),undefined,installation)).review_sets;
  const run=async probe=>executeFunctionalReviews(call,await plan(),installation,probe);
+ delete installation.tools[mixedTool];
+ assert.equal((await run(()=>assert.fail())).failed,1);
+ installation.tools[mixedTool]=receipt;
  assert.equal((await run(async()=>null)).failed,1);
  assert.equal(writes,0);
  const success=()=>Promise.resolve({fact:'mode and control',verdict:'confirmed',description:'Failure'});
@@ -165,4 +168,31 @@ test('operator check retries after failure and tracks the tool independently fro
  delete installation.tools[mixedTool];
  assert.equal((await run(()=>assert.fail())).failed,1);
  assert.equal(writes,2);
+});
+
+test('an installation during a shared probe invalidates the result for the affected owner',async t=>{
+ const start=Date.UTC(2026,10,1);
+ t.mock.timers.enable({apis:['Date'],now:start});
+ const rows=[member('a'),member('b')];
+ const sets=currentReviewSets(rows,installed);
+ const jobs=[];
+ const call=async(op,args)=>{
+  if(op==='get'){
+   const row=rows.find(x=>x.id===args.case_id);
+   return {case:{id:row.id,component_id:'hermes',revision:1},hints:{review:row},investigation:{state:'pending'}};
+  }
+  if(op==='investigation_claim'){
+   jobs.push(args.case_id);
+   return {state:'running',case_id:args.case_id,case_revision:1,investigation_id:randomUUID()};
+  }
+  assert.equal(op,'investigation_complete');
+  assert.equal(Date.parse(args.result.evidence[0].observed_at),start);
+  t.mock.timers.tick(1000);
+  rows.find(x=>x.id!==jobs[0]).installed_at=new Date().toISOString();
+  t.mock.timers.tick(1000);
+  return {state:'completed',case_id:jobs[0]};
+ };
+ const result=await executeFunctionalReviews(call,sets,installed,async()=>({verdict:'confirmed',fact:'test',description:'test'}));
+ assert.deepEqual(result,{executed:1,checked:1,completed:1,failed:1});
+ assert.equal(jobs.length,1);
 });

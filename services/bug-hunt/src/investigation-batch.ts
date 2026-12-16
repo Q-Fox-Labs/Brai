@@ -3,6 +3,7 @@
 import {randomUUID} from "node:crypto";
 import {limits,type Observation} from "./contracts.js";
 import {resolvedTarget,currentEventSource,requestWitnessSource,type DiagnosticResult} from "./investigation-contract.js";
+import {mixedJournal,mixedTool} from "./operator-probe.js";
 import {legacyConfirmation,matchesInstallation,type CurrentCheck} from "./apply-current-check.js";
 import {exactSignature,prepareExternalProjection} from "./projection.js";
 
@@ -137,13 +138,16 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   const currentTool=toolReceipt && installed?.tools?.[tool[1]];
   const previousOnTarget=installed && (target===installed.environment || (target==="unspecified"&&priorEnvironment===installed.environment));
   const review="hints" in detail?detail.hints.review:undefined;
+  // В старом формате проверку оператора могли записать под версией приложения.
+  const missingTool=review?.scenario===mixedJournal && target==="DEV" && installed?.environment==="DEV" &&
+   (!toolReceipt || tool[1]!==mixedTool);
   const newProof=legacyConfirmation(previous) && review && (
    (review.scenario && target===installed?.environment && current) ||
    approved.has(JSON.stringify([card.component_id,card.id,card.revision,review.binding,detail.investigation.id])));
   const stale=installed &&
    detail.investigation.state==="processed" && detail.investigation.applicability==="investigated" &&
    previous && !["insufficient_evidence","superseded","obsolete"].includes(previous.verdict) &&
-   (afterInstallation || newProof || (toolReceipt ? (!currentTool || (currentTool.sha256!==tool[2] || currentTool.version!==previous.scope.component_version)) :
+   (afterInstallation || missingTool || newProof || (toolReceipt ? (!currentTool || (currentTool.sha256!==tool[2] || currentTool.version!==previous.scope.component_version)) :
     (previousOnTarget && !!current && previous.scope.commit_sha!==current) ||
     (previous.verdict==="confirmed" && (!previousOnTarget || !current) && !scopedReceipt)));
   if (!waiting(detail) && !detail.investigation.check_only && !stale && !["running","outcome_unknown"].includes(detail.investigation.state)) continue;

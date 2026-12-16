@@ -174,19 +174,22 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
    } catch {failed++;}
   }
  }
- const probes=new Map<Scenario,Promise<Receipt|null>>();
+ const probes=new Map<Scenario,{observed_at:string;result:Promise<Receipt|null>}>();
  let completed=0,checked=0;
  const executed=new Set<Scenario>();
  for(const group of groups.values()){
   try {
-   if(!probes.has(group.scenario))probes.set(group.scenario,probe(group.scenario,installed));
-   const proof=await probes.get(group.scenario);
+   // Установка после начала общего запуска требует нового свидетельства даже для последнего владельца.
+   if(!probes.has(group.scenario))probes.set(group.scenario,{
+    observed_at:new Date().toISOString(),result:probe(group.scenario,installed)});
+   const attempt=probes.get(group.scenario)!;
+   const proof=await attempt.result;
    if(!proof){failed++;continue;}
    executed.add(group.scenario);
    const {covered,component,version:{scope,...version}}=group;
    const result=await applyCurrentCheck(call,{check_id:randomUUID(),component,...version,environment:"DEV",covered,
     result:{verdict:proof.verdict,description:proof.description,scope,
-     evidence:[{source:group.scenario,observed_at:new Date().toISOString(),fact:proof.fact}]}},installed);
+     evidence:[{source:group.scenario,observed_at:attempt.observed_at,fact:proof.fact}]}},installed);
    completed+=result.completed;
    checked++;
   } catch {failed++;}

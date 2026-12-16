@@ -181,3 +181,13 @@ test('a proposed match or old group cannot combine incompatible scenarios or unr
  assert.deepEqual(sets.map(s=>s.members.map(m=>m.id)).sort(),[['other'],['p','p2'],['sqlite'],['tool']]);
  assert.deepEqual(sets,currentReviewSets(rows.reverse()));
 });
+
+test('a case without a location cannot join two conflicting location hints',()=>{
+ const base={target:'unspecified',family:'route'};
+ const rows=[item('a',{...base,related:['c','b']}),item('b',{...base,observed_target_hint:'DEV'}),
+  item('c',{...base,observed_target_hint:'PROD'})];
+ const sets=currentReviewSets(rows);
+ assert.deepEqual(sets.map(s=>s.members.map(m=>m.id)),[['a','b'],['c']]);
+ rows[0].related.reverse();
+ assert.deepEqual(sets,currentReviewSets(rows.reverse()));
+});

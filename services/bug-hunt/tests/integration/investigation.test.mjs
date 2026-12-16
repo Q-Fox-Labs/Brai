@@ -635,7 +635,7 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
    expected:'umask 0002: test_mixed_ordinary OK',observed:'umask 0002: compose.json UNPROTECTED_FILE'}},noEvidence);
   const journalIds=[oldJournal.case_id,newJournal.case_id];
   const listJournal=(op,args)=>op==="list"?store.listInvestigationQueue(service,args):invokeCurrent(op,args);
-  const live={environment:'DEV',components:{agent:'b'.repeat(40)},tools:{'brai-dev-mixed':{sha256:'d'.repeat(64),version:'fixture'}}};
+  const live={environment:'DEV',components:{agent:currentCommit},tools:{'brai-dev-mixed':{sha256:'d'.repeat(64),version:'fixture'}}};
   const planJournal=async()=> (await snapshotQueue(listJournal,new Date(),journalIds,live)).review_sets;
   const {executeFunctionalReviews}=await import('../../dist/functional-review.js');
   const journalPlan=await planJournal();
