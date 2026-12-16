@@ -22,19 +22,20 @@ const count={type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER};
 const totals={request_id:uuid,planned:count,groups:count,completed:count,remaining:count,failed:count,
  location:count,component:count,scenario:count,probes:count,ambiguous:count};
 export const investigationSchemas = {
- cycle:{oneOf:[object(totals),object({request_id:uuid,cycle_id:uuid,
+ cycle:{type:"object",oneOf:[object(totals),object({request_id:uuid,cycle_id:uuid,
   recheck:{type:"array",items:uuid,uniqueItems:true,minItems:1,maxItems:limits.maxPage}})]},
  list: schemas.list,
  card: object({case_id: uuid}),
  corrections: object({request_id:uuid,case_ids:{type:"array",minItems:1,maxItems:limits.maxPage,uniqueItems:true,items:uuid}}),
  link: object({request_id:uuid,representative:uuid,investigation_ids:{type:"array",minItems:2,uniqueItems:true,items:uuid},explanation:text}),
  recover: object({request_id: uuid}),
- dispatch: object({request_id: uuid, investigation_id: uuid}),
+ dispatch: object({request_id:uuid,investigation_id:uuid,dispatch_id:uuid},["request_id","investigation_id"]),
  claim: object({request_id: uuid, batch_id: uuid, current_check:object({representative:uuid,proof_hash:{type:"string",pattern:"^[a-f0-9]{64}$"},commit_sha:{type:"string",pattern:"^[a-f0-9]{40}$"}}), expected_case_revision:{type:"integer",minimum:1,maximum:2147483647}, previous_investigation_id: uuid, case_id: uuid, component: {enum:["agent","hermes"]}}, ["request_id"]),
  complete: object({request_id: uuid, investigation_id: uuid, result: resultSchema,total_tokens:{type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER}},["request_id","investigation_id","result"]),
  fail: object({request_id: uuid, investigation_id: uuid, total_tokens:{type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER}}, ["request_id","investigation_id"]),
 };
 
+export const currentEventSource="bug-hunt:current-journal-event";
 export const requestWitnessSource="ansible:brai-dev-bug-hunt:report_changed_payload_rejected";
 
 export type DiagnosticResult = {

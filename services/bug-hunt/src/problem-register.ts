@@ -6,6 +6,7 @@ export const problemMembers = `, latest AS (
 ), cases AS (
  SELECT c.id,c.owner_id,c.title,c.source,c.component_id,c.review_state,c.registered_at,
         CASE WHEN d.state='completed' AND d.result IS NOT NULL THEN d.id END AS investigation_id,
+        EXISTS(SELECT FROM rechecks r WHERE r.id=d.id) AS recheck,
         d.result->>'verdict' AS verdict,d.result->'scope' AS scope,d.batch_id,d.current_check,
         CASE WHEN d.current_check IS NOT NULL AND (c.component_id,d.result->'evidence'->0->>'source') IN
           (('hermes','hermes:telegram:prepared-voice-join'),('dialogues','dialogues:mcp:readonly-unknown-outcome'))
@@ -65,11 +66,12 @@ export const problemMembers = `, latest AS (
  SELECT c.*,s.problem_id FROM original_sources s JOIN cases c ON c.owner_id=s.owner_id AND c.id=s.id
 ), problems AS (
  SELECT owner_id,problem_id, count(*)::int AS member_count,
-   count(*) FILTER (WHERE verdict='confirmed' AND review_state<>'archived')::int AS confirmed_count,
+   count(*) FILTER (WHERE verdict='confirmed' AND review_state<>'archived' AND NOT recheck)::int AS confirmed_count,
    (array_agg(coalesce(explanation,title) ORDER BY (explanation IS NOT NULL) DESC,registered_at DESC,id DESC)
-     FILTER (WHERE verdict='confirmed' AND review_state<>'archived'))[1] AS title,
-   overlay(overlay(md5(string_agg(investigation_id::text,',' ORDER BY investigation_id)
-     FILTER (WHERE verdict='confirmed' AND review_state<>'archived')) placing '3' from 13 for 1) placing '8' from 17 for 1)::uuid AS task_id,
+     FILTER (WHERE verdict='confirmed' AND review_state<>'archived' AND NOT recheck))[1] AS title,
+   overlay(overlay(md5(coalesce(string_agg(investigation_id::text,',' ORDER BY investigation_id)
+     FILTER (WHERE verdict='confirmed' AND review_state<>'archived' AND NOT recheck),
+     string_agg(investigation_id::text,',' ORDER BY investigation_id) FILTER (WHERE verdict='confirmed' AND review_state<>'archived'))) placing '3' from 13 for 1) placing '8' from 17 for 1)::uuid AS task_id,
    date_trunc('milliseconds',max(registered_at)) AS updated_at
  FROM members GROUP BY owner_id,problem_id
  HAVING bool_or(verdict='confirmed' AND review_state<>'archived')
@@ -100,10 +102,11 @@ export const problemFindingQuery = `SELECT d.id,d.case_id,d.result FROM members 
 export function problemTaskQuery(withMembers=false) {
  const snapshot=withMembers ? `, (SELECT jsonb_agg(jsonb_build_object('case_id',m.id,
    'investigation_id',m.investigation_id,'verdict',m.verdict,'scope',m.scope) ORDER BY m.id)
-   FROM members m WHERE (m.owner_id,m.problem_id)=(p.owner_id,p.problem_id)) AS members` : "";
+   FROM members m WHERE (m.owner_id,m.problem_id)=(p.owner_id,p.problem_id)
+    AND NOT m.recheck AND m.review_state<>'archived') AS members` : "";
  return `SELECT p.owner_id,p.problem_id,p.task_id,done.result AS installation${snapshot} FROM problems p
  LEFT JOIN verification_mutation done ON done.installation_id=$1 AND done.owner_id=p.owner_id
   AND done.operation='problem-installed' AND done.request_id=p.task_id::text
- WHERE p.problem_id=$3::uuid OR EXISTS (SELECT FROM aliases a
-  WHERE a.owner_id=p.owner_id AND a.seed=$3::uuid AND a.problem_id=p.problem_id)`;
+ WHERE (p.confirmed_count>0 OR done.request_id IS NOT NULL) AND (p.problem_id=$3::uuid OR EXISTS (SELECT FROM aliases a
+  WHERE a.owner_id=p.owner_id AND a.seed=$3::uuid AND a.problem_id=p.problem_id))`;
 }

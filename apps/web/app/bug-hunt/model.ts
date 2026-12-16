@@ -16,7 +16,7 @@ export type Detail = {
   report: { id: string; observation: Record<string, string | null | string[]> };
   reviews: Page<Review>;
   investigation?: {
-    state: string; applicability: string; case_id?: string; id?: string;
+    recheck?: boolean; state: string; applicability: string; case_id?: string; id?: string;
     result?: {
       verdict: string; description: string; advice?: { kind: string; text: string };
       evidence: { source: string; observed_at: string; fact: string }[];
@@ -28,7 +28,7 @@ export type Detail = {
 export function canPrepareRemediation(detail: Detail) {
   const finding = detail.investigation;
   const result = finding?.result;
-  if (detail.case.review_state === "archived" || !finding?.id || result?.verdict !== "confirmed" || !result.evidence.length) return false;
+  if (detail.case.review_state === "archived" || finding?.recheck || !finding?.id || result?.verdict !== "confirmed" || !result.evidence.length) return false;
   if (result.evidence.some(item => item.source === "bug-hunt:current-functional-check")) return true;
   return ["commit_sha", "component_version", "deployment_revision"].every(key => {
     const reported = detail.report.observation[key];

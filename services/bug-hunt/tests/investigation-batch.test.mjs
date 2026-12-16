@@ -240,3 +240,19 @@ test("один запуск на связанные события с прове
  assert.equal(done.failed,1);
  assert.equal(done.skipped,4);
 });
+
+test('подтверждённый контур события не теряется на следующем проходе',async()=>{
+ const id="case",sha="1".repeat(40);
+ const card={id,review_state:"new",revision:1,component_id:"dialogues"};
+ const finding={id:"checked",state:"processed",applicability:"investigated",result:{
+  verdict:"confirmed",scope:{commit_sha:sha},
+  evidence:[{source:"bug-hunt:current-journal-event",fact:JSON.stringify({environment:"DEV",commit_sha:sha})},
+   {source:"ansible:read_brai_bug_hunt_diagnostics",fact:"journal"}]}};
+ const review={target:"unspecified",owner_scope:"scope",binding:"sig",related:[]};
+ const call=async op=>op==="list"?{items:[card]}:{case:card,hints:{review},investigation:finding};
+ const pass=commit=>snapshotQueue(call,new Date(),undefined,{environment:"DEV",components:{dialogues:commit}});
+ assert.equal((await pass(sha)).review_sets.length,0);
+ assert.equal((await pass("2".repeat(40))).review_sets.length,1);
+ review.installed_at=new Date().toISOString();
+ assert.equal((await pass(sha)).review_sets.length,1);
+});

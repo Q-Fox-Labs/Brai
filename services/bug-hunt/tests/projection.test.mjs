@@ -88,3 +88,9 @@ test('automatic projection normalizes Unicode without changing original and retu
  assert.equal(input.title,'тест😀\r\nещё');
  assert.equal(prepareExternalProjection({title:'token=private',operation:'',expected:'',observed:'',component_id:'web',component_version:'1'}),null);
 });
+
+test("две операции с разными идентификаторами требуют отдельных свидетельств",()=>{
+ const base={component_id:"hermes",commit_sha:"a".repeat(40),title:"DEV route",observed:"failure",expected:"success",operation:"route"};
+ assert.notEqual(exactSignature("here","owner",{...base,run_id:"one"}).hash,
+   exactSignature("here","owner",{...base,run_id:"two"}).hash);
+});

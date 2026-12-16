@@ -21,10 +21,9 @@ type Probe=(scenario:Scenario,installation:InstalledVersions)=>Promise<Receipt |
 /** Определяет проверяемое утверждение внутри сервиса, без передачи текста в план. */
 export function functionalScenario(o:Observation):Scenario|undefined {
  if(o.component_id==="dialogues" && !/\b(?:PROD|RELEASE)\b/u.test([o.title,o.operation,o.observed,o.steps,o.diagnostic_text].join(" ")) &&
-    /\bdialogues_exchange\b/u.test(o.operation) && /\b(?:snapshot|read|page|history)\b/u.test(o.operation) &&
-    !/\b(?:input|finish|update|repair|import)\b/u.test(o.operation) &&
-    /Исход записи не подтверждён/u.test(o.observed) &&
-    /(?:чтени|прочит|получ|верну)/iu.test(o.expected))return readFailure;
+    /^dialogues_exchange (?:action=)?(?:snapshot|read|page|history)$/u.test(o.operation.trim()) &&
+    /^Исход записи не подтверждён(?:[.] Сначала прочитайте актуальный ход, сообщение по исходному ID либо версию саммари[.] Повтор при неизвестном исходе не выполнялся[.])?$/u.test(o.observed.trim()) &&
+    /(?:состояни|сообщени|текст|истори|хода|страниц)/iu.test(o.expected) && !/запис/iu.test(o.expected))return readFailure;
  if(o.component_id!=="hermes"||reportTarget(o)!=="DEV"||o.error_code!=="TypeError")return;
  if(!/^Отправить голосовое(?: сообщение)? без подписи в Telegram[.]?$/iu.test(o.operation.trim())||
     /\b(?:RELEASE|PROD)\b/iu.test([o.operation,o.observed,o.expected,o.title,o.steps,o.diagnostic_text].join(" "))||

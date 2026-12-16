@@ -11,7 +11,7 @@ import {functionalScenario} from "./functional-review.js";
 import {currentCheckSource} from "./apply-current-check.js";
 import {operationFamily,reportTarget} from "./current-review.js";
 import {exactSignature,observedTargetHint,prepareExternalProjection} from "./projection.js";
-import {requestWitnessSource,validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
+import {currentEventSource,requestWitnessSource,validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
 
 import {matchingCorrections} from "./source-corrections.js";
 import {problemMembers,problemListQuery,problemCasesQuery,problemFindingQuery,problemTaskQuery} from "./problem-register.js";
@@ -25,7 +25,7 @@ const columns="id,owner_id,installation_id,title,component_id,source,review_stat
 const diagnosticRows=`WITH RECURSIVE diagnostics AS (
  SELECT job.request_id::uuid AS id, job.actor_id, job.owner_id,
         (job.result->>'case_id')::uuid AS case_id,
-        (job.result->>'case_revision')::int AS case_revision,job.result->'current_check' AS current_check,job.result->>'batch_id' AS batch_id,
+        COALESCE(viewed.new_revision,(job.result->>'case_revision')::int) AS case_revision,job.result->'current_check' AS current_check,job.result->>'batch_id' AS batch_id,
         (job.result->>'at')::timestamptz AS created_at,
         CASE WHEN done.result->>'state'='completed' AND done.result->'result' = jsonb_build_object(
             'verdict','insufficient_evidence','scope','{}'::jsonb,'evidence','[]'::jsonb,
@@ -37,6 +37,10 @@ const diagnosticRows=`WITH RECURSIVE diagnostics AS (
    ON (done.installation_id,done.owner_id,done.actor_id,done.request_id) =
       (job.installation_id,job.owner_id,job.actor_id,job.request_id)
    AND done.operation='diagnostic-result'
+ -- Просмотр сохраняет исходное наблюдение. Архив и повторное открытие остаются границами.
+ LEFT JOIN review viewed ON (viewed.installation_id,viewed.owner_id,viewed.case_id,viewed.old_revision)=
+   (job.installation_id,job.owner_id,(job.result->>'case_id')::uuid,(job.result->>'case_revision')::int)
+   AND viewed.old_state='new' AND viewed.new_state='triaged'
  WHERE job.installation_id=$1 AND ($2::text IS NULL OR job.owner_id=$2) AND job.operation='diagnostic-job'
 ), installations AS (
  SELECT v.owner_id,(m->>'investigation_id')::uuid AS investigation_id,v.result->>'recorded_at' AS installed_at
@@ -49,6 +53,10 @@ const diagnosticRows=`WITH RECURSIVE diagnostics AS (
  JOIN diagnostics d ON d.owner_id=v.owner_id AND (d.id::text=task.result->>'investigation_id'
   OR (d.current_check IS NOT NULL AND task.request_id='current-check:'||d.batch_id))
  WHERE v.installation_id=$1 AND v.operation='remediation-installed'
+), installation_times AS (
+ SELECT previous.owner_id,previous.case_id,previous.case_revision,max(x.installed_at::timestamptz) AS installed_at
+ FROM installations x JOIN diagnostics previous ON previous.id=x.investigation_id AND previous.owner_id=x.owner_id
+ GROUP BY previous.owner_id,previous.case_id,previous.case_revision
 ), rechecks AS (
  SELECT DISTINCT waiting.id::uuid AS id FROM verification_mutation page
  JOIN (SELECT request_id,actor_id,owner_id FROM verification_mutation WHERE installation_id=$1 AND operation='diagnostic-cycle'
@@ -163,11 +171,15 @@ export function createStore(pool:Pool,options:Options) {
  }
  async function investigation(db:PoolClient, row:Record<string,any>, observation:Observation,worker=false) {
   const state = await db.query(`${diagnosticRows} SELECT id,case_id,state,result,finished_at,
-     (SELECT max(installed_at::timestamptz) FROM installations x WHERE x.investigation_id=diagnostics.id AND x.owner_id=diagnostics.owner_id) AS installed_at FROM diagnostics
+     EXISTS (SELECT FROM rechecks x WHERE x.id=diagnostics.id) AS recheck,
+     (SELECT x.installed_at FROM installation_times x WHERE
+       (x.owner_id,x.case_id,x.case_revision)=(diagnostics.owner_id,diagnostics.case_id,diagnostics.case_revision)
+       AND (diagnostics.state<>'completed' OR diagnostics.finished_at<=x.installed_at)) AS installed_at FROM diagnostics
     WHERE case_id=$3 AND case_revision=$4
     ORDER BY created_at DESC,id DESC LIMIT 1`,[installationId,row.owner_id,row.id,row.revision]);
   const current = state.rows[0];
   if(current && (!worker||!current.installed_at))delete current.installed_at;
+  if(current && (worker||!current.recheck))delete current.recheck;
   if (current?.state === "completed" && current.result.verdict !== "insufficient_evidence") {
    const result: DiagnosticResult = current.result;
    // Старые результаты также читаются через проверку области применимости.
@@ -181,12 +193,15 @@ export function createStore(pool:Pool,options:Options) {
   const signature = exactSignature(installationId,row.owner_id,observation);
   const provisional=current?.state==="completed" ? {...dates(current),state:"processed",applicability:"investigated",
    result:{verdict:current.result.verdict,description:current.result.description,scope:current.result.scope,evidence:current.result.evidence}} : null;
+  if(worker && current?.installed_at && processing!=="pending")return {state:processing,id:current.id,applicability:"none",installed_at:current.installed_at};
   if (row.review_state === "archived") return provisional ?? {state:processing, applicability:"none"};
   const known = signature && await db.query(`${diagnosticRows} SELECT i.id,i.case_id,i.result,i.finished_at,original.observation AS source_observation
     FROM diagnostics i JOIN bug_case c ON c.id=i.case_id AND c.revision=i.case_revision
     JOIN report original ON (original.case_id,original.owner_id,original.installation_id)=(c.id,c.owner_id,c.installation_id)
     WHERE i.state='completed'
-      AND NOT EXISTS (SELECT FROM rechecks x WHERE x.id=i.id) AND i.signature_hash=$3 AND i.signature_canonical=$4 AND (i.result->'scope') @> $5::jsonb AND c.review_state <> 'archived'
+      AND NOT EXISTS (SELECT FROM rechecks x WHERE x.id=i.id)
+      AND NOT (i.result->'evidence' @> '[{"source":"ansible:read_brai_bug_hunt_diagnostics"}]'::jsonb)
+      AND i.signature_hash=$3 AND i.signature_canonical=$4 AND (i.result->'scope') @> $5::jsonb AND c.review_state <> 'archived'
     ORDER BY i.finished_at DESC,i.id DESC LIMIT 1`,[installationId,row.owner_id,signature.hash,signature.canonical,JSON.stringify(reportedVersions(observation))]);
   if (known?.rowCount){
    const {source_observation,...finding}=known.rows[0];
@@ -286,7 +301,7 @@ export function createStore(pool:Pool,options:Options) {
           (SELECT * FROM visible WHERE $4::timestamptz IS NULL OR (registered_at,id)<($4::timestamptz,$5::uuid)
            ORDER BY registered_at DESC,id DESC LIMIT $${values.length+1}) page) AS items`;
      const {rows:[{total,items:found}]}=await db.query(query,[...scoped,limit+1]);
-     const items:Record<string,any>[]=(found??[]).slice(0,limit).map((row:Record<string,any>)=>dates({...row,...(row.progress==="recheck"&&input.stage!=="recheck"?{progress:"pending"}:{}),registered_at:new Date(row.registered_at),updated_at:new Date(row.updated_at)}));
+     const items:Record<string,any>[]=(found??[]).slice(0,limit).map((row:Record<string,any>)=>dates({...row,registered_at:new Date(row.registered_at),updated_at:new Date(row.updated_at)}));
      const last=items.at(-1);
      return {items,total,next_cursor:found?.length>limit&&last?cursors.encode({at:last.registered_at,id:last.id,binding}):null};
     }
@@ -323,6 +338,14 @@ export function createStore(pool:Pool,options:Options) {
    if (row.state !== "running") throw new Fault("REVISION_CONFLICT");
    const result = "result" in input ? input.result : null;
    if (result && (row.case_revision !== row.revision || row.review_state === "archived")) throw new Fault("REVISION_CONFLICT");
+   if(result && result.verdict!=="insufficient_evidence"){
+    const stale=await db.query(`${diagnosticRows} SELECT 1 FROM installation_times x
+     WHERE x.owner_id=$2 AND x.case_id=$3 AND x.case_revision=$4 AND
+      (NOT $5::boolean OR EXISTS(SELECT FROM jsonb_array_elements($6::jsonb) proof
+       WHERE (proof->>'observed_at')::timestamptz<=x.installed_at))`,
+     [installationId,row.owner_id,row.case_id,row.case_revision,!!row.current_check,JSON.stringify(result.evidence)]);
+    if(stale.rowCount)throw new Fault("REVISION_CONFLICT");
+   }
    if(result?.verdict==="obsolete"){
     const dispatched=await db.query("SELECT 1 FROM verification_mutation WHERE installation_id=$1 AND owner_id=$2 AND actor_id=$3 AND operation='diagnostic-dispatch' AND request_id=$4",[installationId,row.owner_id,p.actorId,row.id]);
     const inventory=result.evidence.filter(entry=>entry.source==="operator:installed-component-inventory");
@@ -347,6 +370,16 @@ export function createStore(pool:Pool,options:Options) {
     if(seals.length!==1 || seals[0].observed_at!==inventory[0].observed_at || !/^[a-f0-9]{64}$/.test(seals[0].fact) ||
        !timingSafeEqual(expected,Buffer.from(seals[0].fact,"hex")))throw new Fault("INVALID_ARGUMENT");
    }
+   const events=result?.evidence.filter(item=>item.source===currentEventSource)??[];
+   if(result && events.length){
+    const sha=result.scope.commit_sha;
+    const target=reportTarget(row.observation);
+    if(events.length!==1 || !p.installationInvestigator || !row.batch_id || row.current_check ||
+       !sha || !/^[a-f0-9]{40}$/.test(sha) || (target!=="DEV" && target!=="unspecified") ||
+       events[0].fact!==JSON.stringify({environment:"DEV",commit_sha:sha}) ||
+       !result.evidence.some(item=>item.source==="ansible:read_brai_bug_hunt_diagnostics"))
+     throw new Fault("INVALID_ARGUMENT");
+   }
    const seals=result?.evidence.filter(item=>item.source===currentCheckSource)??[];
    if(result && (row.current_check || seals.length)){
     if(!p.installationInvestigator || !row.current_check || seals.length!==1 || result.scope.commit_sha!==row.current_check.commit_sha)throw new Fault("INVALID_ARGUMENT");
@@ -357,7 +390,7 @@ export function createStore(pool:Pool,options:Options) {
    // Недоказанный вывод завершает только попытку. Исторические записи доступны для уточнения.
    const state = result && result.verdict!=="insufficient_evidence" ? "completed" : "failed";
    // Свидетельство одной регистрации не устанавливает причину другого запроса с теми же параметрами.
-   const eventBound = result?.evidence.some(fact=>fact.source===requestWitnessSource||fact.source===currentCheckSource);
+   const eventBound = result?.evidence.some(fact=>fact.source==="ansible:read_brai_bug_hunt_diagnostics"||fact.source===requestWitnessSource||fact.source===currentCheckSource||fact.source===currentEventSource);
    const signature = state==="completed" && result && !eventBound && result.verdict !== "obsolete" && matchesInvestigatedVersion(row.observation, result)
     ? exactSignature(installationId,row.owner_id,row.observation) : null;
    await appendDiagnostic(db,{...p,ownerId:row.owner_id},"diagnostic-result",row.id,{state,result:state==="completed"?result:null,...(result?.verdict==="insufficient_evidence"?{reason:"unverified",attempt:result}:{}),...("total_tokens" in input ? {total_tokens:input.total_tokens} : {}),signature_hash:signature?.hash??null,signature_canonical:signature?.canonical??null});
@@ -513,10 +546,11 @@ export function createStore(pool:Pool,options:Options) {
       AND registered_at>=models.registered_at AND labels ? 'suspected_type' ORDER BY revision DESC LIMIT 1
      ) manual ON true
     ), dispatches AS (
-     SELECT done.result->>'total_tokens' AS tokens FROM verification_mutation sent
+     SELECT max(done.result->>'total_tokens') AS tokens FROM verification_mutation sent
      LEFT JOIN verification_mutation done ON (done.installation_id,done.owner_id,done.actor_id,done.request_id) =
       (sent.installation_id,sent.owner_id,sent.actor_id,sent.request_id) AND done.operation='diagnostic-result'
      WHERE sent.installation_id=$1 AND sent.operation='diagnostic-dispatch'
+     GROUP BY sent.owner_id,sent.actor_id,coalesce(sent.result->>'dispatch_id',sent.request_id)
     ) SELECT
      (SELECT result FROM verification_mutation WHERE installation_id=$1 AND operation='diagnostic-cycle'
       ORDER BY (result->>'at')::timestamptz DESC LIMIT 1) AS cycle,
@@ -552,7 +586,7 @@ export function createStore(pool:Pool,options:Options) {
      }
      const report=await db.query("SELECT observation FROM report WHERE installation_id=$1 AND owner_id=$2 AND case_id=$3 ORDER BY registered_at,id LIMIT 1",[installationId,card.owner_id,card.id]);
      const finding:Record<string,any>=await investigation(db,card,report.rows[0].observation);
-     if (card.review_state==="archived" || !finding.result || finding.result.verdict!=="confirmed" ||
+     if (card.review_state==="archived" || finding.recheck || !finding.result || finding.result.verdict!=="confirmed" ||
        (!finding.result.evidence.some((item:{source:string})=>item.source===currentCheckSource) && Object.keys(reportedVersions(report.rows[0].observation)).length>0 && !matchesInvestigatedVersion(report.rows[0].observation,finding.result)) ||
        !finding.result.evidence.length || finding.id!==input.investigation_id) throw new Fault("REVISION_CONFLICT");
      if(existing){
@@ -649,7 +683,7 @@ export function createStore(pool:Pool,options:Options) {
   async markInvestigationDispatch(p:Principal,request:unknown) {
    if(!p.installationInvestigator)throw new Fault("FORBIDDEN");
    validateInvestigation("dispatch",request);
-   const input=request as Fail;
+   const input=request as Fail & {dispatch_id?:string};
    return mutation(p,"diagnostic-dispatch",input,async db=>{
     const job=await db.query(`${diagnosticRows} SELECT i.owner_id,i.state,c.revision,i.case_revision
       FROM diagnostics i JOIN bug_case c ON c.id=i.case_id AND c.owner_id=i.owner_id AND c.installation_id=$1
@@ -657,7 +691,7 @@ export function createStore(pool:Pool,options:Options) {
     const row=job.rows[0];
     if(!row)throw new Fault("NOT_FOUND");
     if(row.state!=="running" || row.revision!==row.case_revision)throw new Fault("REVISION_CONFLICT");
-    await appendDiagnostic(db,{...p,ownerId:row.owner_id},"diagnostic-dispatch",input.investigation_id,{state:"dispatching"});
+    await appendDiagnostic(db,{...p,ownerId:row.owner_id},"diagnostic-dispatch",input.investigation_id,{state:"dispatching",dispatch_id:input.dispatch_id??input.investigation_id});
     return {state:"dispatching"};
    });
   },

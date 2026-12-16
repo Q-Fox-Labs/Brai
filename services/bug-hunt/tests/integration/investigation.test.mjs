@@ -313,6 +313,9 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.notEqual((await store.problemTask(reviewer,{problem_id:extended.problem_id})).task_id,groupTask.task_id);
   assert.ok((await store.operatorProblems(reviewer,{action:"problems",limit:100})).items.some(row=>row.id===groupTask.problem_id));
   await store.review(reviewer,{request_id:randomUUID(),case_id:links[0].case_id,expected_revision:1,review_state:'triaged',explanation:'New revision for an independent finding'});
+  assert.equal((await store.claimInvestigation(service,{request_id:randomUUID(),case_id:links[0].case_id,batch_id:randomUUID()})).state,"no_work");
+  for(const [state,revision] of [["archived",2],["new",3]])await store.review(reviewer,{
+   request_id:randomUUID(),case_id:links[0].case_id,expected_revision:revision,review_state:state,explanation:"Reopen for independent investigation"});
   const changedJob=await store.claimInvestigation(service,{request_id:randomUUID(),case_id:links[0].case_id,batch_id:randomUUID()});
   await store.finishInvestigation(service,'complete',{request_id:randomUUID(),investigation_id:changedJob.investigation_id,result});
   const oldProblem=await store.operatorProblems(reviewer,{action:'problem-cases',problem_id:linkedProblem.problem_id});
@@ -333,6 +336,14 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal((await store.readRemediation(reviewer,reviewCovered[0].id)).state,"installed");
   for(const member of reviewCovered)assert.ok((await store.readInvestigationCard(service,{case_id:member.id})).hints.review.installed_at);
   await assert.rejects(applyCurrentCheck(invokeCurrent,shared,currentInstallation),/CURRENT_CHECK_PRECEDES_INSTALLATION/);
+  const retryCase=reviewCovered[0].id;
+  const last=(await store.readInvestigationCard(service,{case_id:retryCase})).investigation.id;
+  const interruptedCheck=await store.claimInvestigation(service,{case_id:retryCase,request_id:randomUUID(),batch_id:randomUUID(),
+   previous_investigation_id:last,current_check:{representative:retryCase,proof_hash:"b".repeat(64),commit_sha:currentCommit}});
+  assert.equal(interruptedCheck.state,"running");
+  await store.finishInvestigation(service,'fail',{request_id:randomUUID(),investigation_id:interruptedCheck.investigation_id});
+  assert.ok((await store.readInvestigationCard(service,{case_id:retryCase})).hints.review.installed_at);
+  await assert.rejects(applyCurrentCheck(invokeCurrent,shared,currentInstallation,new Set([retryCase])),/CURRENT_CHECK_PRECEDES_INSTALLATION/);
   const newVersion="d".repeat(40);
   const recurrent={...shared,check_id:randomUUID(),commit_sha:newVersion,result:{...shared.result,scope:{commit_sha:newVersion},evidence:shared.result.evidence.map(e=>({...e,observed_at:new Date().toISOString()}))},covered:[]};
   for(const member of reviewCovered){
@@ -410,6 +421,14 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   const normalizedAttempt=await store.claimInvestigation(principal,{request_id:randomUUID(),case_id:normalized.case_id});
   await store.finishInvestigation(principal,'complete',{request_id:randomUUID(),investigation_id:normalizedAttempt.investigation_id,
    result:{...result,scope:{...result.scope,component_version:normalizedInput.observation.component_version}}});
+  const viewedCase=normalized.case_id;
+  const stateBefore=await store.getWithInvestigation(principal,{case_id:viewedCase});
+  await store.review(reviewer,{request_id:randomUUID(),case_id:viewedCase,expected_revision:1,review_state:'triaged',explanation:'Seen'});
+  const readBack=await store.getWithInvestigation(principal,{case_id:viewedCase});
+  assert.equal(readBack.case.revision,2);
+  assert.equal(readBack.investigation.id,stateBefore.investigation.id);
+  assert.equal(readBack.investigation.result.verdict,'confirmed');
+  assert.equal((await store.claimInvestigation(service,{case_id:viewedCase,request_id:randomUUID()})).state,'no_work');
   const repeatVersioned={request_id:randomUUID(),observation:versioned};
   const repeated=await store.report(principal,repeatVersioned,noEvidence);
   const exact=await store.investigationForReport(principal,repeated.case_id,repeatVersioned);

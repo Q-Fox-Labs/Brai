@@ -133,3 +133,10 @@ test('installation credential only exposes technical queue operations',async()=>
   await worker.close();await user.close();await runtime.close();gate.stop();await gate.drain();
  }
 });
+
+test('all installation investigator inputs can be listed by an MCP client',async()=>{
+ const {ListToolsResultSchema}=await import('@modelcontextprotocol/sdk/types.js');
+ const {investigationSchemas}=await import('../dist/investigation-contract.js');
+ const tools=Object.entries(investigationSchemas).map(([op,inputSchema])=>({name:'bug_hunt_investigation_'+op,inputSchema}));
+ assert.equal(ListToolsResultSchema.parse({tools}).tools.length,tools.length);
+});

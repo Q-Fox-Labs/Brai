@@ -59,7 +59,8 @@ export function Diagnosis({ detail, onSelect }: { detail: Detail; onSelect: (id:
     ? "Для текущей версии наблюдения вывода нет"
     : diagnosticStates[diagnosis?.state ?? ""] ?? "Пока нет вывода";
   return <section className="bh-card-section" aria-label="Результат расследования">
-    <h3>Результат расследования</h3>
+    <h3>{diagnosis?.recheck ? "На перепроверке" : "Результат расследования"}</h3>
+    {diagnosis?.recheck && <p className="bh-muted">Bug Hunt проверит исходное действие на установленной версии. Ниже приведён предыдущий вывод.</p>}
     {lastReview && <div className="bh-last-review">
       <h4>Последнее решение проверяющего</h4>
       <p className="bh-text">{lastReview.explanation}</p>
@@ -76,7 +77,7 @@ export function Diagnosis({ detail, onSelect }: { detail: Detail; onSelect: (id:
         <Button key={id} variant="outline" onClick={()=>onSelect(id!)}>Открыть уточнённую заявку</Button>)}
       {result.verdict === "insufficient_evidence" && detail.case.review_state !== "archived" &&
         <p className="bh-muted">{followUp(detail)}</p>}
-      {result.advice && <><h4>{adviceLabels[result.advice.kind] ?? "Рекомендация"}</h4><p className="bh-text">{result.advice.text}</p></>}
+      {!diagnosis?.recheck && result.advice && <><h4>{adviceLabels[result.advice.kind] ?? "Рекомендация"}</h4><p className="bh-text">{result.advice.text}</p></>}
       <details className="bh-disclosure">
         <summary>Условия и факты</summary>
         <dl className="bh-facts">
@@ -91,6 +92,7 @@ export function Diagnosis({ detail, onSelect }: { detail: Detail; onSelect: (id:
 }
 
 function ownProgress({ investigation }: Detail) {
+  if (investigation?.recheck) return "recheck";
   if (investigation?.applicability === "investigated") return investigation.result?.verdict;
   return investigation?.state === "processed" ? "insufficient_evidence" : investigation?.state;
 }

@@ -2,7 +2,7 @@
 // ABOUTME: Повторы одной сигнатуры разбираются последовательно внутри группы.
 import {randomUUID} from "node:crypto";
 import {limits,type Observation} from "./contracts.js";
-import {requestWitnessSource,type DiagnosticResult} from "./investigation-contract.js";
+import {currentEventSource,requestWitnessSource,type DiagnosticResult} from "./investigation-contract.js";
 import {exactSignature,prepareExternalProjection} from "./projection.js";
 
 import {currentReviewSets,type ReviewCase,type InstalledVersions,type ReviewHints,type ReviewSet} from "./current-review.js";
@@ -104,7 +104,8 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   examined++;
   if (detail.investigation.state==="outcome_unknown") unknown++;
   const previous=detail.investigation.result;
-  const reviewedEnvironment=previous?.evidence?.find(item=>item.source==="bug-hunt:current-functional-check");
+  const reviewedEnvironment=previous?.evidence?.find(item=>item.source==="bug-hunt:current-functional-check"||
+   item.source===currentEventSource);
   let priorEnvironment:string|undefined;
   if(reviewedEnvironment){
    try {priorEnvironment=JSON.parse(reviewedEnvironment.fact).environment;} catch { /* Legacy evidence. */ }
@@ -115,7 +116,7 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   // Сама запись установки — только повод проверить. Версию берём из принятой квитанции.
   // Точная квитанция сторонней установки относится только к этой версии и ревизии.
   // При новой установке всегда требуем повтор, даже если исходники совпадают.
-  const scopedReceipt=!!priorEnvironment && (target===priorEnvironment || target==="unspecified") &&
+  const scopedReceipt=reviewedEnvironment?.source==="bug-hunt:current-functional-check" && !!priorEnvironment && (target===priorEnvironment || target==="unspecified") &&
    !!previous?.scope.commit_sha && previous.scope.deployment_revision===priorEnvironment+"@"+previous.scope.commit_sha &&
    previous.evidence.some(item=>item!==reviewedEnvironment);
   const previousOnTarget=installed && (target===installed.environment || (target==="unspecified"&&priorEnvironment===installed.environment));

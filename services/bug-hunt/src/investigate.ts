@@ -9,7 +9,7 @@ import {currentAuthority} from "./current-authority.js";
 import {applyCurrentCheck} from "./apply-current-check.js";
 import {readPrivate} from "./config.js";
 import {canonical,limits} from "./contracts.js";
-import {resultSchema,validateInvestigation} from "./investigation-contract.js";
+import {currentEventSource,resultSchema,validateInvestigation} from "./investigation-contract.js";
 import {codexExecutor,type NativeProfile} from "./verification-models.js";
 import {diagnosticWindows,runBatch,snapshotQueue,eventCommit,type DiagnosticInput,type EventReview} from "./investigation-batch.js";
 import {investigatorOwnerBlock,nativeProcessRpc,type NativeProcessProfile} from "./verification-native.js";
@@ -196,7 +196,7 @@ async function resolveEvents(events:ReadEvent[],native:NativeProcessProfile,
  const job=events[0].job;
  let totalTokens:number|undefined;
  const finish=(index:number,operation:string,result?:unknown)=>invoke(operation,{
-  request_id:randomUUID(),investigation_id:events[index].job.investigation_id,
+  request_id:randomUUID(),investigation_id:events[index].job.investigation_id,...(operation==="dispatch"?{dispatch_id:job.investigation_id}:{}),
   ...(result===undefined?{}:{result}),...(totalTokens===undefined || index!==0 || operation==="dispatch"?{}:{total_tokens:totalTokens})});
  const fail=()=>Promise.all(events.map((_,index)=>finish(index,"fail")));
  const inputs=events.map(({job,diagnostics})=>({observation:job.projection,diagnostics,verified_event_scope:{commit_sha:eventCommit(diagnostics)}}));
@@ -245,6 +245,8 @@ async function resolveEvents(events:ReadEvent[],native:NativeProcessProfile,
    if(answer?.verdict!=="confirmed"){states.push(await finish(i,"fail"));continue;}
    const evidence=diagnostics.facts.map(fact=>({source:"ansible:read_brai_bug_hunt_diagnostics",
     observed_at:diagnostics.observed_at,fact:JSON.stringify({since:diagnostics.since,until:diagnostics.until,fact})}));
+   if(recordDispatch)evidence.push({source:currentEventSource,observed_at:diagnostics.observed_at,
+    fact:JSON.stringify({environment:"DEV",commit_sha:verified_event_scope.commit_sha})});
    const result={verdict:answer.verdict,description:answer.description,...(answer.advice?{advice:answer.advice}:{}),
     scope:verified_event_scope,evidence};
    try {validateInvestigation("complete",{request_id:randomUUID(),investigation_id:events[i].job.investigation_id,result});}
