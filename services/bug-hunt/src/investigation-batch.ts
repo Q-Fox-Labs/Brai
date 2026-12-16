@@ -3,6 +3,7 @@
 import {randomUUID} from "node:crypto";
 import {limits,type Observation} from "./contracts.js";
 import {resolvedTarget,currentEventSource,requestWitnessSource,type DiagnosticResult} from "./investigation-contract.js";
+import {legacyConfirmation,matchesInstallation,type CurrentCheck} from "./apply-current-check.js";
 import {exactSignature,prepareExternalProjection} from "./projection.js";
 
 import {currentReviewSets,type ReviewCase,type InstalledVersions,type ReviewHints,type ReviewSet} from "./current-review.js";
@@ -83,7 +84,7 @@ function hasNewEvent(result:DiagnosticResult,input:DiagnosticInput) {
 }
 
 /** Enumerates a fixed registration window through the existing paginated, owner-scoped MCP API. */
-export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],installed?:InstalledVersions):Promise<Snapshot> {
+export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],installed?:InstalledVersions,checks:CurrentCheck[]=[]):Promise<Snapshot> {
  const as_of=now.toISOString();
  const cards:Card[]=[];
  let cursor:string|null=null;
@@ -93,6 +94,13 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   cursor=result.next_cursor as string|null;
  } while (cursor);
  const selectedIds=selected && new Set(selected);
+ // Не открываем проверенный точный повтор из-за чужой или устаревшей квитанции.
+ const approved=new Set<string>();
+ for(const check of checks){
+  if(!installed || !matchesInstallation(check,installed))continue;
+  for(const item of check.covered)if(item.previous_investigation_id)
+   approved.add(JSON.stringify([check.component,item.id,item.revision,item.binding,item.previous_investigation_id]));
+ }
  const candidates:Candidate[]=[];
  const reviewCases:ReviewCase[]=[];
  const corrected:string[]=[];
@@ -128,10 +136,14 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
    !!previous?.scope.component_version && previous.evidence.some(item=>item!==reviewedEnvironment);
   const currentTool=toolReceipt && installed?.tools?.[tool[1]];
   const previousOnTarget=installed && (target===installed.environment || (target==="unspecified"&&priorEnvironment===installed.environment));
+  const review="hints" in detail?detail.hints.review:undefined;
+  const newProof=legacyConfirmation(previous) && review && (
+   (review.scenario && target===installed?.environment && current) ||
+   approved.has(JSON.stringify([card.component_id,card.id,card.revision,review.binding,detail.investigation.id])));
   const stale=installed &&
    detail.investigation.state==="processed" && detail.investigation.applicability==="investigated" &&
    previous && !["insufficient_evidence","superseded","obsolete"].includes(previous.verdict) &&
-   (afterInstallation || (toolReceipt ? (!currentTool || (currentTool.sha256!==tool[2] || currentTool.version!==previous.scope.component_version)) :
+   (afterInstallation || newProof || (toolReceipt ? (!currentTool || (currentTool.sha256!==tool[2] || currentTool.version!==previous.scope.component_version)) :
     (previousOnTarget && !!current && previous.scope.commit_sha!==current) ||
     (previous.verdict==="confirmed" && (!previousOnTarget || !current) && !scopedReceipt)));
   if (!waiting(detail) && !detail.investigation.check_only && !stale && !["running","outcome_unknown"].includes(detail.investigation.state)) continue;

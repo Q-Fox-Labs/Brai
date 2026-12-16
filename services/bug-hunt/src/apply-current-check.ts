@@ -2,7 +2,7 @@
 // ABOUTME: Совпадение группы, оценки сходства или класса не разрешает закрыть карточку.
 import {createHash} from "node:crypto";
 import {canonical} from "./contracts.js";
-import {resolvedTarget,validateInvestigation,type DiagnosticResult} from "./investigation-contract.js";
+import {currentEventSource,resolvedTarget,validateInvestigation,type DiagnosticResult} from "./investigation-contract.js";
 import type {CallTool} from "./investigation-batch.js";
 import type {ReviewHints,InstalledVersions} from "./current-review.js";
 
@@ -13,6 +13,12 @@ export interface CurrentCheck {
 }
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const currentCheckSource="bug-hunt:current-functional-check";
+
+/** SHA из старого заключения не указывает, где проверяли исходную операцию. */
+export function legacyConfirmation(result:DiagnosticResult|undefined) {
+ return result?.verdict==="confirmed" &&
+  !result.evidence.some(e=>e.source===currentCheckSource || e.source===currentEventSource);
+}
 
 function operationId(value:unknown) {
  const bytes=createHash("sha256").update(canonical(value)).digest().subarray(0,16);

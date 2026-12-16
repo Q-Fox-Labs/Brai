@@ -257,11 +257,20 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
    result:{...result,scope:{...result.scope,deployment_revision:"DEV@"+result.scope.commit_sha}},
    covered:[{id:historical.case_id,revision:oldEnvironmentCard.case.revision,binding:oldEnvironmentCard.hints.review.binding,previous_investigation_id:unsealed.investigation_id}]};
   const sameInstall={environment:"DEV",components:{hermes:result.scope.commit_sha}};
-  assert.equal((await applyCurrentCheck(invokeCurrent,sameVersion,sameInstall)).completed,1);
+  const invokeSame=(op,args)=>op==="list"?Promise.resolve({items:[oldEnvironmentCard.case]}):invokeCurrent(op,args);
+  const planSame=async check=>(await snapshotQueue(invokeSame,new Date(),undefined,sameInstall,[check])).review_sets;
+  const unrelated={...sameVersion,covered:[{...sameVersion.covered[0],binding:"0".repeat(64)}]};
+  assert.equal((await planSame(unrelated)).length,0);
+  const approvedPlan=await planSame(sameVersion);
+  assert.deepEqual(approvedPlan.flatMap(set=>set.members.map(m=>m.id)),[historical.case_id]);
+  const scheduled=new Set(approvedPlan.flatMap(set=>set.members.map(m=>m.id)));
+  assert.equal((await applyCurrentCheck(invokeCurrent,sameVersion,sameInstall,scheduled)).completed,1);
+  assert.equal((await planSame(sameVersion)).length,0);
   const rechecked=await store.readInvestigationCard(service,{case_id:historical.case_id});
   assert.notEqual(rechecked.investigation.id,unsealed.investigation_id);
   const repeatedProbe={...sameVersion,check_id:randomUUID(),covered:[{...sameVersion.covered[0],previous_investigation_id:rechecked.investigation.id}],
    result:{...sameVersion.result,evidence:[{...result.evidence[0],fact:"New attempt under identical conditions"}]}};
+  assert.equal((await planSame(repeatedProbe)).length,0);
   assert.equal((await applyCurrentCheck(invokeCurrent,repeatedProbe,sameInstall)).unavailable,1);
 
   assert.equal((await applyCurrentCheck(invokeCurrent,shared,currentInstallation)).completed,2);

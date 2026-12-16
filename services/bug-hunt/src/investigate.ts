@@ -91,7 +91,8 @@ async function main() {
    return;
   }
   if (action==="plan") {
-   const snapshot=await snapshotQueue(call,new Date(),input.case_ids,config.installation_queue===true?currentAuthority()?.installation:undefined);
+   const authority=config.installation_queue===true?currentAuthority():null;
+   const snapshot=await snapshotQueue(call,new Date(),input.case_ids,authority?.installation,authority?.checks);
    console.log(JSON.stringify({snapshot:{...snapshot,...(input.case_ids?{partial:true}:{})},windows:diagnosticWindows(snapshot)}));
    return;
   }
@@ -148,7 +149,7 @@ async function main() {
    });
    if(authority&&automatic){
     // Результат проверяем повторным чтением. Пропущенная или частично записанная группа не считается закрытой.
-    const after=await snapshotQueue(call,new Date(input.snapshot.as_of),[...planned],authority.installation);
+    const after=await snapshotQueue(call,new Date(input.snapshot.as_of),[...planned],authority.installation,authority.checks);
     const cycle=cycleSummary(input.snapshot.review_sets??[],after.review_sets??[],authority.installation,
      automatic.executed,outcome.failed+outcome.unresolved+outcome.blocked+currentChecks.failed+automatic.failed);
     const interrupted=Math.max(0,outcome.unresolved-(input.snapshot.outcome_unknown??0));

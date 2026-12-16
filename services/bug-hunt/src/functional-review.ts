@@ -5,7 +5,7 @@ import {createHash,randomUUID} from "node:crypto";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import type {Observation} from "./contracts.js";
-import {applyCurrentCheck,type CurrentCheck} from "./apply-current-check.js";
+import {applyCurrentCheck,legacyConfirmation,type CurrentCheck} from "./apply-current-check.js";
 import type {InstalledVersions,ReviewHints,ReviewSet} from "./current-review.js";
 import type {CallTool} from "./investigation-batch.js";
 import {reportTarget} from "./projection.js";
@@ -124,7 +124,9 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
     if(finding.state==="processed"){
      if(!own||own!==m.previous_investigation_id||m.installed_at!==hints.installed_at)continue;
      if(finding.applicability==="investigated"){
-      if(finding.result?.verdict==="superseded"||(!m.installed_at&&finding.result?.verdict!=="insufficient_evidence"&&finding.result?.scope.commit_sha===set.current_commit))continue;
+      if(finding.result?.verdict==="superseded")continue;
+      if(!m.installed_at && finding.result?.verdict!=="insufficient_evidence" &&
+         finding.result?.scope.commit_sha===set.current_commit && !legacyConfirmation(finding.result))continue;
      }else if(finding.applicability!=="exact"||finding.result?.scope.commit_sha===set.current_commit)continue;
     }else if(!["pending","failed","outcome_unknown"].includes(finding.state))continue;
     const key=JSON.stringify([hints.owner_scope,hints.scenario,hints.excluded?m.id:null]);

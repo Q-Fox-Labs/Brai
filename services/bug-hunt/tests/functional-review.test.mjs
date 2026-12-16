@@ -79,3 +79,30 @@ test('чтение Диалогов не смешивается с измене�
  const {checkReadonlyFailure}=await import('../dist/functional-review.js');
  assert.equal(await checkReadonlyFailure(Buffer.alloc(1),Buffer.from('throw Error()')),null);
 });
+
+test('встроенный сценарий уточняет старое подтверждение один раз при том же SHA',async()=>{
+ const {snapshotQueue}=await import('../dist/investigation-batch.js');
+ const row=member('owner'), prior=randomUUID(), sha=installed.components.hermes;
+ const card={id:row.id,revision:1,component_id:row.component,review_state:'new'};
+ const investigation={id:prior,state:'processed',applicability:'investigated',result:{
+  verdict:'confirmed',scope:{commit_sha:sha},evidence:[{source:'old',fact:'failure'}]}};
+ const call=async(op,args)=>{
+  if(op==='list')return {items:[card]};
+  if(op==='get')return {case:card,hints:{review:row},investigation};
+  if(op==='investigation_claim'){
+   assert.equal(args.previous_investigation_id,prior);
+   return {state:'running',case_id:card.id,case_revision:1,investigation_id:randomUUID()};
+  }
+  assert.equal(op,'investigation_complete');
+  investigation.id=args.investigation_id;
+  investigation.result=args.result;
+  return {state:'completed',case_id:card.id};
+ };
+ const plan=async()=> (await snapshotQueue(call,new Date(),undefined,installed)).review_sets;
+ const sets=await plan();
+ assert.equal(sets.length,1);
+ const outcome=await executeFunctionalReviews(call,sets,installed,async()=>({
+  verdict:'confirmed',description:'Сбой повторился',fact:'Исключение на установленном коде'}));
+ assert.equal(outcome.completed,1);
+ assert.deepEqual(await plan(),[]);
+});
