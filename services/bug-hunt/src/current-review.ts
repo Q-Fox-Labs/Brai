@@ -49,8 +49,16 @@ export function operationFamily(o:Observation):string|undefined {
  if(/\bweb_extract\b/iu.test(text)&&/\bsearch[-_ ]only\b/iu.test(text))return "web_extract:search-only";
  if(o.component_id==="dialogues"&&code&&/^HTTP_\d{3}$/.test(code)&&
     /\bdialogues_(?:exchange|context_ack)\b|\bMCP\b/iu.test(text))return "dialogues:mcp:"+code;
- if(!code||code==="UNKNOWN"||!/[A-Z0-9]/u.test(code))return;
+ // Нет кода ошибки — сравниваем точную операцию с ожидаемым результатом.
+ // Один лишь общий текст «сбой» не должен связывать разные действия.
+ if(!code||code==="UNKNOWN"||!/[A-Z0-9]/u.test(code))
+  return o.expected?.trim()?JSON.stringify([op,null,o.expected.normalize("NFKC").trim().replace(/\s+/gu," ")]):undefined;
  return JSON.stringify([op,code]);
+}
+
+/** Группа из интерфейса сохраняется. Для общей проверки выделяем совпадающие условия. */
+function condition(card:ReviewCase) {
+ return card.scenario ? ["scenario",card.scenario] : card.family ? ["operation",card.family] : null;
 }
 
 /** Сохраняет принятые группы и берёт только прямых соседей представителя. */
@@ -59,7 +67,7 @@ export function currentReviewSets(cases:ReviewCase[],installed?:InstalledVersion
  const byCase=new Map<string,ReviewCase[]>();
  for(const card of cases){
   const key=JSON.stringify([card.owner_scope,card.component,card.target,card.excluded?"excluded":"group",
-   card.excluded?card.id:card.group_id??card.id]);
+   card.excluded?card.id:card.group_id??card.id,condition(card),card.observed_target_hint]);
   const cluster=clusters.get(key)??[];
   cluster.push(card);
   clusters.set(key,cluster);
@@ -86,6 +94,8 @@ export function currentReviewSets(cases:ReviewCase[],installed?:InstalledVersion
    const other=byCase.get(id);
    if(!other||other===own||other[0].owner_scope!==card.owner_scope||other[0].component!==card.component||other[0].target!==card.target||
     other[0].excluded)continue;
+   if(JSON.stringify(condition(card))!==JSON.stringify(condition(other[0])) ||
+      (card.observed_target_hint && other[0].observed_target_hint && card.observed_target_hint!==other[0].observed_target_hint))continue;
    adjacent.get(own)!.add(other);
    adjacent.get(other)!.add(own);
   }

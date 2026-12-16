@@ -7,7 +7,7 @@ import type {RemediationInput} from "./operator.js";
 import {Fault,RequestContentConflict,canonical,type Principal,type Observation,type ReportInput,type GetInput,type ListInput} from "./contracts.js";
 import {enqueueProcessing} from "./processing-store.js";
 import {assertReviewTransition,type Store} from "./domain.js";
-import {functionalScenario} from "./functional-review.js";
+import {functionalScenario,reviewedScenario} from "./functional-review.js";
 import {currentCheckSource} from "./apply-current-check.js";
 import {operationFamily,reportTarget} from "./current-review.js";
 import {exactSignature,observedTargetHint,prepareExternalProjection} from "./projection.js";
@@ -686,7 +686,7 @@ export function createStore(pool:Pool,options:Options) {
     // Предыдущая проверка только выбирает сценарий. После установки повторяем его на новом пакете.
     let target=reportTarget(observation),scenario=functionalScenario(observation);
     const observed_target_hint=observedTargetHint(observation);
-    if((component_id==="dialogues" || component_id==="hermes") &&
+    if((component_id==="dialogues" || component_id==="hermes" || component_id==="agent") &&
        (target==="DEV" || target==="unspecified") && (!observed_target_hint || observed_target_hint==="DEV")){
      const history=await db.query(`${diagnosticRows} SELECT result,current_check FROM diagnostics
        WHERE owner_id=$2 AND case_id=$3 AND case_revision=$4 AND state='completed'
@@ -698,8 +698,7 @@ export function createStore(pool:Pool,options:Options) {
       if(seal && JSON.parse(seal.fact).environment==="DEV"){
        target="DEV";
        const source=evidence[0]?.source;
-       if((component_id==="dialogues" && source==="dialogues:mcp:readonly-unknown-outcome") ||
-          (component_id==="hermes" && source==="hermes:telegram:prepared-voice-join"))scenario=source;
+       scenario=reviewedScenario(component_id,source)??scenario;
       }
      }
     }

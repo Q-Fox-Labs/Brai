@@ -9,7 +9,7 @@ export const problemMembers = `, latest AS (
         EXISTS(SELECT FROM rechecks r WHERE r.id=d.id) AS recheck,
         d.result->>'verdict' AS verdict,d.result->'scope' AS scope,d.batch_id,d.current_check,
         CASE WHEN d.current_check IS NOT NULL AND (c.component_id,d.result->'evidence'->0->>'source') IN
-          (('hermes','hermes:telegram:prepared-voice-join'),('dialogues','dialogues:mcp:readonly-unknown-outcome'))
+          (('agent','admin:mixed-ordinary:compose-mode'),('agent','agent:read-state:parallel-open'),('hermes','hermes:telegram:prepared-voice-join'),('dialogues','dialogues:mcp:readonly-unknown-outcome'))
            AND NOT coalesce((SELECT excluded_from_auto FROM grouping_decision
             WHERE installation_id=c.installation_id AND owner_id=c.owner_id AND case_id=c.id ORDER BY revision DESC LIMIT 1),false)
           THEN md5(jsonb_build_array(c.installation_id,c.owner_id,c.component_id,d.result->'scope',

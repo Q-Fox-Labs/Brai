@@ -10,16 +10,36 @@ import type {InstalledVersions,ReviewHints,ReviewSet} from "./current-review.js"
 import type {CallTool} from "./investigation-batch.js";
 import {reportTarget} from "./projection.js";
 
+import {mixedJournal,mixedTool,checkMixedJournal} from "./operator-probe.js";
+import {checkAgentReadState,readStateScenario} from "./agent-read-probe.js";
+
 const voice="hermes:telegram:prepared-voice-join";
 const readFailure="dialogues:mcp:readonly-unknown-outcome";
-const components={[voice]:"hermes",[readFailure]:"dialogues"} as const;
+const components={[mixedJournal]:"agent",[readStateScenario]:"agent",[voice]:"hermes",[readFailure]:"dialogues"} as const;
 type Scenario=keyof typeof components;
 function registered(s:string):s is Scenario {return Object.hasOwn(components,s);}
+function scenarioForComponent(component:string,source:unknown):source is Scenario {
+ return typeof source==="string" && registered(source) && components[source]===component;
+}
+/** Только ранее проверенный материал из запечатанного расследования этой ревизии. */
+export function reviewedScenario(component:string,source:unknown):Scenario|undefined {
+ if(scenarioForComponent(component,source))return source;
+ if(component==="agent" && source==="functional-check:dev:agent-read-state")return readStateScenario;
+ if(component==="agent" && source==="functional-check:dev:mixed-ordinary")return mixedJournal;
+}
 type Receipt={verdict:"fixed"|"confirmed";description:string;fact:string};
 type Probe=(scenario:Scenario,installation:InstalledVersions)=>Promise<Receipt | null>;
 
 /** Определяет проверяемое утверждение внутри сервиса, без передачи текста в план. */
 export function functionalScenario(o:Observation):Scenario|undefined {
+ if(o.component_id==="agent" && reportTarget(o)==="DEV" && !o.steps?.trim() && !o.diagnostic_text?.trim() &&
+    !/\b(?:PROD|RELEASE)\b/iu.test([o.title,o.operation,o.expected,o.observed].join(" "))){
+  if(/^python3 -B -m unittest (?:-v )?test_mixed_ordinary(?:[.]py)?$/u.test(o.operation.trim()) &&
+     o.error_code==="UNPROTECTED_FILE" && o.observed.trim()==="umask 0002: compose.json UNPROTECTED_FILE" &&
+     o.expected.trim()==="umask 0002: test_mixed_ordinary OK")return mixedJournal;
+  if(o.error_code==="ERR_SQLITE_ERROR" && o.operation.trim()==="openReadState" &&
+     o.observed.trim()==="BEGIN IMMEDIATE: database is locked" && o.expected.trim()==="openReadState: OK")return readStateScenario;
+ }
  if(o.component_id==="dialogues" && !/\b(?:PROD|RELEASE)\b/u.test([o.title,o.operation,o.observed,o.steps,o.diagnostic_text].join(" ")) &&
     /^dialogues_exchange (?:action=)?(?:snapshot|read|page|history)$/u.test(o.operation.trim()) &&
     /^Исход записи не подтверждён(?:[.] Сначала прочитайте актуальный ход, сообщение по исходному ID либо версию саммари[.] Повтор при неизвестном исходе не выполнялся[.])?$/u.test(o.observed.trim()) &&
@@ -86,6 +106,12 @@ export async function checkReadonlyFailure(entry:Buffer,recovery:Buffer):Promise
 
 /** Путь к пакету берётся только из файла оператора установки. */
 export async function installedProbe(scenario:Scenario,installed:InstalledVersions):Promise<Receipt|null>{
+ if(scenario===mixedJournal)return checkMixedJournal(installed);
+ if(scenario===readStateScenario){
+  const dir=installed.payloads?.agent;
+  if(installed.environment!=="DEV"||!dir||!/^\/opt\/brai-components\/dev\/agent\/[a-f0-9]{64}$/.test(dir))return null;
+  return checkAgentReadState(await readFile(dir+"/services/agent/dist/read-state.js"));
+ }
  if(scenario===readFailure){
   const dir=installed.payloads?.dialogues;
   if(installed.environment!=="DEV"||!dir||!/^\/opt\/brai-components\/dev\/dialogues\/[a-f0-9]{64}$/.test(dir))return null;
@@ -104,14 +130,23 @@ export async function installedProbe(scenario:Scenario,installed:InstalledVersio
 
 /** Переиспользует один запуск, разделяя доказательства разных владельцев. */
 export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],installed:InstalledVersions,probe:Probe=installedProbe) {
- const groups=new Map<string,{scenario:Scenario;component:string;commit:string;covered:CurrentCheck["covered"]}>();
+ type Version={tool?:string;commit_sha?:string;scope:CurrentCheck["result"]["scope"]};
+ const groups=new Map<string,{scenario:Scenario;component:string;version:Version;covered:CurrentCheck["covered"]}>();
  const seen=new Set<string>();
  let failed=0;
  for(const set of sets){
-  if(set.target!==installed.environment||set.target!=="DEV"||!set.current_commit||
-      set.current_commit!==installed.components[set.component])continue;
+  if(set.target!==installed.environment||set.target!=="DEV")continue;
   for(const m of set.members){
    if(!m.scenario||!registered(m.scenario)||components[m.scenario]!==set.component||seen.has(m.id))continue;
+   let version:Version;
+   if(m.scenario===mixedJournal){
+    const receipt=installed.tools?.[mixedTool];
+    if(!receipt){failed++;continue;}
+    version={tool:mixedTool,scope:{component_version:receipt.version,deployment_revision:"DEV@tool:"+mixedTool+":"+receipt.sha256}};
+   }else{
+    if(!set.current_commit||set.current_commit!==installed.components[set.component])continue;
+    version={commit_sha:set.current_commit,scope:{commit_sha:set.current_commit}};
+   }
    seen.add(m.id);
    try {
     const row=await call("get",{case_id:m.id,limit:1});
@@ -123,14 +158,17 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
     const own=finding.applicability==="exact"?finding.prior_provisional_id:finding.id;
     if(finding.state==="processed"){
      if(!own||own!==m.previous_investigation_id||m.installed_at!==hints.installed_at)continue;
+     const prior=finding.result?.scope;
+     const sameVersion=version.tool ? prior?.deployment_revision===version.scope.deployment_revision &&
+      prior?.component_version===version.scope.component_version : prior?.commit_sha===version.commit_sha;
      if(finding.applicability==="investigated"){
       if(finding.result?.verdict==="superseded")continue;
       if(!m.installed_at && finding.result?.verdict!=="insufficient_evidence" &&
-         finding.result?.scope.commit_sha===set.current_commit && !legacyConfirmation(finding.result))continue;
-     }else if(finding.applicability!=="exact"||finding.result?.scope.commit_sha===set.current_commit)continue;
+         sameVersion && !legacyConfirmation(finding.result))continue;
+     }else if(finding.applicability!=="exact"||sameVersion)continue;
     }else if(!["pending","failed","outcome_unknown"].includes(finding.state))continue;
     const key=JSON.stringify([hints.owner_scope,hints.scenario,hints.excluded?m.id:null]);
-    const group=groups.get(key)??{scenario:m.scenario,component:set.component,commit:set.current_commit,covered:[]};
+    const group=groups.get(key)??{scenario:m.scenario,component:set.component,version,covered:[]};
     group.covered.push({id:m.id,revision:m.revision,binding:m.binding,...(finding.state==="processed"?{previous_investigation_id:own}:{})});
     groups.set(key,group);
    } catch {failed++;}
@@ -145,9 +183,9 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
    const proof=await probes.get(group.scenario);
    if(!proof){failed++;continue;}
    executed.add(group.scenario);
-   const {covered,component,commit}=group;
-   const result=await applyCurrentCheck(call,{check_id:randomUUID(),component,commit_sha:commit,environment:"DEV",covered,
-    result:{verdict:proof.verdict,description:proof.description,scope:{commit_sha:commit},
+   const {covered,component,version:{scope,...version}}=group;
+   const result=await applyCurrentCheck(call,{check_id:randomUUID(),component,...version,environment:"DEV",covered,
+    result:{verdict:proof.verdict,description:proof.description,scope,
      evidence:[{source:group.scenario,observed_at:new Date().toISOString(),fact:proof.fact}]}},installed);
    completed+=result.completed;
    checked++;

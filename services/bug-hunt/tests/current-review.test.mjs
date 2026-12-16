@@ -168,3 +168,16 @@ test("mixed environments need a separate operation binding to actual evidence",a
  await assert.rejects(applyCurrentCheck(worker({target:"unspecified",observed_target_hint:"PROD"}).call,check,manifest),/SCOPE_CHANGED/);
  assert.equal((await applyCurrentCheck(w.call,check,manifest)).completed,2);
 });
+
+test('a proposed match or old group cannot combine incompatible scenarios or unrelated operations',()=>{
+ const base={operation:'prepare platform',expected:'ready'};
+ const family=operationFamily(base);
+ assert.ok(family);
+ const rows=[item('p',{family,group_id:'prior',related:['other','tool']}),
+  item('p2',{family:operationFamily({...base,operation:' prepare   platform  '})}),
+  item('other',{family:operationFamily({...base,operation:'profile check'}),group_id:'prior'}),
+  item('tool',{family,scenario:'operator'}),item('sqlite',{family,scenario:'open',related:['tool']})];
+ const sets=currentReviewSets(rows);
+ assert.deepEqual(sets.map(s=>s.members.map(m=>m.id)).sort(),[['other'],['p','p2'],['sqlite'],['tool']]);
+ assert.deepEqual(sets,currentReviewSets(rows.reverse()));
+});

@@ -106,3 +106,63 @@ test('встроенный сценарий уточняет старое под
  assert.equal(outcome.completed,1);
  assert.deepEqual(await plan(),[]);
 });
+
+import {reviewedScenario} from '../dist/functional-review.js';
+import {checkAgentReadState} from '../dist/agent-read-probe.js';
+import {mixedTool,mixedJournal} from '../dist/operator-probe.js';
+const journal={component_id:'agent',title:'DEV smoke',operation:'python3 -B -m unittest test_mixed_ordinary',
+ expected:'umask 0002: test_mixed_ordinary OK',observed:'umask 0002: compose.json UNPROTECTED_FILE',error_code:'UNPROTECTED_FILE'};
+test('qualifies a specific operation or an approved older probe, never an arbitrary name',async()=>{
+ assert.equal(functionalScenario(journal),mixedJournal);
+ assert.equal(reviewedScenario('agent','functional-check:dev:mixed-ordinary'),mixedJournal);
+ assert.equal(reviewedScenario('hermes','functional-check:dev:mixed-ordinary'),undefined);
+ assert.equal(reviewedScenario('agent','other'),undefined);
+ for(const change of [{title:'RELEASE'}, {steps:'alternate'}, {error_code:'FILE'}, {operation:journal.operation+' other'}])
+  assert.equal(functionalScenario({...journal,...change}),undefined);
+ const agent={title:'DEV',component_id:'agent',operation:'openReadState',error_code:'ERR_SQLITE_ERROR',
+  observed:'BEGIN IMMEDIATE: database is locked',expected:'openReadState: OK'};
+ assert.equal(functionalScenario(agent),reviewedScenario('agent','functional-check:dev:agent-read-state'));
+ assert.ok(functionalScenario(agent));
+ assert.equal(await checkAgentReadState(Buffer.from('throw Error()')),null);
+ assert.equal(await installedProbe(functionalScenario(agent),{...installed,payloads:{agent:'/tmp/agent'}}),null);
+ assert.equal(await installedProbe(mixedJournal,installed),null);
+});
+
+test('operator check retries after failure and tracks the tool independently from the reported component',async()=>{
+ const {snapshotQueue}=await import('../dist/investigation-batch.js');
+ const row=member('owner',{component:'agent',scenario:mixedJournal});
+ const card={id:row.id,component_id:'agent',revision:1,review_state:'new',registered_at:new Date().toISOString()};
+ const receipt={sha256:'f'.repeat(64),version:'tested'};
+ const installation={environment:'DEV',components:{agent:'1'.repeat(40)},tools:{[mixedTool]:receipt}};
+ let finding={state:'processed',applicability:'investigated',id:randomUUID(),result:{verdict:'confirmed',
+  scope:{commit_sha:'2'.repeat(40)},evidence:[{source:'functional-check:dev:mixed-ordinary'},{source:'bug-hunt:current-functional-check',fact:'{"environment":"DEV"}'}]}};
+ let writes=0;
+ const call=async(op,args)=>{
+  if(op==='list')return {items:[card]};
+  if(op==='get')return {case:card,hints:{review:row},investigation:finding};
+  if(op==='investigation_claim'){
+   writes++;
+   assert.equal(args.previous_investigation_id,finding.id);
+   assert.equal(args.current_check.commit_sha,undefined);
+   assert.equal(args.current_check.tool_revision,'DEV@tool:'+mixedTool+':'+receipt.sha256);
+   return {state:'running',case_id:card.id,case_revision:1,investigation_id:randomUUID()};
+  }
+  assert.equal(op,'investigation_complete');
+  finding={...finding,id:args.investigation_id,result:args.result};
+  return {state:'completed',case_id:card.id};
+ };
+ const plan=async()=> (await snapshotQueue(call,new Date(),undefined,installation)).review_sets;
+ const run=async probe=>executeFunctionalReviews(call,await plan(),installation,probe);
+ assert.equal((await run(async()=>null)).failed,1);
+ assert.equal(writes,0);
+ const success=()=>Promise.resolve({fact:'mode and control',verdict:'confirmed',description:'Failure'});
+ assert.equal((await run(success)).completed,1);
+ installation.components.agent='3'.repeat(40);
+ assert.deepEqual(await plan(),[]);
+ assert.equal((await run(()=>assert.fail())).executed,0);
+ receipt.sha256='a'.repeat(64);
+ assert.equal((await run(success)).completed,1);
+ delete installation.tools[mixedTool];
+ assert.equal((await run(()=>assert.fail())).failed,1);
+ assert.equal(writes,2);
+});

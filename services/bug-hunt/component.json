@@ -78,6 +78,8 @@
       "services/bug-hunt/src/investigation-batch.ts",
       "services/bug-hunt/src/current-review.ts",
       "services/bug-hunt/src/functional-review.ts",
+      "services/bug-hunt/src/agent-read-probe.ts",
+      "services/bug-hunt/src/operator-probe.ts",
       "services/bug-hunt/src/current-authority.ts",
       "services/bug-hunt/src/apply-current-check.ts",
       "services/bug-hunt/src/investigate.ts",

@@ -622,5 +622,35 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
    for(const item of items)assert.equal((await store.readProblemFinding(reviewer,
     {problem_id,investigation_id:item.investigation_id})).id,item.investigation_id);
   }
+  // Старое подтверждение относилось к оператору, но имело SHA приложения.
+  const oldJournal=await store.report(principal,{request_id:randomUUID(),observation:{title:"Local fixture",
+   component_id:"agent",operation:"unit test",expected:"ok",observed:"mode error"}},noEvidence);
+  const oldCard=await store.readInvestigationCard(service,{case_id:oldJournal.case_id});
+  const journalProof={...shared,component:"agent",check_id:randomUUID(),
+   result:{...shared.result,evidence:[{...result.evidence[0],source:"functional-check:dev:mixed-ordinary"}]},
+   covered:[{id:oldCard.case.id,revision:oldCard.case.revision,binding:oldCard.hints.review.binding}]};
+  assert.equal((await applyCurrentCheck(invokeCurrent,journalProof,{environment:"DEV",components:{agent:currentCommit}})).completed,1);
+  const newJournal=await store.report(principal,{request_id:randomUUID(),observation:{component_id:'agent',title:'DEV smoke',
+   operation:'python3 -B -m unittest test_mixed_ordinary',error_code:'UNPROTECTED_FILE',
+   expected:'umask 0002: test_mixed_ordinary OK',observed:'umask 0002: compose.json UNPROTECTED_FILE'}},noEvidence);
+  const journalIds=[oldJournal.case_id,newJournal.case_id];
+  const listJournal=(op,args)=>op==="list"?store.listInvestigationQueue(service,args):invokeCurrent(op,args);
+  const live={environment:'DEV',components:{agent:'b'.repeat(40)},tools:{'brai-dev-mixed':{sha256:'d'.repeat(64),version:'fixture'}}};
+  const planJournal=async()=> (await snapshotQueue(listJournal,new Date(),journalIds,live)).review_sets;
+  const {executeFunctionalReviews}=await import('../../dist/functional-review.js');
+  const journalPlan=await planJournal();
+  assert.equal(journalPlan.flatMap(g=>g.members).length,2);
+  const runJournal=await executeFunctionalReviews(listJournal,journalPlan,live,async()=>({
+   verdict:'confirmed',fact:'UMASK of compose.json',description:'fixture permissions'}));
+  assert.deepEqual(runJournal,{completed:2,executed:1,checked:1,failed:0});
+  live.components.agent='e'.repeat(40);
+  assert.deepEqual(await planJournal(),[]);
+  const journalProblems=(await store.operatorProblems(reviewer,{action:'problems',limit:100})).items;
+  const journalProblem=journalProblems.find(p=>p.title==='DEV smoke');
+  assert.equal(journalProblem?.member_count,2);
+  const reports=(await store.operatorProblems(reviewer,{action:'problem-cases',problem_id:journalProblem.id})).items;
+  assert.deepEqual(new Set(reports.map(c=>c.id)),new Set(journalIds));
+  assert.equal(new Set(reports.map(c=>c.investigation_id)).size,2);
+  assert.ok((await store.problemTask(reviewer,{problem_id:journalProblem.id})).task_id);
  } finally {await Promise.all([owner.end(),app.end()]);}
 });
