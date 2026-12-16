@@ -96,6 +96,7 @@ function ProblemDetail({id,request,refresh,onBack,onOpen,locked}: {id: string;re
     <h3>Исходные заявки и расследования</h3>
     <ul className="bh-problem-members">{page?.items.map(m => <li key={m.id}>
       <strong>{m.title}</strong>
+      {m.verdict==="recheck" && <small>На перепроверке · прежний вывод сохранён в истории</small>}
       <small>{sources[m.source] ?? m.source} · {m.component_id} · {formatDate(m.updated_at)}</small>
       {m.scope?.commit_sha && <small>Проверенная версия <code title={m.scope.commit_sha}>{m.scope.commit_sha.slice(0,12)}</code></small>}
       <div className="bh-actions"><Button variant="outline" disabled={locked} onClick={() => onOpen(m.id)}>Исходная заявка</Button>
@@ -150,7 +151,7 @@ function ProblemBrief({id,request}: {id:string;request:BugHuntRequest}) {
       setTask(value);setLegacy(false);
     }).catch((failure:Error)=>{
       if(controller.signal.aborted)return;
-      if(failure instanceof BugHuntError && ["INVALID_ARGUMENT","NOT_FOUND"].includes(failure.code))setLegacy(true);
+      if(failure instanceof BugHuntError && failure.code==="INVALID_ARGUMENT")setLegacy(true);
       else setError(failure.message);
     });
     return ()=>controller.abort();
@@ -198,6 +199,10 @@ function ProblemBrief({id,request}: {id:string;request:BugHuntRequest}) {
         lines.push("",m.title, "Исходная заявка "+url.href,"Регистрация "+m.report_id,
           "Источник "+(sources[m.source]??m.source)+" · "+m.component_id);
         if(!m.investigation_id) continue;
+        if(m.verdict==="recheck"){
+          lines.push("На перепроверке. Прежнее заключение исключено из поручения.");
+          continue;
+        }
         const finding=await readFinding(m,id,request,controller.signal);
         lines.push("Расследование "+m.investigation_id,verdicts[finding.verdict]??finding.verdict,
           finding.description,...Object.entries(finding.scope).map(([k,v])=>k+" = "+v),
@@ -254,7 +259,7 @@ function Finding({member,problemId,request}: {member: Member;problemId: string;r
   }, [problemId, member.id, member.investigation_id, member.verdict, request, retry]);
   if (error) return <div><p role="alert">{error}</p><Button variant="outline" onClick={() => setRetry(n => n+1)}>Повторить</Button></div>;
   if (!value) return <p role="status">Загружаем заключение…</p>;
-  return <section className="bh-card-section"><h4>{verdicts[value.verdict] ?? value.verdict}</h4>
+  return <section className="bh-card-section"><h4>{member.verdict==="recheck"?"Предыдущий вывод · на перепроверке":verdicts[value.verdict] ?? value.verdict}</h4>
     <p className="bh-text">{value.description}</p>
     {Object.values(value.scope).length > 0 && <p>Проверенная версия · {Object.values(value.scope).join(" · ")}</p>}
     <ul className="bh-bullets">{value.evidence.map((e,i) => <li key={i}><p className="bh-text">{investigationFact(e)}</p><small>{e.source} · {formatDate(e.observed_at)}</small></li>)}</ul>

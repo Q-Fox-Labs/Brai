@@ -579,16 +579,14 @@ export function createStore(pool:Pool,options:Options) {
     const anchor=await remediationAnchor(db,card);
     const destination={...card,id:anchor.id};
     const existing=await remediationState(db,destination,true);
-    if (input.action==="prepare") {
-     if (existing && !anchor.grouped) {
-      if (existing.investigation_id!==input.investigation_id || (input.priority && input.priority!==existing.priority)) throw new Fault("REVISION_CONFLICT");
-      return {task_id:existing.task_id,case_id:card.id,state:existing.state};
-     }
-     const report=await db.query("SELECT observation FROM report WHERE installation_id=$1 AND owner_id=$2 AND case_id=$3 ORDER BY registered_at,id LIMIT 1",[installationId,card.owner_id,card.id]);
-     const finding:Record<string,any>=await investigation(db,card,report.rows[0].observation);
-     if (card.review_state==="archived" || finding.recheck || !finding.result || finding.result.verdict!=="confirmed" ||
-       (!finding.result.evidence.some((item:{source:string})=>item.source===currentCheckSource) && Object.keys(reportedVersions(report.rows[0].observation)).length>0 && !matchesInvestigatedVersion(report.rows[0].observation,finding.result)) ||
-       !finding.result.evidence.length || finding.id!==input.investigation_id) throw new Fault("REVISION_CONFLICT");
+    const report=await db.query("SELECT observation FROM report WHERE installation_id=$1 AND owner_id=$2 AND case_id=$3 ORDER BY registered_at,id LIMIT 1",[installationId,card.owner_id,card.id]);
+    const finding:Record<string,any>=await investigation(db,card,report.rows[0].observation);
+    if (card.review_state==="archived" || finding.recheck || !finding.result || finding.result.verdict!=="confirmed" ||
+      (!finding.result.evidence.some((item:{source:string})=>item.source===currentCheckSource) && Object.keys(reportedVersions(report.rows[0].observation)).length>0 && !matchesInvestigatedVersion(report.rows[0].observation,finding.result)) ||
+      !finding.result.evidence.length ||
+      (input.action==="prepare" && finding.id!==input.investigation_id) ||
+      (existing && !anchor.grouped && existing.investigation_id!==finding.id)) throw new Fault("REVISION_CONFLICT");
+    if(input.action==="prepare"){
      if(existing){
       if(input.priority && input.priority!==existing.priority)throw new Fault("REVISION_CONFLICT");
       return {task_id:existing.task_id,case_id:card.id,state:existing.state};
@@ -615,7 +613,15 @@ export function createStore(pool:Pool,options:Options) {
    return transaction(async db=>{
     const card=await lookup(db,p,caseId);
     const anchor=await remediationAnchor(db,card);
-    return remediationState(db,{...card,id:anchor.id},includePriority);
+    const task=await remediationState(db,{...card,id:anchor.id},includePriority);
+    if(task?.state==="prepared"){
+     const result=await db.query("SELECT observation FROM report WHERE installation_id=$1 AND owner_id=$2 AND case_id=$3 ORDER BY registered_at,id LIMIT 1",[installationId,card.owner_id,card.id]);
+     const finding:Record<string,any>=await investigation(db,card,result.rows[0].observation);
+     if(card.review_state==="archived" || ("recheck" in finding && finding.recheck) ||
+       !("result" in finding) || finding.result?.verdict!=="confirmed" ||
+       (!anchor.grouped && task.investigation_id!==finding.id))return null;
+    }
+    return task;
    },true);
   },
   async investigationForReport(p:Principal,caseId:string,input:ReportInput) {
@@ -662,10 +668,30 @@ export function createStore(pool:Pool,options:Options) {
     const group=grouping.rows[0],labels={...group.labels,...group.override};
     const family=operationFamily(observation);
     const finding=await investigation(db,row,observation,true);
+    // Предыдущая проверка только выбирает сценарий. После установки повторяем его на новом пакете.
+    let target=reportTarget(observation),scenario=functionalScenario(observation);
+    const observed_target_hint=observedTargetHint(observation);
+    if((component_id==="dialogues" || component_id==="hermes") &&
+       (target==="DEV" || target==="unspecified") && (!observed_target_hint || observed_target_hint==="DEV")){
+     const history=await db.query(`${diagnosticRows} SELECT result,current_check FROM diagnostics
+       WHERE owner_id=$2 AND case_id=$3 AND case_revision=$4 AND state='completed'
+       ORDER BY created_at DESC,id DESC LIMIT 1`,[installationId,row.owner_id,id,revision]);
+     const previous=history.rows[0];
+     if(previous?.current_check){
+      const evidence=previous.result.evidence;
+      const seal=evidence.find((item:{source:string})=>item.source===currentCheckSource);
+      if(seal && JSON.parse(seal.fact).environment==="DEV"){
+       target="DEV";
+       const source=evidence[0]?.source;
+       if((component_id==="dialogues" && source==="dialogues:mcp:readonly-unknown-outcome") ||
+          (component_id==="hermes" && source==="hermes:telegram:prepared-voice-join"))scenario=source;
+      }
+     }
+    }
     const review={...("installed_at" in finding&&finding.installed_at?{installed_at:finding.installed_at}:{}),...(family?{family:createHmac("sha256",cursorKey).update(canonical(["review-family",installationId,row.owner_id,family])).digest("hex")}:{}),
-     scenario:functionalScenario(observation),owner_scope:createHmac("sha256",cursorKey).update(canonical(["current-review",installationId,row.owner_id])).digest("hex"),
+     scenario,owner_scope:createHmac("sha256",cursorKey).update(canonical(["current-review",installationId,row.owner_id])).digest("hex"),
      binding:createHmac("sha256",cursorKey).update(canonical(["review-report",installationId,row.owner_id,id,revision,observation])).digest("hex"),
-     target:reportTarget(observation),observed_target_hint:observedTargetHint(observation),source:row.source,group_id:group.group_id,excluded:group.excluded,related:group.related,
+     target,observed_target_hint,source:row.source,group_id:group.group_id,excluded:group.excluded,related:group.related,
      suspected_type:labels.suspected_type??null,suspected_impact:labels.suspected_impact??null};
     return {case:{id,component_id,review_state,revision},hints:{review,...(group.has_correction?{has_correction:true}:{}),
      ...(reference?{contract_ref:reference}:{}),

@@ -130,6 +130,15 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   const installed={action:"installed",request_id:randomUUID(),case_id:receipt.case_id,task_id:task.task_id,
    change_ref:"fixture-change",installed_version:"fixture-release",verification:"Read now returns ready on the installed fixture."};
   await assert.rejects(store.remediation(reviewer,{...installed,task_id:randomUUID()}),{code:"REVISION_CONFLICT"});
+  const recheckCycle=randomUUID();
+  await store.recordInvestigationCycle(service,{...page,request_id:randomUUID(),cycle_id:recheckCycle});
+  await store.recordInvestigationCycle(service,{...cycle,request_id:recheckCycle});
+  assert.equal(await store.readRemediation(principal,receipt.case_id),null);
+  assert.equal(await store.readRemediation(principal,second.case_id),null);
+  await assert.rejects(store.remediation(reviewer,{...prepare,request_id:randomUUID()}),{code:"REVISION_CONFLICT"});
+  await assert.rejects(store.remediation(reviewer,{...installed,request_id:randomUUID()}),{code:"REVISION_CONFLICT"});
+  await store.recordInvestigationCycle(service,{...cycle,request_id:randomUUID()});
+  assert.equal((await store.readRemediation(principal,receipt.case_id)).task_id,task.task_id);
   await store.remediation(reviewer,installed);
   assert.equal((await store.remediation(reviewer,installed)).replayed,true);
   assert.equal((await store.readRemediation(principal,receipt.case_id)).installation.installed_version,"fixture-release");

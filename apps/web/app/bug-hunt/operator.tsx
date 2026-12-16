@@ -102,7 +102,7 @@ export function Remediation({detail,userId,reviewer,request}:{detail:Detail;user
   <h3>Поручение на исправление</h3>
   {error && <p role="alert" className="bh-error">{error}</p>}
   {error && <Button variant="outline" onClick={()=>setRefresh(n=>n+1)}>Сверить состояние</Button>}
-  {busy ? <p role="status">Загружаем поручение…</p> : task ? <>
+  {busy ? <p role="status">Загружаем поручение…</p> : detail.investigation?.recheck && task?.state!=="installed" ? <p>Дождитесь повторной проверки исходного действия.</p> : task ? <>
    <p>{task.state==="installed"?"Исправление проверено оператором на установленной версии.":"Поручение готово. Передайте его исполнителю для отдельного запуска."}</p>
    <p>Приоритет исправления — {priorityText}.</p>
    <Button variant="outline" onClick={()=>downloadAssignment(task,priorityText)}>Скачать поручение с доказательствами</Button>

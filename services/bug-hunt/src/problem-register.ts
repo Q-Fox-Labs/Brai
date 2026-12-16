@@ -67,8 +67,8 @@ export const problemMembers = `, latest AS (
 ), problems AS (
  SELECT owner_id,problem_id, count(*)::int AS member_count,
    count(*) FILTER (WHERE verdict='confirmed' AND review_state<>'archived' AND NOT recheck)::int AS confirmed_count,
-   (array_agg(coalesce(explanation,title) ORDER BY (explanation IS NOT NULL) DESC,registered_at DESC,id DESC)
-     FILTER (WHERE verdict='confirmed' AND review_state<>'archived' AND NOT recheck))[1] AS title,
+   (array_agg(coalesce(explanation,title) ORDER BY recheck,(explanation IS NOT NULL) DESC,registered_at DESC,id DESC)
+     FILTER (WHERE verdict='confirmed' AND review_state<>'archived'))[1] AS title,
    overlay(overlay(md5(coalesce(string_agg(investigation_id::text,',' ORDER BY investigation_id)
      FILTER (WHERE verdict='confirmed' AND review_state<>'archived' AND NOT recheck),
      string_agg(investigation_id::text,',' ORDER BY investigation_id) FILTER (WHERE verdict='confirmed' AND review_state<>'archived'))) placing '3' from 13 for 1) placing '8' from 17 for 1)::uuid AS task_id,
@@ -86,7 +86,7 @@ export const problemListQuery = `SELECT problem_id AS id,title,member_count,conf
   AND done.request_id=p.task_id::text) AND ($3::timestamptz IS NULL OR (updated_at,problem_id)<($3::timestamptz,$4::uuid))
  ORDER BY updated_at DESC,problem_id DESC LIMIT $5`;
 
-export const problemCasesQuery = `SELECT m.id,m.title,p.title AS problem_title,m.source,m.component_id,m.investigation_id,m.verdict,
+export const problemCasesQuery = `SELECT m.id,m.title,p.title AS problem_title,m.source,m.component_id,m.investigation_id,CASE WHEN m.recheck THEN 'recheck' ELSE m.verdict END AS verdict,
  m.scope,date_trunc('milliseconds',m.registered_at) AS updated_at,r.id AS report_id
  FROM members m JOIN problems p USING (owner_id,problem_id)
  JOIN LATERAL (SELECT id FROM report WHERE (installation_id,owner_id,case_id)=($1,m.owner_id,m.id) ORDER BY registered_at,id LIMIT 1) r ON true

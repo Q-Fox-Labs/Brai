@@ -371,7 +371,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "state": {"enum": ["pending", "running", "failed", "processed", "unavailable"]},
+        "state": {"enum": ["pending", "running", "failed", "processed", "unavailable", "outcome_unknown"]},
+        "recheck": {"type": "boolean"},
         "applicability": {"enum": ["none", "similar", "exact", "investigated"]},
         "id": {"type": "string", "format": "uuid"},
         "case_id": {"type": "string", "format": "uuid"},

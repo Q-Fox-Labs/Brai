@@ -130,7 +130,7 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   if ("hints" in detail && detail.hints.review) {
    reviewCases.push({...detail.hints.review,previous_investigation_id:stale?detail.investigation.id:provisionalId(detail),id:card.id,revision:detail.case.revision,component:card.component_id});
   }
-  if(stale||!waiting(detail))continue;
+  if(stale||afterInstallation||!waiting(detail))continue;
   // Без старого ID операции просмотр исторического журнала не даст привязанного свидетельства.
   if (provisionalId(detail) && detail.investigation.applicability!=="exact" && "hints" in detail && (!detail.hints.correlation_id || !detail.hints.error_code)) continue;
   const observedAt="hints" in detail?detail.hints.client_occurred_at:detail.report.observation.client_occurred_at;
@@ -214,7 +214,7 @@ export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticB
   const target="hints" in detail?detail.hints.review?.target:undefined;
   const hints="hints" in detail?detail.hints:undefined;
   const localTarget=target===installed?.environment;
-  if(installed && (!version || (!localTarget && target!=="unspecified")))return "skipped";
+  if(hints?.review?.installed_at || (installed && (!version || (!localTarget && target!=="unspecified"))))return "skipped";
   const known=detail.investigation.applicability==="exact" && detail.investigation.result &&
    (!installed || (localTarget && detail.investigation.result.scope.commit_sha===version)) && detail.investigation.result;
   const hasProjection="hints" in detail?detail.hints.has_projection:

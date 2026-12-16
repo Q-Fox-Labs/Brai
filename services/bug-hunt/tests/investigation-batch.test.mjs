@@ -255,4 +255,8 @@ test('подтверждённый контур события не теряет
  assert.equal((await pass("2".repeat(40))).review_sets.length,1);
  review.installed_at=new Date().toISOString();
  assert.equal((await pass(sha)).review_sets.length,1);
+ Object.assign(finding,{state:"failed",applicability:"none",result:undefined});
+ const retry=await pass(sha);
+ assert.equal(retry.review_sets.length,1);
+ assert.equal(retry.candidates.length,0);
 });
