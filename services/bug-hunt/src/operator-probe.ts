@@ -62,3 +62,71 @@ export async function checkMixedJournal(installed:InstalledVersions) {
   description:"Тест журнала смешанного выпуска создаёт compose.json с правом записи для группы при umask 0002. Проверка оператора отклоняет файл. При umask 0077 проверка проходит.",
   fact:JSON.stringify({operation:"test_mixed_ordinary",synthetic:true,sha256:tool.sha256,umask:["0077","0002","0077"],results})};
 }
+
+export const dependencyScenario="admin:hermes:legacy-dependencies";
+export const lifecycleTool="hermes-lifecycle";
+
+export function scenarioTool(scenario?:string) {
+ if(scenario===mixedJournal)return mixedTool;
+ if(scenario===dependencyScenario)return lifecycleTool;
+}
+
+// Две проверенные функции установленного оператора. Подменяем только источник готового SDK.
+// При любом изменении программы новую реализацию требуется квалифицировать заново.
+const dependencyMethods=`def dependency_paths(config):
+    """Вернуть только уже допущенные software_inputs пути общих зависимостей."""
+    result = {'python': str(Path(config['python']).parent.parent),
+              'sitePackages': config['sitePackages']}
+    if config.get('nativeSourceReceipt'):
+        import native_source
+        native = native_source.admit(config['nativeSourceReceipt'], runtime_root=config['runtimeRoot'])
+        # Old accepted generations bound only Python/sitePackages, even when
+        # their native receipt already contained the larger tool store.
+        guest_browser = Path(config['runtimeRoot']) / 'services/hermes/identity/guest_browser.py'
+        if 'toolStore' in native['paths'] and guest_browser.is_file():
+            result['toolStore'] = native['paths']['toolStore']
+    return result
+def check_shared_dependencies(config, marker):
+    """Проверить привязку общего набора; старые самостоятельные копии допустимы."""
+    if 'sharedDependencies' in marker and marker['sharedDependencies'] != dependency_paths(config):
+        raise ValueError('Shared dependency binding changed')
+`;
+const dependencyFixture=`import hashlib, json, sys, tempfile, types
+from pathlib import Path
+source=sys.argv[1]
+if hashlib.sha256(source.encode()).hexdigest()!=sys.argv[2]:
+    raise ValueError("UNQUALIFIED_SOURCE")
+sys.modules['native_source']=types.SimpleNamespace(admit=lambda *args,**kwargs:{'paths':{'toolStore':'/tools'}})
+scope={'Path':Path}
+exec(source,scope)
+with tempfile.TemporaryDirectory() as root:
+    config={'runtimeRoot':root,'python':'/python/bin/python','sitePackages':'/site','nativeSourceReceipt':True}
+    guest=Path(root)/'services/hermes/identity/guest_browser.py'
+    marker={'sharedDependencies':{'python':'/python','sitePackages':'/site'}}
+    def check():
+        try:
+            scope['check_shared_dependencies'](config,marker)
+            return True
+        except ValueError as e:
+            if str(e)!='Shared dependency binding changed':
+                raise
+            return False
+    legacy=check()
+    guest.parent.mkdir(parents=True)
+    guest.touch()
+    wrong=check()
+    marker['sharedDependencies']['toolStore']='/tools'
+    print(json.dumps([legacy,wrong,check()]))
+`;
+
+export async function checkDependencies(installed:InstalledVersions) {
+ const tool=installed.tools?.[lifecycleTool];
+ if(installed.environment!=="DEV"||tool?.sha256!=="4594ea2e4b3018283c3dc4262e93e5d9e30e5c78fa7bccb32f174a242edd47b7")return null;
+ const methods="c0780d995e6b7097a4e9afe81c12b21fc6d99b379cec25a1041a2a6089eb9b96";
+ const {stdout}=await promisify(execFile)("/usr/bin/python3",["-I","-S","-B","-c",dependencyFixture,dependencyMethods,methods],{env:{}});
+ const results=JSON.parse(stdout);
+ if(JSON.stringify(results)!=="[true,false,true]")return null;
+ return {verdict:"fixed" as const,
+  description:"Прежний пакет Hermes с привязкой Python и sitePackages проходит проверку. Для нового пакета с гостевым браузером установщик требует toolStore и принимает привязку с этим полем.",
+  fact:JSON.stringify({operation:"check_shared_dependencies",synthetic:true,operator:tool.sha256,methods,legacy:true,missingToolStore:false,current:true})};
+}

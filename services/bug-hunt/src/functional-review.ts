@@ -10,12 +10,14 @@ import type {InstalledVersions,ReviewHints,ReviewSet} from "./current-review.js"
 import type {CallTool} from "./investigation-batch.js";
 import {reportTarget} from "./projection.js";
 
-import {mixedJournal,mixedTool,checkMixedJournal} from "./operator-probe.js";
+import {checkOverlay,matchesOverlay,platformOverlay} from "./hermes-platform-probe.js";
+import {mixedJournal,dependencyScenario,checkDependencies,scenarioTool,checkMixedJournal} from "./operator-probe.js";
 import {checkAgentReadState,readStateScenario} from "./agent-read-probe.js";
 
 const voice="hermes:telegram:prepared-voice-join";
 const readFailure="dialogues:mcp:readonly-unknown-outcome";
-const components={[mixedJournal]:"agent",[readStateScenario]:"agent",[voice]:"hermes",[readFailure]:"dialogues"} as const;
+const admission="hermes:sdk2:active-admission";
+const components={[admission]:"hermes",[dependencyScenario]:"hermes",[platformOverlay]:"hermes",[mixedJournal]:"agent",[readStateScenario]:"agent",[voice]:"hermes",[readFailure]:"dialogues"} as const;
 type Scenario=keyof typeof components;
 function registered(s:string):s is Scenario {return Object.hasOwn(components,s);}
 function scenarioForComponent(component:string,source:unknown):source is Scenario {
@@ -27,11 +29,25 @@ export function reviewedScenario(component:string,source:unknown):Scenario|undef
  if(component==="agent" && source==="functional-check:dev:agent-read-state")return readStateScenario;
  if(component==="agent" && source==="functional-check:dev:mixed-ordinary")return mixedJournal;
 }
-type Receipt={verdict:"fixed"|"confirmed";description:string;fact:string};
+type Receipt={observed_at?:string;verdict:"fixed"|"confirmed";description:string;fact:string};
 type Probe=(scenario:Scenario,installation:InstalledVersions)=>Promise<Receipt | null>;
 
 /** Определяет проверяемое утверждение внутри сервиса, без передачи текста в план. */
 export function functionalScenario(o:Observation):Scenario|undefined {
+ if(matchesOverlay(o))return platformOverlay;
+ if(o.component_id==="hermes" && reportTarget(o)==="DEV" &&
+    !/\b(?:RELEASE|PROD)\b/iu.test([o.observed,o.expected,o.title,o.steps,o.diagnostic_text].join(" "))){
+  if(o.error_code==="Shared dependency binding changed" &&
+     /check_shared_dependencies\b/u.test(o.observed) && /\btoolStore\b/u.test(o.observed) &&
+     /python\/sitePackages/u.test(o.observed) && /прежн/iu.test(o.observed) &&
+     /^Прежнее принятое окружение проверяется по собственному точному контракту, затем устанавливается новое[.]?$/u.test(o.expected.trim()) &&
+     /^Повторный штатный release после подготовки полного native admission$/u.test(o.operation.trim()))return dependencyScenario;
+  if(o.error_code==="IDENTITY_NATIVE_NEW_ADMISSION_REQUIRED" &&
+     /\bphase=start, component=hermes\b/u.test(o.observed) &&
+     /native-source -> IDENTITY_NATIVE_NEW_ADMISSION_REQUIRED\b/u.test(o.observed) &&
+     /^Hermes переключается на принятый новый компонент после подготовки SDK[.]?$/u.test(o.expected.trim()) &&
+     /^Штатный (?:Codeworks )?release принятой версии ролей пользователя$/u.test(o.operation.trim()))return admission;
+ }
  if(o.component_id==="agent" && reportTarget(o)==="DEV" && !o.steps?.trim() && !o.diagnostic_text?.trim() &&
     !/\b(?:PROD|RELEASE)\b/iu.test([o.title,o.operation,o.expected,o.observed].join(" "))){
   if(/^python3 -B -m unittest (?:-v )?test_mixed_ordinary(?:[.]py)?$/u.test(o.operation.trim()) &&
@@ -107,6 +123,16 @@ export async function checkReadonlyFailure(entry:Buffer,recovery:Buffer):Promise
 /** Путь к пакету берётся только из файла оператора установки. */
 export async function installedProbe(scenario:Scenario,installed:InstalledVersions):Promise<Receipt|null>{
  if(scenario===mixedJournal)return checkMixedJournal(installed);
+ if(scenario===dependencyScenario)return checkDependencies(installed);
+ if(scenario===admission){
+  const proof=installed.native_admission;
+  if(installed.environment!=="DEV" || !proof || !/^[a-f0-9]{40}$/.test(proof.commit) ||
+    installed.components.hermes!==proof.commit || ![proof.receipt,proof.generation].every(v=>/^[a-f0-9]{64}$/.test(v)) ||
+    !Number.isFinite(Date.parse(proof.observed_at)) || Date.parse(proof.observed_at)>Date.now())return null;
+  return {verdict:"fixed",observed_at:proof.observed_at,
+   description:"Для принятого компонента Hermes DEV подготовлен допуск SDK. Действующее поколение ссылается на ту же квитанцию и пакет.",
+   fact:JSON.stringify({operation:"native-admission",commit:proof.commit,receipt:proof.receipt,generation:proof.generation})};
+ }
  if(scenario===readStateScenario){
   const dir=installed.payloads?.agent;
   if(installed.environment!=="DEV"||!dir||!/^\/opt\/brai-components\/dev\/agent\/[a-f0-9]{64}$/.test(dir))return null;
@@ -119,6 +145,7 @@ export async function installedProbe(scenario:Scenario,installed:InstalledVersio
   return checkReadonlyFailure(await readFile(root+"stdio-proxy.js"),await readFile(root+"proxy-recovery.js"));
  }
  const path=installed.payloads?.hermes;
+ if(scenario===platformOverlay && installed.environment==="DEV" && path)return checkOverlay(path);
  if(scenario!==voice||installed.environment!=="DEV"||!path||!/^\/opt\/brai-components\/dev\/hermes\/[a-f0-9]{64}$/.test(path))return null;
  const {stdout}=await promisify(execFile)("/usr/bin/python3",["-I","-S","-B","-c",voiceFixture,path],{env:{}});
  const {verdict,sha256,patch}=JSON.parse(stdout);
@@ -139,10 +166,11 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
   for(const m of set.members){
    if(!m.scenario||!registered(m.scenario)||components[m.scenario]!==set.component||seen.has(m.id))continue;
    let version:Version;
-   if(m.scenario===mixedJournal){
-    const receipt=installed.tools?.[mixedTool];
+   const tool=scenarioTool(m.scenario);
+   if(tool){
+    const receipt=installed.tools?.[tool];
     if(!receipt){failed++;continue;}
-    version={tool:mixedTool,scope:{component_version:receipt.version,deployment_revision:"DEV@tool:"+mixedTool+":"+receipt.sha256}};
+    version={tool,scope:{component_version:receipt.version,deployment_revision:"DEV@tool:"+tool+":"+receipt.sha256}};
    }else{
     if(!set.current_commit||set.current_commit!==installed.components[set.component])continue;
     version={commit_sha:set.current_commit,scope:{commit_sha:set.current_commit}};
@@ -189,7 +217,7 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
    const {covered,component,version:{scope,...version}}=group;
    const result=await applyCurrentCheck(call,{check_id:randomUUID(),component,...version,environment:"DEV",covered,
     result:{verdict:proof.verdict,description:proof.description,scope,
-     evidence:[{source:group.scenario,observed_at:attempt.observed_at,fact:proof.fact}]}},installed);
+     evidence:[{source:group.scenario,observed_at:proof.observed_at??attempt.observed_at,fact:proof.fact}]}},installed);
    completed+=result.completed;
    checked++;
   } catch {failed++;}

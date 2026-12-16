@@ -3,7 +3,7 @@
 import {randomUUID} from "node:crypto";
 import {limits,type Observation} from "./contracts.js";
 import {resolvedTarget,currentEventSource,requestWitnessSource,type DiagnosticResult} from "./investigation-contract.js";
-import {mixedJournal,mixedTool} from "./operator-probe.js";
+import {scenarioTool} from "./operator-probe.js";
 import {legacyConfirmation,matchesInstallation,type CurrentCheck} from "./apply-current-check.js";
 import {exactSignature,prepareExternalProjection} from "./projection.js";
 
@@ -139,8 +139,9 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   const previousOnTarget=installed && (target===installed.environment || (target==="unspecified"&&priorEnvironment===installed.environment));
   const review="hints" in detail?detail.hints.review:undefined;
   // В старом формате проверку оператора могли записать под версией приложения.
-  const missingTool=review?.scenario===mixedJournal && target==="DEV" && installed?.environment==="DEV" &&
-   (!toolReceipt || tool[1]!==mixedTool);
+  const requiredTool=scenarioTool(review?.scenario);
+  const missingTool=requiredTool && target==="DEV" && installed?.environment==="DEV" &&
+   (!toolReceipt || tool[1]!==requiredTool);
   const newProof=legacyConfirmation(previous) && review && (
    (review.scenario && target===installed?.environment && current) ||
    approved.has(JSON.stringify([card.component_id,card.id,card.revision,review.binding,detail.investigation.id])));

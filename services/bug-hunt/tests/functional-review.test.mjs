@@ -196,3 +196,44 @@ test('an installation during a shared probe invalidates the result for the affec
  assert.deepEqual(result,{executed:1,checked:1,completed:1,failed:1});
  assert.equal(jobs.length,1);
 });
+test('SDK2 overlay probes require the original check on DEV and a sealed platform', async()=>{
+ const o={title:'DEV Hermes SDK2',component_id:'hermes',operation:'prepare_platform',error_code:'GIT_APPLY_CHECK_FAILED',
+  observed:'prepare_platform завершился ошибкой git apply --check на native.patch',
+  expected:'Платформа собирается без скачивания SDK, изменения действующих профилей и установленного состава'};
+ const scenario=functionalScenario(o);
+ assert.equal(scenario,'hermes:sdk2:native-overlay');
+ for(const extra of [{title:'RELEASE Hermes SDK2'},{observed:o.observed+' и ещё один сбой'},{operation:'update'},
+  {steps:'Повтор в PROD'},{component_id:'unknown'},{error_code:'OTHER'},{expected:'Доставка'}])
+  assert.equal(functionalScenario({...o,...extra}),undefined);
+ assert.equal(await installedProbe(scenario,{environment:'DEV',payloads:{hermes:'/tmp/untrusted'}}),null);
+});
+
+test('the current SDK admission binds the actual deployment and preserves observation time',async()=>{
+ const o={title:'Смена пакета DEV',component_id:'hermes',operation:'Штатный release принятой версии ролей пользователя',
+  observed:'Сбой phase=start, component=hermes. native-source -> IDENTITY_NATIVE_NEW_ADMISSION_REQUIRED',
+  expected:'Hermes переключается на принятый новый компонент после подготовки SDK',error_code:'IDENTITY_NATIVE_NEW_ADMISSION_REQUIRED'};
+ const scenario=functionalScenario(o);
+ assert.equal(scenario,'hermes:sdk2:active-admission');
+ assert.equal(functionalScenario({...o,observed:o.observed+' PROD'}),undefined);
+ const receipt={commit:installed.components.hermes,receipt:'3'.repeat(64),generation:'d'.repeat(64),observed_at:'2026-11-15T10:00:00Z'};
+ for(const extra of [{commit:'9'.repeat(40)},{observed_at:'invalid'},{receipt:''},{generation:''}])
+  assert.equal(await installedProbe(scenario,{...installed,native_admission:{...receipt,...extra}}),null);
+ assert.equal(await installedProbe(scenario,installed),null);
+ const result=await installedProbe(scenario,{...installed,native_admission:receipt});
+ assert.equal(result.verdict,'fixed');
+ assert.equal(result.observed_at,receipt.observed_at);
+});
+test('operator qualification covers old, incomplete and new dependency markers',async()=>{
+ const o={title:'Прежний marker DEV',component_id:'hermes',operation:'Повторный штатный release после подготовки полного native admission',
+  observed:'check_shared_dependencies добавляет toolStore к прежнему marker python/sitePackages',
+  expected:'Прежнее принятое окружение проверяется по собственному точному контракту, затем устанавливается новое',
+  error_code:'Shared dependency binding changed'};
+ const scenario=functionalScenario(o);
+ assert.equal(scenario,'admin:hermes:legacy-dependencies');
+ const tool={version:'v1',sha256:'4594ea2e4b3018283c3dc4262e93e5d9e30e5c78fa7bccb32f174a242edd47b7'};
+ const authority={...installed,tools:{'hermes-lifecycle':tool}};
+ assert.equal((await installedProbe(scenario,authority)).verdict,'fixed');
+ tool.sha256='a'.repeat(64);
+ assert.equal(await installedProbe(scenario,authority),null);
+ assert.equal(functionalScenario({...o,steps:'Контур RELEASE'}),undefined);
+});
