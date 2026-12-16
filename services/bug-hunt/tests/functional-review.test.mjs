@@ -69,3 +69,13 @@ test('a silent pass over an unresolved plan is not success',()=>{
   component:1,scenario:1,location:1,ambiguous:1});
  assert.equal(cycleSummary(sets,[],installed,1,0).completed,4);
 });
+
+test('чтение Диалогов не смешивается с изменением данных и случайным совпадением в заголовке',async()=>{
+ const observation={component_id:"dialogues",operation:"dialogues_exchange snapshot",title:"DEV Диалоги",
+  observed:"Исход записи не подтверждён",expected:"Получить состояние хода"};
+ assert.equal(functionalScenario(observation),"dialogues:mcp:readonly-unknown-outcome");
+ for(const extra of [{observed:'HTTP 503'},{operation:'dialogues_exchange input, затем read'},{component_id:'other'},{title:'RELEASE'}])
+  assert.equal(functionalScenario({...observation,...extra}),undefined);
+ const {checkReadonlyFailure}=await import('../dist/functional-review.js');
+ assert.equal(await checkReadonlyFailure(Buffer.alloc(1),Buffer.from('throw Error()')),null);
+});

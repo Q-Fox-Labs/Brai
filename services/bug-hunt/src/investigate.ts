@@ -11,7 +11,7 @@ import {readPrivate} from "./config.js";
 import {canonical,limits} from "./contracts.js";
 import {resultSchema,validateInvestigation} from "./investigation-contract.js";
 import {codexExecutor,type NativeProfile} from "./verification-models.js";
-import {diagnosticWindows,runBatch,snapshotQueue,eventCommit,type DiagnosticInput} from "./investigation-batch.js";
+import {diagnosticWindows,runBatch,snapshotQueue,eventCommit,type DiagnosticInput,type EventReview} from "./investigation-batch.js";
 import {investigatorOwnerBlock,nativeProcessRpc,type NativeProcessProfile} from "./verification-native.js";
 import {resolveSol,VerificationFault} from "./verification.js";
 
@@ -134,7 +134,18 @@ async function main() {
     } finally {
      await rm(isolated.stateRoot,{recursive:true,force:true});
     }
-   },config.installation_queue===true?randomUUID():undefined,authority?.installation);
+   },config.installation_queue===true?randomUUID():undefined,authority?.installation,async(events,onDispatch)=>{
+    let isolated:NativeProcessProfile;
+    try{isolated=await isolate(native);}
+    catch{
+     return await Promise.all(events.map(async({job})=>String((await invoke("fail",{
+      request_id:randomUUID(),investigation_id:job.investigation_id})).state)));
+    }
+    try{
+     const results=await resolveEvents(events,isolated,invoke,onDispatch,true);
+     return results.map(result=>String(result.state));
+    }finally{await rm(isolated.stateRoot,{recursive:true,force:true});}
+   });
    if(authority&&automatic){
     // Результат проверяем повторным чтением. Пропущенная или частично записанная группа не считается закрытой.
     const after=await snapshotQueue(call,new Date(input.snapshot.as_of),[...planned],authority.installation);
@@ -169,15 +180,28 @@ async function main() {
 async function resolve(job:{investigation_id:string;component:string|null;projection:unknown},diagnostics:DiagnosticInput,native:NativeProcessProfile,
  invoke:(operation:string,args:Record<string,unknown>)=>Promise<Record<string,unknown>>,
  onDispatch?:()=>void,recordDispatch=false) {
- const request_id=randomUUID();
+ if(diagnostics?.component!==(job.component??"unknown") || !("facts" in diagnostics) ||
+   !Array.isArray(diagnostics.facts)||!eventCommit(diagnostics)){
+  return await invoke("fail",{request_id:randomUUID(),investigation_id:job.investigation_id});
+ }
+ return (await resolveEvents([{job,diagnostics}],native,invoke,onDispatch,recordDispatch))[0];
+}
+
+type ReadEvent={job:Pick<EventReview["job"],"investigation_id"|"component"|"projection">;diagnostics:EventReview["diagnostics"]};
+
+/** Одна сессия на набор связанных операций. В каждый ответ входят только собственные свидетельства. */
+async function resolveEvents(events:ReadEvent[],native:NativeProcessProfile,
+ invoke:(operation:string,args:Record<string,unknown>)=>Promise<Record<string,unknown>>,
+ onDispatch?:()=>void,recordDispatch=false) {
+ const job=events[0].job;
  let totalTokens:number|undefined;
- const finish = (operation:string,result?:unknown) => invoke(operation,{request_id,investigation_id:job.investigation_id,...(result===undefined?{}:{result}),...(totalTokens===undefined || operation==="dispatch"?{}:{total_tokens:totalTokens})});
- if (diagnostics?.component!==(job.component??"unknown")) return await finish("fail");
- const available="facts" in diagnostics;
- if (available && !Array.isArray(diagnostics.facts)) return await finish("fail");
- const commit=eventCommit(diagnostics);
- const verifiedScope=commit?{commit_sha:commit}:{};
- const hasDirectEvidence=Boolean(verifiedScope.commit_sha);
+ const finish=(index:number,operation:string,result?:unknown)=>invoke(operation,{
+  request_id:randomUUID(),investigation_id:events[index].job.investigation_id,
+  ...(result===undefined?{}:{result}),...(totalTokens===undefined || index!==0 || operation==="dispatch"?{}:{total_tokens:totalTokens})});
+ const fail=()=>Promise.all(events.map((_,index)=>finish(index,"fail")));
+ const inputs=events.map(({job,diagnostics})=>({observation:job.projection,diagnostics,verified_event_scope:{commit_sha:eventCommit(diagnostics)}}));
+ if(inputs.some(({diagnostics,verified_event_scope},index)=>!verified_event_scope.commit_sha ||
+  diagnostics.component!==events[index].job.component))return await fail();
  const sourceRef=native.sourceRef;
  const profile:NativeProfile = {process:native,generation:job.investigation_id,cwd:native.stateRoot,filesystem_isolation_verified:true,tool_policy_version:"no-environment-scoped-tools-v2"};
  const executor = codexExecutor(profile,{tools:()=>[],call:async()=>{throw new VerificationFault("TOOL_FORBIDDEN");},reserve:async()=>{},allowed:async()=>true},undefined,{instructions,ephemeral:true});
@@ -186,14 +210,18 @@ async function resolve(job:{investigation_id:string;component:string|null;projec
   const ready = await executor.preflight();
   if (!ready.ready) throw new Error("CODEX_UNAVAILABLE");
   const {properties} = resultSchema;
-  const output_schema = hasDirectEvidence
-   ? {...resultSchema,properties:{verdict:{enum:["confirmed","insufficient_evidence"]},description:properties.description,advice:{anyOf:[properties.advice,{type:"null"}]}},required:["verdict","description","advice"]}
-   : {...resultSchema,properties:{description:properties.description},required:["description"]};
-  const modelInput = {observation:job.projection,diagnostics,verified_event_scope:verifiedScope,output_schema};
+  const answerSchema={...resultSchema,properties:{verdict:{enum:["confirmed","insufficient_evidence"]},
+   description:properties.description,advice:{anyOf:[properties.advice,{type:"null"}]}},required:["verdict","description","advice"]};
+  const keys=events.map((_,i)=>"event_"+i);
+  const modelInput=events.length===1?{...inputs[0],output_schema:answerSchema}:{
+   task:"Проверь общую причину за один проход. Дай отдельный ответ для каждого ключа, опираясь только на факты этого события. Не переноси доказательства и сведения из соседних записей.",
+   events:Object.fromEntries(keys.map((key,i)=>[key,inputs[i]])),
+   output_schema:{type:"object",properties:Object.fromEntries(keys.map(key=>[key,answerSchema])),required:keys,additionalProperties:false},
+  };
   const response = await executor.startStep({id:job.investigation_id,scope:{investigation_id:job.investigation_id,owner_id:"",installation_id:""},phase:"investigator",executor:"codex_app_server",config_hash:sourceRef,model:resolveSol(ready.models,ready.catalog_revision),deadline_at:null,input:modelInput,input_hash:sha(canonical(modelInput))},async checkpoint=>{
    // AIDEV-NOTE: Thread setup has no model call. This field is saved immediately before turn/start.
    if (checkpoint.state==="dispatching" && Object.hasOwn(checkpoint.native,"call_deadline_at") && !dispatching) {
-    if(recordDispatch) await finish("dispatch");
+    if(recordDispatch)for(const [i] of events.entries())await finish(i,"dispatch");
     dispatching=true;
     onDispatch?.();
    }
@@ -202,24 +230,30 @@ async function resolve(job:{investigation_id:string;component:string|null;projec
   const measured=usage?.totalTokens ?? (typeof usage?.inputTokens==="number" && typeof usage?.outputTokens==="number" ? usage.inputTokens+usage.outputTokens : undefined);
   if (typeof measured==="number" && Number.isSafeInteger(measured) && measured>=0) totalTokens=measured;
   if (response.state!=="completed") {
-   if (!dispatching) return await finish("fail");
+   if (!dispatching) return await fail();
    if (response.state==="unknown") throw new Error("INVESTIGATION_OUTCOME_UNKNOWN");
-   return await finish("fail");
+   return await fail();
   }
   if (!response.result || typeof response.result!=="object" || Array.isArray(response.result)) {
-   return await finish("fail");
+   return await fail();
   }
-  const answer = response.result as Record<string,unknown>;
-  // AIDEV-NOTE: Описание очевидца помогает сформулировать проверку. Без прочитанных фактов оно не подтверждает исход.
-  const evidence=available ? diagnostics.facts.map(fact=>({source:"ansible:read_brai_bug_hunt_diagnostics",
-   observed_at:diagnostics.observed_at,fact:JSON.stringify({since:diagnostics.since,until:diagnostics.until,fact})})) : [];
-  if(!hasDirectEvidence || answer.verdict!=="confirmed")return await finish("fail");
-  const result={verdict:answer.verdict,description:answer.description,...(answer.advice?{advice:answer.advice}:{}),scope:verifiedScope,evidence};
-  try {validateInvestigation("complete",{request_id,investigation_id:job.investigation_id,result});}
-  catch {return await finish("fail");}
-  return await finish("complete",result);
+  const output=response.result as Record<string,unknown>;
+  const states=[];
+  for(const [i,{diagnostics,verified_event_scope}] of inputs.entries()){
+   const entry=events.length===1?output:output[keys[i]];
+   const answer=entry as Record<string,unknown>|undefined;
+   if(answer?.verdict!=="confirmed"){states.push(await finish(i,"fail"));continue;}
+   const evidence=diagnostics.facts.map(fact=>({source:"ansible:read_brai_bug_hunt_diagnostics",
+    observed_at:diagnostics.observed_at,fact:JSON.stringify({since:diagnostics.since,until:diagnostics.until,fact})}));
+   const result={verdict:answer.verdict,description:answer.description,...(answer.advice?{advice:answer.advice}:{}),
+    scope:verified_event_scope,evidence};
+   try {validateInvestigation("complete",{request_id:randomUUID(),investigation_id:events[i].job.investigation_id,result});}
+   catch {states.push(await finish(i,"fail"));continue;}
+   states.push(await finish(i,"complete",result));
+  }
+  return states;
  } catch(error) {
-  if (!dispatching) return await finish("fail");
+  if (!dispatching) return await fail();
   else throw error;
  } finally {await executor.close?.();}
 }

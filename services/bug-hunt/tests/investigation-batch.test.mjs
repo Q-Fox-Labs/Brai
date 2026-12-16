@@ -209,3 +209,34 @@ test("a historical open card waits for new operation evidence without another mo
  delete hints.correlation_id;
  assert.equal((await snapshotQueue(call,new Date(at))).candidates.length,0);
 });
+
+test("один запуск на связанные события с проверкой владельца, точного окна и версии каждой записи",async()=>{
+ const sha="3".repeat(40),at="2026-12-16T00:00:00Z",component="dialogues";
+ const installed={environment:"DEV",components:{dialogues:sha}};
+ const candidates=["a","b","other","stale","shift","wrong","unmatched"].map((id,i)=>({
+  id,component,revision:1,signature:id,since:at,until:at,error_code:"HTTP_503",
+  correlation_id:"00000000-1111-2222-3333-44444444444"+i}));
+ const snapshot={as_of:at,examined:candidates.length,candidates,review_sets:[{representative:"a",members:candidates}]};
+ const diagnostics=Object.fromEntries(candidates.map(c=>[c.id,{component,since:c.id==="shift"?"other":at,until:at,
+  observed_at:at,current_scope:{commit_sha:c.id==="stale"?"f".repeat(40):sha},
+  facts:c.id==="unmatched"?[]:[{unit:"dialogues",event_matches:{"error_code+correlation_id+commit_sha":{commit_sha:sha,count:1}}}]}]));
+ const call=async(op,{case_id:id})=>{
+  const c=candidates.find(row=>row.id===id);
+  if(op==="get")return {case:{id,component_id:component,revision:1,review_state:"new"},investigation:{state:"pending"},
+   hints:{has_projection:true,correlation_id:c.correlation_id,error_code:c.error_code,
+    review:{target:id==="wrong"?"RELEASE":"unspecified",owner_scope:id==="other"?"b":"a"}}};
+  assert.equal(op,"investigation_claim");
+  return {state:"running",case_id:id,case_revision:1,component,projection:{title:id},investigation_id:id};
+ };
+ const batches=[];
+ const done=await runBatch(call,snapshot,{diagnostics,failed_components:[],components_without_reader:[]},
+  1,async()=>null,()=>assert.fail(),"batch",installed,async(events,dispatch)=>{
+   dispatch();batches.push(events.map(e=>e.job.case_id));
+   return events.map(e=>e.job.case_id==="b"?"failed":"completed");
+  });
+ assert.deepEqual(batches,[["a","b"],["other"]]);
+ assert.equal(done.model_started,2);
+ assert.equal(done.completed,2);
+ assert.equal(done.failed,1);
+ assert.equal(done.skipped,4);
+});

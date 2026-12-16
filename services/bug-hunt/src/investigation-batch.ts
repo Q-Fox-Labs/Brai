@@ -21,6 +21,8 @@ export type DiagnosticInput = Facts | (Window & {unavailable:"no_reader"|"read_f
 type DiagnosticBatch = {diagnostics:Record<string,Facts>; failed_components:string[]; components_without_reader:string[]};
 type Candidate = Window & {id:string; revision:number; signature:string|null; known:boolean};
 type Snapshot = {as_of:string; examined:number; outcome_unknown?:number; review_sets?:ReviewSet[]; correction_candidates?:string[]; candidates:Candidate[]};
+export type EventReview={job:Job;diagnostics:Facts};
+type ResolveGroup=(events:EventReview[],onDispatch:()=>void)=>Promise<string[]>;
 type Resolve = (job:Job,diagnostics:DiagnosticInput,onDispatch:()=>void)=>Promise<string>;
 const second = (date:Date)=>date.toISOString().slice(0,19)+"Z";
 
@@ -111,12 +113,17 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   const current=installed?.components[card.component_id];
   const afterInstallation="hints" in detail && !!detail.hints.review?.installed_at;
   // Сама запись установки — только повод проверить. Версию берём из принятой квитанции.
+  // Точная квитанция сторонней установки относится только к этой версии и ревизии.
+  // При новой установке всегда требуем повтор, даже если исходники совпадают.
+  const scopedReceipt=!!priorEnvironment && (target===priorEnvironment || target==="unspecified") &&
+   !!previous?.scope.commit_sha && previous.scope.deployment_revision===priorEnvironment+"@"+previous.scope.commit_sha &&
+   previous.evidence.some(item=>item!==reviewedEnvironment);
   const previousOnTarget=installed && (target===installed.environment || (target==="unspecified"&&priorEnvironment===installed.environment));
   const stale=installed &&
    detail.investigation.state==="processed" && detail.investigation.applicability==="investigated" &&
    previous && !["insufficient_evidence","superseded","obsolete"].includes(previous.verdict) &&
    (afterInstallation || (previousOnTarget && !!current && previous.scope.commit_sha!==current) ||
-    (previous.verdict==="confirmed" && (!previousOnTarget || !current)));
+    (previous.verdict==="confirmed" && (!previousOnTarget || !current) && !scopedReceipt));
   if (!waiting(detail) && !stale && !["running","outcome_unknown"].includes(detail.investigation.state)) continue;
   if ("hints" in detail && detail.hints.has_correction)corrected.push(card.id);
   if ("hints" in detail && detail.hints.review) {
@@ -180,11 +187,14 @@ export function diagnosticWindows(snapshot:Snapshot) {
 
 /** Uses the requested concurrency across distinct signatures, claiming work immediately before dispatch. */
 export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticBatch,parallelism:number,
-  checkProvider:()=>Promise<string|null>,resolve:Resolve,batchId?:string,installed?:InstalledVersions) {
+  checkProvider:()=>Promise<string|null>,resolve:Resolve,batchId?:string,installed?:InstalledVersions,resolveGroup?:ResolveGroup) {
  if (!Number.isSafeInteger(parallelism) || parallelism<1) throw new Error("INVALID_INVESTIGATION_PARALLELISM");
  const groups=new Map<string,Candidate[]>();
+ const membership=new Map<string,string>();
+ if(installed && resolveGroup)for(const set of snapshot.review_sets??[])
+  for(const member of set.members)membership.set(member.id,set.representative);
  for (const card of snapshot.candidates) {
-  const key=card.signature??card.id;
+  const key=membership.get(card.id)??card.signature??card.id;
   const group=groups.get(key)??[];
   group.push(card);
   groups.set(key,group);
@@ -196,14 +206,16 @@ export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticB
  let modelActive=0;
  let providerCheck:Promise<string|null>|undefined;
  let blockedCode:string|null=null;
- async function run(card:Candidate) {
+ async function run(card:Candidate,pending:Map<string,EventReview[]>) {
   const detail=await get(call,card.id);
   if (!waiting(detail) || detail.case.revision!==card.revision) return "skipped";
   const version=installed?.components[card.component];
   const target="hints" in detail?detail.hints.review?.target:undefined;
-  if(installed && (!version || target!==installed.environment))return "skipped";
+  const hints="hints" in detail?detail.hints:undefined;
+  const localTarget=target===installed?.environment;
+  if(installed && (!version || (!localTarget && target!=="unspecified")))return "skipped";
   const known=detail.investigation.applicability==="exact" && detail.investigation.result &&
-   (!installed || detail.investigation.result.scope.commit_sha===version) && detail.investigation.result;
+   (!installed || (localTarget && detail.investigation.result.scope.commit_sha===version)) && detail.investigation.result;
   const hasProjection="hints" in detail?detail.hints.has_projection:
    !!prepareExternalProjection(detail.report.observation,[detail.case.owner_id]);
   const {component,since,until}=card;
@@ -219,7 +231,14 @@ export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticB
    const sameWindow=component===diagnostics.component && since===diagnostics.since && until===diagnostics.until;
    if (!batchId || !sameWindow || (!expected && (!hasProjection || !hasNewEvent(detail.investigation.result!,diagnostics)))) return "skipped";
   }
-  if(installed && "facts" in diagnostics && diagnostics.current_scope.commit_sha!==version)return "skipped";
+  if(installed && !known){
+   if(!("facts" in diagnostics) || diagnostics.current_scope.commit_sha!==version ||
+      component!==detail.case.component_id || component!==diagnostics.component || since!==diagnostics.since ||
+      until!==diagnostics.until || hints?.error_code!==card.error_code || hints?.correlation_id!==card.correlation_id)
+    return "skipped";
+   if(!localTarget && (hints?.review?.observed_target_hint && hints.review.observed_target_hint!==installed.environment ||
+       !card.correlation_id || !card.error_code || eventCommit(diagnostics)!==version))return "skipped";
+  }
   if(installed && !known && !expected){
    // Текст карточки и состояние службы сейчас не доказывают исход указанной операции.
    // Карточка уже вошла в общий план фактической проверки.
@@ -254,6 +273,14 @@ export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticB
    await call("investigation_fail",{request_id:randomUUID(),investigation_id:job.investigation_id});
    return "failed";
   }
+  // Перечитываем разделение доступа при захвате. Состав плана не даёт права смешивать данные.
+  if(installed && resolveGroup && hints?.review?.owner_scope && "facts" in diagnostics){
+   const scope=JSON.stringify([hints.review.owner_scope,target,component,version,hints.review.excluded?card.id:null]);
+   const entries=pending.get(scope)??[];
+   entries.push({job,diagnostics});
+   pending.set(scope,entries);
+   return "queued";
+  }
   let dispatched=false;
   try {
    const state=await resolve(job,diagnostics,()=>{
@@ -271,15 +298,35 @@ export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticB
  }
  async function work() {
   for (const group of queue) {
+   const pending=new Map<string,EventReview[]>();
    for (const card of group) {
     try {
-     const outcome=await run(card);
+     const outcome=await run(card,pending);
+     if(outcome==="queued")continue;
      counts[outcome]++;
      if (outcome==="completed_without_diagnostics") counts.completed++;
     } catch {
      // AIDEV-NOTE: При неизвестном исходе claim/turn карточка остаётся привязанной к исходной попытке.
      counts.unresolved++;
     }
+   }
+   for(const events of pending.values()){
+    let dispatched=false;
+    try{
+     const states=await resolveGroup!(events,()=>{
+      if(dispatched)return;
+      dispatched=true;
+      modelActive++;
+      counts.model_started++;
+      counts.model_peak=Math.max(counts.model_peak,modelActive);
+     });
+     for(const [index] of events.entries()){
+      if(states[index]==="completed")counts.completed++;
+      else if(states[index]==="failed")counts.failed++;
+      else counts.unresolved++;
+     }
+    }catch{counts.unresolved+=events.length;}
+    finally{if(dispatched)modelActive--;}
    }
   }
  }

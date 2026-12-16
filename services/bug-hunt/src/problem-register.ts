@@ -7,8 +7,9 @@ export const problemMembers = `, latest AS (
  SELECT c.id,c.owner_id,c.title,c.source,c.component_id,c.review_state,c.registered_at,
         CASE WHEN d.state='completed' AND d.result IS NOT NULL THEN d.id END AS investigation_id,
         d.result->>'verdict' AS verdict,d.result->'scope' AS scope,d.batch_id,d.current_check,
-        CASE WHEN d.current_check IS NOT NULL AND d.result->'evidence'->0->>'source'='hermes:telegram:prepared-voice-join'
-          AND c.component_id='hermes' AND NOT coalesce((SELECT excluded_from_auto FROM grouping_decision
+        CASE WHEN d.current_check IS NOT NULL AND (c.component_id,d.result->'evidence'->0->>'source') IN
+          (('hermes','hermes:telegram:prepared-voice-join'),('dialogues','dialogues:mcp:readonly-unknown-outcome'))
+           AND NOT coalesce((SELECT excluded_from_auto FROM grouping_decision
             WHERE installation_id=c.installation_id AND owner_id=c.owner_id AND case_id=c.id ORDER BY revision DESC LIMIT 1),false)
           THEN md5(jsonb_build_array(c.installation_id,c.owner_id,c.component_id,d.result->'scope',
                  d.result->'evidence'->0->>'source',d.result->'evidence'->0->>'fact')::text)::uuid END AS scenario_id,

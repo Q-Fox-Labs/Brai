@@ -1,6 +1,7 @@
 // ABOUTME: Проверяет установленные сценарии один раз на версию и относит вывод к проверенным входам.
 // ABOUTME: Состав плана и заголовок не заменяют привязку к исходной заявке и принятому пакету.
-import {randomUUID} from "node:crypto";
+import {readFile} from "node:fs/promises";
+import {createHash,randomUUID} from "node:crypto";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import type {Observation} from "./contracts.js";
@@ -10,12 +11,20 @@ import type {CallTool} from "./investigation-batch.js";
 import {reportTarget} from "./projection.js";
 
 const voice="hermes:telegram:prepared-voice-join";
-type Scenario=typeof voice;
+const readFailure="dialogues:mcp:readonly-unknown-outcome";
+const components={[voice]:"hermes",[readFailure]:"dialogues"} as const;
+type Scenario=keyof typeof components;
+function registered(s:string):s is Scenario {return Object.hasOwn(components,s);}
 type Receipt={verdict:"fixed"|"confirmed";description:string;fact:string};
 type Probe=(scenario:Scenario,installation:InstalledVersions)=>Promise<Receipt | null>;
 
 /** Определяет проверяемое утверждение внутри сервиса, без передачи текста в план. */
 export function functionalScenario(o:Observation):Scenario|undefined {
+ if(o.component_id==="dialogues" && !/\b(?:PROD|RELEASE)\b/u.test([o.title,o.operation,o.observed,o.steps,o.diagnostic_text].join(" ")) &&
+    /\bdialogues_exchange\b/u.test(o.operation) && /\b(?:snapshot|read|page|history)\b/u.test(o.operation) &&
+    !/\b(?:input|finish|update|repair|import)\b/u.test(o.operation) &&
+    /Исход записи не подтверждён/u.test(o.observed) &&
+    /(?:чтени|прочит|получ|верну)/iu.test(o.expected))return readFailure;
  if(o.component_id!=="hermes"||reportTarget(o)!=="DEV"||o.error_code!=="TypeError")return;
  if(!/^Отправить голосовое(?: сообщение)? без подписи в Telegram[.]?$/iu.test(o.operation.trim())||
     /\b(?:RELEASE|PROD)\b/iu.test([o.operation,o.observed,o.expected,o.title,o.steps,o.diagnostic_text].join(" "))||
@@ -56,8 +65,34 @@ except TypeError:
 print(json.dumps(dict(verdict=verdict,sha256=digest,patch=patch)))
 `;
 
+/** Воспроизведение на принятых байтах переходника. Реальных сообщений и обращений к сети нет. */
+export async function checkReadonlyFailure(entry:Buffer,recovery:Buffer):Promise<Receipt|null>{
+ const sha256=(bytes:Buffer)=>createHash("sha256").update(bytes).digest("hex");
+ const hashes=[sha256(entry),sha256(recovery)];
+ if(hashes[0]!=="95c392435ba5544e52b0adff4a8045f144cd5406315fa07c783720f5d26ada40" ||
+    hashes[1]!=="85ffa565c22ebe631463bbbaa3700d174b54b5bd411c9f516662a23ce92b0c7f")return null;
+ // Загрузка только проверенных байтов, без повторного разрешения пути или импортов из пакета.
+ const {callWithRecovery}=await import("data:text/javascript;base64,"+recovery.toString("base64"));
+ const unexpected=()=>{throw Error("DIALOGUES_UNEXPECTED_RETRY");};
+ const read=await callWithRecovery("dialogues_exchange",async()=>({action:"snapshot"}),unexpected,unexpected,()=>false);
+ if(read.action!=="snapshot")return null;
+ let retried=false;
+ const retry=()=>{retried=true;};
+ const failure=await callWithRecovery("dialogues_exchange",async()=>{throw Error("HTTP 503");},retry,retry,()=>false);
+ if(retried || !failure.isError || !failure.content?.[0]?.text?.includes("Исход записи не подтверждён"))return null;
+ return {verdict:"confirmed",description:"Переходник Диалогов принимает только имя инструмента и теряет вид операции. При сбое чтения он ошибочно сообщает о неподтверждённой записи.",
+  fact:JSON.stringify({operation:"dialogues_exchange",action:"snapshot",control:"ok",synthetic:true,status:503,
+   response:"Исход записи не подтверждён",retried,sha256:hashes})};
+}
+
 /** Путь к пакету берётся только из файла оператора установки. */
 export async function installedProbe(scenario:Scenario,installed:InstalledVersions):Promise<Receipt|null>{
+ if(scenario===readFailure){
+  const dir=installed.payloads?.dialogues;
+  if(installed.environment!=="DEV"||!dir||!/^\/opt\/brai-components\/dev\/dialogues\/[a-f0-9]{64}$/.test(dir))return null;
+  const root=dir+"/services/dialogues/dist/";
+  return checkReadonlyFailure(await readFile(root+"stdio-proxy.js"),await readFile(root+"proxy-recovery.js"));
+ }
  const path=installed.payloads?.hermes;
  if(scenario!==voice||installed.environment!=="DEV"||!path||!/^\/opt\/brai-components\/dev\/hermes\/[a-f0-9]{64}$/.test(path))return null;
  const {stdout}=await promisify(execFile)("/usr/bin/python3",["-I","-S","-B","-c",voiceFixture,path],{env:{}});
@@ -77,7 +112,7 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
   if(set.target!==installed.environment||set.target!=="DEV"||!set.current_commit||
       set.current_commit!==installed.components[set.component])continue;
   for(const m of set.members){
-   if(!m.scenario||seen.has(m.id))continue;
+   if(!m.scenario||!registered(m.scenario)||components[m.scenario]!==set.component||seen.has(m.id))continue;
    seen.add(m.id);
    try {
     const row=await call("get",{case_id:m.id,limit:1});
@@ -85,7 +120,7 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
     const c=row.case as {id:string;component_id:string;revision:number;review_state:string};
     const finding=row.investigation as {state:string;prior_provisional_id?:string;id?:string;applicability:string;result?:CurrentCheck["result"]};
     if(c.id!==m.id||c.revision!==m.revision||c.component_id!==set.component||c.review_state==="archived"||
-       hints.binding!==m.binding||hints.scenario!==voice||hints.target!==set.target||set.component!=="hermes"||!hints.owner_scope)continue;
+       hints.binding!==m.binding||hints.scenario!==m.scenario||hints.target!==set.target||!hints.owner_scope)continue;
     const own=finding.applicability==="exact"?finding.prior_provisional_id:finding.id;
     if(finding.state==="processed"){
      if(!own||own!==m.previous_investigation_id||m.installed_at!==hints.installed_at)continue;
@@ -94,7 +129,7 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
      }else if(finding.applicability!=="exact"||finding.result?.scope.commit_sha===set.current_commit)continue;
     }else if(!["pending","failed"].includes(finding.state))continue;
     const key=JSON.stringify([hints.owner_scope,hints.scenario,hints.excluded?m.id:null]);
-    const group=groups.get(key)??{scenario:hints.scenario,component:set.component,commit:set.current_commit,covered:[]};
+    const group=groups.get(key)??{scenario:m.scenario,component:set.component,commit:set.current_commit,covered:[]};
     group.covered.push({id:m.id,revision:m.revision,binding:m.binding,...(finding.state==="processed"?{previous_investigation_id:own}:{})});
     groups.set(key,group);
    } catch {failed++;}
