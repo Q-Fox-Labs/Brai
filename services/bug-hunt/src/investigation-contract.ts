@@ -51,14 +51,18 @@ export type DiagnosticResult = {
  advice?: {kind: "correct_path" | "workaround" | "stop"; text: string};
 };
 /** Противоречивые упоминания контуров разрешает только отдельная привязка по свидетельству операции. */
-export function resolvedTarget(result:DiagnosticResult,environment:string) {
+export function resolvedTarget(result:DiagnosticResult,environment:string,caseId:string,binding:string,operationHash?:string) {
  const records=result.evidence.filter(item=>item.source==="operator:verified-target");
- if(records.length!==1)return false;
+ if(records.length!==1 || !binding)return false;
  try {
-  const binding=JSON.parse(records[0].fact);
-  return binding.environment===environment && typeof binding.operation==="string" && !!binding.operation.trim() &&
-   typeof binding.source==="string" && result.evidence.some(e=>e!==records[0] && e.source===binding.source &&
-    e.source!=="bug-hunt:current-functional-check" && e.fact.trim());
+  const entry=JSON.parse(records[0].fact);
+  if(entry.environment!==environment || entry.case_id!==caseId || entry.binding!==binding ||
+    !/^[0-9a-f]{64}$/.test(entry.operation_hash) || (operationHash && entry.operation_hash!==operationHash))return false;
+  const proof=result.evidence.find(e=>e!==records[0] && e.source===entry.source && e.source!=="bug-hunt:current-functional-check");
+  if(!proof)return false;
+  const record=JSON.parse(proof.fact);
+  return record.case_id===caseId && record.environment===environment && record.operation_hash===entry.operation_hash &&
+   typeof record.fact==="string" && !!record.fact.trim();
  } catch{return false;}
 }
 export type Claim = {request_id: string; batch_id?:string; current_check?:{representative:string;proof_hash:string;commit_sha?:string;tool_revision?:string;component_version?:string}; expected_case_revision?:number; previous_investigation_id?:string; case_id?: string; component?: "agent"|"hermes"};

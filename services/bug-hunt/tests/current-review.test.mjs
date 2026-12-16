@@ -157,11 +157,14 @@ test("external tool proof binds version and digest without a Brai commit",async(
 
 test("mixed environments need a separate operation binding to actual evidence",async()=>{
  const w=worker({target:"mixed"}),check=proof();
- const binding={environment:"DEV",operation:"scan",source:"missing"};
+ const binding={environment:"DEV",operation_hash:"8".repeat(64),binding:covered(second).binding,case_id:second,source:"missing"};
  const record={source:"operator:verified-target",observed_at:check.result.evidence[0].observed_at,fact:JSON.stringify(binding)};
  check.result.evidence.push(record);
  await assert.rejects(applyCurrentCheck(w.call,check,manifest),/SCOPE_CHANGED/);
  assert.equal(w.writes.length,0);
  record.fact=JSON.stringify({...binding,source:check.result.evidence[0].source});
+ await assert.rejects(applyCurrentCheck(w.call,check,manifest),/SCOPE_CHANGED/);
+ check.result.evidence[0].fact=JSON.stringify({...binding,fact:"fixture"});
+ await assert.rejects(applyCurrentCheck(worker({target:"unspecified",observed_target_hint:"PROD"}).call,check,manifest),/SCOPE_CHANGED/);
  assert.equal((await applyCurrentCheck(w.call,check,manifest)).completed,2);
 });

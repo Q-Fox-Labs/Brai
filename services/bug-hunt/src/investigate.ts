@@ -171,7 +171,7 @@ async function main() {
   if (job?.state!=="running" || job.replayed!==false) throw new Error("INVESTIGATION_INPUT_INVALID");
   const result=action==="fail"
    ? await invoke("fail",{request_id:randomUUID(),investigation_id:job.investigation_id})
-   : action==="resolve" ? await resolve(job,input.diagnostics,native,invoke) : null;
+   : action==="resolve" ? await resolve(job,input.diagnostics,native,invoke,undefined,config.installation_queue===true) : null;
   if (!result) throw new Error("INVESTIGATION_INPUT_INVALID");
   console.log(JSON.stringify(result));
  } finally {await client.close();}

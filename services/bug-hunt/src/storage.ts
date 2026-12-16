@@ -386,15 +386,17 @@ export function createStore(pool:Pool,options:Options) {
    const seals=result?.evidence.filter(item=>item.source===currentCheckSource)??[];
    if(result && (row.current_check || seals.length)){
     if(!p.installationInvestigator || !row.current_check || seals.length!==1 || result.scope.commit_sha!==row.current_check.commit_sha)throw new Fault("INVALID_ARGUMENT");
+    const binding=createHmac("sha256",cursorKey).update(canonical(["review-report",installationId,row.owner_id,row.case_id,row.revision,row.observation])).digest("hex");
+    const hint=observedTargetHint(row.observation);
     const tool=row.current_check.tool_revision;
     if(tool && (result.scope.deployment_revision!==tool || result.scope.component_version!==row.current_check.component_version))
      throw new Fault("INVALID_ARGUMENT");
     let seal;
     try {seal=JSON.parse(seals[0].fact);}catch {throw new Fault("INVALID_ARGUMENT");}
     if(seal?.check_id!==row.batch_id || seal?.proof_hash!==row.current_check.proof_hash ||
-       !["DEV","RELEASE","PROD"].includes(seal.environment) || (tool && seal.environment!=="DEV") ||
+       !["DEV","RELEASE","PROD"].includes(seal.environment) || (tool && seal.environment!=="DEV") || (hint && hint!==seal.environment) ||
        (reportTarget(row.observation)!=="unspecified" && reportTarget(row.observation)!==seal.environment &&
-        !(reportTarget(row.observation)==="mixed" && resolvedTarget(result,seal.environment))))throw new Fault("INVALID_ARGUMENT");
+        !(reportTarget(row.observation)==="mixed" && resolvedTarget(result,seal.environment,row.case_id,binding,digest(row.observation.operation)))))throw new Fault("INVALID_ARGUMENT");
    }
    // Недоказанный вывод завершает только попытку. Исторические записи доступны для уточнения.
    const state = result && result.verdict!=="insufficient_evidence" ? "completed" : "failed";
@@ -779,12 +781,13 @@ export function createStore(pool:Pool,options:Options) {
           (i.state='outcome_unknown' AND $5::uuid IS NULL AND $7::text IS NOT NULL) OR
           ($5::uuid IS NOT NULL AND i.id=$5 AND i.state='completed' AND (i.result->>'verdict'='insufficient_evidence' OR ($7::text IS NOT NULL AND ((CASE WHEN $7 LIKE 'DEV@tool:%' THEN i.result->'scope'->>'deployment_revision'
              ELSE i.result->'scope'->>'commit_sha' END) IS DISTINCT FROM $7 OR
+           ($8::text IS NOT NULL AND (i.result->'scope'->>'component_version') IS DISTINCT FROM $8) OR
            EXISTS (SELECT FROM installations x WHERE x.owner_id=i.owner_id AND x.investigation_id=i.id)))))
           FROM diagnostics i WHERE i.case_id=c.id AND i.case_revision=c.revision
           ORDER BY i.created_at DESC,i.id DESC LIMIT 1),$5::uuid IS NULL)
       ORDER BY (SELECT max(i.finished_at) FROM diagnostics i WHERE i.case_id=c.id
         AND i.case_revision=c.revision AND i.state='failed') NULLS FIRST,
-        c.registered_at,c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED`,[installationId,p.installationInvestigator?null:p.ownerId,input.case_id??null,input.component??null,input.previous_investigation_id??null,input.expected_case_revision??null,input.current_check?.commit_sha??input.current_check?.tool_revision??null]);
+        c.registered_at,c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED`,[installationId,p.installationInvestigator?null:p.ownerId,input.case_id??null,input.component??null,input.previous_investigation_id??null,input.expected_case_revision??null,input.current_check?.commit_sha??input.current_check?.tool_revision??null,input.current_check?.component_version??null]);
     if (!selected.rowCount) return {state:"no_work"};
     const {id:caseId,owner_id:ownerId,revision,observation,registered_at} = selected.rows[0];
     if(input.current_check){

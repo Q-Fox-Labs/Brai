@@ -272,4 +272,5 @@ test("fingerprint changes reopen external failures independently of the host",as
   tools:{fixture:{sha256,version:scope.component_version}}});
  assert.equal((await pass("a".repeat(64))).review_sets.length,0);
  assert.equal((await pass("c".repeat(64))).review_sets.length,1);
+ assert.equal((await snapshotQueue(call,new Date(),undefined,{environment:"DEV",components:{}})).review_sets.length,1);
 });

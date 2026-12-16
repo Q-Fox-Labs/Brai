@@ -67,8 +67,9 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
   const hints=(row.hints as {review?:ReviewHints})?.review;
   if(!hints||!hints.owner_scope||details.id!==item.id||details.component_id!==check.component||details.revision!==item.revision||
    hints.binding!==item.binding||details.review_state==="archived"||
+   (hints.observed_target_hint && hints.observed_target_hint!==check.environment)||
    (hints.target!=="unspecified"&&hints.target!==check.environment&&
-    !(hints.target==="mixed"&&resolvedTarget(result,check.environment)))||(owner&&owner!==hints.owner_scope))throw Error("CURRENT_CHECK_SCOPE_CHANGED");
+    !(hints.target==="mixed"&&resolvedTarget(result,check.environment,item.id,item.binding)))||(owner&&owner!==hints.owner_scope))throw Error("CURRENT_CHECK_SCOPE_CHANGED");
   owner=hints.owner_scope;
   const finding=row.investigation as {id?:string;state?:string;result?:DiagnosticResult};
   // Никогда не засчитываем квитанцию, полученную до установки, в качестве повторной проверки.

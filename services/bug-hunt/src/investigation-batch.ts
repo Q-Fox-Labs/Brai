@@ -112,7 +112,7 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   }
   const reportedTarget="hints" in detail && detail.hints.review?.target;
   const target=reportedTarget==="mixed" && previous && priorEnvironment &&
-   reviewedEnvironment?.source==="bug-hunt:current-functional-check" && resolvedTarget(previous,priorEnvironment)
+   reviewedEnvironment?.source==="bug-hunt:current-functional-check" && "hints" in detail && resolvedTarget(previous,priorEnvironment,card.id,detail.hints.review!.binding)
    ? priorEnvironment : reportedTarget;
   const current=installed?.components[card.component_id];
   const afterInstallation="hints" in detail && !!detail.hints.review?.installed_at;
@@ -131,7 +131,7 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   const stale=installed &&
    detail.investigation.state==="processed" && detail.investigation.applicability==="investigated" &&
    previous && !["insufficient_evidence","superseded","obsolete"].includes(previous.verdict) &&
-   (afterInstallation || (toolReceipt ? (!!currentTool && (currentTool.sha256!==tool[2] || currentTool.version!==previous.scope.component_version)) :
+   (afterInstallation || (toolReceipt ? (!currentTool || (currentTool.sha256!==tool[2] || currentTool.version!==previous.scope.component_version)) :
     (previousOnTarget && !!current && previous.scope.commit_sha!==current) ||
     (previous.verdict==="confirmed" && (!previousOnTarget || !current) && !scopedReceipt)));
   if (!waiting(detail) && !detail.investigation.check_only && !stale && !["running","outcome_unknown"].includes(detail.investigation.state)) continue;

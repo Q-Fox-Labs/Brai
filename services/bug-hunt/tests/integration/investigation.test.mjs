@@ -537,8 +537,8 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   // Проверяем внешний клиент отдельно от версии установки, в которую записано наблюдение.
   const ext=await observationFor(principal,"external fixture client");
   const toolCard=await store.readInvestigationCard(service,{case_id:ext.case_id});
-  const publishTool=(digit,previous_investigation_id)=>{
-   const sha256=digit.repeat(64),version="fixture/"+digit;
+  const publishTool=(digit,previous_investigation_id,release=digit)=>{
+   const sha256=digit.repeat(64),version="fixture/"+release;
    const scope={component_version:version,deployment_revision:"DEV@tool:fixture:"+sha256};
    return applyCurrentCheck(invokeCurrent,{check_id:randomUUID(),component:"hermes",environment:"DEV",tool:"fixture",
     covered:[{id:ext.case_id,revision:1,binding:toolCard.hints.review.binding,...(previous_investigation_id?{previous_investigation_id}:{})}],
@@ -548,6 +548,8 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   const externalFinding=(await store.readInvestigationCard(service,{case_id:ext.case_id})).investigation;
   assert.equal(externalFinding.result.scope.commit_sha,undefined);
   assert.equal((await publishTool("1",externalFinding.id)).unavailable,1);
-  assert.equal((await publishTool("2",externalFinding.id)).completed,1);
+  assert.equal((await publishTool("1",externalFinding.id,"2")).completed,1);
+  const newer=(await store.readInvestigationCard(service,{case_id:ext.case_id})).investigation;
+  assert.equal((await publishTool("2",newer.id)).completed,1);
  } finally {await Promise.all([owner.end(),app.end()]);}
 });
