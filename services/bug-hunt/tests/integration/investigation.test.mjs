@@ -598,5 +598,29 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal((await publishTool("1",externalFinding.id,"2")).completed,1);
   const newer=(await store.readInvestigationCard(service,{case_id:ext.case_id})).investigation;
   assert.equal((await publishTool("2",newer.id)).completed,1);
+  // В прежней версии ссылка Диалогов указывает на check_id. После объединения работоспособны обе ссылки.
+  const dialogueCheck=async (operation,fact)=>{
+   const item=await store.report(principal,{request_id:randomUUID(),observation:{...input.observation,
+    title:"DEV Dialogues "+operation,component_id:"dialogues",operation}},noEvidence);
+   const card=await store.readInvestigationCard(service,{case_id:item.case_id});
+   const check={...shared,component:"dialogues",check_id:randomUUID(),
+    result:{...shared.result,evidence:[{...result.evidence[0],source:"dialogues:mcp:readonly-unknown-outcome",fact}]},
+    covered:[{id:item.case_id,revision:card.case.revision,binding:card.hints.review.binding}]};
+   assert.equal((await applyCurrentCheck(invokeCurrent,check,{environment:"DEV",components:{dialogues:currentCommit}})).completed,1);
+   return check.check_id;
+  };
+  const firstLink=await dialogueCheck("snapshot","Same observed read failure");
+  assert.equal((await store.problemTask(reviewer,{problem_id:firstLink})).problem_id,firstLink);
+  const otherLink=await dialogueCheck("history","Same observed read failure");
+  const separate=await dialogueCheck("page","A different read failure");
+  const readTask=await store.problemTask(reviewer,{problem_id:firstLink});
+  assert.equal((await store.problemTask(reviewer,{problem_id:otherLink})).task_id,readTask.task_id);
+  assert.notEqual((await store.problemTask(reviewer,{problem_id:separate})).task_id,readTask.task_id);
+  for(const problem_id of [firstLink,otherLink]){
+   const {items}=await store.operatorProblems(reviewer,{action:"problem-cases",problem_id});
+   assert.equal(items.length,2);
+   for(const item of items)assert.equal((await store.readProblemFinding(reviewer,
+    {problem_id,investigation_id:item.investigation_id})).id,item.investigation_id);
+  }
  } finally {await Promise.all([owner.end(),app.end()]);}
 });

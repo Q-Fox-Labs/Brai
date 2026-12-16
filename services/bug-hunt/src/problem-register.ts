@@ -34,12 +34,20 @@ export const problemMembers = `, latest AS (
  FROM cases c JOIN verification_mutation v ON v.installation_id=$1 AND v.owner_id=c.owner_id
  AND v.request_id=c.investigation_id::text AND v.operation='diagnostic-result'
  WHERE c.verdict='superseded' AND v.result->>'successor' IS NOT NULL
+), shared_checks AS (
+ SELECT owner_id,id,component_id,batch_id::uuid AS batch,scenario_id
+ FROM cases WHERE current_check->>'representative' IS NOT NULL AND batch_id IS NOT NULL AND verdict='confirmed'
 ), links AS (
  SELECT c.owner_id,c.id,m.group_id AS link FROM cases c JOIN group_membership m
  ON (m.installation_id,m.owner_id,m.case_id)=($1,c.owner_id,c.id) WHERE m.method='manual'
  UNION ALL
- SELECT c.owner_id,c.id,coalesce(c.scenario_id,c.batch_id::uuid) FROM cases c
- WHERE c.current_check->>'representative' IS NOT NULL AND c.batch_id IS NOT NULL AND c.verdict='confirmed'
+ SELECT owner_id,id,CASE WHEN component_id='dialogues' THEN batch ELSE coalesce(scenario_id,batch) END FROM shared_checks
+ UNION ALL
+ -- Ссылки Диалогов уже выданы по ID проверки. Объединяем по доказательству, сохраняя все эти адреса.
+ SELECT owner_id,id,representative FROM (
+   SELECT owner_id,id,batch,(min(batch::text) OVER (PARTITION BY owner_id,scenario_id))::uuid AS representative
+   FROM shared_checks WHERE component_id='dialogues' AND scenario_id IS NOT NULL
+ ) dialogue_checks WHERE batch<>representative
  UNION ALL
  SELECT owner_id,id,representative FROM repeats WHERE amount>1
  UNION ALL
