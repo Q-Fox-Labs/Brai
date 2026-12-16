@@ -25,6 +25,7 @@ const columns="id,owner_id,installation_id,title,component_id,source,review_stat
 const diagnosticRows=`WITH RECURSIVE diagnostics AS (
  SELECT job.request_id::uuid AS id, job.actor_id, job.owner_id,
         (job.result->>'case_id')::uuid AS case_id,
+        (job.result->>'case_revision')::int AS investigation_revision,
         COALESCE(viewed.new_revision,(job.result->>'case_revision')::int) AS case_revision,job.result->'current_check' AS current_check,job.result->>'batch_id' AS batch_id,
         (job.result->>'at')::timestamptz AS created_at,
         CASE WHEN done.result->>'state'='completed' AND done.result->'result' = jsonb_build_object(
@@ -170,7 +171,7 @@ export function createStore(pool:Pool,options:Options) {
   return {...task,...(priority ? {priority} : {}),state:installation?"installed":"prepared",installation:installation??null};
  }
  async function investigation(db:PoolClient, row:Record<string,any>, observation:Observation,worker=false) {
-  const state = await db.query(`${diagnosticRows} SELECT id,case_id,state,result,finished_at,current_check IS NOT NULL AS check_only,
+  const state = await db.query(`${diagnosticRows} SELECT id,case_id,state,result,finished_at,investigation_revision,current_check IS NOT NULL AS check_only,
      EXISTS (SELECT FROM rechecks x WHERE x.id=diagnostics.id) AS recheck,
      (SELECT x.installed_at FROM installation_times x WHERE
        (x.owner_id,x.case_id,x.case_revision)=(diagnostics.owner_id,diagnostics.case_id,diagnostics.case_revision)
@@ -178,6 +179,9 @@ export function createStore(pool:Pool,options:Options) {
     WHERE case_id=$3 AND case_revision=$4
     ORDER BY created_at DESC,id DESC LIMIT 1`,[installationId,row.owner_id,row.id,row.revision]);
   const current = state.rows[0];
+  // Перенос через просмотр не меняет привязку уже принятого доказательства.
+  if(current && (!worker || current.state!=="completed" || reportTarget(observation)!=="mixed" || !current.check_only))
+   delete current.investigation_revision;
   if(current && (!worker||!current.check_only||current.state!=="failed"))delete current.check_only;
   if(current && (!worker||!current.installed_at))delete current.installed_at;
   if(current && (worker||!current.recheck))delete current.recheck;
@@ -699,9 +703,12 @@ export function createStore(pool:Pool,options:Options) {
       }
      }
     }
-    const review={...("installed_at" in finding&&finding.installed_at?{installed_at:finding.installed_at}:{}),...(family?{family:createHmac("sha256",cursorKey).update(canonical(["review-family",installationId,row.owner_id,family])).digest("hex")}:{}),
+    const reportBinding=(rev:number)=>createHmac("sha256",cursorKey).update(canonical(["review-report",installationId,row.owner_id,id,rev,observation])).digest("hex");
+    const previousBinding="investigation_revision" in finding && typeof finding.investigation_revision==="number"
+     ? reportBinding(finding.investigation_revision) : undefined;
+    const review={...(previousBinding?{previous_binding:previousBinding}:{}),...("installed_at" in finding&&finding.installed_at?{installed_at:finding.installed_at}:{}),...(family?{family:createHmac("sha256",cursorKey).update(canonical(["review-family",installationId,row.owner_id,family])).digest("hex")}:{}),
      scenario,owner_scope:createHmac("sha256",cursorKey).update(canonical(["current-review",installationId,row.owner_id])).digest("hex"),
-     binding:createHmac("sha256",cursorKey).update(canonical(["review-report",installationId,row.owner_id,id,revision,observation])).digest("hex"),
+     binding:reportBinding(revision),
      target,observed_target_hint,source:row.source,group_id:group.group_id,excluded:group.excluded,related:group.related,
      suspected_type:labels.suspected_type??null,suspected_impact:labels.suspected_impact??null};
     return {case:{id,component_id,review_state,revision},hints:{review,...(group.has_correction?{has_correction:true}:{}),

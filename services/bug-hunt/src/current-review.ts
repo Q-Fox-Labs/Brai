@@ -7,6 +7,7 @@ export {reportTarget} from "./projection.js";
 export interface InstalledVersions {environment:string;components:Record<string,string>;payloads?:Record<string,string>;tools?:Record<string,{sha256:string;version:string}>}
 
 export interface ReviewHints {
+ previous_binding?:string;
  installed_at?:string;
  family?:string;
  scenario?:string;

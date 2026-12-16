@@ -534,6 +534,27 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   await store.finishInvestigation(service,"fail",{request_id:randomUUID(),investigation_id:checkedAfterUnknown.investigation_id});
   assert.equal((await store.readInvestigationCard(service,{case_id:once.case_id})).investigation.check_only,true);
   assert.equal((await store.claimInvestigation(service,{request_id:randomUUID(),case_id:once.case_id})).state,"no_work");
+  const mixedReport={...input.observation,title:"DEV и RELEASE",operation:"check merged bundle"};
+  const mixedCase=await store.report(principal,{request_id:randomUUID(),observation:mixedReport},noEvidence);
+  const mixedId=mixedCase.case_id;
+  const mixedRead=()=>store.readInvestigationCard(service,{case_id:mixedId});
+  const previousBinding=(await mixedRead()).hints.review.binding;
+  const provenance={case_id:mixedId,environment:"DEV",operation_hash:createHash("sha256").update(canonical(mixedReport.operation)).digest("hex")};
+  const observed_at=new Date().toISOString();
+  const mixedProof={...shared,check_id:randomUUID(),covered:[{id:mixedId,revision:1,binding:previousBinding}],
+   result:{...shared.result,evidence:[
+    {source:"fixture",observed_at,fact:JSON.stringify({...provenance,fact:"measured"})},
+    {source:"operator:verified-target",observed_at,fact:JSON.stringify({...provenance,binding:previousBinding,source:"fixture"})}]}};
+  assert.equal((await applyCurrentCheck(invokeCurrent,mixedProof,currentInstallation)).completed,1);
+  await store.review(reviewer,{request_id:randomUUID(),case_id:mixedId,expected_revision:1,review_state:"triaged",explanation:"Seen"});
+  const viewedMixed=await mixedRead();
+  assert.equal(viewedMixed.hints.review.previous_binding,previousBinding);
+  assert.notEqual(viewedMixed.hints.review.binding,previousBinding);
+  const plannedMixed=async version=>snapshotQueue(async op=>op==="list"?{items:[viewedMixed.case]}:viewedMixed,new Date(),undefined,
+   {environment:"DEV",components:{hermes:version}});
+  assert.equal((await plannedMixed(currentCommit)).review_sets.length,0);
+  assert.equal((await plannedMixed("9".repeat(40))).review_sets.length,1);
+  await assert.rejects(applyCurrentCheck(invokeCurrent,mixedProof,currentInstallation),/SCOPE_CHANGED/);
   // Проверяем внешний клиент отдельно от версии установки, в которую записано наблюдение.
   const ext=await observationFor(principal,"external fixture client");
   const toolCard=await store.readInvestigationCard(service,{case_id:ext.case_id});

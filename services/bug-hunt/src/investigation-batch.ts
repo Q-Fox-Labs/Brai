@@ -112,7 +112,7 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   }
   const reportedTarget="hints" in detail && detail.hints.review?.target;
   const target=reportedTarget==="mixed" && previous && priorEnvironment &&
-   reviewedEnvironment?.source==="bug-hunt:current-functional-check" && "hints" in detail && resolvedTarget(previous,priorEnvironment,card.id,detail.hints.review!.binding)
+   reviewedEnvironment?.source==="bug-hunt:current-functional-check" && "hints" in detail && resolvedTarget(previous,priorEnvironment,card.id,detail.hints.review!.previous_binding??detail.hints.review!.binding)
    ? priorEnvironment : reportedTarget;
   const current=installed?.components[card.component_id];
   const afterInstallation="hints" in detail && !!detail.hints.review?.installed_at;
