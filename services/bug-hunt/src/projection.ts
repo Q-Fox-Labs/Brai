@@ -17,11 +17,11 @@ function declaredTarget(observation:Observation):ReportTarget {
 
 // Контекст может запретить вывод по чужой установке, но сам по себе не выбирает версию.
 function mentions(o:Observation){
- return new Set([o.observed,o.steps,o.diagnostic_text,o.deployment_revision].join(" ").match(/\b(?:DEV|RELEASE|PROD)\b/g)??[]);
+ return new Set([o.observed,o.expected,o.steps,o.diagnostic_text,o.deployment_revision].join(" ").match(/\b(?:DEV|RELEASE|PROD)\b/g)??[]);
 }
 export function reportTarget(o:Observation):ReportTarget {
  const declared=declaredTarget(o);
- if(/^(DEV|RELEASE|PROD)@[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(o.deployment_revision??""))return declared;
+
  const names=mentions(o);
  if(declared!=="unspecified")names.add(declared);
  return names.size>1?"mixed":declared;

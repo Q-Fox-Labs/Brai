@@ -3,6 +3,7 @@
 import {randomUUID} from "node:crypto";
 import {limits,type Observation} from "./contracts.js";
 import {resolvedTarget,currentEventSource,requestWitnessSource,type DiagnosticResult} from "./investigation-contract.js";
+import {needsPlatform,platformRevision} from "./hermes-platform-probe.js";
 import {scenarioTool} from "./operator-probe.js";
 import {legacyConfirmation,matchesInstallation,type CurrentCheck} from "./apply-current-check.js";
 import {exactSignature,prepareExternalProjection} from "./projection.js";
@@ -145,10 +146,14 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   const newProof=legacyConfirmation(previous) && review && (
    (review.scenario && target===installed?.environment && current) ||
    approved.has(JSON.stringify([card.component_id,card.id,card.revision,review.binding,detail.investigation.id])));
+  const wrongTarget=priorEnvironment && (target==="mixed" || (target!=="unspecified" && target && target!==priorEnvironment) ||
+   (review?.observed_target_hint && review.observed_target_hint!==priorEnvironment));
+  const stalePlatform=installed && previous && previous.scope.deployment_revision?.startsWith("DEV@sdk2:") &&
+   (!needsPlatform(review?.scenario) || previous.scope.deployment_revision!==platformRevision(installed));
   const stale=installed &&
    detail.investigation.state==="processed" && detail.investigation.applicability==="investigated" &&
    previous && !["insufficient_evidence","superseded","obsolete"].includes(previous.verdict) &&
-   (afterInstallation || missingTool || newProof || (toolReceipt ? (!currentTool || (currentTool.sha256!==tool[2] || currentTool.version!==previous.scope.component_version)) :
+   (wrongTarget || stalePlatform || afterInstallation || missingTool || newProof || (toolReceipt ? (!currentTool || (currentTool.sha256!==tool[2] || currentTool.version!==previous.scope.component_version)) :
     (previousOnTarget && !!current && previous.scope.commit_sha!==current) ||
     (previous.verdict==="confirmed" && (!previousOnTarget || !current) && !scopedReceipt)));
   if (!waiting(detail) && !detail.investigation.check_only && !stale && !["running","outcome_unknown"].includes(detail.investigation.state)) continue;

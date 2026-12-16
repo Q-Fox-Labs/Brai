@@ -209,13 +209,13 @@ test('SDK2 overlay probes require the original check on DEV and a sealed platfor
 });
 
 test('the current SDK admission binds the actual deployment and preserves observation time',async()=>{
- const o={title:'Смена пакета DEV',component_id:'hermes',operation:'Штатный release принятой версии ролей пользователя',
-  observed:'Сбой phase=start, component=hermes. native-source -> IDENTITY_NATIVE_NEW_ADMISSION_REQUIRED',
+ const o={title:'Выпуск ролей DEV остановлен из-за отсутствия native admission Hermes',commit_sha:installed.components.hermes,component_id:'hermes',operation:'Штатный release принятой версии ролей пользователя',
+  observed:'Rollout '+randomUUID()+' failed, phase=start, component=hermes, code=CODEWORKS_EXTERNAL_COMMAND_FAILED. Штатная HERMES_DEV_SWITCH_DIAGNOSTIC: adopt-adapter -> native-source -> IDENTITY_NATIVE_NEW_ADMISSION_REQUIRED. Auth и web уже перезапущены; Hermes не переключён.',
   expected:'Hermes переключается на принятый новый компонент после подготовки SDK',error_code:'IDENTITY_NATIVE_NEW_ADMISSION_REQUIRED'};
  const scenario=functionalScenario(o);
  assert.equal(scenario,'hermes:sdk2:active-admission');
  assert.equal(functionalScenario({...o,observed:o.observed+' PROD'}),undefined);
- const receipt={commit:installed.components.hermes,receipt:'3'.repeat(64),generation:'d'.repeat(64),observed_at:'2026-11-15T10:00:00Z'};
+ const receipt=activeSdk();
  for(const extra of [{commit:'9'.repeat(40)},{observed_at:'invalid'},{receipt:''},{generation:''}])
   assert.equal(await installedProbe(scenario,{...installed,native_admission:{...receipt,...extra}}),null);
  assert.equal(await installedProbe(scenario,installed),null);
@@ -224,8 +224,8 @@ test('the current SDK admission binds the actual deployment and preserves observ
  assert.equal(result.observed_at,receipt.observed_at);
 });
 test('operator qualification covers old, incomplete and new dependency markers',async()=>{
- const o={title:'Прежний marker DEV',component_id:'hermes',operation:'Повторный штатный release после подготовки полного native admission',
-  observed:'check_shared_dependencies добавляет toolStore к прежнему marker python/sitePackages',
+ const o={title:'Переход DEV на роли отклоняет прежний marker общих зависимостей',component_id:'hermes',operation:'Повторный штатный release после подготовки полного native admission',
+  observed:'Rollout '+randomUUID()+' failed start/hermes. HERMES_DEV_SWITCH_DIAGNOSTIC: reconcile -> kernel -> qualify_software -> check_shared_dependencies line 1. Новый dependency_paths добавляет toolStore к прежнему runtime с историческим marker, где закреплены только python/sitePackages.',
   expected:'Прежнее принятое окружение проверяется по собственному точному контракту, затем устанавливается новое',
   error_code:'Shared dependency binding changed'};
  const scenario=functionalScenario(o);
@@ -236,4 +236,51 @@ test('operator qualification covers old, incomplete and new dependency markers',
  tool.sha256='a'.repeat(64);
  assert.equal(await installedProbe(scenario,authority),null);
  assert.equal(functionalScenario({...o,steps:'Контур RELEASE'}),undefined);
+ assert.equal(functionalScenario({...o,steps:'guest_browser.py уже есть'}),undefined);
+ assert.equal(functionalScenario({...o,observed:o.observed+' guest_browser.py уже есть'}),undefined);
+});
+
+function activeSdk(){
+ return {commit:installed.components.hermes,receipt:'3'.repeat(64),generation:'d'.repeat(64),observed_at:'2026-11-15T10:00:00Z',
+  platform:{engine:'f'.repeat(40),patch:'7'.repeat(64),key:'9'.repeat(64),receipt:'b'.repeat(64)}};
+}
+test('an old admission, a different target or a changed generation must not silently resolve a switch',async()=>{
+ const {snapshotQueue}=await import('../dist/investigation-batch.js');
+ const native=activeSdk(), versions={...installed,native_admission:native};
+ const row=member('owner',{scenario:'hermes:sdk2:active-admission',registered_at:'2026-11-15T09:00:00Z'});
+ const card={id:row.id,revision:1,component_id:'hermes',review_state:'new',registered_at:row.registered_at};
+ const hints={review:row,reported_commit:'b'.repeat(40)};
+ let finding={state:'pending'},writes=0;
+ const call=async(op,args)=>{
+  if(op==='list')return {items:[card]};
+  if(op==='get')return {case:card,hints,investigation:finding};
+  if(op==='investigation_claim'){
+   writes++;
+   return {state:'running',case_id:card.id,case_revision:1,investigation_id:randomUUID()};
+  }
+  assert.equal(op,'investigation_complete');
+  finding={state:'processed',applicability:'investigated',result:args.result,id:args.investigation_id};
+  return {state:'completed',case_id:card.id};
+ };
+ const plan=async()=> (await snapshotQueue(call,new Date(),undefined,versions)).review_sets;
+ const run=async()=>executeFunctionalReviews(call,await plan(),versions);
+ await run();
+ hints.reported_commit=native.commit;
+ row.registered_at='2026-11-15T11:00:00Z';
+ await run();
+ assert.equal(writes,0);
+ row.registered_at=card.registered_at;
+ assert.equal((await run()).completed,1);
+ assert.deepEqual(await plan(),[]);
+ native.generation='f'.repeat(64);
+ assert.equal((await plan()).length,1);
+ assert.equal((await run()).completed,1);
+ assert.deepEqual(await plan(),[]);
+ versions.native_admission=undefined;
+ assert.equal((await plan()).length,1);
+ await run();
+ assert.equal(writes,2);
+ versions.native_admission=native;
+ row.target='mixed';
+ assert.equal((await plan()).length,1);
 });

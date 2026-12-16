@@ -4,9 +4,10 @@ import type {Observation} from "./contracts.js";
 import type {ReportTarget} from "./projection.js";
 export {reportTarget} from "./projection.js";
 
-export interface InstalledVersions {native_admission?:{commit:string;observed_at:string;receipt:string;generation:string};environment:string;components:Record<string,string>;payloads?:Record<string,string>;tools?:Record<string,{sha256:string;version:string}>}
+export interface InstalledVersions {native_admission?:{commit:string;observed_at:string;receipt:string;generation:string;platform:{key:string;receipt:string;patch:string;engine:string}};environment:string;components:Record<string,string>;payloads?:Record<string,string>;tools?:Record<string,{sha256:string;version:string}>}
 
 export interface ReviewHints {
+ registered_at?:string;
  previous_binding?:string;
  installed_at?:string;
  family?:string;
@@ -64,7 +65,7 @@ export function operationFamily(o:Observation):string|undefined {
 
 /** Подсказка для совместного поиска. Владельца и версию заявки определяют отдельно. */
 export function lookupComponent(o:Observation,family:string|undefined) {
- if(o.component_id!=="unknown")return;
+ if(o.component_id!==undefined && o.component_id!=="unknown")return;
  if(family==="bb:background-tasks:stop:stale")return "bb";
  if(family==="transcription:submit:outcome-unknown")return "transcription";
  if(family?.startsWith("dialogues:mcp:HTTP_"))return "dialogues";

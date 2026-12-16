@@ -706,7 +706,7 @@ export function createStore(pool:Pool,options:Options) {
     const previousBinding="investigation_revision" in finding && typeof finding.investigation_revision==="number"
      ? reportBinding(finding.investigation_revision) : undefined;
     const review={...(previousBinding?{previous_binding:previousBinding}:{}),...("installed_at" in finding&&finding.installed_at?{installed_at:finding.installed_at}:{}),...(family?{family:createHmac("sha256",cursorKey).update(canonical(["review-family",installationId,row.owner_id,family])).digest("hex")}:{}),
-     lookup_component:lookupComponent(observation,family),scenario,owner_scope:createHmac("sha256",cursorKey).update(canonical(["current-review",installationId,row.owner_id])).digest("hex"),
+     registered_at:new Date(row.registered_at).toISOString(),lookup_component:lookupComponent(observation,family),scenario,owner_scope:createHmac("sha256",cursorKey).update(canonical(["current-review",installationId,row.owner_id])).digest("hex"),
      binding:reportBinding(revision),
      target,observed_target_hint,source:row.source,group_id:group.group_id,excluded:group.excluded,related:group.related,
      suspected_type:labels.suspected_type??null,suspected_impact:labels.suspected_impact??null};

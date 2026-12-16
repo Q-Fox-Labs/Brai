@@ -10,13 +10,12 @@ import type {InstalledVersions,ReviewHints,ReviewSet} from "./current-review.js"
 import type {CallTool} from "./investigation-batch.js";
 import {reportTarget} from "./projection.js";
 
-import {checkOverlay,matchesOverlay,platformOverlay} from "./hermes-platform-probe.js";
+import {admission,needsPlatform,platformRevision,checkOverlay,matchesOverlay,platformOverlay} from "./hermes-platform-probe.js";
 import {mixedJournal,dependencyScenario,checkDependencies,scenarioTool,checkMixedJournal} from "./operator-probe.js";
 import {checkAgentReadState,readStateScenario} from "./agent-read-probe.js";
 
 const voice="hermes:telegram:prepared-voice-join";
 const readFailure="dialogues:mcp:readonly-unknown-outcome";
-const admission="hermes:sdk2:active-admission";
 const components={[admission]:"hermes",[dependencyScenario]:"hermes",[platformOverlay]:"hermes",[mixedJournal]:"agent",[readStateScenario]:"agent",[voice]:"hermes",[readFailure]:"dialogues"} as const;
 type Scenario=keyof typeof components;
 function registered(s:string):s is Scenario {return Object.hasOwn(components,s);}
@@ -37,16 +36,19 @@ export function functionalScenario(o:Observation):Scenario|undefined {
  if(matchesOverlay(o))return platformOverlay;
  if(o.component_id==="hermes" && reportTarget(o)==="DEV" &&
     !/\b(?:RELEASE|PROD)\b/iu.test([o.observed,o.expected,o.title,o.steps,o.diagnostic_text].join(" "))){
+  if(!o.steps?.trim() && !o.diagnostic_text?.trim() && !o.evidence_artifact_ids?.length){
   if(o.error_code==="Shared dependency binding changed" &&
-     /check_shared_dependencies\b/u.test(o.observed) && /\btoolStore\b/u.test(o.observed) &&
-     /python\/sitePackages/u.test(o.observed) && /прежн/iu.test(o.observed) &&
+     /^Переход DEV на роли отклоняет прежний marker общих зависимостей$/u.test(o.title.trim()) &&
+     /^Rollout [a-f0-9-]{36} failed start\/hermes[.] HERMES_DEV_SWITCH_DIAGNOSTIC: reconcile -> kernel -> qualify_software -> check_shared_dependencies line \d+[.] Новый dependency_paths добавляет toolStore к прежнему runtime с историческим marker, где закреплены только python\/sitePackages[.]$/u.test(o.observed.trim()) &&
      /^Прежнее принятое окружение проверяется по собственному точному контракту, затем устанавливается новое[.]?$/u.test(o.expected.trim()) &&
      /^Повторный штатный release после подготовки полного native admission$/u.test(o.operation.trim()))return dependencyScenario;
   if(o.error_code==="IDENTITY_NATIVE_NEW_ADMISSION_REQUIRED" &&
-     /\bphase=start, component=hermes\b/u.test(o.observed) &&
-     /native-source -> IDENTITY_NATIVE_NEW_ADMISSION_REQUIRED\b/u.test(o.observed) &&
+     /^[a-f0-9]{40}$/.test(o.commit_sha??"") && (!o.deployment_revision || o.deployment_revision==="DEV@"+o.commit_sha) &&
+     /^Выпуск ролей DEV остановлен из-за отсутствия native admission Hermes$/u.test(o.title.trim()) &&
+     /^Rollout [a-f0-9-]{36} failed, phase=start, component=hermes, code=CODEWORKS_EXTERNAL_COMMAND_FAILED[.] Штатная HERMES_DEV_SWITCH_DIAGNOSTIC: adopt-adapter -> native-source -> IDENTITY_NATIVE_NEW_ADMISSION_REQUIRED[.] Auth и web уже перезапущены; Hermes не переключён[.]$/u.test(o.observed.trim()) &&
      /^Hermes переключается на принятый новый компонент после подготовки SDK[.]?$/u.test(o.expected.trim()) &&
      /^Штатный (?:Codeworks )?release принятой версии ролей пользователя$/u.test(o.operation.trim()))return admission;
+  }
  }
  if(o.component_id==="agent" && reportTarget(o)==="DEV" && !o.steps?.trim() && !o.diagnostic_text?.trim() &&
     !/\b(?:PROD|RELEASE)\b/iu.test([o.title,o.operation,o.expected,o.observed].join(" "))){
@@ -56,7 +58,7 @@ export function functionalScenario(o:Observation):Scenario|undefined {
   if(o.error_code==="ERR_SQLITE_ERROR" && o.operation.trim()==="openReadState" &&
      o.observed.trim()==="BEGIN IMMEDIATE: database is locked" && o.expected.trim()==="openReadState: OK")return readStateScenario;
  }
- if(o.component_id==="dialogues" && !/\b(?:PROD|RELEASE)\b/u.test([o.title,o.operation,o.observed,o.steps,o.diagnostic_text].join(" ")) &&
+ if(o.component_id==="dialogues" && !/\b(?:PROD|RELEASE)\b/u.test([o.title,o.operation,o.observed,o.expected,o.steps,o.diagnostic_text].join(" ")) &&
     /^dialogues_exchange (?:action=)?(?:snapshot|read|page|history)$/u.test(o.operation.trim()) &&
     /^Исход записи не подтверждён(?:[.] Сначала прочитайте актуальный ход, сообщение по исходному ID либо версию саммари[.] Повтор при неизвестном исходе не выполнялся[.])?$/u.test(o.observed.trim()) &&
     /(?:состояни|сообщени|текст|истори|хода|страниц)/iu.test(o.expected) && !/запис/iu.test(o.expected))return readFailure;
@@ -126,9 +128,7 @@ export async function installedProbe(scenario:Scenario,installed:InstalledVersio
  if(scenario===dependencyScenario)return checkDependencies(installed);
  if(scenario===admission){
   const proof=installed.native_admission;
-  if(installed.environment!=="DEV" || !proof || !/^[a-f0-9]{40}$/.test(proof.commit) ||
-    installed.components.hermes!==proof.commit || ![proof.receipt,proof.generation].every(v=>/^[a-f0-9]{64}$/.test(v)) ||
-    !Number.isFinite(Date.parse(proof.observed_at)) || Date.parse(proof.observed_at)>Date.now())return null;
+  if(!proof || !platformRevision(installed))return null;
   return {verdict:"fixed",observed_at:proof.observed_at,
    description:"Для принятого компонента Hermes DEV подготовлен допуск SDK. Действующее поколение ссылается на ту же квитанцию и пакет.",
    fact:JSON.stringify({operation:"native-admission",commit:proof.commit,receipt:proof.receipt,generation:proof.generation})};
@@ -145,7 +145,7 @@ export async function installedProbe(scenario:Scenario,installed:InstalledVersio
   return checkReadonlyFailure(await readFile(root+"stdio-proxy.js"),await readFile(root+"proxy-recovery.js"));
  }
  const path=installed.payloads?.hermes;
- if(scenario===platformOverlay && installed.environment==="DEV" && path)return checkOverlay(path);
+ if(scenario===platformOverlay && installed.environment==="DEV" && path)return checkOverlay(path,installed);
  if(scenario!==voice||installed.environment!=="DEV"||!path||!/^\/opt\/brai-components\/dev\/hermes\/[a-f0-9]{64}$/.test(path))return null;
  const {stdout}=await promisify(execFile)("/usr/bin/python3",["-I","-S","-B","-c",voiceFixture,path],{env:{}});
  const {verdict,sha256,patch}=JSON.parse(stdout);
@@ -173,7 +173,9 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
     version={tool,scope:{component_version:receipt.version,deployment_revision:"DEV@tool:"+tool+":"+receipt.sha256}};
    }else{
     if(!set.current_commit||set.current_commit!==installed.components[set.component])continue;
-    version={commit_sha:set.current_commit,scope:{commit_sha:set.current_commit}};
+    const generation=needsPlatform(m.scenario)?platformRevision(installed):undefined;
+    if(needsPlatform(m.scenario)&&!generation){failed++;continue;}
+    version={commit_sha:set.current_commit,scope:{commit_sha:set.current_commit,...(generation?{deployment_revision:generation}:{})}};
    }
    seen.add(m.id);
    try {
@@ -183,12 +185,18 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
     const finding=row.investigation as {state:string;prior_provisional_id?:string;id?:string;applicability:string;result?:CurrentCheck["result"]};
     if(c.id!==m.id||c.revision!==m.revision||c.component_id!==set.component||c.review_state==="archived"||
        hints.binding!==m.binding||hints.scenario!==m.scenario||hints.target!==set.target||!hints.owner_scope)continue;
+    if(needsPlatform(m.scenario)){
+     const measured=Date.parse(installed.native_admission!.observed_at);
+     if(!(measured>Date.parse(hints.registered_at??"")) ||
+       (m.scenario===admission && (row.hints as {reported_commit?:string}).reported_commit!==version.commit_sha))continue;
+    }
     const own=finding.applicability==="exact"?finding.prior_provisional_id:finding.id;
     if(finding.state==="processed"){
      if(!own||own!==m.previous_investigation_id||m.installed_at!==hints.installed_at)continue;
      const prior=finding.result?.scope;
      const sameVersion=version.tool ? prior?.deployment_revision===version.scope.deployment_revision &&
-      prior?.component_version===version.scope.component_version : prior?.commit_sha===version.commit_sha;
+      prior?.component_version===version.scope.component_version : prior?.commit_sha===version.commit_sha &&
+       (!needsPlatform(m.scenario)||prior?.deployment_revision===version.scope.deployment_revision);
      if(finding.applicability==="investigated"){
       if(finding.result?.verdict==="superseded")continue;
       if(!m.installed_at && finding.result?.verdict!=="insufficient_evidence" &&

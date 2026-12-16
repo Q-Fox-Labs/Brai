@@ -205,6 +205,8 @@ test('named APIs group unknown reporters without assigning them an installed ver
    const family=operationFamily(o);
    return item(id,{component:component_id,family,lookup_component:lookupComponent(o,family),...extra});
   };
+  const noComponent={title:'failure',operation,observed};
+  assert.equal(lookupComponent(noComponent,operationFamily(noComponent)),component);
   const sets=currentReviewSets([make('a',component,observed),make('b','unknown',other),
    make('c','unknown',other,{excluded:true}),make('d','unknown',other,{scenario:'unrelated'}),
    make('e','unknown',other,{owner_scope:'other'}),make('f','other',other)],{environment:'DEV',components:{[component]:version}});
@@ -221,6 +223,7 @@ test('environment in the details restricts evidence without attributing a versio
  assert.equal(reviewLocation(o),'RELEASE');
  assert.equal(reportTarget({...o,title:'DEV'}),'mixed');
  assert.equal(reportTarget({...o,steps:'Повтор на PROD'}),'mixed');
- assert.equal(reportTarget({...o,deployment_revision:'DEV@a'}),'DEV');
+ assert.equal(reportTarget({...o,deployment_revision:'DEV@a'}),'mixed');
+ assert.equal(reportTarget({...o,title:'DEV',observed:'Ошибка',expected:'Получить ответ на PROD'}),'mixed');
  assert.equal(reviewLocation({...o,observed:'Нет ответа'}),undefined);
 });
