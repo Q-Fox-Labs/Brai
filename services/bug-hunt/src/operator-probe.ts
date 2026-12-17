@@ -1,10 +1,12 @@
 // ABOUTME: Проверяет зависимость тестового файла смешанного выпуска от унаследованной umask.
 // ABOUTME: Версию задаёт установленный оператор и его контрольный пример, отдельно от Agent.
+import {switchComponent} from "./release-probe.js";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import type {InstalledVersions} from "./current-review.js";
 
 export const mixedJournal="admin:mixed-ordinary:compose-mode";
+export const rollbackScenario="admin:dialogues:rollback";
 export const mixedTool="brai-dev-mixed";
 
 const fixture=`
@@ -67,7 +69,9 @@ export const dependencyScenario="admin:hermes:legacy-dependencies";
 export const lifecycleTool="hermes-lifecycle";
 
 export function scenarioTool(scenario?:string) {
- if(scenario===mixedJournal)return mixedTool;
+ const component=switchComponent(scenario);
+ if(component)return "dev-release."+component;
+ if(scenario===mixedJournal||scenario===rollbackScenario)return mixedTool;
  if(scenario===dependencyScenario)return lifecycleTool;
 }
 
@@ -129,4 +133,44 @@ export async function checkDependencies(installed:InstalledVersions) {
  return {verdict:"fixed" as const,
   description:"Прежний пакет Hermes с привязкой Python и sitePackages проходит проверку. Для нового пакета с гостевым браузером установщик требует toolStore и принимает привязку с этим полем.",
   fact:JSON.stringify({operation:"check_shared_dependencies",synthetic:true,operator:tool.sha256,methods,legacy:true,missingToolStore:false,current:true})};
+}
+
+// Выполняется только условие из проверенного кода. Реальный откат и чтение профилей исключены.
+const rollbackFixture=`
+import ast, hashlib, json, sys
+from pathlib import Path
+root=Path("/usr/local/libexec/brai-dev-release")
+parts=[(root/"storage.py").read_bytes(),(root/"dev_operator.py").read_bytes(),
+       Path("/etc/brai-dev/bug-hunt/investigator/files/test_mixed_ordinary.py").read_bytes()]
+digest=hashlib.sha256()
+for part in parts:
+    digest.update(len(part).to_bytes(8,"big"))
+    digest.update(part)
+if digest.hexdigest()!=sys.argv[1] or hashlib.sha256(parts[1]).hexdigest()!="bb719fc737bca2dacdf7459ade3cb4597933f0cab6a60916af42a7fd945a0866":
+    raise ValueError("OPERATOR_CHANGED")
+program=ast.parse(parts[1])
+method,=[node for node in ast.walk(program) if isinstance(node,ast.FunctionDef) and node.name=="rollback"]
+handler,=[node for node in ast.walk(method) if isinstance(node,ast.If)
+          and ast.unparse(node.test)=="target_policy.get('handler') == 'dialogues-owner'"]
+assign,condition=handler.body[:2]
+if not isinstance(condition,ast.If) or not isinstance(condition.body[0],ast.Continue):
+    raise ValueError("ROLLBACK_CHECK_CHANGED")
+def skips(target,version="a",previous_hash="same",environment="dev"):
+    scope=dict(self=type("Context",(),dict(TARGET=environment)),component_id="dialogues",component={"version":"a"},
+               current=dict(targets={"dialogues":target},components={"dialogues":{"version":version}}),
+               previous=dict(targets={"dialogues":{"sha256":previous_hash}}))
+    exec(compile(ast.Module(body=[assign],type_ignores=[]),"operator","exec"),scope)
+    return bool(eval(compile(ast.Expression(condition.test),"operator","eval"),scope))
+same={"sha256":"same"}
+print(json.dumps([skips(same),skips(same,"b"),skips(same,previous_hash="other"),skips({}),skips(same,environment="test")]))
+`;
+
+export async function checkRollback(installed:InstalledVersions) {
+ const tool=installed.tools?.[mixedTool];
+ if(installed.environment!=="DEV" || !tool || !/^[a-f0-9]{64}$/.test(tool.sha256))return null;
+ const {stdout}=await promisify(execFile)("/usr/bin/python3",["-I","-B","-S","-c",rollbackFixture,tool.sha256],{env:{}});
+ const results=JSON.parse(stdout);
+ if(JSON.stringify(results)!=="[true,false,false,false,false]")return null;
+ return {verdict:"fixed" as const,description:"При откате DEV план Диалогов пропускается только для неизменённых пакета и настроек с контрольной суммой.",
+  fact:JSON.stringify({operation:"rollback",synthetic:true,sha256:tool.sha256,skips:["same","other-package","other-settings","missing-hash","other-environment"],results})};
 }

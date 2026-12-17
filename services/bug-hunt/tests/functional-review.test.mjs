@@ -341,3 +341,57 @@ test('one accepted Telegram package runs once, returns distinct operation eviden
  assert.equal((await run()).executed,0);
  assert.equal(count,1);
 });
+
+test("accepted switch proves the current rollout for a group without using stale event logs",async()=>{
+ const observation={component_id:"hermes",operation:"Штатный выборочный Codeworks release PR8 в DEV",
+  error_code:"ANSIBLE_ROLLOUT_FAILED",observed:"ANSIBLE_ROLLOUT_FAILED в beforeStart.hermes",
+  expected:"Подготовка Hermes, установка и независимая проверка проходят",title:"DEV"};
+ const scenario=functionalScenario(observation);
+ assert.equal(scenario,"release:dev:switch:hermes");
+ for(const delta of [{component_id:"auth"},{observed:"ошибка beforeStart.hermes"},{expected:"Быстрее"},
+  {operation:"Увеличить скорость"},{title:"DEV RELEASE"},{steps:"PROD"}]){
+  assert.equal(functionalScenario({...observation,...delta}),undefined);
+ }
+ const receipt={release:randomUUID(),observed_at:"2026-11-10T08:00:00.000Z",commit:installed.components.hermes,sha256:"1".repeat(64)};
+ const evidence={...installed,operations:{hermes:receipt},
+  tools:{"dev-release.hermes":{sha256:receipt.sha256,version:"dev-release.hermes@"+receipt.commit}}};
+ assert.equal(await installedProbe(scenario,{...evidence,environment:"RELEASE"}),null);
+ assert.equal(await installedProbe(scenario,{...evidence,components:{hermes:"c".repeat(40)}}),null);
+ assert.equal(await installedProbe(scenario,{...evidence,tools:{}}),null);
+ assert.equal(reviewedScenario("web","functional-check:dev:web-build"),"release:dev:switch:web");
+ const previous={scenario,registered_at:"2026-11-09T10:00:00Z"};
+ const rows=[member("same",previous),member("same",previous),member("same",{...previous,registered_at:receipt.observed_at}),
+  member("same",{...previous,installed_at:"2026-11-11T08:00:00Z"})];
+ const completed=[];
+ const jobs=new Map();
+ const call=async(op,args)=>{
+  if(op==="get"){
+   const row=rows.find(x=>x.id===args.case_id);
+   return {case:{id:row.id,revision:1,component_id:"hermes",review_state:"new"},investigation:{state:"pending"},hints:{review:row}};
+  }
+  if(op==="investigation_claim"){
+   const id=randomUUID();
+   jobs.set(id,args);
+   return {state:"running",case_id:args.case_id,case_revision:1,investigation_id:id};
+  }
+  assert.equal(op,"investigation_complete");
+  assert.equal(args.result.verdict,"fixed");
+  assert.equal(args.result.scope.deployment_revision,"DEV@tool:dev-release.hermes:"+receipt.sha256);
+  assert.equal(JSON.parse(args.result.evidence[0].fact).release,receipt.release);
+  const job=jobs.get(args.investigation_id);
+  completed.push(job.case_id);
+  return {state:"completed",case_id:job.case_id};
+ };
+ const actual=await executeFunctionalReviews(call,currentReviewSets(rows,evidence),evidence);
+ assert.deepEqual(actual,{checked:1,executed:1,completed:2,failed:0});
+ assert.deepEqual(new Set(completed),new Set(rows.slice(0,2).map(r=>r.id)));
+});
+
+test("the deployment step must be the claim, not an incidental mention",()=>{
+ const report={component_id:"codeworks",title:"DEV",operation:"Установить принятый PR42 с Diary/Web и сроками ASR",
+  observed:"CODEWORKS_EXTERNAL_COMMAND_FAILED в phase=start, component=diary, во втором compose.start.",
+  expected:"Установка, независимая проверка и завершение выпуска проходят",error_code:"CODEWORKS_EXTERNAL_COMMAND_FAILED"};
+ assert.equal(functionalScenario(report),"release:dev:switch:diary");
+ for(const change of [{steps:"also check data"}, {diagnostic_text:"custom scope"}, {title:"RELEASE"},{error_code:"OTHER"}])
+  assert.equal(functionalScenario({...report,...change}),undefined);
+});

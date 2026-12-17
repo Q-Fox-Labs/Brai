@@ -1,5 +1,6 @@
 // ABOUTME: Проверяет установленные сценарии один раз на версию и относит вывод к проверенным входам.
 // ABOUTME: Состав плана и заголовок не заменяют привязку к исходной заявке и принятому пакету.
+import {releaseScenario,switchComponent,acceptedSwitch,type ReleaseScenario} from "./release-probe.js";
 import {readFile} from "node:fs/promises";
 import {createHash,randomUUID} from "node:crypto";
 import {execFile} from "node:child_process";
@@ -11,7 +12,7 @@ import type {CallTool} from "./investigation-batch.js";
 import {reportTarget} from "./projection.js";
 
 import {admission,needsPlatform,platformRevision,checkOverlay,matchesOverlay,platformOverlay} from "./hermes-platform-probe.js";
-import {mixedJournal,dependencyScenario,checkDependencies,scenarioTool,checkMixedJournal} from "./operator-probe.js";
+import {rollbackScenario,checkRollback,mixedJournal,dependencyScenario,checkDependencies,scenarioTool,checkMixedJournal} from "./operator-probe.js";
 import {checkAgentReadState,readStateScenario} from "./agent-read-probe.js";
 
 import {telegramRevision,checkTelegramInputs,delayedSnapshot,duplicateRecovery,savedCommands} from "./telegram-input-probe.js";
@@ -19,15 +20,20 @@ import {telegramRevision,checkTelegramInputs,delayedSnapshot,duplicateRecovery,s
 const voice="hermes:telegram:prepared-voice-join";
 const readFailure="dialogues:mcp:readonly-unknown-outcome";
 const telegramScenarios={[delayedSnapshot]:"hermes",[duplicateRecovery]:"hermes",[savedCommands]:"hermes"} as const;
-const components={...telegramScenarios,[admission]:"hermes",[dependencyScenario]:"hermes",[platformOverlay]:"hermes",[mixedJournal]:"agent",[readStateScenario]:"agent",[voice]:"hermes",[readFailure]:"dialogues"} as const;
-type Scenario=keyof typeof components;
-function registered(s:string):s is Scenario {return Object.hasOwn(components,s);}
+const components={[rollbackScenario]:"unknown",...telegramScenarios,[admission]:"hermes",[dependencyScenario]:"hermes",[platformOverlay]:"hermes",[mixedJournal]:"agent",[readStateScenario]:"agent",[voice]:"hermes",[readFailure]:"dialogues"} as const;
+type Scenario=keyof typeof components|ReleaseScenario;
+function registered(s:string):s is Scenario {return Object.hasOwn(components,s)||!!switchComponent(s);}
+function applies(s:Scenario,c:string){
+ if(Object.hasOwn(components,s))return components[s as keyof typeof components]===c;
+ return switchComponent(s)===c || (c==="codeworks"&&switchComponent(s)==="diary");
+}
 function scenarioForComponent(component:string,source:unknown):source is Scenario {
- return typeof source==="string" && registered(source) && components[source]===component;
+ return typeof source==="string" && registered(source) && applies(source,component);
 }
 /** Только ранее проверенный материал из запечатанного расследования этой ревизии. */
 export function reviewedScenario(component:string,source:unknown):Scenario|undefined {
  if(scenarioForComponent(component,source))return source;
+ if(component==="web" && source==="functional-check:dev:web-build")return "release:dev:switch:web";
  if(component==="hermes"){
   if(source==="functional-check:dev:recovery-duplicate")return duplicateRecovery;
   if(source==="functional-check:dev:saved-commands")return savedCommands;
@@ -41,6 +47,12 @@ type Probe=(scenario:Scenario,installation:InstalledVersions)=>Promise<Receipt |
 
 /** Определяет проверяемое утверждение внутри сервиса, без передачи текста в план. */
 export function functionalScenario(o:Observation):Scenario|undefined {
+ if((o.component_id??"unknown")==="unknown" && o.error_code==="DIALOGUES_PREVIOUS_OWNER_REQUIRED" &&
+    o.operation.trim()==="Штатный brai-dev rollback на предыдущую принятую версию после установки только Hermes" &&
+    o.expected.trim()==="Возвращается предшествующий Hermes, версии сопутствующих компонентов сохраняются" &&
+    o.observed.includes("DIALOGUES_PREVIOUS_OWNER_REQUIRED") && !o.steps?.trim() && !o.diagnostic_text?.trim())return rollbackScenario;
+ const release=releaseScenario(o);
+ if(release)return release;
  if(matchesOverlay(o))return platformOverlay;
  if(o.component_id==="hermes" && reportTarget(o)==="DEV" &&
     !/\b(?:RELEASE|PROD)\b/iu.test([o.observed,o.expected,o.title,o.steps,o.diagnostic_text].join(" "))){
@@ -151,6 +163,9 @@ function telegramScenario(s:Scenario):s is keyof typeof telegramScenarios {
 
 /** Путь к пакету берётся только из файла оператора установки. */
 export async function installedProbe(scenario:Scenario,installed:InstalledVersions):Promise<Receipt|null>{
+ const switched=switchComponent(scenario);
+ if(switched)return acceptedSwitch(installed,switched);
+ if(scenario===rollbackScenario)return checkRollback(installed);
  if(telegramScenario(scenario))return (await telegramChecks(installed))?.[scenario]??null;
  if(scenario===mixedJournal)return checkMixedJournal(installed);
  if(scenario===dependencyScenario)return checkDependencies(installed);
@@ -192,7 +207,7 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
  for(const set of sets){
   if(set.target!==installed.environment||set.target!=="DEV")continue;
   for(const m of set.members){
-   if(!m.scenario||!registered(m.scenario)||components[m.scenario]!==set.component||seen.has(m.id))continue;
+   if(!m.scenario||!registered(m.scenario)||!applies(m.scenario,set.component)||seen.has(m.id))continue;
    let version:Version;
    const tool=scenarioTool(m.scenario);
    if(tool){
@@ -214,6 +229,13 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
     const finding=row.investigation as {state:string;prior_provisional_id?:string;id?:string;applicability:string;result?:CurrentCheck["result"]};
     if(c.id!==m.id||c.revision!==m.revision||c.component_id!==set.component||c.review_state==="archived"||
        hints.binding!==m.binding||hints.scenario!==m.scenario||hints.target!==set.target||!hints.owner_scope)continue;
+    const switched=switchComponent(m.scenario);
+    if(switched){
+     const receipt=installed.operations?.[switched];
+     if(!receipt || m.installed_at || hints.installed_at ||
+        !(Date.parse(receipt.observed_at)>Date.parse(hints.registered_at??"")) ||
+        (row.hints as {reported_commit?:string}).reported_commit===receipt.commit)continue;
+    }
     if(needsPlatform(m.scenario)){
      const measured=Date.parse(installed.native_admission!.observed_at);
      if(!(measured>Date.parse(hints.registered_at??"")) ||
@@ -232,7 +254,7 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
          sameVersion && !legacyConfirmation(finding.result))continue;
      }else if(finding.applicability!=="exact"||sameVersion)continue;
     }else if(!["pending","failed","outcome_unknown"].includes(finding.state))continue;
-    const key=JSON.stringify([hints.owner_scope,hints.scenario,hints.excluded?m.id:null]);
+    const key=JSON.stringify([hints.owner_scope,set.component,hints.scenario,hints.excluded?m.id:null]);
     const group=groups.get(key)??{scenario:m.scenario,component:set.component,version,covered:[]};
     group.covered.push({id:m.id,revision:m.revision,binding:m.binding,...(finding.state==="processed"?{previous_investigation_id:own}:{})});
     groups.set(key,group);

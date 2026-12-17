@@ -4,7 +4,7 @@ import type {Observation} from "./contracts.js";
 import type {ReportTarget} from "./projection.js";
 export {reportTarget} from "./projection.js";
 
-export interface InstalledVersions {native_admission?:{commit:string;observed_at:string;receipt:string;generation:string;platform:{key:string;receipt:string;patch:string;engine:string}};environment:string;components:Record<string,string>;payloads?:Record<string,string>;tools?:Record<string,{sha256:string;version:string}>}
+export interface InstalledVersions {operations?:Record<string,import("./release-probe.js").OperationReceipt>;native_admission?:{commit:string;observed_at:string;receipt:string;generation:string;platform:{key:string;receipt:string;patch:string;engine:string}};environment:string;components:Record<string,string>;payloads?:Record<string,string>;tools?:Record<string,{sha256:string;version:string}>}
 
 export interface ReviewHints {
  registered_at?:string;

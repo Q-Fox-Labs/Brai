@@ -82,6 +82,7 @@
       "services/bug-hunt/src/hermes-platform-probe.ts",
       "services/bug-hunt/src/telegram-input-probe.ts",
       "services/bug-hunt/src/operator-probe.ts",
+      "services/bug-hunt/src/release-probe.ts",
       "services/bug-hunt/src/current-authority.ts",
       "services/bug-hunt/src/apply-current-check.ts",
       "services/bug-hunt/src/investigate.ts",
