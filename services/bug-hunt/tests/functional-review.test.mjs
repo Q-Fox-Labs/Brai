@@ -360,7 +360,7 @@ test("accepted switch proves the current rollout for a group without using stale
  assert.equal(await installedProbe(scenario,{...evidence,environment:"RELEASE"}),null);
  assert.equal(await installedProbe(scenario,{...evidence,components:{hermes:"c".repeat(40)}}),null);
  assert.equal(await installedProbe(scenario,{...evidence,tools:{}}),null);
- assert.equal(reviewedScenario("web","functional-check:dev:web-build"),undefined);
+ assert.notEqual(reviewedScenario("web","functional-check:dev:web-build"),"release:dev:switch:web");
  const previous={scenario,registered_at:"2026-11-09T10:00:00Z"};
  const rows=[member("same",previous),member("same",previous),member("same",{...previous,registered_at:receipt.observed_at}),
   member("same",{...previous,installed_at:"2026-11-11T08:00:00Z"})];
@@ -396,4 +396,118 @@ test("the deployment step must be the claim, not an incidental mention",()=>{
  assert.equal(functionalScenario(report),undefined);
  for(const change of [{steps:"also check data"}, {diagnostic_text:"custom scope"}, {title:"RELEASE"},{error_code:"OTHER"}])
   assert.equal(functionalScenario({...report,...change}),undefined);
+});
+
+import {webResult,replayWeb} from '../dist/web-replay.js';
+import {operatorReplay} from '../dist/operator-replay.js';
+
+test('sealed replay names stay local to their components, reject incomplete and unrelated versions',async()=>{
+ const name='functional-check:dev:large-history';
+ const installation={environment:'DEV',components:{web:'b'.repeat(40)}};
+ const result={history:true,commit:installation.components.web,suite:'f'.repeat(64),lock:'d'.repeat(64)};
+ assert.equal(reviewedScenario('web',name),name);
+ assert.equal(reviewedScenario('bug-hunt',name),undefined);
+ assert.equal(reviewedScenario('web','functional-check:dev:web-build'),'web:dev:prepared-bundle');
+ assert.equal(reviewedScenario('web','functional-check:dev:trace'),undefined);
+ assert.equal(reviewedScenario('bug-hunt','functional-check:dev:trace'),'functional-check:dev:trace');
+ assert.equal(await replayWeb(installation),null);
+ assert.equal(await replayWeb({...installation,replays:{web:{commit:'d'.repeat(40),data:'wrong'}}}),null);
+ assert.equal(webResult(name,installation,result).verdict,'fixed');
+ assert.equal(webResult(name,{...installation,environment:'RELEASE'},result),null);
+ for(const change of [{history:false},{history:1},{commit:'e'.repeat(40)},{suite:''},{lock:'a'}])
+  assert.equal(webResult(name,installation,{...result,...change}),null);
+});
+
+test('one Web run covers several conditions and owners without sharing their verdicts',async()=>{
+ const installation={environment:'DEV',components:{web:'b'.repeat(40)}};
+ const rows=['large-history','large-history','chat-status','chat-media','large-history'].map((key,i)=>
+  member(i===4?'y':'x',{component:'web',scenario:'functional-check:dev:'+key}));
+ const sets=currentReviewSets(rows,installation);
+ const written=[],jobs=new Map();
+ const call=async(op,data)=>{
+  if(op==='get'){
+   const row=rows.find(c=>c.id===data.case_id);
+   return {case:{id:row.id,component_id:'web',review_state:'new',revision:1},hints:{review:row},investigation:{state:'pending'}};
+  }
+  if(op==='investigation_claim'){
+   const id=randomUUID();
+   jobs.set(id,data);
+   return {investigation_id:id,case_id:data.case_id,state:'running',case_revision:1};
+  }
+  assert.equal(op,'investigation_complete');
+  const job=jobs.get(data.investigation_id);
+  written.push({...job,source:data.result.evidence[0].source});
+  return {state:'completed',case_id:job.case_id};
+ };
+ let launches=0;
+ const probe=async()=>{launches++;return {history:true,media:false,status:true,commit:installation.components.web,
+  suite:'f'.repeat(64),lock:'d'.repeat(64)};};
+ const stats=await executeFunctionalReviews(call,sets,installation,undefined,undefined,probe);
+ assert.deepEqual(stats,{executed:1,checked:3,completed:4,failed:1});
+ assert.equal(launches,1);
+ assert.equal(new Set(written.map(x=>x.batch_id)).size,3);
+ for(const job of written)assert.equal(rows.find(r=>r.id===job.case_id).scenario,job.source);
+ assert.equal(written.some(job=>job.case_id===rows[3].id),false);
+ const failed=await executeFunctionalReviews(call,sets,installation,undefined,undefined,async()=>{throw Error('fixture');});
+ assert.equal(failed.failed,4);
+ assert.equal(written.length,4);
+});
+
+test('owner replay needs matching service state and the exact owner guard result',async()=>{
+ const name='functional-check:dev:native-owner', sha='b'.repeat(64);
+ const installation={environment:'DEV',components:{},owner_checked_at:new Date().toISOString(),
+  tools:{'regression.native-owner':{sha256:sha,version:'native-owner@'+sha}}};
+ const failed={code:1,active:false,conflict:true,absent:true,live:false,program:sha};
+ const run=row=>operatorReplay(name,{...installation,replays:{'native-owner':row}});
+ assert.equal((await run(failed)).verdict,'confirmed');
+ for(const change of [{active:true},{code:2},{conflict:false},{live:true},{absent:false},{program:''}])
+  assert.equal(await run({...failed,...change}),null);
+ assert.equal((await run({code:0,active:true,absent:false,live:true,conflict:false,program:sha})).verdict,'fixed');
+});
+
+import {createHash} from 'node:crypto';
+import {preparedWeb} from '../dist/web-replay.js';
+test('Web preparation requires accepted version plus the exact launcher and build artefacts',async()=>{
+ const hash=data=>createHash('sha256').update(data).digest('hex');
+ const commit='b'.repeat(40),payloadHash='e'.repeat(64);
+ const root='/opt/brai-components/dev/web/'+payloadHash;
+ const receipt={release:randomUUID(),observed_at:'2026-11-10T08:00:00.000Z',commit,sha256:'a'.repeat(64)};
+ const proof={environment:'DEV',components:{web:commit},operations:{web:receipt},payloads:{web:root},
+  tools:{'dev-release.web':{sha256:receipt.sha256,version:'dev-release.web@'+commit}}};
+ const server='apps/web/server.js',id='apps/web/.next/BUILD_ID';
+ const files=[server,id].map(path=>({path,size:path.length,sha256:hash(path)}));
+ const raw=Buffer.from(JSON.stringify({files,componentId:'web',payloadHash,format:'brai-component-runtime-v1'}));
+ const read=async path=>path.endsWith('artifact-manifest.json')?raw:Buffer.from(path.slice(root.length+1));
+ assert.equal(await preparedWeb(proof,read),null);
+ proof.web_manifest=hash(raw);
+ assert.equal((await preparedWeb(proof,read)).verdict,'fixed');
+ for(const file of [server,id])assert.equal(await preparedWeb(proof,async path=>path.endsWith(file)?Buffer.from('changed'):read(path)),null);
+ assert.equal(await preparedWeb({...proof,web_manifest:'1'.repeat(64)},read),null);
+ assert.equal(await preparedWeb({...proof,operations:{}},read),null);
+ assert.equal(await preparedWeb({...proof,components:{web:'f'.repeat(40)}},read),null);
+});
+
+test('synthetic operator replay is limited to the exact code-level retry claim',()=>{
+ const o={component_id:'admin',error_code:'RELEASE_MEMOS_REBIND_PROBE_SKIPPED',
+  title:'Повтор привязки адаптера',
+  operation:'Анализ release_memos_runtime.rebind_embeddings после сбоя probe',
+  observed:'Если первый вызов пересоздал адаптер и затем probe завершился ошибкой, второй видит актуальный namespace и возвращает False без повторной пробы модели.',
+  expected:'Повтор после неизвестного или неудачного исхода подтверждает работу модели до сообщения об успехе.'};
+ assert.equal(functionalScenario(o),'admin:synthetic:rebind-after-failure');
+ for(const patch of [{component_id:'unknown'},{deployment_revision:'RELEASE'},{title:'PROD'},{expected:'Другое'},
+  {operation:'Выполнить привязку'},{observed:'Подтверждён ответ'},{error_code:'OTHER'}])
+  assert.equal(functionalScenario({...o,...patch}),undefined);
+});
+
+test('scoped replay rejects broad, partial and untrusted input before any write',async()=>{
+ const {replaySelected}=await import('../dist/functional-review.js');
+ const id=randomUUID();
+ let calls=0;
+ const call=async(op)=>{calls++;assert.equal(op,'list');return {items:[]}};
+ for(const input of [{},{case_ids:[]},{case_ids:[id,id]},{case_ids:[null]},{case_ids:[id],snapshot:{}}])
+  await assert.rejects(replaySelected(call,input,installed,[]),/EXPLICIT_DEV_CASES_REQUIRED/);
+ await assert.rejects(replaySelected(call,{case_ids:[id]},{...installed,environment:'PROD'},[]),/EXPLICIT_DEV_CASES_REQUIRED/);
+ assert.equal(calls,0);
+ await assert.rejects(replaySelected(call,{case_ids:[id]},installed,[]),/INCOMPLETE_REPLAY_SCOPE/);
+ assert.equal(calls,1);
 });

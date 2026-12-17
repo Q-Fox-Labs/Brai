@@ -4,7 +4,7 @@ import {mkdtemp,rm} from "node:fs/promises";
 import {createHash, randomUUID} from "node:crypto";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import {executeFunctionalReviews,cycleSummary} from "./functional-review.js";
+import {executeFunctionalReviews,cycleSummary,replaySelected} from "./functional-review.js";
 import {currentAuthority} from "./current-authority.js";
 import {applyCurrentCheck,approvedCurrentCheck,remainingEvidence,reviewEvidence} from "./apply-current-check.js";
 import {readPrivate} from "./config.js";
@@ -107,6 +107,12 @@ async function main() {
    const blocked=await checkProvider();
    if (blocked) throw new VerificationFault(blocked);
    console.log(JSON.stringify(await invoke("claim",input)));
+   return;
+  }
+  if(action==="replay"){
+   const authority=config.installation_queue===true?currentAuthority():null;
+   if(!authority)throw Error("MISSING_ACCEPTED_INSTALLATION");
+   console.log(JSON.stringify(await replaySelected(call,input,authority.installation,authority.checks)));
    return;
   }
   if(action==="refresh-plan"){

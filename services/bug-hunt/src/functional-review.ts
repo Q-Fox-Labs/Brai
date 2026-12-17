@@ -1,15 +1,17 @@
 // ABOUTME: Проверяет установленные сценарии один раз на версию и относит вывод к проверенным входам.
 // ABOUTME: Состав плана и заголовок не заменяют привязку к исходной заявке и принятому пакету.
+import {rebindCase,operatorCase,operatorCases,operatorReplay} from "./operator-replay.js";
+import {webBuild,preparedWeb,webCase,replayWeb,webResult,type WebCase} from "./web-replay.js";
 import {releaseScenario,switchComponent,acceptedSwitch,type ReleaseScenario} from "./release-probe.js";
 import {readFile} from "node:fs/promises";
 import {createHash,randomUUID} from "node:crypto";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import type {Observation} from "./contracts.js";
-import {applyCurrentCheck,legacyConfirmation,type CurrentCheck} from "./apply-current-check.js";
+import {applyCurrentCheck,legacyConfirmation,reviewEvidence,remainingEvidence,type CurrentCheck} from "./apply-current-check.js";
 import type {InstalledVersions,ReviewHints,ReviewSet} from "./current-review.js";
-import type {CallTool} from "./investigation-batch.js";
-import {reportTarget} from "./projection.js";
+import {snapshotQueue,type CallTool} from "./investigation-batch.js";
+import {reportTarget,reviewLocation} from "./projection.js";
 
 import {admission,needsPlatform,platformRevision,checkOverlay,matchesOverlay,platformOverlay} from "./hermes-platform-probe.js";
 import {rollbackScenario,checkRollback,mixedJournal,dependencyScenario,checkDependencies,scenarioTool,checkMixedJournal} from "./operator-probe.js";
@@ -20,10 +22,11 @@ import {telegramRevision,checkTelegramInputs,delayedSnapshot,duplicateRecovery,s
 const voice="hermes:telegram:prepared-voice-join";
 const readFailure="dialogues:mcp:readonly-unknown-outcome";
 const telegramScenarios={[delayedSnapshot]:"hermes",[duplicateRecovery]:"hermes",[savedCommands]:"hermes"} as const;
-const components={[rollbackScenario]:"unknown",...telegramScenarios,[admission]:"hermes",[dependencyScenario]:"hermes",[platformOverlay]:"hermes",[mixedJournal]:"agent",[readStateScenario]:"agent",[voice]:"hermes",[readFailure]:"dialogues"} as const;
-type Scenario=keyof typeof components|ReleaseScenario;
-function registered(s:string):s is Scenario {return Object.hasOwn(components,s)||!!switchComponent(s);}
+const components={[webBuild]:"web",...operatorCases,[rollbackScenario]:"unknown",...telegramScenarios,[admission]:"hermes",[dependencyScenario]:"hermes",[platformOverlay]:"hermes",[mixedJournal]:"agent",[readStateScenario]:"agent",[voice]:"hermes",[readFailure]:"dialogues"} as const;
+type Scenario=keyof typeof components|ReleaseScenario|WebCase;
+function registered(s:string):s is Scenario {return webCase(s)||Object.hasOwn(components,s)||!!switchComponent(s);}
 function applies(s:Scenario,c:string){
+ if(webCase(s))return c==="web";
  if(Object.hasOwn(components,s))return components[s as keyof typeof components]===c;
  return switchComponent(s)===c;
 }
@@ -33,6 +36,7 @@ function scenarioForComponent(component:string,source:unknown):source is Scenari
 /** Только ранее проверенный материал из запечатанного расследования этой ревизии. */
 export function reviewedScenario(component:string,source:unknown):Scenario|undefined {
  if(scenarioForComponent(component,source))return source;
+ if(component==="web" && source==="functional-check:dev:web-build")return webBuild;
  if(component==="hermes"){
   if(source==="functional-check:dev:recovery-duplicate")return duplicateRecovery;
   if(source==="functional-check:dev:saved-commands")return savedCommands;
@@ -46,6 +50,12 @@ type Probe=(scenario:Scenario,installation:InstalledVersions)=>Promise<Receipt |
 
 /** Определяет проверяемое утверждение внутри сервиса, без передачи текста в план. */
 export function functionalScenario(o:Observation):Scenario|undefined {
+ // Это проверка кода оператора на заглушках. Она не проверяет модель или данные конкретной установки.
+ if(o.component_id==="admin" && o.error_code==="RELEASE_MEMOS_REBIND_PROBE_SKIPPED" &&
+    o.operation.trim()==="Анализ release_memos_runtime.rebind_embeddings после сбоя probe" &&
+    o.expected.trim()==="Повтор после неизвестного или неудачного исхода подтверждает работу модели до сообщения об успехе." &&
+    o.observed.trim()==="Если первый вызов пересоздал адаптер и затем probe завершился ошибкой, второй видит актуальный namespace и возвращает False без повторной пробы модели." &&
+    !o.deployment_revision && !o.commit_sha && !reviewLocation(o) && reportTarget(o)==="unspecified")return rebindCase;
  if((o.component_id??"unknown")==="unknown" && o.error_code==="DIALOGUES_PREVIOUS_OWNER_REQUIRED" &&
     o.operation.trim()==="Штатный brai-dev rollback на предыдущую принятую версию после установки только Hermes" &&
     o.expected.trim()==="Возвращается предшествующий Hermes, версии сопутствующих компонентов сохраняются" &&
@@ -164,6 +174,9 @@ function telegramScenario(s:Scenario):s is keyof typeof telegramScenarios {
 
 /** Путь к пакету берётся только из файла оператора установки. */
 export async function installedProbe(scenario:Scenario,installed:InstalledVersions):Promise<Receipt|null>{
+ if(scenario===webBuild)return preparedWeb(installed);
+ if(operatorCase(scenario))return operatorReplay(scenario,installed);
+ if(webCase(scenario))return webResult(scenario,installed,await replayWeb(installed));
  const switched=switchComponent(scenario);
  if(switched)return acceptedSwitch(installed,switched);
  if(scenario===rollbackScenario)return checkRollback(installed);
@@ -200,14 +213,15 @@ export async function installedProbe(scenario:Scenario,installed:InstalledVersio
 }
 
 /** Переиспользует один запуск, разделяя доказательства разных владельцев. */
-export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],installed:InstalledVersions,probe:Probe=installedProbe,inputs=telegramChecks) {
+export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],installed:InstalledVersions,probe:Probe=installedProbe,inputs=telegramChecks,web=replayWeb) {
  type Version={tool?:string;commit_sha?:string;scope:CurrentCheck["result"]["scope"]};
  const groups=new Map<string,{scenario:Scenario;component:string;version:Version;covered:CurrentCheck["covered"]}>();
  const seen=new Set<string>();
  let failed=0;
  for(const set of sets){
-  if(set.target!==installed.environment||set.target!=="DEV")continue;
+  if(installed.environment!=="DEV")continue;
   for(const m of set.members){
+   if(set.target!=="DEV" && !(set.target==="unspecified" && m.scenario===rebindCase && !m.observed_target_hint))continue;
    if(!m.scenario||!registered(m.scenario)||!applies(m.scenario,set.component)||seen.has(m.id))continue;
    let version:Version;
    const tool=scenarioTool(m.scenario);
@@ -230,7 +244,8 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
     const finding=row.investigation as {state:string;prior_provisional_id?:string;id?:string;applicability:string;result?:CurrentCheck["result"]};
     if(c.id!==m.id||c.revision!==m.revision||c.component_id!==set.component||c.review_state==="archived"||
        hints.binding!==m.binding||hints.scenario!==m.scenario||hints.target!==set.target||!hints.owner_scope)continue;
-    const switched=switchComponent(m.scenario);
+    if(m.scenario===rebindCase && (hints.observed_target_hint||hints.deployment_target))continue;
+    const switched=m.scenario===webBuild?"web":switchComponent(m.scenario);
     if(switched){
      const receipt=installed.operations?.[switched];
      if(!receipt || m.installed_at || hints.installed_at ||
@@ -268,13 +283,17 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
  // Один запуск на пакет, включая время начала. Факты и решения разделены по операциям.
  let telegram:ReturnType<typeof telegramChecks>|undefined;
  let started:string|undefined;
+ let webRun:{at:string;results:ReturnType<typeof replayWeb>}|undefined;
  for(const group of groups.values()){
   try {
    // Установка после начала общего запуска требует нового свидетельства даже для последнего владельца.
    const scenario=group.scenario;
    const shared=probe===installedProbe && telegramScenario(scenario);
    if(!probes.has(scenario)){
-    if(shared){
+    if(probe===installedProbe && webCase(scenario)){
+     webRun??={at:new Date().toISOString(),results:web(installed)};
+     probes.set(scenario,{observed_at:webRun.at,result:webRun.results.then(row=>webResult(scenario,installed,row))});
+    }else if(shared){
      started??=new Date().toISOString();
      telegram??=inputs(installed);
      probes.set(scenario,{observed_at:started,result:telegram.then(results=>results?.[scenario]??null)});
@@ -283,7 +302,7 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
    const attempt=probes.get(group.scenario)!;
    const proof=await attempt.result;
    if(!proof){failed++;continue;}
-   executed.add(shared?"telegram-inputs":scenario);
+   executed.add(shared?"telegram-inputs":webRun && webCase(scenario)?"web-tests":scenario);
    const {covered,component,version:{scope,...version}}=group;
    const result=await applyCurrentCheck(call,{check_id:randomUUID(),component,...version,environment:"DEV",covered,
     result:{verdict:proof.verdict,description:proof.description,scope,
@@ -310,4 +329,28 @@ export function cycleSummary(before:ReviewSet[],after:ReviewSet[],installed:Inst
  }
  return {planned:planned.size,groups:before.length,remaining:remaining.size,completed:planned.size-remaining.size,
   failed,probes,location,component,scenario,ambiguous};
+}
+
+/** Выборочный повтор использует те же проверки и защищённые входы, что и штатный проход.
+ * Он не применяет отдельные квитанции, не запрашивает модель и не меняет общий план. */
+export async function replaySelected(call:CallTool,input:unknown,installed:InstalledVersions,checks:CurrentCheck[]){
+ const ids=input && typeof input==="object" && Object.keys(input).length===1 &&
+  "case_ids" in input && input.case_ids;
+ if(installed.environment!=="DEV" || !Array.isArray(ids) || !ids.length || new Set(ids).size!==ids.length ||
+   !ids.every(id=>typeof id==="string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)))
+  throw Error("EXPLICIT_DEV_CASES_REQUIRED");
+ const now=new Date();
+ const read=async()=>{
+  const snapshot=await snapshotQueue(call,now,ids,installed,checks);
+  if(snapshot.examined!==ids.length)throw Error("INCOMPLETE_REPLAY_SCOPE");
+  return snapshot.review_sets??[];
+ };
+ const before=await read();
+ const {selected,disputed}=reviewEvidence(before,installed,checks);
+ const reserved=new Set(disputed);
+ for(const members of selected.values())for(const id of members)reserved.add(id);
+ const remaining=remainingEvidence(before,[],reserved);
+ const outcome=await executeFunctionalReviews(call,remaining.sets,installed);
+ const after=await read();
+ return {...outcome,examined:ids.length,reserved:reserved.size,remaining:after.reduce((n,set)=>n+set.members.length,0)};
 }
