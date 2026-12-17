@@ -9,7 +9,7 @@ import type {InstalledVersions} from "./current-review.js";
 
 const webCases={
  "functional-check:dev:large-history":["history","В большой истории дошёл последний кадр из 80. Промежуточные обновления объединены."],
- "functional-check:dev:chat-status":["status","При ошибке чтения чатов сохраняется прежняя переписка. Ошибка связи исключает состояние пустой истории."],
+ "functional-check:dev:chat-status":["status","При ошибке обновления переписки выбранного чата Web показывает «Нет связи» и скрывает сообщение о пустой истории. Сбой обновления списка чатов проверяется отдельно."],
  "functional-check:dev:chat-media":["media","Компонент Web отобразил голосовые и документы с отдельными ссылками для скачивания. Проверено представление переданных вложений."]
 } as const;
 export type WebCase=keyof typeof webCases;
@@ -53,34 +53,92 @@ def replay(commit,root):
         dest=folder/name
         dest.parent.mkdir(exist_ok=True,parents=True)
         dest.write_bytes(data)
+    (folder/'apps/web/tests/conversation.test.ts').write_text(r"""
+import {readFileSync} from "node:fs";
+import {createRequire} from "node:module";
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import ts from "typescript";
+import React from "react";
+import {renderToStaticMarkup} from "react-dom/server";
+import * as client from "../app/agent/admin-chat-client.ts";
+const require=createRequire(import.meta.url);
+const chat={id:"sample",title:"Example",owner:{id:"target",name:"User"}};
+function render(state) {
+ const code=readFileSync(new URL("../app/agent/admin-chats.tsx",import.meta.url),"utf8");
+ const matched=new Set();
+ const inputs={chats:[chat],selected:chat,listReady:true,loading:false,connected:true,...state};
+ const out=ts.transpileModule(code,{
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
+  transformers:{before:[ctx=>root=>{
+   function visit(node){
+    if(ts.isVariableDeclaration(node)&&ts.isArrayBindingPattern(node.name)&&node.initializer&&
+       ts.isCallExpression(node.initializer)&&node.initializer.expression.getText()==="useState"){
+     const key=node.name.elements[0].name.text;
+     if(Object.hasOwn(inputs,key)){
+      assert.ok(!matched.has(key));matched.add(key);
+      const init=ctx.factory.createElementAccessExpression(ctx.factory.createIdentifier("fixture"),ctx.factory.createStringLiteral(key));
+      return ctx.factory.updateVariableDeclaration(node,node.name,node.exclamationToken,node.type,
+       ctx.factory.updateCallExpression(node.initializer,node.initializer.expression,undefined,[init]));
+     }
+    }
+    return ts.visitEachChild(node,visit,ctx);
+   }
+   return ts.visitNode(root,visit);
+  }]}
+ });
+ for(const key in inputs)assert.ok(matched.has(key));
+ const mod={exports:{}};
+ new Function("require","module","exports","fixture",out.outputText)(path=>{
+  if(path==="./admin-chat-client")return client;
+  if(path==="../shell/workspace-frame")return {default:p=>React.createElement("div",null,p.railStatus,p.rail,p.children)};
+  if(path.endsWith(".css")||path.startsWith("./telegram-"))return {};
+  return require(path);
+ },mod,mod.exports,inputs);
+ return renderToStaticMarkup(React.createElement(mod.exports.default,{userId:"test",active:true,onUnauthorized:()=>{}}));
+}
+test("conversation read failure renders offline and hides empty history",()=>{
+ const empty="Точная копия прежней переписки отсутствует";
+ const good=render({});
+ assert.ok(good.includes(empty)&&good.includes("В эфире"));
+ const failure=render({messageError:"fixture read failed",connected:false});
+ assert.ok(failure.includes("fixture read failed")&&failure.includes("Нет связи")&&!failure.includes(empty)&&!failure.includes("Подключение"));
+ const retained=render({messageError:"fixture read failed",connected:true});
+ assert.ok(retained.includes("Нет связи")&&!retained.includes(empty));
+ const list=render({listError:"fixture list failed"});
+ assert.ok(list.includes("fixture list failed")&&list.includes("Нет связи"));
+ console.log(list.includes(empty)?"LIST_FAILURE_WITH_EMPTY":"LIST_FAILURE_NO_EMPTY");
+});
+""")
     argv=['/usr/bin/bwrap','--unshare-all','--new-session','--die-with-parent','--ro-bind','/usr','/usr',
         '--tmpfs','/usr/local','--symlink','usr/lib','/lib','--symlink','usr/lib64','/lib64',
         '--ro-bind',str(deps/'.brai-check-tools'),'/tools','--proc','/proc','--dev','/dev','--tmpfs','/tmp',
         '--ro-bind',str(folder/'apps'),'/work/apps','--ro-bind',str(folder/'services'),'/work/services','--ro-bind',str(deps/'node_modules'),'/node_modules',
         '--tmpfs','/work/node_modules/@brai','--symlink','/work/services/agent','/work/node_modules/@brai/agent',
         '--chdir','/work/apps/web','--','/tools/bin/node','--experimental-strip-types','--test',
-        '--test-reporter=spec','--test-isolation=none',*['tests/'+k+'.test.ts' for k in tests]]
+        '--test-reporter=spec','--test-isolation=none','tests/conversation.test.ts',*['tests/'+k+'.test.ts' for k in tests]]
     run=subprocess.run(argv,env={'PATH':'/tools/bin:/usr/bin','LANG':'C.UTF-8','HOME':'/tmp','NO_COLOR':'1'},
                        stdout=subprocess.PIPE,text=True)
-    require(run.returncode==0)
+    if run.returncode: raise ValueError("WEB_REPLAY_RUN_FAILED")
     lines=run.stdout.splitlines()
-    require(lines.count('ℹ tests 28')==1 and lines.count('ℹ pass 28')==1)
+    require(lines.count('ℹ tests 29')==1 and lines.count('ℹ pass 29')==1)
     require(all('ℹ '+field+' 0' in lines for field in ('fail','skipped','cancelled','todo')))
     def passed(text):
         return sum(line.startswith('✔ '+text+' (') for line in lines)==1
-    html=(folder/'apps/web/app/agent/admin-chats.tsx').read_text()
+    require(sum(lines.count(s) for s in ('LIST_FAILURE_WITH_EMPTY','LIST_FAILURE_NO_EMPTY'))==1)
     return dict(commit=commit,lock=proof['lockSha256'],suite=sha(run.stdout.encode()),
         history=passed('480 KB history preserves a burst of intermediate text without obsolete prefixes'),
-        media=passed('every attachment has a named direct download card and a readable size') and
+        media=passed('image audio video and document refs use MIME and preserve an empty caption') and
+              passed('every attachment has a named direct download card and a readable size') and
               passed('voice metadata and unsupported media retain a download without fake players'),
         status=passed('all owners and Telegram pages stay distinct; one failed profile keeps its previous chats') and
-              all(s in html for s in ('!loading && connected && !messageError && !shown.messages.length',
-                 'offline ? "Нет связи"','const offline = !!messageError')))
+              passed('conversation read failure renders offline and hides empty history'),
+        listEmpty='LIST_FAILURE_WITH_EMPTY' in lines)
 with tempfile.TemporaryDirectory() as directory:
     print(json.dumps(replay(sys.argv[1],Path(directory))))
 `;
 
-type Results={commit:string;lock:string;suite:string;history:boolean;media:boolean;status:boolean};
+type Results={commit:string;lock:string;suite:string;history:boolean;media:boolean;status:boolean;listEmpty:boolean};
 export async function replayWeb(installed:InstalledVersions) {
  const commit=installed.components.web;
  if(installed.environment!=="DEV"||!/^[a-f0-9]{40}$/.test(commit??""))return null;
@@ -88,7 +146,11 @@ export async function replayWeb(installed:InstalledVersions) {
  if(!source || source.commit!==commit || !source.data)return null;
  const job=promisify(execFile)("/usr/bin/python3",["-I","-B","-S","-c",program,commit],{env:{}});
  job.child.stdin!.on("error",()=>{}).end(source.data);
- const {stdout}=await job;
+ const {stdout}=await job.catch(error=>{
+  if(typeof error.stderr==="string" && error.stderr.trim().endsWith("ValueError: UNVERIFIED_REGRESSION_INPUT"))
+   throw Error("WEB_REPLAY_INPUT_INVALID");
+  throw Error("WEB_REPLAY_RUN_FAILED");
+ });
  return JSON.parse(stdout) as Results;
 }
 
@@ -97,8 +159,10 @@ export function webResult(name:WebCase,installed:InstalledVersions,row:Results|n
  if(installed.environment!=="DEV"||!row||row.commit!==installed.components.web||
     !/^[a-f0-9]{40}$/.test(row.commit)||!(/^[a-f0-9]{64}$/.test(row.lock)&&/^[a-f0-9]{64}$/.test(row.suite))||
     row[assertion]!==true)return null;
- return {verdict:"fixed" as const,description,
-  fact:JSON.stringify({assertion,commit:row.commit,lock:row.lock,suite:row.suite,synthetic:true,tests:28})};
+ if(assertion==="status" && typeof row.listEmpty!=="boolean")return null;
+ const detail=assertion==="status"&&row.listEmpty?" При сбое одного лишь списка Web всё ещё показывает пустую историю рядом с «Нет связи».":"";
+ return {verdict:"fixed" as const,description:description+detail,
+  fact:JSON.stringify({assertion,...(assertion==="status"?{listEmpty:row.listEmpty}:{}),commit:row.commit,lock:row.lock,suite:row.suite,synthetic:true,tests:29})};
 }
 
 export const webBuild="web:dev:prepared-bundle";

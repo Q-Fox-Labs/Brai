@@ -55,7 +55,9 @@ export function functionalScenario(o:Observation):Scenario|undefined {
     o.operation.trim()==="Анализ release_memos_runtime.rebind_embeddings после сбоя probe" &&
     o.expected.trim()==="Повтор после неизвестного или неудачного исхода подтверждает работу модели до сообщения об успехе." &&
     o.observed.trim()==="Если первый вызов пересоздал адаптер и затем probe завершился ошибкой, второй видит актуальный namespace и возвращает False без повторной пробы модели." &&
-    !o.deployment_revision && !o.commit_sha && !reviewLocation(o) && reportTarget(o)==="unspecified")return rebindCase;
+    !o.deployment_revision && !o.component_version && !o.commit_sha && !o.steps && !o.diagnostic_text &&
+    !o.run_id && !o.conversation_ref && !o.evidence_artifact_ids?.length &&
+    !reviewLocation(o) && reportTarget(o)==="unspecified")return rebindCase;
  if((o.component_id??"unknown")==="unknown" && o.error_code==="DIALOGUES_PREVIOUS_OWNER_REQUIRED" &&
     o.operation.trim()==="Штатный brai-dev rollback на предыдущую принятую версию после установки только Hermes" &&
     o.expected.trim()==="Возвращается предшествующий Hermes, версии сопутствующих компонентов сохраняются" &&
@@ -218,6 +220,12 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
  const groups=new Map<string,{scenario:Scenario;component:string;version:Version;covered:CurrentCheck["covered"]}>();
  const seen=new Set<string>();
  let failed=0;
+ const stages:Record<string,number>={};
+ function failure(scenario:Scenario,stage:string){
+  failed++;
+  const key=scenario+"/"+stage;
+  stages[key]=(stages[key]??0)+1;
+ }
  for(const set of sets){
   if(installed.environment!=="DEV")continue;
   for(const m of set.members){
@@ -227,13 +235,13 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
    const tool=scenarioTool(m.scenario);
    if(tool){
     const receipt=installed.tools?.[tool];
-    if(!receipt){failed++;continue;}
+    if(!receipt){failure(m.scenario,"inventory");continue;}
     version={tool,scope:{component_version:receipt.version,deployment_revision:"DEV@tool:"+tool+":"+receipt.sha256}};
    }else{
     if(!set.current_commit||set.current_commit!==installed.components[set.component])continue;
     const generation=needsPlatform(m.scenario)?platformRevision(installed):
      telegramScenario(m.scenario)?telegramRevision(installed):undefined;
-    if((needsPlatform(m.scenario)||telegramScenario(m.scenario))&&!generation){failed++;continue;}
+    if((needsPlatform(m.scenario)||telegramScenario(m.scenario))&&!generation){failure(m.scenario,"inventory");continue;}
     version={commit_sha:set.current_commit,scope:{commit_sha:set.current_commit,...(generation?{deployment_revision:generation}:{})}};
    }
    seen.add(m.id);
@@ -248,7 +256,8 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
     const switched=m.scenario===webBuild?"web":switchComponent(m.scenario);
     if(switched){
      const receipt=installed.operations?.[switched];
-     if(!receipt || m.installed_at || hints.installed_at ||
+     if(!receipt || m.installed_at!==hints.installed_at ||
+        (m.installed_at && (m.scenario!==webBuild || !(Date.parse(receipt.observed_at)>Date.parse(m.installed_at)))) ||
         !(Date.parse(receipt.observed_at)>Date.parse(hints.registered_at??"")) ||
         (row.hints as {reported_commit?:string}).reported_commit===receipt.commit)continue;
     }
@@ -274,7 +283,7 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
     const group=groups.get(key)??{scenario:m.scenario,component:set.component,version,covered:[]};
     group.covered.push({id:m.id,revision:m.revision,binding:m.binding,...(finding.state==="processed"?{previous_investigation_id:own}:{})});
     groups.set(key,group);
-   } catch {failed++;}
+   } catch {failure(m.scenario,"read");}
   }
  }
  const probes=new Map<Scenario,{observed_at:string;result:Promise<Receipt|null>}>();
@@ -285,6 +294,7 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
  let started:string|undefined;
  let webRun:{at:string;results:ReturnType<typeof replayWeb>}|undefined;
  for(const group of groups.values()){
+  let stage="run";
   try {
    // Установка после начала общего запуска требует нового свидетельства даже для последнего владельца.
    const scenario=group.scenario;
@@ -301,7 +311,12 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
    }
    const attempt=probes.get(group.scenario)!;
    const proof=await attempt.result;
-   if(!proof){failed++;continue;}
+   if(!proof){
+    const missing=webCase(scenario)&&!installed.replays?.web;
+    failure(scenario,missing?"inventory":"proof");
+    continue;
+   }
+   stage="save";
    executed.add(shared?"telegram-inputs":webRun && webCase(scenario)?"web-tests":scenario);
    const {covered,component,version:{scope,...version}}=group;
    const result=await applyCurrentCheck(call,{check_id:randomUUID(),component,...version,environment:"DEV",covered,
@@ -309,9 +324,12 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
      evidence:[{source:group.scenario,observed_at:proof.observed_at??attempt.observed_at,fact:proof.fact}]}},installed);
    completed+=result.completed;
    checked++;
-  } catch {failed++;}
+  } catch(error){
+   const input=webCase(group.scenario) && error instanceof Error && error.message==="WEB_REPLAY_INPUT_INVALID";
+   failure(group.scenario,input?"qualification":stage);
+  }
  }
- return {executed:executed.size,checked,completed,failed};
+ return {executed:executed.size,checked,completed,failed,...(failed?{stages}:{})};
 }
 
 /** Итог одного окна регистрации. Оставшиеся заявки считаются поимённо, без суммирования попыток. */
@@ -343,14 +361,15 @@ export async function replaySelected(call:CallTool,input:unknown,installed:Insta
  const read=async()=>{
   const snapshot=await snapshotQueue(call,now,ids,installed,checks);
   if(snapshot.examined!==ids.length)throw Error("INCOMPLETE_REPLAY_SCOPE");
-  return snapshot.review_sets??[];
+  return snapshot;
  };
- const before=await read();
+ const snapshot=await read();
+ const before=snapshot.review_sets??[];
  const {selected,disputed}=reviewEvidence(before,installed,checks);
- const reserved=new Set(disputed);
+ const reserved=new Set([...disputed,...(snapshot.correction_candidates??[])]);
  for(const members of selected.values())for(const id of members)reserved.add(id);
  const remaining=remainingEvidence(before,[],reserved);
  const outcome=await executeFunctionalReviews(call,remaining.sets,installed);
- const after=await read();
+ const after=(await read()).review_sets??[];
  return {...outcome,examined:ids.length,reserved:reserved.size,remaining:after.reduce((n,set)=>n+set.members.length,0)};
 }

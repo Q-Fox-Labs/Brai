@@ -95,7 +95,34 @@ with tempfile.TemporaryDirectory() as directory:
     run(sys.argv[1],Path(directory))
 `;
 
-export async function operatorReplay(scenario:Case,installed:InstalledVersions){
+// Принимаем сводку состояния службы только в том проходе Ansible, который её собрал.
+async function invocation(){
+ const script=String.raw`import os, hashlib
+from pathlib import Path
+def invocation():
+    """Одна опись и повтор в том же запуске Ansible. Не публиковать PID или команду."""
+    pid = os.getpid()
+    digest = None
+    while pid > 1:
+        entry = Path('/proc') / str(pid)
+        name, _, rest = (entry / 'stat').read_text().rpartition(') ')
+        fields = rest.split()
+        if 'ansible-playboo' in name and entry.stat().st_uid == 0:
+            start = fields[19]
+            boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+            digest = hashlib.sha256(f'{boot}:{pid}:{start}'.encode()).hexdigest()
+        elif digest:
+            break
+        pid = int(fields[1])
+    return digest
+
+print(invocation() or "")
+`;
+ const reply=await promisify(execFile)("/usr/bin/python3",["-I","-B","-S","-c",script],{env:{}});
+ return reply.stdout.trim();
+}
+
+export async function operatorReplay(scenario:Case,installed:InstalledVersions,currentInvocation=invocation){
  const name=names[scenario];
  const tool=installed.tools?.["regression."+name];
  if(installed.environment!=="DEV" || !tool || !/^[a-f0-9]{64}$/.test(tool.sha256) ||
@@ -103,13 +130,15 @@ export async function operatorReplay(scenario:Case,installed:InstalledVersions){
  if(name==="native-owner"){
   const row=installed.replays?.["native-owner"];
   const when=installed.owner_checked_at;
-  if(!row||!when||!(Date.parse(when)<=Date.now())||!/^[a-f0-9]{64}$/.test(row.program))return null;
+  if(!row || !installed.owner_invocation || !/^[a-f0-9]{64}$/.test(installed.owner_invocation) ||
+     installed.owner_invocation!==await currentInvocation() || !/^[a-f0-9]{64}$/.test(row.process) ||
+     !when||!(Date.parse(when)<=Date.now())||!/^[a-f0-9]{64}$/.test(row.program))return null;
   const failed=row.code===1&&row.conflict===true&&row.active===false&&row.absent===true&&row.live===false;
   const passed=row.code===0&&row.conflict===false&&row.active===true&&row.absent===false&&row.live===true;
   if(!failed&&!passed)return null;
   return {verdict:failed?"confirmed" as const:"fixed" as const,observed_at:when,
    description:failed?"Проверка владельца CODEX_HOME отклонена. Служба codex-native-agent не активна, MainPID=0.":"Служба codex-native-agent активна. Проверка владельца CODEX_HOME прошла.",
-   fact:JSON.stringify({program:row.program,command:"--require-running",code:row.code,conflict:row.conflict,active:row.active,live:row.live})};
+   fact:JSON.stringify({program:row.program,process:row.process,command:"--require-running",code:row.code,conflict:row.conflict,active:row.active,live:row.live})};
  }
  const inputs=installed.replays?.[name];
  if(!inputs?.data)return null;
