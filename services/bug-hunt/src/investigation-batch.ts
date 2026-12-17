@@ -176,7 +176,11 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
     (previousOnTarget && !!current && previous.scope.commit_sha!==current) ||
     (previous.verdict==="confirmed" && (!previousOnTarget || !current) && !scopedReceipt)));
   if (!waiting(detail) && !detail.investigation.check_only && !stale && !["running","outcome_unknown"].includes(detail.investigation.state)) continue;
-  if ("hints" in detail && detail.hints.has_correction)corrected.push(card.id);
+  // Уточнение заменяет только исходное сообщение без собственного решения по существу.
+  // После смены версии ранее подтверждённая проблема всё равно требует проверки.
+  if ("hints" in detail && detail.hints.has_correction &&
+      (detail.investigation.state==="pending" || detail.investigation.state==="failed" || provisionalId(detail)))
+   corrected.push(card.id);
   if ("hints" in detail && detail.hints.review) {
    // После обрыва берём предшественника из истории даже при смене описи.
    // Старый worker мог передать только идентификатор попытки и отпечаток квитанции.

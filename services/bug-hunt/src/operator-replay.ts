@@ -61,7 +61,10 @@ import sys
 sys.path.insert(0, '/work/tests')
 import json,subprocess
 import test_verify_node_runtimes as fixture
+import uuid
 v=fixture.verifier
+def release(marker):
+    return str(uuid.UUID(hex=marker*32,version=4))
 def simulate(changed):
     request,base_read,base_run,_,_=fixture.fixture(activated_missing=True)
     request['independent']=True
@@ -72,7 +75,7 @@ def simulate(changed):
             marker='2' if changed else '1'
             payload='/opt/brai-components/dev/api/'+marker*64
             component={'id':'api','payload':payload,'artifact':{'digest':'sha256:'+marker*64,'metadata':{}}}
-            data={'current':{'sourceSha':marker*40,'components':{'api':component}}}
+            data={'current':{'releaseId':release(marker),'sourceSha':marker*40,'components':{'api':component}}}
         elif path==v.DEV_POLICY:
             data={'target':'dev','components':{'api':{'kind':'compose','container':'api-dev'}}}
         elif path==v.PROD_PLAN:
@@ -88,7 +91,9 @@ def simulate(changed):
     def checked(argv):
         if argv==v.DEV_VERIFY:
             order.append('verified:1')
-            return subprocess.CompletedProcess(argv,0,json.dumps({'verified':True,'sourceSha':'1'*40}),'')
+            receipt={'verified':True,'runtime':True,'releaseId':release('1'),'components':['api'],
+                     'units':[],'direct':[],'programs':[]}
+            return subprocess.CompletedProcess(argv,0,json.dumps(receipt),'')
         if argv==v.PROD_VERIFY:
             return subprocess.CompletedProcess(argv,0,'{"verified":true}','')
         return base_run(argv)

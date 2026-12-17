@@ -566,3 +566,20 @@ test('a synthetic generation change is not evidence for another host or operatio
   assert.equal(functionalScenario({...row,...change}),undefined);
  assert.equal(await installedProbe(scenario,installed),null);
 });
+
+test('a correction cannot displace review of an older confirmed problem after installation',async()=>{
+ const {replaySelected}=await import('../dist/functional-review.js');
+ const row=member('owner',{component:'web',scenario:'functional-check:dev:chat-media'});
+ const item={id:row.id,registered_at:'2026-11-11T00:00:00Z',review_state:'new',revision:1,component_id:'web'};
+ const finding={state:'processed',id:randomUUID(),applicability:'investigated',
+  result:{verdict:'confirmed',scope:{commit_sha:'a'.repeat(40)},evidence:[]}};
+ const call=async(op)=>{
+  if(op==='list')return {items:[item]};
+  assert.equal(op,'get');
+  return {case:item,hints:{has_correction:true,review:row},investigation:finding};
+ };
+ const result=await replaySelected(call,{case_ids:[row.id]},{environment:'DEV',components:{web:'b'.repeat(40)}},[]);
+ assert.equal(result.reserved,0);
+ assert.equal(result.stages['functional-check:dev:chat-media/inventory'],1);
+ assert.equal(result.remaining,1);
+});

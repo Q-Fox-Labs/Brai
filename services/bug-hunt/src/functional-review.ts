@@ -253,7 +253,6 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
    seen.add(m.id);
    try {
     const row=await call("get",{case_id:m.id,limit:1});
-    if((row.hints as {has_correction?:boolean}).has_correction)continue;
     const hints=(row.hints as {review:ReviewHints}).review;
     const c=row.case as {id:string;component_id:string;revision:number;review_state:string};
     const finding=row.investigation as {state:string;prior_provisional_id?:string;id?:string;applicability:string;result?:CurrentCheck["result"]};
