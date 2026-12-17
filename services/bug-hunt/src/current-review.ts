@@ -57,6 +57,20 @@ export function operationFamily(o:Observation):string|undefined {
  const code=o.error_code?.trim().toUpperCase().replace(/^HTTP[ _-]?(\d{3})$/,"HTTP_$1");
  const text=[o.title,op,o.observed].join(" ");
  if(!op)return;
+ // Контекст перед запуском команды бывает разным. Сопоставляем саму команду,
+ // её этап и наблюдаемый код. Ни один такой ключ не назначает результат или контур.
+ if(code==="INPUT_OWNERSHIP" && /\bverify\.yml\b/u.test(op) &&
+    /\bINPUT_OWNERSHIP\b/u.test(o.observed) &&
+    /(?:\bNode runtime\b|\bRequire successful accepted runtime owner verification\b)/iu.test(o.observed))
+  return "admin:verify:node-ownership";
+ if(o.component_id==="hermes" && code==="RELEASE_NATIVE_TELEGRAM_NOT_CONNECTED" &&
+    /\brelease\b/u.test(op) && /\btelegram\b/u.test(op) &&
+    /\bRELEASE_NATIVE_TELEGRAM_NOT_CONNECTED\b/u.test(o.observed) && /(?:возврат[ае]|откат[ае])/iu.test(o.observed))
+  return "hermes:telegram:rollback-connect";
+ if(/(?:^|\s)открыть\s/u.test(op) && /\bdesktop\b/u.test(op) && /\bbb\b/iu.test(op+" "+o.observed) &&
+    /(?:сесси|вкладк|browser.automation)/iu.test(op) &&
+    /(?:\bHTTP 504\b|timed out waiting|не вернул вывода более минут)/iu.test(o.observed))
+  return "bb:browser:desktop-open-timeout";
  if(/\bbb thread background-tasks stop\b/u.test(op)&&/\brunning\b/iu.test(text)&&
     /\b(?:404|background_task_not_running)\b/iu.test(text))return taskFamily;
  if(/\bweb_extract\b/iu.test(text)&&/\bsearch[-_ ]only\b/iu.test(text))return "web_extract:search-only";
@@ -78,6 +92,8 @@ export function operationFamily(o:Observation):string|undefined {
 /** Подсказка для совместного поиска. Владельца и версию заявки определяют отдельно. */
 export function lookupComponent(o:Observation,family:string|undefined) {
  if(o.component_id!==undefined && o.component_id!=="unknown")return;
+ if(family==="admin:verify:node-ownership")return "admin";
+ if(family==="bb:browser:desktop-open-timeout")return "bb-browser-automation";
  if(family==="bb:background-tasks:stop:stale")return "bb";
  if(family==="transcription:submit:outcome-unknown")return "transcription";
  if(family?.startsWith("dialogues:mcp:"))return "dialogues";
