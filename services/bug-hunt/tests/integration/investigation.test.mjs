@@ -84,6 +84,14 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   await assert.rejects(store.recordInvestigationCycle(principal,page),{code:'FORBIDDEN'});
   await store.recordInvestigationCycle(service,page);
   assert.equal((await store.list(principal,{stage:'recheck'},false)).total,0);
+  const currentPlanId=randomUUID();
+  const lastCycle=(await store.operatorSummary({...other,source:'web',reviewer:true})).cycle;
+  await store.recordInvestigationCycle(service,{...page,request_id:randomUUID(),cycle_id:currentPlanId});
+  await store.recordInvestigationCycle(service,{request_id:currentPlanId,plan_only:true});
+  assert.equal((await store.list(principal,{stage:'recheck'},false)).total,1);
+  assert.deepEqual((await store.operatorSummary({...other,source:'web',reviewer:true})).cycle,lastCycle);
+  await store.recordInvestigationCycle(service,{request_id:randomUUID(),plan_only:true});
+  assert.equal((await store.list(principal,{stage:'recheck'},false)).total,0);
   await store.recordInvestigationCycle(service,{...cycle,request_id:pass});
   assert.equal((await store.list(principal,{stage:'recheck'},false)).total,1);
   assert.equal((await store.list(principal,{stage:'confirmed'},false)).total,0);

@@ -42,6 +42,20 @@ async function probeCatalog(native:NativeProcessProfile):Promise<string|null> {
  }
 }
 
+// Список перепроверок обновляется отдельно от статистики последнего завершённого прохода.
+// Частичный снимок никогда не заменяет полный план установки.
+async function publishPlan(invoke:(name:string,input:Record<string,unknown>)=>Promise<unknown>,
+ snapshot:Awaited<ReturnType<typeof snapshotQueue>> & {partial?:boolean},cycle?:ReturnType<typeof cycleSummary>){
+ if(snapshot.partial||!snapshot.review_sets)throw Error("FULL_REVIEW_PLAN_REQUIRED");
+ const cycle_id=randomUUID();
+ const pending=[...new Set(snapshot.review_sets.flatMap(set=>set.members.flatMap(item=>
+  item.previous_investigation_id?[item.previous_investigation_id]:[])))];
+ for(let i=0;i<pending.length;i+=limits.maxPage)
+  await invoke("cycle",{request_id:randomUUID(),cycle_id,recheck:pending.slice(i,i+limits.maxPage)});
+ await invoke("cycle",{request_id:cycle_id,...(cycle??{plan_only:true})});
+ return {examined:snapshot.examined,groups:snapshot.review_sets.length,recheck:pending.length};
+}
+
 async function main() {
  const [, , action, configPath] = process.argv;
  const config = readPrivate(configPath);
@@ -90,6 +104,13 @@ async function main() {
    console.log(JSON.stringify(await invoke("claim",input)));
    return;
   }
+  if(action==="refresh-plan"){
+   const authority=config.installation_queue===true?currentAuthority():null;
+   if(!authority || Object.keys(input).length)throw Error("FULL_REVIEW_PLAN_REQUIRED");
+   const snapshot=await snapshotQueue(call,new Date(),undefined,authority.installation,authority.checks);
+   console.log(JSON.stringify(await publishPlan(invoke,snapshot)));
+   return;
+  }
   if (action==="plan") {
    const authority=config.installation_queue===true?currentAuthority():null;
    const snapshot=await snapshotQueue(call,new Date(),input.case_ids,authority?.installation,authority?.checks);
@@ -100,6 +121,7 @@ async function main() {
    const authority=config.installation_queue===true?currentAuthority():null;
    if(config.installation_queue===true&&!authority)throw Error("MISSING_ACCEPTED_INSTALLATION");
    const planned=new Set<string>((input.snapshot.review_sets??[]).flatMap((set:{members:{id:string}[]})=>set.members.map(member=>member.id)));
+   if(authority && !input.snapshot.partial)await publishPlan(invoke,input.snapshot);
    let superseded=0;
    if(config.installation_queue===true){
     const ids=(input.snapshot.correction_candidates??[]).filter((id:string)=>planned.has(id)) as string[];
@@ -155,15 +177,7 @@ async function main() {
     const interrupted=Math.max(0,outcome.unresolved-(input.snapshot.outcome_unknown??0));
     outcome.unresolved=cycle.remaining;
     outcome.failed+=automatic.failed+interrupted;
-    if(!input.snapshot.partial){
-     // Публикация счётчиков делает видимыми только страницы полностью записанного прохода.
-     const cycle_id=randomUUID();
-     const pending=[...new Set(after.review_sets?.flatMap(set=>set.members.flatMap(item=>
-      item.previous_investigation_id?[item.previous_investigation_id]:[])))];
-     for(let i=0;i<pending.length;i+=limits.maxPage)
-      await invoke("cycle",{request_id:randomUUID(),cycle_id,recheck:pending.slice(i,i+limits.maxPage)});
-     await invoke("cycle",{request_id:cycle_id,...cycle});
-    }
+    if(!input.snapshot.partial)await publishPlan(invoke,after,cycle);
    }
    console.log(JSON.stringify({...outcome,superseded,current_checks:currentChecks,automatic}));
    return;

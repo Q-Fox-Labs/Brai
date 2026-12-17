@@ -61,7 +61,7 @@ const diagnosticRows=`WITH RECURSIVE diagnostics AS (
  GROUP BY previous.owner_id,previous.case_id,previous.case_revision
 ), rechecks AS (
  SELECT DISTINCT waiting.id::uuid AS id FROM verification_mutation page
- JOIN (SELECT request_id,actor_id,owner_id FROM verification_mutation WHERE installation_id=$1 AND operation='diagnostic-cycle'
+ JOIN (SELECT request_id,actor_id,owner_id FROM verification_mutation WHERE installation_id=$1 AND operation IN ('diagnostic-cycle','diagnostic-plan')
        ORDER BY (result->>'at')::timestamptz DESC LIMIT 1) last_cycle
   ON page.result->>'cycle_id'=last_cycle.request_id AND page.actor_id=last_cycle.actor_id AND page.owner_id=last_cycle.owner_id
  CROSS JOIN LATERAL jsonb_array_elements_text(page.result->'recheck') waiting(id)
@@ -557,8 +557,8 @@ export function createStore(pool:Pool,options:Options) {
      return {recorded:true};
     }
     await db.query(`INSERT INTO verification_mutation(installation_id,owner_id,actor_id,operation,request_id,input_hash,result)
-     VALUES($1,$2,$3,'diagnostic-cycle',$4,$5,$6::jsonb||jsonb_build_object('at',clock_timestamp()))`,
-     [installationId,p.ownerId,p.actorId,request_id,digest(input),JSON.stringify(counts)]);
+     VALUES($1,$2,$3,$7,$4,$5,$6::jsonb||jsonb_build_object('at',clock_timestamp()))`,
+     [installationId,p.ownerId,p.actorId,request_id,digest(input),JSON.stringify(counts),input.plan_only?"diagnostic-plan":"diagnostic-cycle"]);
     return {recorded:true};
    });
   },
