@@ -52,6 +52,12 @@ export function matchesInstallation(check:CurrentCheck,installation:InstalledVer
   scope.deployment_revision==="DEV@tool:"+check.tool+":"+tool.sha256;
 }
 
+export function checkDigest(check:CurrentCheck) {
+ const members=[...check.covered].sort((a,b)=>a.id.localeCompare(b.id));
+ return createHash("sha256").update(canonical([check.check_id,check.component,check.environment,
+  check.commit_sha??check.result.scope.deployment_revision,check.result,members])).digest("hex");
+}
+
 /** Доверенный оператор передаёт проверенную версию отдельно от квитанции и отчётов. */
 export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,installation:InstalledVersions,selected?:Set<string>) {
  if(!check||!uuid.test(check.check_id)||!Array.isArray(check.covered)||!check.covered.length||
@@ -76,7 +82,7 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
   : {commit_sha:check.commit_sha,...(check.result.scope.deployment_revision?.startsWith("DEV@sdk2:")?
     {sdk_revision:check.result.scope.deployment_revision}:check.result.scope.deployment_revision?.startsWith("DEV@telegram:")?
     {probe_revision:check.result.scope.deployment_revision}:{})};
- const proofHash=createHash("sha256").update(canonical([check.check_id,check.component,check.environment,check.commit_sha??identity.tool_revision,check.result,members])).digest("hex");
+ const proofHash=checkDigest(check);
  const result={...check.result,evidence:[...check.result.evidence,{source:currentCheckSource,
   observed_at:check.result.evidence[0].observed_at,fact:JSON.stringify({check_id:check.check_id,environment:check.environment,proof_hash:proofHash,...(attributed?{checked_component:check.component}:{})})}]};
  validateInvestigation("complete",{request_id:check.check_id,investigation_id:check.check_id,result});

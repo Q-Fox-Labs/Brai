@@ -173,6 +173,8 @@ export function createStore(pool:Pool,options:Options) {
  }
  async function investigation(db:PoolClient, row:Record<string,any>, observation:Observation,worker=false) {
   const state = await db.query(`${diagnosticRows} SELECT id,case_id,state,result,finished_at,investigation_revision,current_check IS NOT NULL AS check_only,
+     CASE WHEN current_check IS NOT NULL AND state='failed' THEN
+      json_build_object('check_id',batch_id,'proof_hash',current_check->>'proof_hash') END AS retry_check,
      EXISTS (SELECT FROM rechecks x WHERE x.id=diagnostics.id) AS recheck,
      (SELECT x.installed_at FROM installation_times x WHERE
        (x.owner_id,x.case_id,x.case_revision)=(diagnostics.owner_id,diagnostics.case_id,diagnostics.case_revision)
@@ -180,6 +182,7 @@ export function createStore(pool:Pool,options:Options) {
     WHERE case_id=$3 AND case_revision=$4
     ORDER BY created_at DESC,id DESC LIMIT 1`,[installationId,row.owner_id,row.id,row.revision]);
   const current = state.rows[0];
+  if(current && (!worker || !current.retry_check))delete current.retry_check;
   // Перенос через просмотр не меняет привязку уже принятого доказательства.
   if(current && (!worker || current.state!=="completed" || (reportTarget(observation)!=="mixed" && !reviewLocation(observation)) || !current.check_only))
    delete current.investigation_revision;
@@ -200,6 +203,7 @@ export function createStore(pool:Pool,options:Options) {
   const provisional=current?.state==="completed" ? {...dates(current),state:"processed",applicability:"investigated",
    result:{verdict:current.result.verdict,description:current.result.description,scope:current.result.scope,evidence:current.result.evidence}} : null;
   if(worker && (processing==="outcome_unknown" || current?.check_only))return {state:processing,id:current.id,applicability:"none",check_only:true,
+   ...(current.retry_check?{retry_check:current.retry_check}:{}),
    ...(current.installed_at?{installed_at:current.installed_at}:{})};
   if(worker && current?.installed_at && processing!=="pending")return {state:processing,id:current.id,applicability:"none",installed_at:current.installed_at};
   if (row.review_state === "archived") return provisional ?? {state:processing, applicability:"none"};

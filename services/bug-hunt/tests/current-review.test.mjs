@@ -326,3 +326,24 @@ test('выбор квитанции по ID не разрешает обход �
  b.covered[0].revision++;
  assert.equal(approvedCurrentCheck(a.check_id,manifest,[b,a]),a);
 });
+
+test('при сравнении в заголовке отдельно проверяется место выполнения операции',()=>{
+ assert.equal(reportTarget({title:'Ошибка в dev',operation:'dialogues_exchange на RELEASE',deployment_revision:'DEV@build',observed:'HTTP 503'}),'mixed');
+});
+
+test('связь с предыдущим расследованием после обрыва восстанавливает только исходная квитанция',async()=>{
+ const {snapshotQueue}=await import('../dist/investigation-batch.js');
+ const {checkDigest,reviewEvidence}=await import('../dist/apply-current-check.js');
+ const check=proof();
+ check.covered[0].previous_investigation_id=second;
+ const retry_check={check_id:check.check_id,proof_hash:checkDigest(check)};
+ const card={id:cid,component_id:'dialogues',revision:1,review_state:'new'};
+ const call=async op=>op==='list'?{items:[card]}:{case:card,hints:{review:item(cid,{binding:covered(cid).binding})},
+  investigation:{state:'failed',id:cid,check_only:true,retry_check,applicability:'none'}};
+ const snapshot=()=>snapshotQueue(call,new Date(),undefined,manifest,[check]);
+ const plan=await snapshot();
+ assert.equal(plan.review_sets[0].members[0].previous_investigation_id,second);
+ assert.equal(reviewEvidence(plan.review_sets,manifest,[check]).selected.size,1);
+ check.result.description='другая квитанция';
+ assert.equal(reviewEvidence((await snapshot()).review_sets,manifest,[check]).selected.size,0);
+});

@@ -6,14 +6,14 @@ import {resolvedTarget,currentEventSource,requestWitnessSource,type DiagnosticRe
 import {needsTelegramProbe,telegramRevision} from "./telegram-input-probe.js";
 import {needsPlatform,platformRevision} from "./hermes-platform-probe.js";
 import {scenarioTool} from "./operator-probe.js";
-import {legacyConfirmation,matchesInstallation,type CurrentCheck} from "./apply-current-check.js";
+import {checkDigest,legacyConfirmation,matchesInstallation,type CurrentCheck} from "./apply-current-check.js";
 import {exactSignature,prepareExternalProjection} from "./projection.js";
 
 import {currentReviewSets,type ReviewCase,type InstalledVersions,type ReviewHints,type ReviewSet} from "./current-review.js";
 
 export type CallTool = (tool:string,args:Record<string,unknown>)=>Promise<Record<string,unknown>>;
 type Card = {id:string; owner_id:string; installation_id:string; component_id:string; revision:number; review_state:string; registered_at:string};
-type Investigation = {check_only?:boolean;prior_provisional_id?:string;id?:string;state:string; applicability:string; result?:DiagnosticResult};
+type Investigation = {retry_check?:{check_id:string;proof_hash:string};check_only?:boolean;prior_provisional_id?:string;id?:string;state:string; applicability:string; result?:DiagnosticResult};
 type CardDetail = {case:Card; investigation:Investigation} & (
  {report:{observation:Observation}} |
  {hints:{review?:ReviewHints;has_correction?:boolean;has_projection:boolean;signature:string|null;client_occurred_at:string|null;error_code?:string;correlation_id?:string;contract_ref?:string;reported_commit?:string}}
@@ -99,8 +99,10 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
  const selectedIds=selected && new Set(selected);
  // Не открываем проверенный точный повтор из-за чужой или устаревшей квитанции.
  const approved=new Set<string>();
+ const retries=new Map<string,CurrentCheck>();
  for(const check of checks){
   if(!installed || !matchesInstallation(check,installed))continue;
+  retries.set(check.check_id,check);
   for(const item of check.covered)if(item.previous_investigation_id)
    approved.add(JSON.stringify([item.reported_component??check.component,item.id,item.revision,item.binding,item.previous_investigation_id]));
  }
@@ -174,7 +176,15 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   if (!waiting(detail) && !detail.investigation.check_only && !stale && !["running","outcome_unknown"].includes(detail.investigation.state)) continue;
   if ("hints" in detail && detail.hints.has_correction)corrected.push(card.id);
   if ("hints" in detail && detail.hints.review) {
-   reviewCases.push({...detail.hints.review,previous_investigation_id:stale?detail.investigation.id:provisionalId(detail),id:card.id,revision:detail.case.revision,component:card.component_id});
+   // После обрыва захвата предыдущий вывод скрыт неудачной попыткой. Только исходная
+   // квитанция с тем же составом и фактом может восстановить связь с ним.
+   const retry=detail.investigation.state==="failed" && detail.investigation.check_only && detail.investigation.retry_check;
+   const original=retry && retries.get(retry.check_id);
+   const predecessor=retry && original && checkDigest(original)===retry.proof_hash?
+    original.covered.find(m=>m.id===card.id && m.revision===detail.case.revision &&
+     m.binding===review?.binding)?.previous_investigation_id:undefined;
+   reviewCases.push({...detail.hints.review,previous_investigation_id:stale?detail.investigation.id:predecessor??provisionalId(detail),
+    id:card.id,revision:detail.case.revision,component:card.component_id});
   }
   if(stale||afterInstallation||!waiting(detail))continue;
   // Без старого ID операции просмотр исторического журнала не даст привязанного свидетельства.

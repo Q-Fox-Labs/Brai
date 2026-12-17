@@ -10,7 +10,7 @@ import {canonical,RequestContentConflict} from '../../dist/contracts.js';
 import {validateOperator} from '../../dist/operator.js';
 import {runBatch,snapshotQueue} from '../../dist/investigation-batch.js';
 import {telegramRevision,delayedSnapshot} from '../../dist/telegram-input-probe.js';
-import {applyCurrentCheck} from '../../dist/apply-current-check.js';
+import {applyCurrentCheck,reviewEvidence} from '../../dist/apply-current-check.js';
 import {platformRevision} from '../../dist/hermes-platform-probe.js';
 import {requestWitnessSource} from '../../dist/investigation-contract.js';
 
@@ -782,5 +782,21 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal(linked.case.component_id,'unknown');
   assert.equal(JSON.parse(linked.investigation.result.evidence.at(-1).fact).checked_component,'dialogues');
   assert.equal((await applyCurrentCheck(invokeCurrent,routeCheck,routeInstallation)).reused,2);
+
+  const nextCommit='e'.repeat(40);
+  const retryCheck={...routeCheck,check_id:randomUUID(),commit_sha:nextCommit,covered:[{
+   ...routeInputs[1],previous_investigation_id:linked.investigation.id}],
+   result:{...routeCheck.result,scope:{commit_sha:nextCommit,deployment_revision:'DEV@'+nextCommit}}};
+  const installedNext={environment:'DEV',components:{dialogues:nextCommit}};
+  const interrupt=async(op,args)=>{
+   if(op!=='investigation_complete')return invokeCurrent(op,args);
+   await store.finishInvestigation(service,'fail',{request_id:randomUUID(),investigation_id:args.investigation_id});
+   throw Error('interruption');
+  };
+  await assert.rejects(applyCurrentCheck(interrupt,retryCheck,installedNext),/interruption/);
+  const retryPlan=await snapshotQueue(async(op,args)=>op==='list'?{items:[linked.case]}:invokeCurrent(op,args),
+   new Date(),undefined,installedNext,[retryCheck]);
+  assert.equal(reviewEvidence(retryPlan.review_sets,installedNext,[retryCheck]).selected.size,1);
+  assert.equal((await applyCurrentCheck(invokeCurrent,retryCheck,installedNext)).completed,1);
  } finally {await Promise.all([owner.end(),app.end()]);}
 });

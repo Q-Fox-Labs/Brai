@@ -38,6 +38,8 @@ export function reportTarget(o:Observation):ReportTarget {
  // Отдельное название чужой установки в действии требует сверки даже при наличии ревизии.
  const subject=environments([o.title,o.operation].join(" "));
  if(subject.size===1)names.add([...subject][0]);
+ // Заголовок сравнения может называть несколько установок. Отдельно проверяем место самого действия.
+ for(const name of environments(o.operation??""))names.add(name);
  if(declared!=="unspecified")names.add(declared);
  return names.size>1?"mixed":declared;
 }
