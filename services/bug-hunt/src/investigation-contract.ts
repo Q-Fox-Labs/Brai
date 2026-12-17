@@ -20,7 +20,8 @@ export const resultSchema = object({
 
 const proof={representative:uuid,proof_hash:{type:"string",pattern:"^[a-f0-9]{64}$"}};
 const currentCheck={oneOf:[
- object({...proof,commit_sha:{type:"string",pattern:"^[a-f0-9]{40}$"}}),
+ object({...proof,commit_sha:{type:"string",pattern:"^[a-f0-9]{40}$"},
+  sdk_revision:{type:"string",pattern:"^DEV@sdk2:[a-f0-9]{64}$"}},[...Object.keys(proof),"commit_sha"]),
  object({...proof,tool_revision:{type:"string",pattern:"^DEV@tool:[a-z][a-z0-9.-]{0,63}:[a-f0-9]{64}$"},component_version:text}),
 ]};
 const count={type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER};
@@ -65,7 +66,7 @@ export function resolvedTarget(result:DiagnosticResult,environment:string,caseId
    typeof record.fact==="string" && !!record.fact.trim();
  } catch{return false;}
 }
-export type Claim = {request_id: string; batch_id?:string; current_check?:{representative:string;proof_hash:string;commit_sha?:string;tool_revision?:string;component_version?:string}; expected_case_revision?:number; previous_investigation_id?:string; case_id?: string; component?: "agent"|"hermes"};
+export type Claim = {request_id: string; batch_id?:string; current_check?:{representative:string;proof_hash:string;commit_sha?:string;sdk_revision?:string;tool_revision?:string;component_version?:string}; expected_case_revision?:number; previous_investigation_id?:string; case_id?: string; component?: "agent"|"hermes"};
 export type Complete = {request_id: string; investigation_id: string; result: DiagnosticResult; total_tokens?:number};
 export type Fail = {request_id: string; investigation_id: string; total_tokens?:number};
 

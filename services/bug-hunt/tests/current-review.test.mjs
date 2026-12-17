@@ -224,6 +224,7 @@ test('environment in the details restricts evidence without attributing a versio
  assert.equal(reportTarget({...o,title:'DEV'}),'mixed');
  assert.equal(reportTarget({...o,steps:'Повтор на PROD'}),'mixed');
  assert.equal(reportTarget({...o,deployment_revision:'DEV@a'}),'mixed');
+ assert.equal(reportTarget({title:'Выпуск PROD',operation:'Проверка PROD',deployment_revision:'DEV@old'}),'mixed');
  assert.equal(reportTarget({...o,title:'DEV',observed:'Ошибка',expected:'Получить ответ на PROD'}),'mixed');
  assert.equal(reviewLocation({...o,observed:'Нет ответа'}),undefined);
 });

@@ -1,6 +1,7 @@
 // ABOUTME: Применяет одну проверенную оператором квитанцию к явному списку наблюдений.
 // ABOUTME: Совпадение группы, оценки сходства или класса не разрешает закрыть карточку.
 import {createHash} from "node:crypto";
+import {platformRevision} from "./hermes-platform-probe.js";
 import {canonical} from "./contracts.js";
 import {currentEventSource,resolvedTarget,validateInvestigation,type DiagnosticResult} from "./investigation-contract.js";
 import type {CallTool} from "./investigation-batch.js";
@@ -32,6 +33,8 @@ function operationId(value:unknown) {
 export function matchesInstallation(check:CurrentCheck,installation:InstalledVersions) {
  const scope=check.result?.scope;
  if(!scope || installation.environment!==check.environment)return false;
+ if(scope.deployment_revision?.startsWith("DEV@sdk2:") &&
+    (check.component!=="hermes" || scope.deployment_revision!==platformRevision(installation)))return false;
  if(check.tool===undefined){
   return !!check.commit_sha && /^[a-f0-9]{40}$/.test(check.commit_sha) &&
    installation.components[check.component]===check.commit_sha && scope.commit_sha===check.commit_sha;
@@ -59,7 +62,8 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
  const members=[...check.covered].sort((a,b)=>a.id.localeCompare(b.id));
  const representative=members[0].id;
  const identity=check.tool ? {tool_revision:check.result.scope.deployment_revision,component_version:check.result.scope.component_version}
-  : {commit_sha:check.commit_sha};
+  : {commit_sha:check.commit_sha,...(check.result.scope.deployment_revision?.startsWith("DEV@sdk2:")?
+    {sdk_revision:check.result.scope.deployment_revision}:{})};
  const proofHash=createHash("sha256").update(canonical([check.check_id,check.component,check.environment,check.commit_sha??identity.tool_revision,check.result,members])).digest("hex");
  const result={...check.result,evidence:[...check.result.evidence,{source:currentCheckSource,
   observed_at:check.result.evidence[0].observed_at,fact:JSON.stringify({check_id:check.check_id,environment:check.environment,proof_hash:proofHash})}]};

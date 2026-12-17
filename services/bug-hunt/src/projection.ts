@@ -23,6 +23,9 @@ export function reportTarget(o:Observation):ReportTarget {
  const declared=declaredTarget(o);
 
  const names=mentions(o);
+ // Отдельное название чужой установки в действии требует сверки даже при наличии ревизии.
+ const subject=new Set([o.title,o.operation].join(" ").match(/\b(?:DEV|RELEASE|PROD)\b/g)??[]);
+ if(subject.size===1)names.add([...subject][0]);
  if(declared!=="unspecified")names.add(declared);
  return names.size>1?"mixed":declared;
 }

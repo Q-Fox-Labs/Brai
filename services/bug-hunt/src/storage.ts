@@ -392,13 +392,16 @@ export function createStore(pool:Pool,options:Options) {
     if(!p.installationInvestigator || !row.current_check || seals.length!==1 || result.scope.commit_sha!==row.current_check.commit_sha)throw new Fault("INVALID_ARGUMENT");
     const binding=createHmac("sha256",cursorKey).update(canonical(["review-report",installationId,row.owner_id,row.case_id,row.revision,row.observation])).digest("hex");
     const hint=reviewLocation(row.observation);
+    const sdk=row.current_check.sdk_revision;
+    if((sdk || result.scope.deployment_revision?.startsWith("DEV@sdk2:")) &&
+       (sdk!==result.scope.deployment_revision || row.component_id!=="hermes"))throw new Fault("INVALID_ARGUMENT");
     const tool=row.current_check.tool_revision;
     if(tool && (result.scope.deployment_revision!==tool || result.scope.component_version!==row.current_check.component_version))
      throw new Fault("INVALID_ARGUMENT");
     let seal;
     try {seal=JSON.parse(seals[0].fact);}catch {throw new Fault("INVALID_ARGUMENT");}
     if(seal?.check_id!==row.batch_id || seal?.proof_hash!==row.current_check.proof_hash ||
-       !["DEV","RELEASE","PROD"].includes(seal.environment) || (tool && seal.environment!=="DEV") || (hint && hint!==seal.environment) ||
+       !["DEV","RELEASE","PROD"].includes(seal.environment) || ((tool || sdk) && seal.environment!=="DEV") || (hint && hint!==seal.environment) ||
        (reportTarget(row.observation)!=="unspecified" && reportTarget(row.observation)!==seal.environment &&
         !(reportTarget(row.observation)==="mixed" && resolvedTarget(result,seal.environment,row.case_id,binding,digest(row.observation.operation)))))throw new Fault("INVALID_ARGUMENT");
    }
@@ -787,6 +790,7 @@ export function createStore(pool:Pool,options:Options) {
           (i.state='outcome_unknown' AND $5::uuid IS NULL AND $7::text IS NOT NULL) OR
           ($5::uuid IS NOT NULL AND i.id=$5 AND i.state='completed' AND (i.result->>'verdict'='insufficient_evidence' OR ($7::text IS NOT NULL AND ((CASE WHEN $7 LIKE 'DEV@tool:%' THEN i.result->'scope'->>'deployment_revision'
              ELSE i.result->'scope'->>'commit_sha' END) IS DISTINCT FROM $7 OR
+           ($9::text IS NOT NULL AND (i.result->'scope'->>'deployment_revision') IS DISTINCT FROM $9) OR
            ($8::text IS NOT NULL AND (i.result->'scope'->>'component_version') IS DISTINCT FROM $8) OR
            -- Только новая проверка с доказательством
            -- может уточнить прежнее подтверждение на том же коммите без отметки установки.
@@ -798,7 +802,7 @@ export function createStore(pool:Pool,options:Options) {
           ORDER BY i.created_at DESC,i.id DESC LIMIT 1),$5::uuid IS NULL)
       ORDER BY (SELECT max(i.finished_at) FROM diagnostics i WHERE i.case_id=c.id
         AND i.case_revision=c.revision AND i.state='failed') NULLS FIRST,
-        c.registered_at,c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED`,[installationId,p.installationInvestigator?null:p.ownerId,input.case_id??null,input.component??null,input.previous_investigation_id??null,input.expected_case_revision??null,input.current_check?.commit_sha??input.current_check?.tool_revision??null,input.current_check?.component_version??null]);
+        c.registered_at,c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED`,[installationId,p.installationInvestigator?null:p.ownerId,input.case_id??null,input.component??null,input.previous_investigation_id??null,input.expected_case_revision??null,input.current_check?.commit_sha??input.current_check?.tool_revision??null,input.current_check?.component_version??null,input.current_check?.sdk_revision??null]);
     if (!selected.rowCount) return {state:"no_work"};
     const {id:caseId,owner_id:ownerId,revision,observation,registered_at} = selected.rows[0];
     if(input.current_check){

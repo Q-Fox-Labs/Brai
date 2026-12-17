@@ -10,6 +10,7 @@ import {canonical,RequestContentConflict} from '../../dist/contracts.js';
 import {validateOperator} from '../../dist/operator.js';
 import {runBatch,snapshotQueue} from '../../dist/investigation-batch.js';
 import {applyCurrentCheck} from '../../dist/apply-current-check.js';
+import {platformRevision} from '../../dist/hermes-platform-probe.js';
 import {requestWitnessSource} from '../../dist/investigation-contract.js';
 
 const fixture = process.env.BUG_HUNT_DIAGNOSTIC_PG_PORT;
@@ -598,6 +599,26 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal((await publishTool("1",externalFinding.id,"2")).completed,1);
   const newer=(await store.readInvestigationCard(service,{case_id:ext.case_id})).investigation;
   assert.equal((await publishTool("2",newer.id)).completed,1);
+  // Одинаковый SHA не означает, что осталась та же сборка SDK.
+  const sdkCase=await observationFor(principal,"SDK generation");
+  const sdkDetail=()=>store.readInvestigationCard(service,{case_id:sdkCase.case_id});
+  const sdkCard=await sdkDetail();
+  const sdkInstall={...currentInstallation,native_admission:{commit:currentCommit,receipt:"a".repeat(64),
+   generation:"b".repeat(64),observed_at:"2026-01-01T00:00:00Z",platform:{
+    key:"e".repeat(64),patch:"f".repeat(64),receipt:"3".repeat(64),engine:"2".repeat(40)}}};
+  const verifySdk=previous_investigation_id=>applyCurrentCheck(invokeCurrent,{check_id:randomUUID(),
+   component:"hermes",environment:"DEV",commit_sha:currentCommit,
+   covered:[{id:sdkCase.case_id,revision:1,binding:sdkCard.hints.review.binding,...(previous_investigation_id?{previous_investigation_id}:{})}],
+   result:{...result,verdict:"fixed",scope:{commit_sha:currentCommit,deployment_revision:platformRevision(sdkInstall)}}},sdkInstall);
+  assert.equal((await verifySdk()).completed,1);
+  const firstSdk=(await sdkDetail()).investigation;
+  assert.equal((await verifySdk(firstSdk.id)).unavailable,1);
+  sdkInstall.native_admission.generation="9".repeat(64);
+  assert.equal((await verifySdk(firstSdk.id)).completed,1);
+  const secondSdk=(await sdkDetail()).investigation;
+  assert.notEqual(secondSdk.id,firstSdk.id);
+  assert.equal(secondSdk.result.scope.deployment_revision,platformRevision(sdkInstall));
+  assert.equal((await verifySdk(secondSdk.id)).unavailable,1);
   // В прежней версии ссылка Диалогов указывает на check_id. После объединения работоспособны обе ссылки.
   const dialogueCheck=async (operation,fact)=>{
    const item=await store.report(principal,{request_id:randomUUID(),observation:{...input.observation,
