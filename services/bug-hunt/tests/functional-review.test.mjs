@@ -284,3 +284,58 @@ test('an old admission, a different target or a changed generation must not sile
  row.target='mixed';
  assert.equal((await plan()).length,1);
 });
+
+import {checkTelegramInputs,delayedSnapshot,duplicateRecovery,savedCommands} from '../dist/telegram-input-probe.js';
+
+test('Telegram input checks require a qualified payload and a matching operation',async()=>{
+ assert.equal(await checkTelegramInputs(Buffer.from('unexpected'),Buffer.from('changed')),null);
+ assert.equal(await installedProbe(savedCommands,{...installed,payloads:{hermes:'/tmp/foreign'}}),null);
+ assert.equal(reviewedScenario('hermes','functional-check:dev:recovery-duplicate'),duplicateRecovery);
+ assert.equal(reviewedScenario('hermes','functional-check:dev:saved-commands'),savedCommands);
+ assert.equal(reviewedScenario('hermes','functional-check:dev:snapshot-delayed'),delayedSnapshot);
+ assert.equal(reviewedScenario('unknown','functional-check:dev:snapshot-delayed'),undefined);
+ const duplicate={...input,operation:"pump после перезапуска с native_duplicate",error_code:"native_duplicate",
+   observed:"Вход captured, профиль native_duplicate, сверки квитанции нет",
+   expected:"Перед повтором проверяется квитанция исполнителя"};
+ assert.equal(functionalScenario(duplicate),duplicateRecovery);
+ for(const extra of [{steps:'Ручное восстановление'},{error_code:'unknown'},{title:'RELEASE'},{expected:'Другая операция'}]){
+  assert.equal(functionalScenario({...duplicate,...extra}),undefined);
+ }
+});
+
+test('one accepted Telegram package runs once, returns distinct operation evidence and does not leak owners',async()=>{
+ const rows=[member('one',{scenario:delayedSnapshot}),member('one',{scenario:savedCommands}),
+  member('two',{scenario:duplicateRecovery}),member('two',{scenario:savedCommands})];
+ const sets=currentReviewSets(rows,installed);
+ const jobs=new Map(),findings=new Map();
+ const call=async(op,data)=>{
+  if(op==='get'){
+   const row=rows.find(r=>r.id===data.case_id);
+   return {case:{id:row.id,revision:1,component_id:'hermes',review_state:'new'},hints:{review:row},
+     investigation:findings.get(row.id)??{state:'pending'}};
+  }
+  if(op==='investigation_claim'){
+   const id=randomUUID();jobs.set(id,data);
+   return {state:'running',case_id:data.case_id,case_revision:1,investigation_id:id};
+  }
+  assert.equal(op,'investigation_complete');
+  const job=jobs.get(data.investigation_id);
+  findings.set(job.case_id,{state:'processed',applicability:'investigated',id:data.investigation_id,result:data.result});
+  return {state:'completed',case_id:job.case_id};
+ };
+ const receipt=verdict=>({verdict,description:'Проверка очереди',fact:verdict});
+ const facts={[savedCommands]:receipt('expected_behavior'),[duplicateRecovery]:receipt('confirmed'),[delayedSnapshot]:receipt('fixed')};
+ let count=0;
+ const run=()=>executeFunctionalReviews(call,sets,installed,undefined,async()=>{count++;return facts;});
+ assert.deepEqual(await run(),{executed:1,checked:4,completed:4,failed:0});
+ assert.equal(count,1);
+ assert.equal(new Set([...jobs.values()].map(j=>j.batch_id)).size,4);
+ for(const row of rows){
+  const {result}=findings.get(row.id);
+  assert.equal(result.verdict,facts[row.scenario].verdict);
+  assert.equal(result.evidence[0].source,row.scenario);
+  assert.equal(result.evidence[0].fact,result.verdict);
+ }
+ assert.equal((await run()).executed,0);
+ assert.equal(count,1);
+});

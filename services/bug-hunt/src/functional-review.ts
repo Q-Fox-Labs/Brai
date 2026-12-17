@@ -14,9 +14,12 @@ import {admission,needsPlatform,platformRevision,checkOverlay,matchesOverlay,pla
 import {mixedJournal,dependencyScenario,checkDependencies,scenarioTool,checkMixedJournal} from "./operator-probe.js";
 import {checkAgentReadState,readStateScenario} from "./agent-read-probe.js";
 
+import {checkTelegramInputs,delayedSnapshot,duplicateRecovery,savedCommands} from "./telegram-input-probe.js";
+
 const voice="hermes:telegram:prepared-voice-join";
 const readFailure="dialogues:mcp:readonly-unknown-outcome";
-const components={[admission]:"hermes",[dependencyScenario]:"hermes",[platformOverlay]:"hermes",[mixedJournal]:"agent",[readStateScenario]:"agent",[voice]:"hermes",[readFailure]:"dialogues"} as const;
+const telegramScenarios={[delayedSnapshot]:"hermes",[duplicateRecovery]:"hermes",[savedCommands]:"hermes"} as const;
+const components={...telegramScenarios,[admission]:"hermes",[dependencyScenario]:"hermes",[platformOverlay]:"hermes",[mixedJournal]:"agent",[readStateScenario]:"agent",[voice]:"hermes",[readFailure]:"dialogues"} as const;
 type Scenario=keyof typeof components;
 function registered(s:string):s is Scenario {return Object.hasOwn(components,s);}
 function scenarioForComponent(component:string,source:unknown):source is Scenario {
@@ -25,10 +28,15 @@ function scenarioForComponent(component:string,source:unknown):source is Scenari
 /** Только ранее проверенный материал из запечатанного расследования этой ревизии. */
 export function reviewedScenario(component:string,source:unknown):Scenario|undefined {
  if(scenarioForComponent(component,source))return source;
+ if(component==="hermes"){
+  if(source==="functional-check:dev:recovery-duplicate")return duplicateRecovery;
+  if(source==="functional-check:dev:saved-commands")return savedCommands;
+  if(source==="functional-check:dev:snapshot-delayed")return delayedSnapshot;
+ }
  if(component==="agent" && source==="functional-check:dev:agent-read-state")return readStateScenario;
  if(component==="agent" && source==="functional-check:dev:mixed-ordinary")return mixedJournal;
 }
-type Receipt={observed_at?:string;verdict:"fixed"|"confirmed";description:string;fact:string};
+type Receipt={observed_at?:string;verdict:"fixed"|"confirmed"|"expected_behavior";description:string;fact:string};
 type Probe=(scenario:Scenario,installation:InstalledVersions)=>Promise<Receipt | null>;
 
 /** Определяет проверяемое утверждение внутри сервиса, без передачи текста в план. */
@@ -37,6 +45,15 @@ export function functionalScenario(o:Observation):Scenario|undefined {
  if(o.component_id==="hermes" && reportTarget(o)==="DEV" &&
     !/\b(?:RELEASE|PROD)\b/iu.test([o.observed,o.expected,o.title,o.steps,o.diagnostic_text].join(" "))){
   if(!o.steps?.trim() && !o.diagnostic_text?.trim() && !o.evidence_artifact_ids?.length){
+  if(o.operation==="Mirror.snapshot после native postflight" && o.error_code==="INGRESS_CAPTURE_UNAVAILABLE" &&
+     o.observed==="Снимок удалён до вызова отложенного обработчика" &&
+     o.expected==="Снимок доступен обработчику и удаляется после завершения")return delayedSnapshot;
+  if(o.operation==="pump после перезапуска с native_duplicate" && o.error_code==="native_duplicate" &&
+     o.observed==="Вход captured, профиль native_duplicate, сверки квитанции нет" &&
+     o.expected==="Перед повтором проверяется квитанция исполнителя")return duplicateRecovery;
+  if(o.operation==="pump сохранённых /commands и /help" && o.error_code==="Another conversation is active" &&
+     o.observed==="Вторая команда осталась в handing_off" &&
+     o.expected==="Обе команды исполняются последовательно")return savedCommands;
   if(o.error_code==="Shared dependency binding changed" &&
      /^Переход DEV на роли отклоняет прежний marker общих зависимостей$/u.test(o.title.trim()) &&
      /^Rollout [a-f0-9-]{36} failed start\/hermes[.] HERMES_DEV_SWITCH_DIAGNOSTIC: reconcile -> kernel -> qualify_software -> check_shared_dependencies line \d+[.] Новый dependency_paths добавляет toolStore к прежнему runtime с историческим marker, где закреплены только python\/sitePackages[.]$/u.test(o.observed.trim()) &&
@@ -122,8 +139,19 @@ export async function checkReadonlyFailure(entry:Buffer,recovery:Buffer):Promise
    response:"Исход записи не подтверждён",retried,sha256:hashes})};
 }
 
+async function telegramChecks(installed:InstalledVersions) {
+ const path=installed.payloads?.hermes;
+ if(installed.environment!=="DEV" || !path || !/^\/opt\/brai-components\/dev\/hermes\/[a-f0-9]{64}$/.test(path))return null;
+ const root=path+"/services/hermes/identity/";
+ return checkTelegramInputs(await readFile(root+"ordinary_admission.py"),await readFile(root+"durable_inputs.py"));
+}
+function telegramScenario(s:Scenario):s is keyof typeof telegramScenarios {
+ return Object.hasOwn(telegramScenarios,s);
+}
+
 /** Путь к пакету берётся только из файла оператора установки. */
 export async function installedProbe(scenario:Scenario,installed:InstalledVersions):Promise<Receipt|null>{
+ if(telegramScenario(scenario))return (await telegramChecks(installed))?.[scenario]??null;
  if(scenario===mixedJournal)return checkMixedJournal(installed);
  if(scenario===dependencyScenario)return checkDependencies(installed);
  if(scenario===admission){
@@ -156,7 +184,7 @@ export async function installedProbe(scenario:Scenario,installed:InstalledVersio
 }
 
 /** Переиспользует один запуск, разделяя доказательства разных владельцев. */
-export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],installed:InstalledVersions,probe:Probe=installedProbe) {
+export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],installed:InstalledVersions,probe:Probe=installedProbe,inputs=telegramChecks) {
  type Version={tool?:string;commit_sha?:string;scope:CurrentCheck["result"]["scope"]};
  const groups=new Map<string,{scenario:Scenario;component:string;version:Version;covered:CurrentCheck["covered"]}>();
  const seen=new Set<string>();
@@ -212,16 +240,26 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
  }
  const probes=new Map<Scenario,{observed_at:string;result:Promise<Receipt|null>}>();
  let completed=0,checked=0;
- const executed=new Set<Scenario>();
+ const executed=new Set<string>();
+ // Один запуск на пакет, включая время начала. Факты и решения разделены по операциям.
+ let telegram:ReturnType<typeof telegramChecks>|undefined;
+ let started:string|undefined;
  for(const group of groups.values()){
   try {
    // Установка после начала общего запуска требует нового свидетельства даже для последнего владельца.
-   if(!probes.has(group.scenario))probes.set(group.scenario,{
-    observed_at:new Date().toISOString(),result:probe(group.scenario,installed)});
+   const scenario=group.scenario;
+   const shared=probe===installedProbe && telegramScenario(scenario);
+   if(!probes.has(scenario)){
+    if(shared){
+     started??=new Date().toISOString();
+     telegram??=inputs(installed);
+     probes.set(scenario,{observed_at:started,result:telegram.then(results=>results?.[scenario]??null)});
+    }else probes.set(scenario,{observed_at:new Date().toISOString(),result:probe(scenario,installed)});
+   }
    const attempt=probes.get(group.scenario)!;
    const proof=await attempt.result;
    if(!proof){failed++;continue;}
-   executed.add(group.scenario);
+   executed.add(shared?"telegram-inputs":scenario);
    const {covered,component,version:{scope,...version}}=group;
    const result=await applyCurrentCheck(call,{check_id:randomUUID(),component,...version,environment:"DEV",covered,
     result:{verdict:proof.verdict,description:proof.description,scope,
