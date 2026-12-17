@@ -801,5 +801,37 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
    new Date(),undefined,installedNext,[retryCheck]);
   assert.equal(reviewEvidence(retryPlan.review_sets,installedNext,[retryCheck]).selected.size,1);
   assert.equal((await applyCurrentCheck(invokeCurrent,retryCheck,installedNext)).completed,1);
+  // Ключ report и версия программы сверяются независимо от названия группы.
+  const {replayTaskTrace,taskRef,taskFamily}=await import('../../dist/task-replay.js');
+  const bb={version:"BB fixture",sha256:'c'.repeat(64)};
+  const bbInstallation={environment:"DEV",components:{},tools:{bb}};
+  const bbTrace={check_id:randomUUID(),component:"bb",tool:"bb",environment:"DEV",covered:[],
+   result:{scope:{component_version:bb.version,deployment_revision:'DEV@tool:bb:'+bb.sha256}},
+   trace:{operation:taskFamily,active_since:'2026-11-01T00:00:00Z',witnesses:[]}};
+  for(const component_id of ['bb','unknown']){
+   const observation={title:'BB',operation:'bb thread background-tasks stop',component_id,
+    observed:'HTTP 404, running',expected:'stopped'};
+   const key=randomUUID();
+   const {case_id:id}=await store.report(principal,{request_id:key,observation},noEvidence);
+   const {hints}=await invokeCurrent('get',{case_id:id});
+   assert.equal(hints.review.report_ref,taskRef(key));
+   bbTrace.covered.push({id,revision:1,binding:hints.review.binding,...(component_id==='unknown'?{reported_component:component_id}:{})});
+   const path=['running','background_task_not_running','running'].map((state,i)=>({state,at:'2026-11-02T00:00:0'+i+'Z',seq:i+1,task:taskRef(id)}));
+   bbTrace.trace.witnesses.push({id,report:taskRef(key),reported_at:'2026-11-03T00:00:00Z',tasks:[path]});
+  }
+  const taskCheck=replayTaskTrace(bbTrace);
+  const wrong=structuredClone(taskCheck);
+  wrong.covered[1].report_ref=taskRef('unrelated');
+  await assert.rejects(applyCurrentCheck(invokeCurrent,wrong,bbInstallation),/SCOPE_CHANGED/);
+  assert.equal((await applyCurrentCheck(invokeCurrent,taskCheck,bbInstallation)).completed,2);
+  assert.equal((await applyCurrentCheck(invokeCurrent,taskCheck,bbInstallation)).reused,2);
+  const taskIds=[];
+  for(const m of taskCheck.covered){
+   const card=await invokeCurrent('get',{case_id:m.id});
+   assert.equal(card.investigation.result.verdict,'confirmed');
+   taskIds.push((await store.remediation(reviewer,{action:'prepare',request_id:randomUUID(),case_id:m.id,
+    investigation_id:card.investigation.id})).task_id);
+  }
+  assert.equal(taskIds[0],taskIds[1]);
  } finally {await Promise.all([owner.end(),app.end()]);}
 });

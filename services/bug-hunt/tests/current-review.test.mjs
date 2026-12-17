@@ -393,3 +393,35 @@ test('проверка BB сохраняет исходный компонент
   assert.equal((await plan(tools))[0].members[0].id,second);
  }
 });
+
+test('трасса BB требует отказ между двумя чтениями одной задачи на текущей версии для каждого входа',async()=>{
+ const {replayTaskTrace,taskRef,taskFamily}=await import('../dist/task-replay.js');
+ const data=proof();
+ data.component='bb';data.tool='bb';delete data.commit_sha;
+ data.result={scope:{component_version:'BB fixture',deployment_revision:'DEV@tool:bb:'+'e'.repeat(64)}};
+ const path=['running','background_task_not_running','running'].map((state,i)=>({
+  state,task:taskRef('same task'),at:'2026-11-01T01:30:00Z',seq:i?9:8,position:i===2?1:0
+ }));
+ data.trace={operation:taskFamily,active_since:'2026-11-01T00:00:00Z',
+  witnesses:data.covered.map(({id})=>({id,report:taskRef(id),reported_at:'2026-11-01T02:30:00Z',tasks:[path]}))};
+ const out=replayTaskTrace(data);
+ assert.equal(out.result.verdict,'confirmed');
+ assert.match(out.result.evidence[0].fact,/Задач — 1/);
+ assert.equal(out.covered[0].report_ref,taskRef(cid));
+ assert.ok(!JSON.stringify(out.result).includes(taskRef(cid)));
+ for(const mutate of [
+  x=>x.result.verdict='fixed',
+  x=>x.trace.active_since='2026-11-01T02:00:00Z',
+  x=>x.trace.witnesses.pop(),
+  x=>x.trace.witnesses[0].report=taskRef(second),
+  x=>x.trace.witnesses[0].reported_at='2026-11-01T00:10:00Z',
+  x=>x.trace.witnesses[0].tasks[0][2].position=0,
+  x=>x.trace.witnesses[0].tasks[0][2].state='stopped',
+  x=>x.trace.witnesses[0].tasks[0][1].task=taskRef('other'),
+  x=>x.trace.witnesses[0].tasks[0][1].state='404',
+  x=>x.trace.witnesses[0].tasks[0][0].seq=10,
+ ]){
+  const invalid=structuredClone(data);mutate(invalid);
+  assert.throws(()=>replayTaskTrace(invalid),/INVALID_OPERATION_TRACE/);
+ }
+});

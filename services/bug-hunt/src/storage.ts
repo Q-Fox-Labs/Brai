@@ -9,6 +9,7 @@ import {enqueueProcessing} from "./processing-store.js";
 import {assertReviewTransition,type Store} from "./domain.js";
 import {needsTelegramProbe} from "./telegram-input-probe.js";
 import {functionalScenario,reviewedScenario} from "./functional-review.js";
+import {taskFamily,taskRef} from "./task-replay.js";
 import {currentCheckSource} from "./apply-current-check.js";
 import {attributedTool,lookupComponent,operationFamily,reportTarget} from "./current-review.js";
 import {deploymentTarget,exactSignature,reviewLocation,prepareExternalProjection} from "./projection.js";
@@ -713,6 +714,15 @@ export function createStore(pool:Pool,options:Options) {
      [installationId,row.owner_id,id,observation.supersedes_report_id??null,reports.rows[0].actor_id,row.source,reports.rows[0].id]);
     const group=grouping.rows[0],labels={...group.labels,...group.override};
     const family=operationFamily(observation);
+    // Для трассы команды нужен ключ исходного report, а не совпадение заголовков.
+    let report_ref:string|undefined;
+    if(family===taskFamily && row.source==="codex"){
+     const requests=await db.query(`SELECT request_id FROM mutation
+      WHERE installation_id=$1 AND owner_id=$2 AND actor_id=$3 AND operation='report'
+       AND result->>'case_id'=$4 AND result->>'report_id'=$5`,
+      [installationId,row.owner_id,reports.rows[0].actor_id,id,reports.rows[0].id]);
+     if(requests.rowCount===1)report_ref=taskRef(requests.rows[0].request_id);
+    }
     const finding=await investigation(db,row,observation,true);
     // Предыдущая проверка только выбирает сценарий. После установки повторяем его на новом пакете.
     let target=reportTarget(observation),scenario=functionalScenario(observation);
@@ -736,7 +746,7 @@ export function createStore(pool:Pool,options:Options) {
     const reportBinding=(rev:number)=>createHmac("sha256",cursorKey).update(canonical(["review-report",installationId,row.owner_id,id,rev,observation])).digest("hex");
     const previousBinding="investigation_revision" in finding && typeof finding.investigation_revision==="number"
      ? reportBinding(finding.investigation_revision) : undefined;
-    const review={...(previousBinding?{previous_binding:previousBinding}:{}),...("installed_at" in finding&&finding.installed_at?{installed_at:finding.installed_at}:{}),...(family?{family:createHmac("sha256",cursorKey).update(canonical(["review-family",installationId,row.owner_id,family])).digest("hex")}:{}),
+    const review={...(report_ref?{report_ref}:{}),...(previousBinding?{previous_binding:previousBinding}:{}),...("installed_at" in finding&&finding.installed_at?{installed_at:finding.installed_at}:{}),...(family?{family:createHmac("sha256",cursorKey).update(canonical(["review-family",installationId,row.owner_id,family])).digest("hex")}:{}),
      registered_at:new Date(row.registered_at).toISOString(),lookup_component:lookupComponent(observation,family),scenario,owner_scope:createHmac("sha256",cursorKey).update(canonical(["current-review",installationId,row.owner_id])).digest("hex"),
      binding:reportBinding(revision),deployment_target:deploymentTarget(observation),
      target,observed_target_hint,source:row.source,group_id:group.group_id,excluded:group.excluded,related:group.related,

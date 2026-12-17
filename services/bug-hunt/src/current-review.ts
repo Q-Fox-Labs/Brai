@@ -1,5 +1,6 @@
 // ABOUTME: Планирует совместную проверку функциональных наблюдений одной установки.
 // ABOUTME: Предложения сходства помогают выбрать материал и не переносят вердикт.
+import {taskFamily} from "./task-replay.js";
 import type {Observation} from "./contracts.js";
 import type {ReportTarget} from "./projection.js";
 export {reportTarget} from "./projection.js";
@@ -11,6 +12,7 @@ export interface ReviewHints {
  previous_binding?:string;
  deployment_target?:"DEV"|"RELEASE"|"PROD";
  installed_at?:string;
+ report_ref?:string;
  family?:string;
  lookup_component?:string;
  scenario?:string;
@@ -48,7 +50,7 @@ export function operationFamily(o:Observation):string|undefined {
  const text=[o.title,op,o.observed].join(" ");
  if(!op)return;
  if(/\bbb thread background-tasks stop\b/u.test(op)&&/\brunning\b/iu.test(text)&&
-    /\b(?:404|background_task_not_running)\b/iu.test(text))return "bb:background-tasks:stop:stale";
+    /\b(?:404|background_task_not_running)\b/iu.test(text))return taskFamily;
  if(/\bweb_extract\b/iu.test(text)&&/\bsearch[-_ ]only\b/iu.test(text))return "web_extract:search-only";
  if(/\btranscription_request_submit\b/u.test(op)&&/\boutcome_unknown\b/iu.test(text)&&
     /\bnot_ready\b/iu.test(text)&&/\b(?:INVALID_ARGUMENT|actualModel[ =:]+null)\b/iu.test(text))
