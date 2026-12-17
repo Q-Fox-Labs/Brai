@@ -11,25 +11,32 @@ export function deploymentTarget(observation:Observation) {
  const revision = /^(DEV|RELEASE|PROD)@[a-zA-Z0-9][a-zA-Z0-9._-]*$/.exec(observation.deployment_revision ?? "");
  return revision?.[1] as "DEV"|"RELEASE"|"PROD"|undefined;
 }
+// Строчное release часто обозначает команду. Учитываем его как установку только в явном контексте.
+function environments(text:string) {
+ const names=new Set(text.match(/\b(?:DEV|RELEASE|PROD)\b/g)??[]);
+ for(const match of text.matchAll(/(?:^|[\s(])(?:в|на|из|контур(?:а|е)?|установк[ае]|in|on|from)\s+(?:the\s+)?(dev|release|prod)(?=$|[\s,.:;)])/giu))
+  names.add(match[1].toUpperCase());
+ return names;
+}
 function declaredTarget(observation:Observation):ReportTarget {
  const deployment=deploymentTarget(observation);
  if(deployment)return deployment;
  const text=[observation.title,observation.operation].join(" ");
- const mentioned=new Set(text.match(/\b(?:DEV|RELEASE|PROD)\b/g)??[]);
+ const mentioned=environments(text);
  if(mentioned.size!==1)return mentioned.size?"mixed":"unspecified";
  return [...mentioned][0] as ReportTarget;
 }
 
 // Контекст может запретить вывод по чужой установке, но сам по себе не выбирает версию.
 function mentions(o:Observation){
- return new Set([o.observed,o.expected,o.steps,o.diagnostic_text,o.deployment_revision].join(" ").match(/\b(?:DEV|RELEASE|PROD)\b/g)??[]);
+ return environments([o.observed,o.expected,o.steps,o.diagnostic_text,o.deployment_revision].join(" "));
 }
 export function reportTarget(o:Observation):ReportTarget {
  const declared=declaredTarget(o);
 
  const names=mentions(o);
  // Отдельное название чужой установки в действии требует сверки даже при наличии ревизии.
- const subject=new Set([o.title,o.operation].join(" ").match(/\b(?:DEV|RELEASE|PROD)\b/g)??[]);
+ const subject=environments([o.title,o.operation].join(" "));
  if(subject.size===1)names.add([...subject][0]);
  if(declared!=="unspecified")names.add(declared);
  return names.size>1?"mixed":declared;

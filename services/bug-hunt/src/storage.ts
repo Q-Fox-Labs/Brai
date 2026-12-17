@@ -407,6 +407,13 @@ export function createStore(pool:Pool,options:Options) {
     try {seal=JSON.parse(seals[0].fact);}catch {throw new Fault("INVALID_ARGUMENT");}
     const target=reportTarget(row.observation),deployment=deploymentTarget(row.observation);
     const needsWitness=target==="mixed" || (target==="unspecified" && hint && hint!==seal?.environment);
+    // Сохраняем исходный компонент заявки. Для общей проверки заново сверяем маршрут по исходному отчёту.
+    const checked=seal?.checked_component;
+    if(checked!==undefined && (seal.environment!=="DEV"||!result.scope.commit_sha||
+       result.scope.deployment_revision!=="DEV@"+result.scope.commit_sha||
+       typeof checked!=="string"||checked==="unknown"||
+       checked!==(row.component_id==="unknown"?lookupComponent(row.observation,operationFamily(row.observation)):row.component_id)))
+     throw new Fault("INVALID_ARGUMENT");
     const targetBinding=row.current_check.target_binding;
     if(seal?.check_id!==row.batch_id || seal?.proof_hash!==row.current_check.proof_hash ||
        !["DEV","RELEASE","PROD"].includes(seal.environment) || ((tool || sdk || probe) && seal.environment!=="DEV") ||

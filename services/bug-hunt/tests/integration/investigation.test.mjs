@@ -764,5 +764,23 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   const changedAddress=await singleCheck("c","functional-check:different");
   assert.equal((await store.problemTask(reviewer,{problem_id:changedAddress})).problem_id,changedAddress);
   await assert.rejects(store.problemTask(reviewer,{problem_id:firstAddress}),{code:"NOT_FOUND"});
+
+  // У части исходных сообщений нет компонента. Квитанция связывает конкретную операцию с версией.
+  const routeInputs=[];
+  for(const component_id of ['dialogues','unknown']){
+   const observation={title:'MCP',operation:'dialogues_exchange input',component_id,observed:'HTTP 503',expected:'stored'};
+   const row=await store.report(principal,{request_id:randomUUID(),observation},noEvidence);
+   const {hints}=await invokeCurrent('get',{case_id:row.case_id});
+   routeInputs.push({id:row.case_id,revision:1,binding:hints.review.binding,
+    ...(component_id==='unknown'?{reported_component:component_id}:{})});
+  }
+  const routeCheck={...shared,component:'dialogues',check_id:randomUUID(),covered:routeInputs,
+   result:{...shared.result,verdict:'fixed',scope:{commit_sha:currentCommit,deployment_revision:'DEV@'+currentCommit}}};
+  const routeInstallation={environment:'DEV',components:{dialogues:currentCommit}};
+  assert.equal((await applyCurrentCheck(invokeCurrent,routeCheck,routeInstallation)).completed,2);
+  const linked=await invokeCurrent('get',{case_id:routeInputs[1].id});
+  assert.equal(linked.case.component_id,'unknown');
+  assert.equal(JSON.parse(linked.investigation.result.evidence.at(-1).fact).checked_component,'dialogues');
+  assert.equal((await applyCurrentCheck(invokeCurrent,routeCheck,routeInstallation)).reused,2);
  } finally {await Promise.all([owner.end(),app.end()]);}
 });

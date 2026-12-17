@@ -56,6 +56,7 @@ export function operationFamily(o:Observation):string|undefined {
  if(/\bdialogues_(?:exchange|context_ack)\b/iu.test(op) || (o.component_id==="dialogues"&&/\bMCP\b/iu.test(text))){
   const status=code?.match(/^HTTP_(\d{3})$/)?.[1]??o.observed.match(/\bHTTP[ _-]?(\d{3})\b/iu)?.[1];
   if(status)return "dialogues:mcp:HTTP_"+status;
+  if(/\bdialogues_exchange\b/u.test(op)&&/транспорт MCP.*ошибку отправки HTTP/iu.test(o.observed))return "dialogues:mcp:transport";
  }
  // Нет кода ошибки — сравниваем точную операцию с ожидаемым результатом.
  // Один лишь общий текст «сбой» не должен связывать разные действия.
@@ -69,7 +70,7 @@ export function lookupComponent(o:Observation,family:string|undefined) {
  if(o.component_id!==undefined && o.component_id!=="unknown")return;
  if(family==="bb:background-tasks:stop:stale")return "bb";
  if(family==="transcription:submit:outcome-unknown")return "transcription";
- if(family?.startsWith("dialogues:mcp:HTTP_"))return "dialogues";
+ if(family?.startsWith("dialogues:mcp:"))return "dialogues";
 }
 function searchComponent(c:ReviewCase) {
  return c.component==="unknown" && c.family && !c.scenario && !c.excluded && c.lookup_component || c.component;

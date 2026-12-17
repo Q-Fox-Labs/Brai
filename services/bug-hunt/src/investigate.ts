@@ -6,7 +6,7 @@ import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {executeFunctionalReviews,cycleSummary} from "./functional-review.js";
 import {currentAuthority} from "./current-authority.js";
-import {applyCurrentCheck,matchesInstallation} from "./apply-current-check.js";
+import {applyCurrentCheck,remainingEvidence,reviewEvidence} from "./apply-current-check.js";
 import {readPrivate} from "./config.js";
 import {canonical,limits} from "./contracts.js";
 import {currentEventSource,resultSchema,validateInvestigation} from "./investigation-contract.js";
@@ -131,10 +131,11 @@ async function main() {
     }
    }
    const currentChecks={checked:0,completed:0,reused:0,unavailable:0,failed:0};
-   for(const check of authority?.checks??[]){
-    if(!matchesInstallation(check,authority!.installation)||!check.covered.some(item=>planned.has(item.id)))continue;
+   const proofs=authority?reviewEvidence(input.snapshot.review_sets??[],authority.installation,authority.checks):null;
+   currentChecks.failed=proofs?.disputed.size??0;
+   for(const [check,ids] of proofs?.selected??[]){
     let outcome;
-    try {outcome=await applyCurrentCheck(call,check,authority!.installation,planned);}
+    try {outcome=await applyCurrentCheck(call,check,authority!.installation,ids);}
     catch {currentChecks.failed++;continue;}
 
     currentChecks.checked++;
@@ -142,8 +143,9 @@ async function main() {
     currentChecks.reused+=outcome.reused;
     currentChecks.unavailable+=outcome.unavailable;
    }
-   const automatic=authority?await executeFunctionalReviews(call,input.snapshot.review_sets??[],authority.installation):null;
-   const outcome=await runBatch(call,input.snapshot,input.diagnostic_batch,input.parallelism,checkProvider,async(job,facts,onDispatch)=>{
+   const remaining=remainingEvidence(input.snapshot.review_sets??[],input.snapshot.candidates,proofs?.disputed??new Set());
+   const automatic=authority?await executeFunctionalReviews(call,remaining.sets,authority.installation):null;
+   const outcome=await runBatch(call,{...input.snapshot,candidates:remaining.candidates,review_sets:remaining.sets},input.diagnostic_batch,input.parallelism,checkProvider,async(job,facts,onDispatch)=>{
     let isolated:NativeProcessProfile|undefined;
     try {
      isolated=await isolate(native);

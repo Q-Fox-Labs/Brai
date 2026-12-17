@@ -102,7 +102,7 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
  for(const check of checks){
   if(!installed || !matchesInstallation(check,installed))continue;
   for(const item of check.covered)if(item.previous_investigation_id)
-   approved.add(JSON.stringify([check.component,item.id,item.revision,item.binding,item.previous_investigation_id]));
+   approved.add(JSON.stringify([item.reported_component??check.component,item.id,item.revision,item.binding,item.previous_investigation_id]));
  }
  const candidates:Candidate[]=[];
  const reviewCases:ReviewCase[]=[];
@@ -117,9 +117,12 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   const previous=detail.investigation.result;
   const reviewedEnvironment=previous?.evidence?.find(item=>item.source==="bug-hunt:current-functional-check"||
    item.source===currentEventSource);
-  let priorEnvironment:string|undefined;
+  let priorEnvironment:string|undefined,checkedComponent:string|undefined;
   if(reviewedEnvironment){
-   try {priorEnvironment=JSON.parse(reviewedEnvironment.fact).environment;} catch { /* Legacy evidence. */ }
+   try {const seal=JSON.parse(reviewedEnvironment.fact);
+    priorEnvironment=seal.environment;
+    if(reviewedEnvironment.source==="bug-hunt:current-functional-check" && typeof seal.checked_component==="string")
+     checkedComponent=seal.checked_component;} catch { /* Legacy evidence. */ }
   }
   const reportedTarget="hints" in detail && detail.hints.review?.target;
   const review="hints" in detail?detail.hints.review:undefined;
@@ -129,7 +132,9 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
    reviewedEnvironment?.source==="bug-hunt:current-functional-check" &&
    resolvedTarget(previous,priorEnvironment,card.id,review.previous_binding??review.binding);
   const target=clarified?priorEnvironment:reportedTarget;
-  const current=installed?.components[card.component_id];
+  const component=checkedComponent && card.component_id==="unknown"?review?.lookup_component:card.component_id;
+  const current=component?installed?.components[component]:undefined;
+  const staleComponent=checkedComponent!==undefined && (component!==checkedComponent||!current);
   const afterInstallation="hints" in detail && !!detail.hints.review?.installed_at;
   // Сама запись установки — только повод проверить. Версию берём из принятой квитанции.
   // Точная квитанция сторонней установки относится только к этой версии и ревизии.
@@ -163,7 +168,7 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   const stale=installed &&
    detail.investigation.state==="processed" && detail.investigation.applicability==="investigated" &&
    previous && !["insufficient_evidence","superseded","obsolete"].includes(previous.verdict) &&
-   (wrongTarget || mismatchedScope || staleInputs || stalePlatform || afterInstallation || missingTool || newProof || (toolReceipt ? (!currentTool || (currentTool.sha256!==tool[2] || currentTool.version!==previous.scope.component_version)) :
+   (staleComponent || wrongTarget || mismatchedScope || staleInputs || stalePlatform || afterInstallation || missingTool || newProof || (toolReceipt ? (!currentTool || (currentTool.sha256!==tool[2] || currentTool.version!==previous.scope.component_version)) :
     (previousOnTarget && !!current && previous.scope.commit_sha!==current) ||
     (previous.verdict==="confirmed" && (!previousOnTarget || !current) && !scopedReceipt)));
   if (!waiting(detail) && !detail.investigation.check_only && !stale && !["running","outcome_unknown"].includes(detail.investigation.state)) continue;

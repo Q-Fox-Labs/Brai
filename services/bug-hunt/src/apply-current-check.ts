@@ -6,9 +6,9 @@ import {platformRevision} from "./hermes-platform-probe.js";
 import {canonical} from "./contracts.js";
 import {currentEventSource,resolvedTarget,validateInvestigation,type DiagnosticResult} from "./investigation-contract.js";
 import type {CallTool} from "./investigation-batch.js";
-import type {ReviewHints,InstalledVersions} from "./current-review.js";
+import type {ReviewHints,ReviewSet,InstalledVersions} from "./current-review.js";
 
-interface Covered {id:string; revision:number; binding:string; previous_investigation_id?:string}
+interface Covered {reported_component?:"unknown";id:string; revision:number; binding:string; previous_investigation_id?:string}
 export interface CurrentCheck {
  check_id:string; component:string; environment:"DEV"|"RELEASE"|"PROD"; commit_sha?:string; tool?:string;
  result:DiagnosticResult; covered:Covered[];
@@ -65,6 +65,11 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
    !/^[a-f0-9]{64}$/.test(item.binding)||(item.previous_investigation_id!==undefined&&!uuid.test(item.previous_investigation_id)))throw Error("CURRENT_CHECK_INVALID");
   ids.add(item.id);
  }
+ const attributed=check.covered.some(item=>item.reported_component!==undefined);
+ if(attributed && (check.environment!=="DEV"||check.tool!==undefined||!check.commit_sha||
+    check.component==="unknown"||check.result.scope.deployment_revision!=="DEV@"+check.commit_sha||
+    check.covered.some(item=>item.reported_component!==undefined&&item.reported_component!=="unknown")))
+  throw Error("CURRENT_CHECK_INVALID");
  const members=[...check.covered].sort((a,b)=>a.id.localeCompare(b.id));
  const representative=members[0].id;
  const identity=check.tool ? {tool_revision:check.result.scope.deployment_revision,component_version:check.result.scope.component_version}
@@ -73,7 +78,7 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
     {probe_revision:check.result.scope.deployment_revision}:{})};
  const proofHash=createHash("sha256").update(canonical([check.check_id,check.component,check.environment,check.commit_sha??identity.tool_revision,check.result,members])).digest("hex");
  const result={...check.result,evidence:[...check.result.evidence,{source:currentCheckSource,
-  observed_at:check.result.evidence[0].observed_at,fact:JSON.stringify({check_id:check.check_id,environment:check.environment,proof_hash:proofHash})}]};
+  observed_at:check.result.evidence[0].observed_at,fact:JSON.stringify({check_id:check.check_id,environment:check.environment,proof_hash:proofHash,...(attributed?{checked_component:check.component}:{})})}]};
  validateInvestigation("complete",{request_id:check.check_id,investigation_id:check.check_id,result});
  const actions=[];
  const targetProof=members.length===1 && resolvedTarget(result,check.environment,representative,members[0].binding);
@@ -82,17 +87,19 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
   JSON.parse(result.evidence.find(e=>e.source==="operator:verified-target")!.fact).operation_hash])).digest("hex") : undefined;
  let owner:string|undefined;
  for(const item of members){
-  if(selected && !selected.has(item.id))continue;
   const row=await call("get",{case_id:item.id,limit:1});
   const details=row.case as {id:string;revision:number;review_state:string;component_id:string};
   const hints=(row.hints as {review?:ReviewHints})?.review;
-  if(!hints||!hints.owner_scope||details.id!==item.id||details.component_id!==check.component||details.revision!==item.revision||
+  if(!hints||!hints.owner_scope||details.id!==item.id||details.component_id!==(item.reported_component??check.component)||
+   (item.reported_component && (hints.lookup_component!==check.component||hints.excluded||hints.scenario))||
+   (members.length>1 && hints.excluded) || details.revision!==item.revision||
    hints.binding!==item.binding||details.review_state==="archived"||
    (hints.deployment_target && hints.deployment_target!==check.environment)||
    (hints.observed_target_hint && hints.observed_target_hint!==check.environment && !(hints.target==="unspecified" && targetProof))||
    (hints.target!=="unspecified"&&hints.target!==check.environment&&
     !(hints.target==="mixed"&&resolvedTarget(result,check.environment,item.id,item.binding)))||(owner&&owner!==hints.owner_scope))throw Error("CURRENT_CHECK_SCOPE_CHANGED");
   owner=hints.owner_scope;
+  if(selected && !selected.has(item.id))continue;
   const finding=row.investigation as {id?:string;state?:string;result?:DiagnosticResult};
   // Никогда не засчитываем квитанцию, полученную до установки, в качестве повторной проверки.
   if(hints.installed_at && (!Number.isFinite(Date.parse(hints.installed_at)) ||
@@ -115,4 +122,50 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
   completed++;
  }
  return {completed,reused,unavailable};
+}
+
+/** Ищем проверку по конкретному входу до чтения исторического журнала.
+ * Наличие одной подходящей заявки не даёт права завершить остальные заявки группы.
+ */
+export function reviewEvidence(sets:ReviewSet[],installed:InstalledVersions,checks:CurrentCheck[]) {
+ const plan=new Map(sets.flatMap(set=>set.members.map(m=>[m.id,m] as const)));
+ const index=new Map<string,CurrentCheck[]>();
+ for(const check of checks){
+  if(!matchesInstallation(check,installed))continue;
+  for(const input of check.covered){
+   const member=plan.get(input.id);
+   if(!member || member.revision!==input.revision || member.binding!==input.binding ||
+      member.previous_investigation_id!==input.previous_investigation_id)continue;
+   if(member.installed_at && !check.result.evidence.every(e=>Date.parse(e.observed_at)>Date.parse(member.installed_at!)))continue;
+   const found=index.get(input.id)??[];
+   found.push(check);
+   index.set(input.id,found);
+  }
+ }
+ const selected=new Map<CurrentCheck,Set<string>>();
+ const disputed=new Set<string>();
+ for(const [id,proofs] of index){
+  // Не выбирать между различными выводами по порядку файлов или по дате.
+  const [first]=proofs;
+  if(proofs.some(p=>p!==first && (p.check_id!==first.check_id || canonical(p)!==canonical(first)))){
+   disputed.add(id);
+   continue;
+  }
+  const ids=selected.get(first)??new Set<string>();
+  ids.add(id);
+  selected.set(first,ids);
+ }
+ return {selected,disputed};
+}
+
+/** Противоречие в проверенных фактах должен видеть контроль прохода.
+ * Пропускаем такой вход только на этапе исполнения, сохраняя его в обоих полных планах.
+ */
+export function remainingEvidence<T extends {id:string}>(sets:ReviewSet[],candidates:T[],disputed:Set<string>) {
+ if(!disputed.size)return {sets,candidates};
+ const groups=sets.map(set=>{
+  const members=set.members.filter(m=>!disputed.has(m.id));
+  return {...set,members,representative:disputed.has(set.representative)?members[0]?.id:set.representative};
+ }).filter(set=>set.members.length);
+ return {sets:groups,candidates:candidates.filter(c=>!disputed.has(c.id))};
 }

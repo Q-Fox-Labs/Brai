@@ -245,3 +245,72 @@ test('a receipt cannot name another deployment while keeping the same component 
   assert.equal(w.writes.length,0);
  }
 });
+
+test('контекст установки учитывает регистр и не смешивает команду release с контуром',()=>{
+ assert.equal(reportTarget({title:'Модель',operation:'Распознавание в Release'}),'RELEASE');
+ assert.equal(reportTarget({title:'DEV',operation:'Ошибка на prod'}),'mixed');
+ assert.equal(reportTarget({operation:'brai-dev release'}),'unspecified');
+ assert.equal(reviewLocation({observed:'В контуре Release произошла ошибка'}),'RELEASE');
+});
+
+test('общая проверка привязывает неизвестный компонент только по проверенному маршруту и точной заявке',async()=>{
+ const {snapshotQueue}=await import('../dist/investigation-batch.js');
+ const check=proof();
+ check.result.scope.deployment_revision='DEV@'+version;
+ check.covered[1].reported_component='unknown';
+ function make(extra){
+  const w=worker({related:[],lookup_component:'dialogues',...extra});
+  const call=async(op,args)=>{
+   if(op==='list')return {items:[{id:second,component_id:'unknown',revision:1,review_state:'new'}]};
+   const row=await w.call(op,args);
+   if(op==='get'&&args.case_id===second){
+    row.case.component_id='unknown';
+    if(w.saved.has(second))Object.assign(row.investigation,{state:'processed',applicability:'investigated',id:second});
+   }
+   return row;
+  };
+  return {...w,call};
+ }
+ for(const extra of [{lookup_component:'hermes'},{lookup_component:undefined},{excluded:true},{target:'RELEASE'},{scenario:'other'}]){
+  const w=make(extra);
+  await assert.rejects(applyCurrentCheck(w.call,check,manifest),/SCOPE_CHANGED/);
+  assert.equal(w.writes.length,0);
+ }
+ const w=make();
+ assert.equal((await applyCurrentCheck(w.call,check,manifest)).completed,2);
+ assert.equal(w.saved.get(cid),w.saved.get(second));
+ const plan=async components=>(await snapshotQueue(w.call,new Date(),undefined,{...manifest,components})).review_sets;
+ assert.deepEqual(await plan(manifest.components),[]);
+ for(const change of [{dialogues:'b'.repeat(40)},{}]){
+  const sets=await plan(change);
+  assert.equal(sets.length,1);
+  assert.equal(sets[0].members[0].id,second);
+ }
+});
+
+test('поиск квитанции по редакции и прежнему расследованию работает независимо от журнала и порядка файлов',async()=>{
+ const {reviewEvidence}=await import('../dist/apply-current-check.js');
+ const a=proof(), b=proof();
+ b.check_id='417faca4-329e-4656-8833-aba6fd34de61';
+ b.covered=b.covered.slice(1);
+ b.result.verdict='confirmed';
+ const plan=[{members:a.covered}];
+ for(const list of [[a,b],[b,a]]){
+  const {selected,disputed}=reviewEvidence(plan,manifest,list);
+  assert.deepEqual([...selected.get(a)],[cid]);
+  assert.deepEqual([...disputed],[second]);
+ }
+ for(const extra of [{revision:2},{binding:'c'.repeat(64)},{previous_investigation_id:cid},{installed_at:'2026-12-10T00:00:00Z'}]){
+  assert.equal(reviewEvidence([{members:[{...covered(cid),...extra}]}],manifest,[a]).selected.size,0);
+ }
+});
+
+test('не разрешать спорную заявку другим путём на том же проходе и не терять её в полном плане',async()=>{
+ const {remainingEvidence}=await import('../dist/apply-current-check.js');
+ const sets=[{representative:second,members:[covered(second),covered(cid)]}];
+ const filtered=remainingEvidence(sets,sets[0].members,new Set([second]));
+ assert.equal(filtered.sets[0].representative,cid);
+ assert.deepEqual(filtered.sets[0].members,[covered(cid)]);
+ assert.deepEqual(filtered.candidates,[covered(cid)]);
+ assert.equal(sets[0].members.length,2);
+});
