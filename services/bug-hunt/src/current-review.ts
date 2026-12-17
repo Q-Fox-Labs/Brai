@@ -72,6 +72,10 @@ export function lookupComponent(o:Observation,family:string|undefined) {
  if(family==="transcription:submit:outcome-unknown")return "transcription";
  if(family?.startsWith("dialogues:mcp:"))return "dialogues";
 }
+// Только явное соответствие. Внешний инструмент не подменяет установленную службу.
+export function attributedTool(component:string) {
+ return component==="bb"?"bb":undefined;
+}
 function searchComponent(c:ReviewCase) {
  return c.component==="unknown" && c.family && !c.scenario && !c.excluded && c.lookup_component || c.component;
 }

@@ -6,6 +6,7 @@ import {platformRevision} from "./hermes-platform-probe.js";
 import {canonical} from "./contracts.js";
 import {currentEventSource,resolvedTarget,validateInvestigation,type DiagnosticResult} from "./investigation-contract.js";
 import type {CallTool} from "./investigation-batch.js";
+import {attributedTool} from "./current-review.js";
 import type {ReviewHints,ReviewSet,InstalledVersions} from "./current-review.js";
 
 interface Covered {reported_component?:"unknown";id:string; revision:number; binding:string; previous_investigation_id?:string}
@@ -72,8 +73,10 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
   ids.add(item.id);
  }
  const attributed=check.covered.some(item=>item.reported_component!==undefined);
- if(attributed && (check.environment!=="DEV"||check.tool!==undefined||!check.commit_sha||
-    check.component==="unknown"||check.result.scope.deployment_revision!=="DEV@"+check.commit_sha||
+ const tool=attributedTool(check.component);
+ if(attributed && (check.environment!=="DEV"||check.component==="unknown"||
+    (tool ? check.tool!==tool : check.tool!==undefined||!check.commit_sha||
+     check.result.scope.deployment_revision!=="DEV@"+check.commit_sha)||
     check.covered.some(item=>item.reported_component!==undefined&&item.reported_component!=="unknown")))
   throw Error("CURRENT_CHECK_INVALID");
  const members=[...check.covered].sort((a,b)=>a.id.localeCompare(b.id));

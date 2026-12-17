@@ -10,7 +10,7 @@ import {assertReviewTransition,type Store} from "./domain.js";
 import {needsTelegramProbe} from "./telegram-input-probe.js";
 import {functionalScenario,reviewedScenario} from "./functional-review.js";
 import {currentCheckSource} from "./apply-current-check.js";
-import {lookupComponent,operationFamily,reportTarget} from "./current-review.js";
+import {attributedTool,lookupComponent,operationFamily,reportTarget} from "./current-review.js";
 import {deploymentTarget,exactSignature,reviewLocation,prepareExternalProjection} from "./projection.js";
 import {resolvedTarget,currentEventSource,requestWitnessSource,validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
 
@@ -417,9 +417,10 @@ export function createStore(pool:Pool,options:Options) {
     const needsWitness=target==="mixed" || (target==="unspecified" && hint && hint!==seal?.environment);
     // Сохраняем исходный компонент заявки. Для общей проверки заново сверяем маршрут по исходному отчёту.
     const checked=seal?.checked_component;
-    if(checked!==undefined && (seal.environment!=="DEV"||!result.scope.commit_sha||
-       result.scope.deployment_revision!=="DEV@"+result.scope.commit_sha||
-       typeof checked!=="string"||checked==="unknown"||
+    const expectedTool=attributedTool(checked);
+    if(checked!==undefined && (seal.environment!=="DEV"||typeof checked!=="string"||checked==="unknown"||
+       (expectedTool ? !tool?.startsWith("DEV@tool:"+expectedTool+":") || !!result.scope.commit_sha :
+        !!tool || !result.scope.commit_sha || result.scope.deployment_revision!=="DEV@"+result.scope.commit_sha) ||
        checked!==(row.component_id==="unknown"?lookupComponent(row.observation,operationFamily(row.observation)):row.component_id)))
      throw new Fault("INVALID_ARGUMENT");
     const targetBinding=row.current_check.target_binding;

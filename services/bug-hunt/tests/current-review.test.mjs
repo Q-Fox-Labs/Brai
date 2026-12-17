@@ -363,3 +363,33 @@ test('связь с предыдущим расследованием после
  check.result.description='другая квитанция';
  assert.equal(reviewEvidence((await snapshot()).review_sets,manifest,[check]).selected.size,0);
 });
+
+test('проверка BB сохраняет исходный компонент и устаревает при смене программы независимо от Brai',async()=>{
+ const {snapshotQueue}=await import('../dist/investigation-batch.js');
+ const bb={version:'fixture',sha256:'b'.repeat(64)};
+ const installed={environment:'DEV',components:{},tools:{bb}};
+ const check=proof();
+ check.component='bb';check.tool='bb';delete check.commit_sha;
+ check.covered[1].reported_component='unknown';
+ check.result.scope={component_version:bb.version,deployment_revision:'DEV@tool:bb:'+bb.sha256};
+ const w=worker({lookup_component:'bb',related:[]});
+ const call=async(op,args)=>{
+  const id=args.case_id,component_id=id===second?'unknown':'bb';
+  if(op==='list')return {items:[{id:second,component_id:'unknown',revision:1,review_state:'new'}]};
+  const r=await w.call(op,args);
+  if(op==='get'){
+   r.case.component_id=component_id;
+   if(w.saved.has(id))Object.assign(r.investigation,{state:'processed',id,applicability:'investigated'});
+  }
+  return r;
+ };
+ const foreign={...check,tool:'other',result:{...check.result,scope:{component_version:bb.version,deployment_revision:'DEV@tool:other:'+bb.sha256}}};
+ await assert.rejects(applyCurrentCheck(call,foreign,{...installed,tools:{other:bb}}),/INVALID/);
+ assert.equal(w.writes.length,0);
+ assert.equal((await applyCurrentCheck(call,check,installed)).completed,2);
+ const plan=async tools=>(await snapshotQueue(call,new Date(),undefined,{...installed,tools})).review_sets;
+ assert.deepEqual(await plan({bb}),[]);
+ for(const tools of [{},{bb:{...bb,version:'next'}},{bb:{...bb,sha256:'c'.repeat(64)}}]){
+  assert.equal((await plan(tools))[0].members[0].id,second);
+ }
+});

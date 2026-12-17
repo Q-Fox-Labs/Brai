@@ -9,7 +9,7 @@ import {scenarioTool} from "./operator-probe.js";
 import {checkDigest,legacyConfirmation,matchesInstallation,type CurrentCheck} from "./apply-current-check.js";
 import {exactSignature,prepareExternalProjection} from "./projection.js";
 
-import {currentReviewSets,type ReviewCase,type InstalledVersions,type ReviewHints,type ReviewSet} from "./current-review.js";
+import {attributedTool,currentReviewSets,type ReviewCase,type InstalledVersions,type ReviewHints,type ReviewSet} from "./current-review.js";
 
 export type CallTool = (tool:string,args:Record<string,unknown>)=>Promise<Record<string,unknown>>;
 type Card = {id:string; owner_id:string; installation_id:string; component_id:string; revision:number; review_state:string; registered_at:string};
@@ -136,7 +136,7 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   const target=clarified?priorEnvironment:reportedTarget;
   const component=checkedComponent && card.component_id==="unknown"?review?.lookup_component:card.component_id;
   const current=component?installed?.components[component]:undefined;
-  const staleComponent=checkedComponent!==undefined && (component!==checkedComponent||!current);
+  const expectedTool=checkedComponent && attributedTool(checkedComponent);
   const afterInstallation="hints" in detail && !!detail.hints.review?.installed_at;
   // Сама запись установки — только повод проверить. Версию берём из принятой квитанции.
   // Точная квитанция сторонней установки относится только к этой версии и ревизии.
@@ -148,6 +148,8 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   const toolReceipt=tool && reviewedEnvironment?.source==="bug-hunt:current-functional-check" &&
    priorEnvironment==="DEV" && (target==="unspecified" || target==="DEV") && !previous?.scope.commit_sha &&
    !!previous?.scope.component_version && previous.evidence.some(item=>item!==reviewedEnvironment);
+  const staleComponent=checkedComponent!==undefined && (component!==checkedComponent ||
+   (expectedTool ? !toolReceipt || tool[1]!==expectedTool : !current));
   const currentTool=toolReceipt && installed?.tools?.[tool[1]];
   const previousOnTarget=installed && (target===installed.environment || (target==="unspecified"&&priorEnvironment===installed.environment));
   // В старом формате проверку оператора могли записать под версией приложения.
