@@ -701,7 +701,7 @@ export function createStore(pool:Pool,options:Options) {
     // Предыдущая проверка только выбирает сценарий. После установки повторяем его на новом пакете.
     let target=reportTarget(observation),scenario=functionalScenario(observation);
     const observed_target_hint=reviewLocation(observation);
-    if((scenario || component_id==="web" || component_id==="dialogues" || component_id==="hermes" || component_id==="agent") &&
+    if((scenario || component_id==="dialogues" || component_id==="hermes" || component_id==="agent") &&
        (target==="DEV" || target==="unspecified") && (!observed_target_hint || observed_target_hint==="DEV")){
      const history=await db.query(`${diagnosticRows} SELECT result,current_check FROM diagnostics
        WHERE owner_id=$2 AND case_id=$3 AND case_revision=$4 AND state='completed'

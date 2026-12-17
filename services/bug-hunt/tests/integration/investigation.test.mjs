@@ -754,6 +754,13 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   const afterTask=await store.problemTask(reviewer,{problem_id:firstAddress});
   assert.notEqual(beforeTask.task_id,afterTask.task_id);
   assert.equal((await store.problemTask(reviewer,{problem_id:nextAddress})).problem_id,firstAddress);
+  const registeredSource="hermes:telegram:prepared-voice-join";
+  const getSingle=async()=> (await store.operatorProblems(reviewer,{action:'problems',limit:100})).items.find(x=>x.title==="DEV continuity").id;
+  await singleCheck("d",registeredSource);
+  const builtinAddress=await getSingle();
+  await singleCheck("e",registeredSource);
+  assert.equal(await getSingle(),builtinAddress);
+  assert.equal((await store.problemTask(reviewer,{problem_id:builtinAddress})).problem_id,builtinAddress);
   const changedAddress=await singleCheck("c","functional-check:different");
   assert.equal((await store.problemTask(reviewer,{problem_id:changedAddress})).problem_id,changedAddress);
   await assert.rejects(store.problemTask(reviewer,{problem_id:firstAddress}),{code:"NOT_FOUND"});

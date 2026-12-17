@@ -349,7 +349,9 @@ test("accepted switch proves the current rollout for a group without using stale
  const scenario=functionalScenario(observation);
  assert.equal(scenario,"release:dev:switch:hermes");
  for(const delta of [{component_id:"auth"},{observed:"ошибка beforeStart.hermes"},{expected:"Быстрее"},
-  {operation:"Увеличить скорость"},{title:"DEV RELEASE"},{steps:"PROD"}]){
+  {operation:"Увеличить скорость"},{title:"DEV RELEASE"},{steps:"PROD"},
+  {observed:observation.observed+" Упал Web."},{observed:observation.observed+" Ошибка касается prod."},
+  {title:"DEV и удалены все данные"},{steps:"проверить ещё скорость"}]){
   assert.equal(functionalScenario({...observation,...delta}),undefined);
  }
  const receipt={release:randomUUID(),observed_at:"2026-11-10T08:00:00.000Z",commit:installed.components.hermes,sha256:"1".repeat(64)};
@@ -358,7 +360,7 @@ test("accepted switch proves the current rollout for a group without using stale
  assert.equal(await installedProbe(scenario,{...evidence,environment:"RELEASE"}),null);
  assert.equal(await installedProbe(scenario,{...evidence,components:{hermes:"c".repeat(40)}}),null);
  assert.equal(await installedProbe(scenario,{...evidence,tools:{}}),null);
- assert.equal(reviewedScenario("web","functional-check:dev:web-build"),"release:dev:switch:web");
+ assert.equal(reviewedScenario("web","functional-check:dev:web-build"),undefined);
  const previous={scenario,registered_at:"2026-11-09T10:00:00Z"};
  const rows=[member("same",previous),member("same",previous),member("same",{...previous,registered_at:receipt.observed_at}),
   member("same",{...previous,installed_at:"2026-11-11T08:00:00Z"})];
@@ -391,7 +393,7 @@ test("the deployment step must be the claim, not an incidental mention",()=>{
  const report={component_id:"codeworks",title:"DEV",operation:"Установить принятый PR42 с Diary/Web и сроками ASR",
   observed:"CODEWORKS_EXTERNAL_COMMAND_FAILED в phase=start, component=diary, во втором compose.start.",
   expected:"Установка, независимая проверка и завершение выпуска проходят",error_code:"CODEWORKS_EXTERNAL_COMMAND_FAILED"};
- assert.equal(functionalScenario(report),"release:dev:switch:diary");
+ assert.equal(functionalScenario(report),undefined);
  for(const change of [{steps:"also check data"}, {diagnostic_text:"custom scope"}, {title:"RELEASE"},{error_code:"OTHER"}])
   assert.equal(functionalScenario({...report,...change}),undefined);
 });

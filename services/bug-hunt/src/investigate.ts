@@ -171,7 +171,7 @@ async function main() {
    });
    if(authority&&automatic){
     // Результат проверяем повторным чтением. Пропущенная или частично записанная группа не считается закрытой.
-    const after=await snapshotQueue(call,new Date(input.snapshot.as_of),[...planned],authority.installation,authority.checks);
+    const after=await snapshotQueue(call,new Date(input.snapshot.as_of),input.snapshot.partial?[...planned]:undefined,authority.installation,authority.checks);
     const cycle=cycleSummary(input.snapshot.review_sets??[],after.review_sets??[],authority.installation,
      automatic.executed,outcome.failed+outcome.unresolved+outcome.blocked+currentChecks.failed+automatic.failed);
     const interrupted=Math.max(0,outcome.unresolved-(input.snapshot.outcome_unknown??0));

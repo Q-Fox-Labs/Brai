@@ -25,7 +25,7 @@ type Scenario=keyof typeof components|ReleaseScenario;
 function registered(s:string):s is Scenario {return Object.hasOwn(components,s)||!!switchComponent(s);}
 function applies(s:Scenario,c:string){
  if(Object.hasOwn(components,s))return components[s as keyof typeof components]===c;
- return switchComponent(s)===c || (c==="codeworks"&&switchComponent(s)==="diary");
+ return switchComponent(s)===c;
 }
 function scenarioForComponent(component:string,source:unknown):source is Scenario {
  return typeof source==="string" && registered(source) && applies(source,component);
@@ -33,7 +33,6 @@ function scenarioForComponent(component:string,source:unknown):source is Scenari
 /** Только ранее проверенный материал из запечатанного расследования этой ревизии. */
 export function reviewedScenario(component:string,source:unknown):Scenario|undefined {
  if(scenarioForComponent(component,source))return source;
- if(component==="web" && source==="functional-check:dev:web-build")return "release:dev:switch:web";
  if(component==="hermes"){
   if(source==="functional-check:dev:recovery-duplicate")return duplicateRecovery;
   if(source==="functional-check:dev:saved-commands")return savedCommands;
@@ -50,7 +49,9 @@ export function functionalScenario(o:Observation):Scenario|undefined {
  if((o.component_id??"unknown")==="unknown" && o.error_code==="DIALOGUES_PREVIOUS_OWNER_REQUIRED" &&
     o.operation.trim()==="Штатный brai-dev rollback на предыдущую принятую версию после установки только Hermes" &&
     o.expected.trim()==="Возвращается предшествующий Hermes, версии сопутствующих компонентов сохраняются" &&
-    o.observed.includes("DIALOGUES_PREVIOUS_OWNER_REQUIRED") && !o.steps?.trim() && !o.diagnostic_text?.trim())return rollbackScenario;
+    o.title.trim()==="Обратный переход после выпуска только Hermes требует отсутствующий план Диалогов" &&
+    o.observed.trim()==="Оператор отклонил проверенную цель предыдущего выпуска с DIALOGUES_PREVIOUS_OWNER_REQUIRED до записи плана переключения. После отказа действующий releaseId остался прежним." &&
+    !o.steps?.trim() && !o.diagnostic_text?.trim() && !o.evidence_artifact_ids?.length)return rollbackScenario;
  const release=releaseScenario(o);
  if(release)return release;
  if(matchesOverlay(o))return platformOverlay;

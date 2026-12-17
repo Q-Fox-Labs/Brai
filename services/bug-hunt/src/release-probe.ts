@@ -14,21 +14,17 @@ export function switchComponent(value?:string){
 /** Только полный путь установки. Пуск процесса, миграция данных и скорость — другие утверждения. */
 export function releaseScenario(o:Observation):ReleaseScenario|undefined {
  if(reportTarget(o)!=="DEV" || reviewLocation(o) || o.steps?.trim() || o.evidence_artifact_ids?.length ||
-    /\b(?:RELEASE|PROD)\b/u.test([o.title,o.operation,o.expected,o.observed,o.steps,o.diagnostic_text].join(" ")))return;
+    o.diagnostic_text?.trim() || o.error_code!=="ANSIBLE_ROLLOUT_FAILED")return;
  const component=o.component_id;
- const action=o.operation.trim(),outcome=o.observed.trim(),expectation=o.expected.trim();
- if(!o.diagnostic_text?.trim() && o.error_code==="ANSIBLE_ROLLOUT_FAILED" && component && /^[a-z][a-z0-9-]*$/.test(component) &&
-    /^Штатный (?:выборочный )?(?:Codeworks )?release PR\d+ в DEV$/u.test(action) &&
-    /^Подготовка [a-zA-Z-]+, установка и независимая проверка проходят[.]?$/u.test(expectation) &&
-    expectation.split(" ")[1].slice(0,-1).toLowerCase()===component &&
-    outcome.includes("ANSIBLE_ROLLOUT_FAILED") && outcome.match(/\bbeforeStart[.]([a-z-]+)\b/g)?.join()==="beforeStart."+component)
-  return `release:dev:switch:${component}`;
- if(component==="codeworks" && o.error_code==="CODEWORKS_EXTERNAL_COMMAND_FAILED" &&
-    (!o.diagnostic_text?.trim() || /^Причина внутри lifecycle-обёртки в durable result не раскрыта; ручной read-only status не подтверждает её[.] Начат штатный технический повтор выпуска неизменной принятой версии[.]$/u.test(o.diagnostic_text.trim())) &&
-    /^Установить принятый PR\d+ с Diary\/Web и сроками ASR$/u.test(action) &&
-    /^Установка, независимая проверка и завершение выпуска проходят[.]?$/u.test(expectation) &&
-    /CODEWORKS_EXTERNAL_COMMAND_FAILED в phase=start, component=diary, во втором compose[.]start[.]/u.test(outcome))
-  return "release:dev:switch:diary";
+ if(!component || !/^[a-z][a-z0-9-]*$/.test(component))return;
+ const action=/^Штатный (?:выборочный )?(?:Codeworks )?release (PR\d+) в DEV$/u.exec(o.operation.trim());
+ const expected=/^Подготовка ([A-Za-z-]+), установка и независимая проверка проходят[.]?$/u.exec(o.expected.trim());
+ if(!action || expected?.[1].toLowerCase()!==component)return;
+ const stage="beforeStart."+component;
+ if(!["DEV","Первый DEV rollout "+action[1]+" остановлен в "+stage].includes(o.title.trim()))return;
+ const simple="ANSIBLE_ROLLOUT_FAILED в "+stage;
+ const rollout=/^Deployment [a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12} завершился ANSIBLE_ROLLOUT_FAILED[.] Замеры фиксируют отказ beforeStart[.]([a-z-]+) в\s?\d{2}:\d{2}:\d{2}UTC[.] Причина ещё исследуется; повторная установка не запускалась[.]$/u.exec(o.observed.trim());
+ if(o.observed.trim()===simple || rollout?.[1]===component)return `release:dev:switch:${component}`;
 }
 
 // Заявка выбирает только имя проверяемого компонента. Сведения поступают от защищённого считывателя.
