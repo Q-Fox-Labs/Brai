@@ -30,6 +30,7 @@ export function replayTaskTrace(input:Trace):CurrentCheck {
  requireFact(Number.isFinite(started) && result.scope.component_version?.startsWith("BB ") &&
   /^DEV@tool:bb:[a-f0-9]{64}$/.test(result.scope.deployment_revision??""));
  const links=new Map<string,string>(),tasks=new Set<string>();
+ const lastEvents=new Map<string,number>();
  const observations=[];
  let earliest=Infinity;
  for(const row of trace.witnesses){
@@ -54,6 +55,7 @@ export function replayTaskTrace(input:Trace):CurrentCheck {
     time=Date.parse(step.at);
    }
    earliest=Math.min(earliest,Date.parse(before.at));
+   lastEvents.set(row.id,Math.max(time,lastEvents.get(row.id)??-Infinity));
    tasks.add(before.task);
    distinct.add(before.task);
    observations.push({at:Date.parse(stop.at),receipt:taskRef(canonical(path))});
@@ -63,9 +65,9 @@ export function replayTaskTrace(input:Trace):CurrentCheck {
  const members=covered.map(m=>{
   const report=links.get(m.id);
   requireFact(report);
-  return {...m,report_ref:report};
+  return {...m,report_ref:report,last_event_at:new Date(lastEvents.get(m.id)!).toISOString()};
  });
- const description="BB возвращает 404 при остановке задачи и после этого продолжает показывать её выполняющейся.";
+ const description="При остановке BB сообщает, что задача не выполняется, но затем снова показывает её работающей.";
  return {check_id:input.check_id,component,tool,environment,covered:members,
   result:{scope:result.scope,verdict:"confirmed",description,evidence:[{
    source:taskSource,observed_at:new Date(earliest).toISOString(),

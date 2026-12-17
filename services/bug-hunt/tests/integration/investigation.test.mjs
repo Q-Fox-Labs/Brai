@@ -823,6 +823,14 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   const wrong=structuredClone(taskCheck);
   wrong.covered[1].report_ref=taskRef('unrelated');
   await assert.rejects(applyCurrentCheck(invokeCurrent,wrong,bbInstallation),/SCOPE_CHANGED/);
+  // Повтор старого report в BB не сдвигает время исходной регистрации.
+  const earlier=async(op,args)=>{
+   if(op!=="get")assert.fail("must reject the entire set before claiming");
+   const row=await invokeCurrent(op,args);
+   if(args.case_id===taskCheck.covered[1].id)row.hints.review.registered_at='2026-11-02T00:00:01Z';
+   return row;
+  };
+  await assert.rejects(applyCurrentCheck(earlier,taskCheck,bbInstallation),/SCOPE_CHANGED/);
   assert.equal((await applyCurrentCheck(invokeCurrent,taskCheck,bbInstallation)).completed,2);
   assert.equal((await applyCurrentCheck(invokeCurrent,taskCheck,bbInstallation)).reused,2);
   const taskIds=[];

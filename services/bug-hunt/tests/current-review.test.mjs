@@ -408,6 +408,7 @@ test('трасса BB требует отказ между двумя чтени
  assert.equal(out.result.verdict,'confirmed');
  assert.match(out.result.evidence[0].fact,/Задач — 1/);
  assert.equal(out.covered[0].report_ref,taskRef(cid));
+ assert.equal(out.covered[0].last_event_at,'2026-11-01T01:30:00.000Z');
  assert.ok(!JSON.stringify(out.result).includes(taskRef(cid)));
  for(const mutate of [
   x=>x.result.verdict='fixed',

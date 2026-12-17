@@ -10,7 +10,7 @@ import {taskSource} from "./task-replay.js";
 import {attributedTool} from "./current-review.js";
 import type {ReviewHints,ReviewSet,InstalledVersions} from "./current-review.js";
 
-interface Covered {report_ref?:string;reported_component?:"unknown";id:string; revision:number; binding:string; previous_investigation_id?:string}
+interface Covered {last_event_at?:string;report_ref?:string;reported_component?:"unknown";id:string; revision:number; binding:string; previous_investigation_id?:string}
 export interface CurrentCheck {
  check_id:string; component:string; environment:"DEV"|"RELEASE"|"PROD"; commit_sha?:string; tool?:string;
  result:DiagnosticResult; covered:Covered[];
@@ -102,7 +102,8 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
   const hints=(row.hints as {review?:ReviewHints})?.review;
   if(!hints||!hints.owner_scope||details.id!==item.id||details.component_id!==(item.reported_component??check.component)||
    (item.reported_component && (hints.lookup_component!==check.component||hints.excluded||hints.scenario))||
-   (check.result.evidence[0].source===taskSource && (!item.report_ref || item.report_ref!==hints.report_ref))||
+   (check.result.evidence[0].source===taskSource && (!item.report_ref || item.report_ref!==hints.report_ref ||
+    !(Date.parse(item.last_event_at??"")<=Date.parse(hints.registered_at??""))))||
    (members.length>1 && hints.excluded) || details.revision!==item.revision||
    hints.binding!==item.binding||details.review_state==="archived"||
    (hints.deployment_target && hints.deployment_target!==check.environment)||
