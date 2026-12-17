@@ -9,7 +9,7 @@ export interface InstalledVersions {
  web_manifest?:string;
  owner_invocation?:string;
  owner_checked_at?:string;
- replays?:Partial<Record<"compose"|"trace"|"vector"|"rebind",{data:string}>> & {
+ replays?:Partial<Record<"node-generation"|"compose"|"trace"|"vector"|"rebind",{data:string}>> & {
   web?:{commit:string;data:string};
   "native-owner"?:{program:string;process:string;code:number;active:boolean;absent:boolean;live:boolean;conflict:boolean};
  };

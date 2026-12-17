@@ -1,6 +1,6 @@
 // ABOUTME: Проверяет установленные сценарии один раз на версию и относит вывод к проверенным входам.
 // ABOUTME: Состав плана и заголовок не заменяют привязку к исходной заявке и принятому пакету.
-import {rebindCase,operatorCase,operatorCases,operatorReplay} from "./operator-replay.js";
+import {syntheticCase,generationCase,rebindCase,operatorCase,operatorCases,operatorReplay} from "./operator-replay.js";
 import {webBuild,preparedWeb,webCase,replayWeb,webResult,type WebCase} from "./web-replay.js";
 import {releaseScenario,switchComponent,acceptedSwitch,type ReleaseScenario} from "./release-probe.js";
 import {readFile} from "node:fs/promises";
@@ -50,14 +50,20 @@ type Probe=(scenario:Scenario,installation:InstalledVersions)=>Promise<Receipt |
 
 /** Определяет проверяемое утверждение внутри сервиса, без передачи текста в план. */
 export function functionalScenario(o:Observation):Scenario|undefined {
- // Это проверка кода оператора на заглушках. Она не проверяет модель или данные конкретной установки.
- if(o.component_id==="admin" && o.error_code==="RELEASE_MEMOS_REBIND_PROBE_SKIPPED" &&
-    o.operation.trim()==="Анализ release_memos_runtime.rebind_embeddings после сбоя probe" &&
-    o.expected.trim()==="Повтор после неизвестного или неудачного исхода подтверждает работу модели до сообщения об успехе." &&
-    o.observed.trim()==="Если первый вызов пересоздал адаптер и затем probe завершился ошибкой, второй видит актуальный namespace и возвращает False без повторной пробы модели." &&
-    !o.deployment_revision && !o.component_version && !o.commit_sha && !o.steps && !o.diagnostic_text &&
-    !o.run_id && !o.conversation_ref && !o.evidence_artifact_ids?.length &&
-    !reviewLocation(o) && reportTarget(o)==="unspecified")return rebindCase;
+ // Воспроизводятся только заявленные условия локальной проверки оператора.
+ if(!o.deployment_revision && !o.component_version && !o.commit_sha && !o.steps && !o.run_id &&
+    !o.conversation_ref && !o.evidence_artifact_ids?.length && !reviewLocation(o) && reportTarget(o)==="unspecified"){
+  const note=o.diagnostic_text?.trim();
+  if(o.component_id==="server-verification" && !note && o.error_code==="NODE_OWNER_GENERATION_RACE" &&
+     o.operation.trim()==="Синтетическая независимая проверка Node runtime при смене accepted" &&
+     o.expected.trim()==="Проверка отклоняется, если owner подтвердил другое поколение, чем использованное для чтения манифеста." &&
+     o.observed.trim()==="На синтетических данных owner подтвердил одно поколение, а следующая проверка прочитала другое и вернула успех.")return generationCase;
+  if(o.component_id==="admin" && o.error_code==="RELEASE_MEMOS_REBIND_PROBE_SKIPPED" &&
+     (!note || /^Воспроизведено на синтетических зависимостях: два теста не проходят на текущем коде и проходят на черновом изменении[.] Черновик ещё не проверен в реальном NATS[/]rollback и не установлен[.]$/u.test(note)) &&
+     o.operation.trim()==="Анализ release_memos_runtime.rebind_embeddings после сбоя probe" &&
+     o.expected.trim()==="Повтор после неизвестного или неудачного исхода подтверждает работу модели до сообщения об успехе." &&
+     o.observed.trim()==="Если первый вызов пересоздал адаптер и затем probe завершился ошибкой, второй видит актуальный namespace и возвращает False без повторной пробы модели.")return rebindCase;
+ }
  if((o.component_id??"unknown")==="unknown" && o.error_code==="DIALOGUES_PREVIOUS_OWNER_REQUIRED" &&
     o.operation.trim()==="Штатный brai-dev rollback на предыдущую принятую версию после установки только Hermes" &&
     o.expected.trim()==="Возвращается предшествующий Hermes, версии сопутствующих компонентов сохраняются" &&
@@ -229,7 +235,7 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
  for(const set of sets){
   if(installed.environment!=="DEV")continue;
   for(const m of set.members){
-   if(set.target!=="DEV" && !(set.target==="unspecified" && m.scenario===rebindCase && !m.observed_target_hint))continue;
+   if(set.target!=="DEV" && !(set.target==="unspecified" && syntheticCase(m.scenario) && !m.observed_target_hint))continue;
    if(!m.scenario||!registered(m.scenario)||!applies(m.scenario,set.component)||seen.has(m.id))continue;
    let version:Version;
    const tool=scenarioTool(m.scenario);
@@ -247,12 +253,13 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
    seen.add(m.id);
    try {
     const row=await call("get",{case_id:m.id,limit:1});
+    if((row.hints as {has_correction?:boolean}).has_correction)continue;
     const hints=(row.hints as {review:ReviewHints}).review;
     const c=row.case as {id:string;component_id:string;revision:number;review_state:string};
     const finding=row.investigation as {state:string;prior_provisional_id?:string;id?:string;applicability:string;result?:CurrentCheck["result"]};
     if(c.id!==m.id||c.revision!==m.revision||c.component_id!==set.component||c.review_state==="archived"||
        hints.binding!==m.binding||hints.scenario!==m.scenario||hints.target!==set.target||!hints.owner_scope)continue;
-    if(m.scenario===rebindCase && (hints.observed_target_hint||hints.deployment_target))continue;
+    if(syntheticCase(m.scenario) && (hints.observed_target_hint||hints.deployment_target))continue;
     const switched=m.scenario===webBuild?"web":switchComponent(m.scenario);
     if(switched){
      const receipt=installed.operations?.[switched];

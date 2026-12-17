@@ -497,7 +497,10 @@ test('synthetic operator replay is limited to the exact code-level retry claim',
   operation:'Анализ release_memos_runtime.rebind_embeddings после сбоя probe',
   observed:'Если первый вызов пересоздал адаптер и затем probe завершился ошибкой, второй видит актуальный namespace и возвращает False без повторной пробы модели.',
   expected:'Повтор после неизвестного или неудачного исхода подтверждает работу модели до сообщения об успехе.'};
+ const note='Воспроизведено на синтетических зависимостях: два теста не проходят на текущем коде и проходят на черновом изменении. Черновик ещё не проверен в реальном NATS/rollback и не установлен.';
  assert.equal(functionalScenario(o),'admin:synthetic:rebind-after-failure');
+ assert.equal(functionalScenario({...o,diagnostic_text:note}),'admin:synthetic:rebind-after-failure');
+ assert.equal(functionalScenario({...o,diagnostic_text:note+' Другая реализация.'}),undefined);
  for(const patch of [{component_id:'unknown'},{deployment_revision:'RELEASE'},{title:'PROD'},{expected:'Другое'},
   {component_version:'other'},{diagnostic_text:'на другом операторе'},{steps:'с другим параметром'},
   {run_id:'other'},{conversation_ref:'other'},{evidence_artifact_ids:[randomUUID()]},{operation:'Выполнить привязку'},{observed:'Подтверждён ответ'},{error_code:'OTHER'}])
@@ -549,4 +552,17 @@ test('receipt for a Web build must postdate both registration and the installed 
   observed_at:proof.operations.web.observed_at,verdict:'fixed',description:'Подтверждена сборка Web',fact:'Проверены файлы'}));
  assert.deepEqual(ids,[rows[0].id]);
  assert.equal(result.completed,1);
+});
+
+test('a synthetic generation change is not evidence for another host or operation',async()=>{
+ const row={component_id:'server-verification',error_code:'NODE_OWNER_GENERATION_RACE',title:'Проверка владельца',
+  operation:'Синтетическая независимая проверка Node runtime при смене accepted',
+  observed:'На синтетических данных owner подтвердил одно поколение, а следующая проверка прочитала другое и вернула успех.',
+  expected:'Проверка отклоняется, если owner подтвердил другое поколение, чем использованное для чтения манифеста.'};
+ const scenario=functionalScenario(row);
+ assert.equal(scenario,'admin:synthetic:node-generation');
+ for(const change of [{title:'PROD'},{component_id:'unknown'},{error_code:'OTHER'},{component_version:'draft'},
+  {deployment_revision:'DEV'},{steps:'Проверка подключения'},{diagnostic_text:'Отдельная программа'}])
+  assert.equal(functionalScenario({...row,...change}),undefined);
+ assert.equal(await installedProbe(scenario,installed),null);
 });

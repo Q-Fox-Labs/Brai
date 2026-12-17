@@ -5,7 +5,10 @@ import {promisify} from "node:util";
 import type {InstalledVersions} from "./current-review.js";
 
 export const rebindCase="admin:synthetic:rebind-after-failure";
+export const generationCase="admin:synthetic:node-generation";
+export function syntheticCase(s:string|undefined){return s===rebindCase||s===generationCase;}
 export const operatorCases={
+ [generationCase]:"server-verification",
  [rebindCase]:"admin",
  "functional-check:dev:compose-members":"web",
  "functional-check:dev:vector":"bug-hunt",
@@ -14,6 +17,7 @@ export const operatorCases={
 } as const;
 type Case=keyof typeof operatorCases;
 const names={
+ [generationCase]:"node-generation",
  [rebindCase]:"rebind",
  "functional-check:dev:compose-members":"compose",
  "functional-check:dev:vector":"vector",
@@ -24,6 +28,7 @@ export function operatorCase(s:string):s is Case{return Object.hasOwn(operatorCa
 export function operatorTool(s:string){if(operatorCase(s))return "regression."+names[s];}
 
 const descriptions={
+ "node-generation":"При смене принятой версии между проверкой владельца и чтением манифеста оператор возвращает успех для другой сборки. Воспроизведено на двух синтетических поколениях без доступа к службам.",
  rebind:"При повторной привязке в прежнем режиме после сбоя первой пробы оператор возвращается без повторной проверки модели. Испытана функция оператора Admin на синтетических данных, без обращения к установкам.",
  compose:"Оператор проверяет Web в общем проекте и отклоняет изменение состава контейнеров до захвата.",
  vector:"Файл задач подготовки vector разобран как YAML. Сообщение с двоеточием прочитано полностью. SQL не выполнялся.",
@@ -35,6 +40,7 @@ from pathlib import Path
 def run(scenario,folder):
     if not os.geteuid():raise ValueError("ROOT_NOT_ALLOWED")
     paths={
+        'node-generation':['files/verify_node_runtimes.py','tests/test_verify_node_runtimes.py'],
         'rebind':['release_memos_runtime.py'],
         'compose':['test_web_delivery.py','web_delivery.py','storage.py','actual_baseline.py'],
         'trace':['tests/test_verification_platform_trace.py','files/verification_platform_trace.py'],
@@ -49,7 +55,50 @@ def run(scenario,folder):
             '--ro-bind','/usr','/usr','--tmpfs','/usr/local','--symlink','usr/lib','/lib',
             '--symlink','usr/lib64','/lib64','--ro-bind',str(folder),'/work',
             '--proc','/proc','--dev','/dev','--tmpfs','/tmp','--chdir','/work','--','/usr/bin/python3','-B']
-    if scenario=='rebind':
+    if scenario=='node-generation':
+        args=['-I','-S','-c',"""
+import sys
+sys.path.insert(0, '/work/tests')
+import json,subprocess
+import test_verify_node_runtimes as fixture
+v=fixture.verifier
+def simulate(changed):
+    request,base_read,base_run,_,_=fixture.fixture(activated_missing=True)
+    request['independent']=True
+    order=[]
+    def read(path,optional=False,artifact_manifest=False):
+        if path==v.DEV_ACCEPTED:
+            order.append('read')
+            marker='2' if changed else '1'
+            payload='/opt/brai-components/dev/api/'+marker*64
+            component={'id':'api','payload':payload,'artifact':{'digest':'sha256:'+marker*64,'metadata':{}}}
+            data={'current':{'sourceSha':marker*40,'components':{'api':component}}}
+        elif path==v.DEV_POLICY:
+            data={'target':'dev','components':{'api':{'kind':'compose','container':'api-dev'}}}
+        elif path==v.PROD_PLAN:
+            data={'target':'prod','components':[],'ownerEnvironment':{'components':{}}}
+        elif path==v.RUNTIME_IMAGES:
+            data={'api-dev':fixture.runtime_record(fixture.VERSION,fixture.image('1'))}
+        elif path.endswith('/artifact-manifest.json'):
+            order.append('manifest:'+path.split('/')[-2])
+            data={'componentId':'api','systemRequirements':['Node.js '+fixture.VERSION]}
+        else:
+            return base_read(path,optional=optional,artifact_manifest=artifact_manifest)
+        return json.dumps(data).encode()
+    def checked(argv):
+        if argv==v.DEV_VERIFY:
+            order.append('verified:1')
+            return subprocess.CompletedProcess(argv,0,json.dumps({'verified':True,'sourceSha':'1'*40}),'')
+        if argv==v.PROD_VERIFY:
+            return subprocess.CompletedProcess(argv,0,'{"verified":true}','')
+        return base_run(argv)
+    result=v.verify(request,read,checked)
+    assert {'owner':'release-dev-api','name':'api-dev','version':fixture.VERSION,'status':'healthy'} in result['runtimes']
+    return order
+assert simulate(False)==['verified:1','read','manifest:'+'1'*64]
+assert simulate(True)==['verified:1','read','manifest:'+'2'*64]
+"""]
+    elif scenario=='rebind':
         args=['-I','-S','-c',"""
 import ast,types
 from unittest.mock import Mock
@@ -86,8 +135,8 @@ assert simulate(False)==1 and simulate(True)==1
               'test_web_delivery.WebDeliveryTests.test_shared_project_rejects_membership_change_before_capture']
     p=subprocess.run(prefix+args,env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','HOME':'/tmp'},umask=0o022,
                      capture_output=True,text=True)
-    count={'rebind':2,'compose':2,'trace':11,'vector':1}[scenario]
-    if p.returncode or (scenario not in ('rebind','vector') and not (p.stderr.strip().endswith('OK') and
+    count={'node-generation':2,'rebind':2,'compose':2,'trace':11,'vector':1}[scenario]
+    if p.returncode or (scenario not in ('node-generation','rebind','vector') and not (p.stderr.strip().endswith('OK') and
         ('Ran '+str(count)+' tests in ') in p.stderr and p.stderr.count(' ... ok')==count)):
         raise ValueError('REGRESSION_FAILED')
     print(json.dumps(dict(scenario=scenario,passed=count)))
@@ -145,7 +194,7 @@ export async function operatorReplay(scenario:Case,installed:InstalledVersions,c
  const job=promisify(execFile)("/usr/bin/python3",["-I","-B","-S","-c",program,name],{env:{}});
  job.child.stdin!.on("error",()=>{}).end(inputs.data);
  const output=JSON.parse((await job).stdout);
- if(output.scenario!==name||output.passed!==({trace:11,vector:1,compose:2,rebind:2})[name])return null;
- return {verdict:name==="rebind"?"confirmed" as const:"fixed" as const,description:descriptions[name],
+ if(output.scenario!==name||output.passed!==({"node-generation":2,trace:11,vector:1,compose:2,rebind:2})[name])return null;
+ return {verdict:syntheticCase(scenario)?"confirmed" as const:"fixed" as const,description:descriptions[name],
   fact:JSON.stringify({scenario:name,synthetic:true,passed:output.passed,sha256:tool.sha256})};
 }
