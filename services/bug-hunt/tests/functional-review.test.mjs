@@ -193,7 +193,8 @@ test('an installation during a shared probe invalidates the result for the affec
   return {state:'completed',case_id:jobs[0]};
  };
  const result=await executeFunctionalReviews(call,sets,installed,async()=>({verdict:'confirmed',fact:'test',description:'test'}));
- assert.deepEqual(result,{executed:1,checked:1,completed:1,failed:1});
+ assert.deepEqual({...result,stages:undefined},{executed:1,checked:1,completed:1,failed:1,stages:undefined});
+ assert.equal(Object.values(result.stages).reduce((a,b)=>a+b,0),1);
  assert.equal(jobs.length,1);
 });
 test('SDK2 overlay probes require the original check on DEV and a sealed platform', async()=>{
@@ -360,7 +361,7 @@ test("accepted switch proves the current rollout for a group without using stale
  assert.equal(await installedProbe(scenario,{...evidence,environment:"RELEASE"}),null);
  assert.equal(await installedProbe(scenario,{...evidence,components:{hermes:"c".repeat(40)}}),null);
  assert.equal(await installedProbe(scenario,{...evidence,tools:{}}),null);
- assert.equal(reviewedScenario("web","functional-check:dev:web-build"),undefined);
+ assert.notEqual(reviewedScenario("web","functional-check:dev:web-build"),"release:dev:switch:web");
  const previous={scenario,registered_at:"2026-11-09T10:00:00Z"};
  const rows=[member("same",previous),member("same",previous),member("same",{...previous,registered_at:receipt.observed_at}),
   member("same",{...previous,installed_at:"2026-11-11T08:00:00Z"})];
@@ -396,4 +397,189 @@ test("the deployment step must be the claim, not an incidental mention",()=>{
  assert.equal(functionalScenario(report),undefined);
  for(const change of [{steps:"also check data"}, {diagnostic_text:"custom scope"}, {title:"RELEASE"},{error_code:"OTHER"}])
   assert.equal(functionalScenario({...report,...change}),undefined);
+});
+
+import {webResult,replayWeb} from '../dist/web-replay.js';
+import {operatorReplay} from '../dist/operator-replay.js';
+
+test('sealed replay names stay local to their components, reject incomplete and unrelated versions',async()=>{
+ const name='functional-check:dev:large-history';
+ const installation={environment:'DEV',components:{web:'b'.repeat(40)},replays:{web:{data:'example'}}};
+ const result={history:true,commit:installation.components.web,suite:'f'.repeat(64),lock:'d'.repeat(64)};
+ assert.equal(reviewedScenario('web',name),name);
+ assert.equal(reviewedScenario('bug-hunt',name),undefined);
+ assert.equal(reviewedScenario('web','functional-check:dev:web-build'),'web:dev:prepared-bundle');
+ assert.equal(reviewedScenario('web','functional-check:dev:trace'),undefined);
+ assert.equal(reviewedScenario('bug-hunt','functional-check:dev:trace'),'functional-check:dev:trace');
+ assert.equal(await replayWeb(installation),null);
+ assert.equal(await replayWeb({...installation,replays:{web:{commit:'d'.repeat(40),data:'wrong'}}}),null);
+ assert.equal(webResult(name,installation,result).verdict,'fixed');
+ assert.equal(webResult(name,{...installation,environment:'RELEASE'},result),null);
+ for(const change of [{history:false},{history:1},{commit:'e'.repeat(40)},{suite:''},{lock:'a'}])
+  assert.equal(webResult(name,installation,{...result,...change}),null);
+});
+
+test('one Web run covers several conditions and owners without sharing their verdicts',async()=>{
+ const installation={environment:'DEV',components:{web:'b'.repeat(40)},replays:{web:{data:'example'}}};
+ const rows=['large-history','large-history','chat-status','chat-media','large-history'].map((key,i)=>
+  member(i===4?'y':'x',{component:'web',scenario:'functional-check:dev:'+key}));
+ const sets=currentReviewSets(rows,installation);
+ const written=[],jobs=new Map();
+ const call=async(op,data)=>{
+  if(op==='get'){
+   const row=rows.find(c=>c.id===data.case_id);
+   return {case:{id:row.id,component_id:'web',review_state:'new',revision:1},hints:{review:row},investigation:{state:'pending'}};
+  }
+  if(op==='investigation_claim'){
+   const id=randomUUID();
+   jobs.set(id,data);
+   return {investigation_id:id,case_id:data.case_id,state:'running',case_revision:1};
+  }
+  assert.equal(op,'investigation_complete');
+  const job=jobs.get(data.investigation_id);
+  written.push({...job,source:data.result.evidence[0].source});
+  return {state:'completed',case_id:job.case_id};
+ };
+ let launches=0;
+ const probe=async()=>{launches++;return {history:true,media:false,status:true,listEmpty:true,commit:installation.components.web,
+  suite:'f'.repeat(64),lock:'d'.repeat(64)};};
+ const stats=await executeFunctionalReviews(call,sets,installation,undefined,undefined,probe);
+ assert.deepEqual(stats,{executed:1,checked:3,completed:4,failed:1,stages:{"functional-check:dev:chat-media/proof":1}});
+ assert.equal(launches,1);
+ assert.equal(new Set(written.map(x=>x.batch_id)).size,3);
+ for(const job of written)assert.equal(rows.find(r=>r.id===job.case_id).scenario,job.source);
+ assert.equal(written.some(job=>job.case_id===rows[3].id),false);
+ const failed=await executeFunctionalReviews(call,sets,installation,undefined,undefined,async()=>{throw Error('fixture');});
+ assert.equal(failed.failed,4);
+ assert.equal(failed.stages['functional-check:dev:large-history/run'],2);
+ assert.equal(written.length,4);
+});
+
+test('owner replay needs matching service state and the exact owner guard result',async()=>{
+ const name='functional-check:dev:native-owner', sha='b'.repeat(64);
+ const installation={environment:'DEV',components:{},owner_checked_at:new Date().toISOString(),
+  tools:{'regression.native-owner':{sha256:sha,version:'native-owner@'+sha}}};
+ const failed={code:1,active:false,conflict:true,absent:true,live:false,program:sha};
+ const run=(row,scope=sha)=>operatorReplay(name,{...installation,owner_invocation:sha,
+  replays:{'native-owner':{process:sha,...row}}},async()=>scope);
+ assert.equal(await run(failed,'c'.repeat(64)),null);
+ assert.equal((await run(failed)).verdict,'confirmed');
+ for(const change of [{active:true},{code:2},{conflict:false},{live:true},{absent:false},{program:''}])
+  assert.equal(await run({...failed,...change}),null);
+ assert.equal((await run({code:0,active:true,absent:false,live:true,conflict:false,program:sha})).verdict,'fixed');
+});
+
+import {createHash} from 'node:crypto';
+import {preparedWeb} from '../dist/web-replay.js';
+test('Web preparation requires accepted version plus the exact launcher and build artefacts',async()=>{
+ const hash=data=>createHash('sha256').update(data).digest('hex');
+ const commit='b'.repeat(40),payloadHash='e'.repeat(64);
+ const root='/opt/brai-components/dev/web/'+payloadHash;
+ const receipt={release:randomUUID(),observed_at:'2026-11-10T08:00:00.000Z',commit,sha256:'a'.repeat(64)};
+ const proof={environment:'DEV',components:{web:commit},operations:{web:receipt},payloads:{web:root},
+  tools:{'dev-release.web':{sha256:receipt.sha256,version:'dev-release.web@'+commit}}};
+ const server='apps/web/server.js',id='apps/web/.next/BUILD_ID';
+ const files=[server,id].map(path=>({path,size:path.length,sha256:hash(path)}));
+ const raw=Buffer.from(JSON.stringify({files,componentId:'web',payloadHash,format:'brai-component-runtime-v1'}));
+ const read=async path=>path.endsWith('artifact-manifest.json')?raw:Buffer.from(path.slice(root.length+1));
+ assert.equal(await preparedWeb(proof,read),null);
+ proof.web_manifest=hash(raw);
+ assert.equal((await preparedWeb(proof,read)).verdict,'fixed');
+ for(const file of [server,id])assert.equal(await preparedWeb(proof,async path=>path.endsWith(file)?Buffer.from('changed'):read(path)),null);
+ assert.equal(await preparedWeb({...proof,web_manifest:'1'.repeat(64)},read),null);
+ assert.equal(await preparedWeb({...proof,operations:{}},read),null);
+ assert.equal(await preparedWeb({...proof,components:{web:'f'.repeat(40)}},read),null);
+});
+
+test('synthetic operator replay is limited to the exact code-level retry claim',()=>{
+ const o={component_id:'admin',error_code:'RELEASE_MEMOS_REBIND_PROBE_SKIPPED',
+  title:'Повтор привязки адаптера',
+  operation:'Анализ release_memos_runtime.rebind_embeddings после сбоя probe',
+  observed:'Если первый вызов пересоздал адаптер и затем probe завершился ошибкой, второй видит актуальный namespace и возвращает False без повторной пробы модели.',
+  expected:'Повтор после неизвестного или неудачного исхода подтверждает работу модели до сообщения об успехе.'};
+ const note='Воспроизведено на синтетических зависимостях: два теста не проходят на текущем коде и проходят на черновом изменении. Черновик ещё не проверен в реальном NATS/rollback и не установлен.';
+ assert.equal(functionalScenario(o),'admin:synthetic:rebind-after-failure');
+ assert.equal(functionalScenario({...o,diagnostic_text:note}),'admin:synthetic:rebind-after-failure');
+ assert.equal(functionalScenario({...o,diagnostic_text:note+' Другая реализация.'}),undefined);
+ for(const patch of [{component_id:'unknown'},{deployment_revision:'RELEASE'},{title:'PROD'},{expected:'Другое'},
+  {component_version:'other'},{diagnostic_text:'на другом операторе'},{steps:'с другим параметром'},
+  {run_id:'other'},{conversation_ref:'other'},{evidence_artifact_ids:[randomUUID()]},{operation:'Выполнить привязку'},{observed:'Подтверждён ответ'},{error_code:'OTHER'}])
+  assert.equal(functionalScenario({...o,...patch}),undefined);
+});
+
+test('scoped replay rejects broad, partial and untrusted input before any write',async()=>{
+ const {replaySelected}=await import('../dist/functional-review.js');
+ const id=randomUUID();
+ let calls=0;
+ const call=async(op)=>{calls++;assert.equal(op,'list');return {items:[]}};
+ for(const input of [{},{case_ids:[]},{case_ids:[id,id]},{case_ids:[null]},{case_ids:[id],snapshot:{}}])
+  await assert.rejects(replaySelected(call,input,installed,[]),/EXPLICIT_DEV_CASES_REQUIRED/);
+ await assert.rejects(replaySelected(call,{case_ids:[id]},{...installed,environment:'PROD'},[]),/EXPLICIT_DEV_CASES_REQUIRED/);
+ assert.equal(calls,0);
+ await assert.rejects(replaySelected(call,{case_ids:[id]},installed,[]),/INCOMPLETE_REPLAY_SCOPE/);
+ assert.equal(calls,1);
+});
+
+test('scoped replay reserves a corrected report even when a probe is available',async()=>{
+ const {replaySelected}=await import('../dist/functional-review.js');
+ const row=member('owner',{scenario:'admin:synthetic:rebind-after-failure',component:'admin',target:'unspecified'});
+ const item={id:row.id,registered_at:'2026-11-11T00:00:00Z',review_state:'new',revision:1,component_id:'admin'};
+ const call=async(op)=>{
+  if(op==='list')return {items:[item]};
+  assert.equal(op,'get');
+  return {case:item,hints:{has_correction:true,review:row},investigation:{state:'pending'}};
+ };
+ const result=await replaySelected(call,{case_ids:[row.id]},installed,[]);
+ assert.deepEqual(result,{executed:0,failed:0,checked:0,completed:0,reserved:1,examined:1,remaining:1});
+});
+
+test('receipt for a Web build must postdate both registration and the installed fix',async()=>{
+ const commit='a'.repeat(40);
+ const proof={environment:'DEV',components:{web:commit},operations:{web:{commit,observed_at:'2026-12-10T00:00:00Z'}}};
+ const rows=['09','10','11'].map(day=>member('owner',{component:'web',scenario:'web:dev:prepared-bundle',
+  registered_at:'2026-12-01T00:00:00Z',installed_at:'2026-12-'+day+'T00:00:00Z'}));
+ const ids=[];
+ const call=async(op,data)=>{
+  const row=rows.find(x=>x.id===data.case_id);
+  if(op==='get')return {case:{id:row.id,revision:1,component_id:'web',review_state:'new'},hints:{review:row},investigation:{state:'pending'}};
+  if(op==='investigation_claim'){
+   ids.push(data.case_id);
+   return {state:'running',case_id:row.id,case_revision:1,investigation_id:randomUUID()};
+  }
+  return {state:'completed',case_id:ids[0]};
+ };
+ const result=await executeFunctionalReviews(call,currentReviewSets(rows,proof),proof,async()=>({
+  observed_at:proof.operations.web.observed_at,verdict:'fixed',description:'Подтверждена сборка Web',fact:'Проверены файлы'}));
+ assert.deepEqual(ids,[rows[0].id]);
+ assert.equal(result.completed,1);
+});
+
+test('a synthetic generation change is not evidence for another host or operation',async()=>{
+ const row={component_id:'server-verification',error_code:'NODE_OWNER_GENERATION_RACE',title:'Проверка владельца',
+  operation:'Синтетическая независимая проверка Node runtime при смене accepted',
+  observed:'На синтетических данных owner подтвердил одно поколение, а следующая проверка прочитала другое и вернула успех.',
+  expected:'Проверка отклоняется, если owner подтвердил другое поколение, чем использованное для чтения манифеста.'};
+ const scenario=functionalScenario(row);
+ assert.equal(scenario,'admin:synthetic:node-generation');
+ for(const change of [{title:'PROD'},{component_id:'unknown'},{error_code:'OTHER'},{component_version:'draft'},
+  {deployment_revision:'DEV'},{steps:'Проверка подключения'},{diagnostic_text:'Отдельная программа'}])
+  assert.equal(functionalScenario({...row,...change}),undefined);
+ assert.equal(await installedProbe(scenario,installed),null);
+});
+
+test('a correction cannot displace review of an older confirmed problem after installation',async()=>{
+ const {replaySelected}=await import('../dist/functional-review.js');
+ const row=member('owner',{component:'web',scenario:'functional-check:dev:chat-media'});
+ const item={id:row.id,registered_at:'2026-11-11T00:00:00Z',review_state:'new',revision:1,component_id:'web'};
+ const finding={state:'processed',id:randomUUID(),applicability:'investigated',
+  result:{verdict:'confirmed',scope:{commit_sha:'a'.repeat(40)},evidence:[]}};
+ const call=async(op)=>{
+  if(op==='list')return {items:[item]};
+  assert.equal(op,'get');
+  return {case:item,hints:{has_correction:true,review:row},investigation:finding};
+ };
+ const result=await replaySelected(call,{case_ids:[row.id]},{environment:'DEV',components:{web:'b'.repeat(40)}},[]);
+ assert.equal(result.reserved,0);
+ assert.equal(result.stages['functional-check:dev:chat-media/inventory'],1);
+ assert.equal(result.remaining,1);
 });

@@ -1,5 +1,6 @@
 // ABOUTME: Проверяет зависимость тестового файла смешанного выпуска от унаследованной umask.
 // ABOUTME: Версию задаёт установленный оператор и его контрольный пример, отдельно от Agent.
+import {operatorTool} from "./operator-replay.js";
 import {switchComponent} from "./release-probe.js";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
@@ -73,6 +74,7 @@ export function scenarioTool(scenario?:string) {
  if(component)return "dev-release."+component;
  if(scenario===mixedJournal||scenario===rollbackScenario)return mixedTool;
  if(scenario===dependencyScenario)return lifecycleTool;
+ if(scenario)return operatorTool(scenario);
 }
 
 // Две проверенные функции установленного оператора. Подменяем только источник готового SDK.

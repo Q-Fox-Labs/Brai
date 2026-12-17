@@ -426,3 +426,28 @@ test('трасса BB требует отказ между двумя чтени
   assert.throws(()=>replayTaskTrace(invalid),/INVALID_OPERATION_TRACE/);
  }
 });
+
+test('technical stages share a search despite different background descriptions, not a decision',()=>{
+ const row=(id,component_id,operation,observed,error_code,extra={})=>{
+  const o={component_id,operation,observed,error_code,title:'Проверка',expected:'Успех'};
+  const family=operationFamily(o);
+  return item(id,{component:component_id,family,lookup_component:lookupComponent(o,family),...extra});
+ };
+ const code='RELEASE_NATIVE_TELEGRAM_NOT_CONNECTED';
+ const rows=[
+  row('a','unknown','Запустить verify.yml после изменения списка','Node runtime вернул INPUT_OWNERSHIP','INPUT_OWNERSHIP'),
+  row('b','admin','Read-only verify.yml с областью nodejs','Require successful accepted runtime owner verification INPUT_OWNERSHIP','INPUT_OWNERSHIP'),
+  row('c','unknown','Выполнить verify.yml','Проверка файлов INPUT_OWNERSHIP','INPUT_OWNERSHIP'),
+  row('d','hermes','Проверить Telegram RELEASE','При возврате '+code,code),
+  row('e','hermes','Выбрать пакет RELEASE под удержанием Telegram',code+' во время возврата',code),
+  row('f','hermes','Подготовить Telegram RELEASE','При старте '+code,code),
+  row('g','unknown','Открыть desktop-сессию в окне BB','CLI не вернул вывода более минуты'),
+  row('h','bb-browser-automation','Открыть вкладку backend desktop','BB вернул HTTP 504','HTTP_504'),
+  row('i','unknown','Открыть desktop-сессию','BB CLI не вернул вывода более минуты',null,{owner_scope:'other'}),
+  row('j','unknown','Выполнить verify.yml','Node runtime вернул INPUT_OWNERSHIP','INPUT_OWNERSHIP',{target:'PROD'})
+ ];
+ const sets=currentReviewSets(rows);
+ assert.deepEqual(sets.map(s=>s.members.map(m=>m.id).sort().join('')).sort(),['ab','c','de','f','gh','i','j']);
+ assert.ok(sets.every(s=>s.members.every(m=>!m.scenario)));
+ assert.equal(sets.find(s=>s.representative==='a').members[0].reported_component,'unknown');
+});
