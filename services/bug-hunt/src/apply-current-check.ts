@@ -127,7 +127,7 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
 /** Ищем проверку по конкретному входу до чтения исторического журнала.
  * Наличие одной подходящей заявки не даёт права завершить остальные заявки группы.
  */
-export function reviewEvidence(sets:ReviewSet[],installed:InstalledVersions,checks:CurrentCheck[]) {
+export function reviewEvidence(sets:{members:(Omit<Covered,"reported_component">&{installed_at?:string})[]}[],installed:InstalledVersions,checks:CurrentCheck[]) {
  const plan=new Map(sets.flatMap(set=>set.members.map(m=>[m.id,m] as const)));
  const index=new Map<string,CurrentCheck[]>();
  for(const check of checks){
@@ -168,4 +168,13 @@ export function remainingEvidence<T extends {id:string}>(sets:ReviewSet[],candid
   return {...set,members,representative:disputed.has(set.representative)?members[0]?.id:set.representative};
  }).filter(set=>set.members.length);
  return {sets:groups,candidates:candidates.filter(c=>!disputed.has(c.id))};
+}
+
+/** Ручной выбор квитанции по ID не снимает противоречия в защищённой описи. */
+export function approvedCurrentCheck(id:unknown,installed:InstalledVersions,checks:CurrentCheck[]) {
+ const approved=checks.find(check=>check.check_id===id);
+ if(!approved||!matchesInstallation(approved,installed))throw Error("CURRENT_CHECK_NOT_APPROVED");
+ const {disputed}=reviewEvidence([{members:approved.covered}],installed,checks);
+ if(disputed.size)throw Error("CURRENT_CHECK_CONFLICT");
+ return approved;
 }

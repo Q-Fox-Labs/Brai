@@ -314,3 +314,15 @@ test('не разрешать спорную заявку другим путё�
  assert.deepEqual(filtered.candidates,[covered(cid)]);
  assert.equal(sets[0].members.length,2);
 });
+
+test('выбор квитанции по ID не разрешает обход разногласий',async()=>{
+ const {approvedCurrentCheck}=await import('../dist/apply-current-check.js');
+ const a=proof(),b=proof();
+ b.check_id=second;
+ b.result.verdict='confirmed';
+ b.covered=[covered(second)];
+ for(const id of [a.check_id,b.check_id])
+  assert.throws(()=>approvedCurrentCheck(id,manifest,[a,b]),/CURRENT_CHECK_CONFLICT/);
+ b.covered[0].revision++;
+ assert.equal(approvedCurrentCheck(a.check_id,manifest,[b,a]),a);
+});

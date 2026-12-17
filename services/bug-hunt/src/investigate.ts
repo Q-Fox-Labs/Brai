@@ -6,7 +6,7 @@ import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {executeFunctionalReviews,cycleSummary} from "./functional-review.js";
 import {currentAuthority} from "./current-authority.js";
-import {applyCurrentCheck,remainingEvidence,reviewEvidence} from "./apply-current-check.js";
+import {applyCurrentCheck,approvedCurrentCheck,remainingEvidence,reviewEvidence} from "./apply-current-check.js";
 import {readPrivate} from "./config.js";
 import {canonical,limits} from "./contracts.js";
 import {currentEventSource,resultSchema,validateInvestigation} from "./investigation-contract.js";
@@ -87,8 +87,8 @@ async function main() {
   if (action==="apply-current-check") {
    if(config.installation_queue!==true) throw new Error("INVESTIGATOR_INSTALLATION_QUEUE_REQUIRED");
    const authority=currentAuthority();
-   const approved=authority?.checks.find(check=>check.check_id===input.check_id);
-   if(!authority||!approved)throw Error("CURRENT_CHECK_NOT_APPROVED");
+   if(!authority)throw Error("CURRENT_CHECK_NOT_APPROVED");
+   const approved=approvedCurrentCheck(input.check_id,authority.installation,authority.checks);
    console.log(JSON.stringify(await applyCurrentCheck(call,approved,authority.installation)));
    return;
   }
@@ -122,16 +122,16 @@ async function main() {
    if(config.installation_queue===true&&!authority)throw Error("MISSING_ACCEPTED_INSTALLATION");
    const planned=new Set<string>((input.snapshot.review_sets??[]).flatMap((set:{members:{id:string}[]})=>set.members.map(member=>member.id)));
    if(authority && !input.snapshot.partial)await publishPlan(invoke,input.snapshot);
+   const proofs=authority?reviewEvidence(input.snapshot.review_sets??[],authority.installation,authority.checks):null;
    let superseded=0;
    if(config.installation_queue===true){
-    const ids=(input.snapshot.correction_candidates??[]).filter((id:string)=>planned.has(id)) as string[];
+    const ids=(input.snapshot.correction_candidates??[]).filter((id:string)=>planned.has(id)&&!proofs?.disputed.has(id)) as string[];
     for(let start=0;start<ids.length;start+=limits.maxPage){
      const updated=await call("investigation_corrections",{request_id:randomUUID(),case_ids:ids.slice(start,start+limits.maxPage)});
      superseded+=Number(updated.completed);
     }
    }
    const currentChecks={checked:0,completed:0,reused:0,unavailable:0,failed:0};
-   const proofs=authority?reviewEvidence(input.snapshot.review_sets??[],authority.installation,authority.checks):null;
    currentChecks.failed=proofs?.disputed.size??0;
    for(const [check,ids] of proofs?.selected??[]){
     let outcome;
