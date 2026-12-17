@@ -728,5 +728,26 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.deepEqual(new Set(reports.map(c=>c.id)),new Set(journalIds));
   assert.equal(new Set(reports.map(c=>c.investigation_id)).size,2);
   assert.ok((await store.problemTask(reviewer,{problem_id:journalProblem.id})).task_id);
+  // Перепроверка той же причины обновляет поручение, сохраняя адрес одиночной проблемы.
+  const single=await store.report(principal,{request_id:randomUUID(),observation:{...input.observation,
+   title:"DEV continuity",operation:"repeat single check"}},noEvidence);
+  const singleCheck=async (digit,source)=>{
+   const detail=await invokeCurrent("get",{case_id:single.case_id});
+   const commit_sha=digit.repeat(40),check_id=randomUUID();
+   const check={...shared,check_id,commit_sha,result:{...shared.result,verdict:"confirmed",scope:{commit_sha},
+    evidence:[{...result.evidence[0],source}]},covered:[{id:single.case_id,revision:1,binding:detail.hints.review.binding,
+     ...(detail.investigation.id?{previous_investigation_id:detail.investigation.id}:{})}]};
+   assert.equal((await applyCurrentCheck(invokeCurrent,check,{environment:"DEV",components:{hermes:commit_sha}})).completed,1);
+   return check_id;
+  };
+  const firstAddress=await singleCheck("a","functional-check:single");
+  const beforeTask=await store.problemTask(reviewer,{problem_id:firstAddress});
+  const nextAddress=await singleCheck("b","functional-check:single");
+  const afterTask=await store.problemTask(reviewer,{problem_id:firstAddress});
+  assert.notEqual(beforeTask.task_id,afterTask.task_id);
+  assert.equal((await store.problemTask(reviewer,{problem_id:nextAddress})).problem_id,firstAddress);
+  const changedAddress=await singleCheck("c","functional-check:different");
+  assert.equal((await store.problemTask(reviewer,{problem_id:changedAddress})).problem_id,changedAddress);
+  await assert.rejects(store.problemTask(reviewer,{problem_id:firstAddress}),{code:"NOT_FOUND"});
  } finally {await Promise.all([owner.end(),app.end()]);}
 });

@@ -34,6 +34,32 @@ export const problemMembers = `, latest AS (
  FROM cases c JOIN verification_mutation v ON v.installation_id=$1 AND v.owner_id=c.owner_id
  AND v.request_id=c.investigation_id::text AND v.operation='diagnostic-result'
  WHERE c.verdict='superseded' AND v.result->>'successor' IS NOT NULL
+), history AS (
+ -- Нельзя выдать старый адрес группы новой одиночной проблеме после разделения.
+ SELECT d.*, count(*) OVER (PARTITION BY owner_id,batch_id) AS batch_size,
+   d.result->'evidence'->0->>'source' AS origin,
+   (SELECT item->>'fact' FROM jsonb_array_elements(d.result->'evidence') item
+     WHERE item->>'source'='bug-hunt:current-functional-check' LIMIT 1) AS seal
+ FROM diagnostics d WHERE d.state='completed'
+), continuity AS (
+ SELECT h.owner_id,h.case_id,h.batch_id::uuid AS batch,h.created_at,h.id,
+   count(*) FILTER (WHERE h.batch_size<>1 OR h.current_check IS NULL OR h.batch_id IS NULL
+    OR h.result->>'verdict' IS DISTINCT FROM 'confirmed' OR h.origin IS DISTINCT FROM now.origin
+    OR h.actor_id<>now.actor_id OR h.seal IS NULL OR CASE WHEN h.current_check IS NOT NULL
+     THEN h.seal::jsonb->>'environment' IS DISTINCT FROM now.seal::jsonb->>'environment' ELSE true END
+    OR EXISTS (SELECT FROM verification_mutation l WHERE l.installation_id=$1 AND l.owner_id=h.owner_id
+      AND l.operation='diagnostic-problem-link' AND l.request_id=h.id::text))
+    OVER (PARTITION BY h.owner_id,h.case_id ORDER BY h.created_at DESC,h.id DESC) AS breaks
+ FROM cases c JOIN history now ON now.id=c.investigation_id AND now.owner_id=c.owner_id
+ JOIN history h ON h.owner_id=c.owner_id AND h.case_id=c.id AND h.case_revision=now.case_revision
+ WHERE c.verdict='confirmed' AND c.scenario_id IS NULL AND c.attested_problem IS NULL
+   AND now.current_check IS NOT NULL AND now.origin IS NOT NULL AND now.seal IS NOT NULL
+   AND NOT EXISTS (SELECT FROM group_membership WHERE installation_id=$1 AND owner_id=c.owner_id
+     AND case_id=c.id AND method='manual')
+), stable AS (
+ SELECT owner_id,case_id,batch,first_value(batch) OVER
+  (PARTITION BY owner_id,case_id ORDER BY created_at,id) AS initial
+ FROM continuity WHERE breaks=0
 ), shared_checks AS (
  SELECT owner_id,id,component_id,batch_id::uuid AS batch,scenario_id
  FROM cases WHERE current_check->>'representative' IS NOT NULL AND batch_id IS NOT NULL AND verdict='confirmed'
@@ -41,7 +67,8 @@ export const problemMembers = `, latest AS (
  SELECT c.owner_id,c.id,m.group_id AS link FROM cases c JOIN group_membership m
  ON (m.installation_id,m.owner_id,m.case_id)=($1,c.owner_id,c.id) WHERE m.method='manual'
  UNION ALL
- SELECT owner_id,id,CASE WHEN component_id='dialogues' THEN batch ELSE coalesce(scenario_id,batch) END FROM shared_checks
+ SELECT sc.owner_id,sc.id,coalesce(s.initial,CASE WHEN component_id='dialogues' THEN sc.batch ELSE coalesce(scenario_id,sc.batch) END)
+ FROM shared_checks sc LEFT JOIN stable s ON s.owner_id=sc.owner_id AND s.case_id=sc.id AND s.batch=sc.batch
  UNION ALL
  -- Ссылки Диалогов уже выданы по ID проверки. Объединяем по доказательству, сохраняя все эти адреса.
  SELECT owner_id,id,representative FROM (
@@ -58,8 +85,13 @@ export const problemMembers = `, latest AS (
 ), connected(owner_id,seed,link) AS (
  SELECT DISTINCT owner_id,link,link FROM links
  UNION SELECT n.owner_id,n.seed,a.b FROM connected n JOIN adjacent a ON a.owner_id=n.owner_id AND a.a=n.link
-), aliases AS (
+), roots AS (
  SELECT owner_id,seed,min(link::text)::uuid AS problem_id FROM connected GROUP BY owner_id,seed
+), aliases AS (
+ SELECT * FROM roots
+ UNION ALL
+ SELECT s.owner_id,s.batch,r.problem_id FROM stable s JOIN roots r ON r.owner_id=s.owner_id AND r.seed=s.initial
+ WHERE s.batch<>s.initial
 ), grouped AS (
  SELECT DISTINCT l.owner_id,l.id,a.problem_id FROM links l JOIN aliases a ON a.owner_id=l.owner_id AND a.seed=l.link
 ), primary_members AS (
