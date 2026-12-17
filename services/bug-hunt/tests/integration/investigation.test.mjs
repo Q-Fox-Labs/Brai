@@ -794,6 +794,9 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
    throw Error('interruption');
   };
   await assert.rejects(applyCurrentCheck(interrupt,retryCheck,installedNext),/interruption/);
+  const missing=await snapshotQueue(async(op,args)=>op==='list'?{items:[linked.case]}:invokeCurrent(op,args),
+   new Date(),undefined,installedNext,[]);
+  assert.equal(missing.review_sets[0].members[0].previous_investigation_id,linked.investigation.id);
   const retryPlan=await snapshotQueue(async(op,args)=>op==='list'?{items:[linked.case]}:invokeCurrent(op,args),
    new Date(),undefined,installedNext,[retryCheck]);
   assert.equal(reviewEvidence(retryPlan.review_sets,installedNext,[retryCheck]).selected.size,1);

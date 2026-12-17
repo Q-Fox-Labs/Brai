@@ -174,7 +174,11 @@ export function createStore(pool:Pool,options:Options) {
  async function investigation(db:PoolClient, row:Record<string,any>, observation:Observation,worker=false) {
   const state = await db.query(`${diagnosticRows} SELECT id,case_id,state,result,finished_at,investigation_revision,current_check IS NOT NULL AS check_only,
      CASE WHEN current_check IS NOT NULL AND state='failed' THEN
-      json_build_object('check_id',batch_id,'proof_hash',current_check->>'proof_hash') END AS retry_check,
+      json_build_object('check_id',batch_id,'proof_hash',current_check->>'proof_hash',
+       'previous_investigation_id',(SELECT prev.id FROM diagnostics prev
+         WHERE (prev.owner_id,prev.case_id,prev.case_revision)=(diagnostics.owner_id,diagnostics.case_id,diagnostics.case_revision)
+          AND prev.state='completed' AND (prev.created_at,prev.id)<(diagnostics.created_at,diagnostics.id)
+         ORDER BY prev.created_at DESC,prev.id DESC LIMIT 1)) END AS retry_check,
      EXISTS (SELECT FROM rechecks x WHERE x.id=diagnostics.id) AS recheck,
      (SELECT x.installed_at FROM installation_times x WHERE
        (x.owner_id,x.case_id,x.case_revision)=(diagnostics.owner_id,diagnostics.case_id,diagnostics.case_revision)

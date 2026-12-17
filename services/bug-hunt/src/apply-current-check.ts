@@ -105,12 +105,12 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
    (hints.target!=="unspecified"&&hints.target!==check.environment&&
     !(hints.target==="mixed"&&resolvedTarget(result,check.environment,item.id,item.binding)))||(owner&&owner!==hints.owner_scope))throw Error("CURRENT_CHECK_SCOPE_CHANGED");
   owner=hints.owner_scope;
-  if(selected && !selected.has(item.id))continue;
   const finding=row.investigation as {id?:string;state?:string;result?:DiagnosticResult};
   // Никогда не засчитываем квитанцию, полученную до установки, в качестве повторной проверки.
   if(hints.installed_at && (!Number.isFinite(Date.parse(hints.installed_at)) ||
       check.result.evidence.some(e=>!(Date.parse(e.observed_at)>Date.parse(hints.installed_at!)))))throw Error("CURRENT_CHECK_PRECEDES_INSTALLATION");
   const alreadyRecorded=finding.result?.evidence.some(entry=>entry.source===currentCheckSource&&entry.fact===result.evidence.at(-1)!.fact);
+  if(selected && !selected.has(item.id) && !alreadyRecorded)continue;
   const clarify=targetProof && (hints.target==="mixed" ||
    (hints.target==="unspecified" && hints.observed_target_hint && hints.observed_target_hint!==check.environment));
   actions.push({item,alreadyRecorded,clarify,failedAttempt:["failed","outcome_unknown"].includes(finding.state??"")?finding.id:undefined});
@@ -133,7 +133,7 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
 /** Ищем проверку по конкретному входу до чтения исторического журнала.
  * Наличие одной подходящей заявки не даёт права завершить остальные заявки группы.
  */
-export function reviewEvidence(sets:{members:(Omit<Covered,"reported_component">&{installed_at?:string})[]}[],installed:InstalledVersions,checks:CurrentCheck[]) {
+export function reviewEvidence(sets:ReviewSet[],installed:InstalledVersions,checks:CurrentCheck[]) {
  const plan=new Map(sets.flatMap(set=>set.members.map(m=>[m.id,m] as const)));
  const index=new Map<string,CurrentCheck[]>();
  for(const check of checks){
@@ -177,10 +177,10 @@ export function remainingEvidence<T extends {id:string}>(sets:ReviewSet[],candid
 }
 
 /** Ручной выбор квитанции по ID не снимает противоречия в защищённой описи. */
-export function approvedCurrentCheck(id:unknown,installed:InstalledVersions,checks:CurrentCheck[]) {
+export function approvedCurrentCheck(id:unknown,installed:InstalledVersions,checks:CurrentCheck[],sets:ReviewSet[]) {
  const approved=checks.find(check=>check.check_id===id);
  if(!approved||!matchesInstallation(approved,installed))throw Error("CURRENT_CHECK_NOT_APPROVED");
- const {disputed}=reviewEvidence([{members:approved.covered}],installed,checks);
+ const {disputed,selected}=reviewEvidence(sets,installed,checks);
  if(disputed.size)throw Error("CURRENT_CHECK_CONFLICT");
- return approved;
+ return {approved,ids:selected.get(approved)??new Set<string>()};
 }

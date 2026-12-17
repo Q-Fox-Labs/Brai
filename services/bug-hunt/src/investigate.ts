@@ -88,8 +88,13 @@ async function main() {
    if(config.installation_queue!==true) throw new Error("INVESTIGATOR_INSTALLATION_QUEUE_REQUIRED");
    const authority=currentAuthority();
    if(!authority)throw Error("CURRENT_CHECK_NOT_APPROVED");
-   const approved=approvedCurrentCheck(input.check_id,authority.installation,authority.checks);
-   console.log(JSON.stringify(await applyCurrentCheck(call,approved,authority.installation)));
+   const requested=authority.checks.find(check=>check.check_id===input.check_id);
+   if(!requested)throw Error("CURRENT_CHECK_NOT_APPROVED");
+   const snapshot=await snapshotQueue(call,new Date(),requested.covered.map(item=>item.id),authority.installation,authority.checks);
+   const {approved,ids}=approvedCurrentCheck(input.check_id,authority.installation,authority.checks,snapshot.review_sets??[]);
+   const result=await applyCurrentCheck(call,approved,authority.installation,ids);
+   if(!ids.size && !result.reused)throw Error("CURRENT_CHECK_NOT_APPLICABLE");
+   console.log(JSON.stringify(result));
    return;
   }
   if (action==="recover") {

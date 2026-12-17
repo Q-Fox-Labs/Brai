@@ -322,9 +322,9 @@ test('выбор квитанции по ID не разрешает обход �
  b.result.verdict='confirmed';
  b.covered=[covered(second)];
  for(const id of [a.check_id,b.check_id])
-  assert.throws(()=>approvedCurrentCheck(id,manifest,[a,b]),/CURRENT_CHECK_CONFLICT/);
+  assert.throws(()=>approvedCurrentCheck(id,manifest,[a,b],[{members:a.covered}]),/CURRENT_CHECK_CONFLICT/);
  b.covered[0].revision++;
- assert.equal(approvedCurrentCheck(a.check_id,manifest,[b,a]),a);
+ assert.equal(approvedCurrentCheck(a.check_id,manifest,[b,a],[{members:a.covered}]).approved,a);
 });
 
 test('при сравнении в заголовке отдельно проверяется место выполнения операции',()=>{
@@ -344,6 +344,22 @@ test('связь с предыдущим расследованием после
  const plan=await snapshot();
  assert.equal(plan.review_sets[0].members[0].previous_investigation_id,second);
  assert.equal(reviewEvidence(plan.review_sets,manifest,[check]).selected.size,1);
+ const {approvedCurrentCheck}=await import('../dist/apply-current-check.js');
+ const old=proof();
+ old.covered=[covered(cid)];
+ old.check_id=second;
+ const conflict={...check,check_id:cid,result:{...check.result,verdict:'confirmed'}};
+ assert.throws(()=>approvedCurrentCheck(second,manifest,[check,old,conflict],plan.review_sets),/CURRENT_CHECK_CONFLICT/);
+ const {ids}=approvedCurrentCheck(second,manifest,[check,old],plan.review_sets);
+ assert.equal(ids.size,0);
+ const w=worker();
+ assert.equal((await applyCurrentCheck(w.call,old,manifest,ids)).completed,0);
+ assert.equal(w.writes.length,0);
+ retry_check.previous_investigation_id=second;
+ const replaced=await snapshotQueue(call,new Date(),undefined,manifest,[old]);
+ assert.equal(replaced.review_sets[0].members[0].previous_investigation_id,second);
+ assert.equal(reviewEvidence(replaced.review_sets,manifest,[old]).selected.size,0);
+ delete retry_check.previous_investigation_id;
  check.result.description='другая квитанция';
  assert.equal(reviewEvidence((await snapshot()).review_sets,manifest,[check]).selected.size,0);
 });

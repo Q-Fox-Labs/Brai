@@ -13,7 +13,7 @@ import {currentReviewSets,type ReviewCase,type InstalledVersions,type ReviewHint
 
 export type CallTool = (tool:string,args:Record<string,unknown>)=>Promise<Record<string,unknown>>;
 type Card = {id:string; owner_id:string; installation_id:string; component_id:string; revision:number; review_state:string; registered_at:string};
-type Investigation = {retry_check?:{check_id:string;proof_hash:string};check_only?:boolean;prior_provisional_id?:string;id?:string;state:string; applicability:string; result?:DiagnosticResult};
+type Investigation = {retry_check?:{check_id:string;proof_hash:string;previous_investigation_id?:string|null};check_only?:boolean;prior_provisional_id?:string;id?:string;state:string; applicability:string; result?:DiagnosticResult};
 type CardDetail = {case:Card; investigation:Investigation} & (
  {report:{observation:Observation}} |
  {hints:{review?:ReviewHints;has_correction?:boolean;has_projection:boolean;signature:string|null;client_occurred_at:string|null;error_code?:string;correlation_id?:string;contract_ref?:string;reported_commit?:string}}
@@ -176,13 +176,14 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
   if (!waiting(detail) && !detail.investigation.check_only && !stale && !["running","outcome_unknown"].includes(detail.investigation.state)) continue;
   if ("hints" in detail && detail.hints.has_correction)corrected.push(card.id);
   if ("hints" in detail && detail.hints.review) {
-   // После обрыва захвата предыдущий вывод скрыт неудачной попыткой. Только исходная
-   // квитанция с тем же составом и фактом может восстановить связь с ним.
-   const retry=detail.investigation.state==="failed" && detail.investigation.check_only && detail.investigation.retry_check;
+   // После обрыва берём предшественника из истории даже при смене описи.
+   // Старый worker мог передать только идентификатор попытки и отпечаток квитанции.
+   const retry=detail.investigation.state==="failed" && detail.investigation.check_only ? detail.investigation.retry_check:undefined;
    const original=retry && retries.get(retry.check_id);
-   const predecessor=retry && original && checkDigest(original)===retry.proof_hash?
-    original.covered.find(m=>m.id===card.id && m.revision===detail.case.revision &&
-     m.binding===review?.binding)?.previous_investigation_id:undefined;
+   const predecessor=retry && "previous_investigation_id" in retry ? retry.previous_investigation_id :
+    retry && original && checkDigest(original)===retry.proof_hash?
+     original.covered.find(m=>m.id===card.id && m.revision===detail.case.revision &&
+      m.binding===review?.binding)?.previous_investigation_id:undefined;
    reviewCases.push({...detail.hints.review,previous_investigation_id:stale?detail.investigation.id:predecessor??provisionalId(detail),
     id:card.id,revision:detail.case.revision,component:card.component_id});
   }
