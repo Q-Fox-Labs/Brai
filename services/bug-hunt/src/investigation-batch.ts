@@ -121,9 +121,13 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
    try {priorEnvironment=JSON.parse(reviewedEnvironment.fact).environment;} catch { /* Legacy evidence. */ }
   }
   const reportedTarget="hints" in detail && detail.hints.review?.target;
-  const target=reportedTarget==="mixed" && previous && priorEnvironment &&
-   reviewedEnvironment?.source==="bug-hunt:current-functional-check" && "hints" in detail && resolvedTarget(previous,priorEnvironment,card.id,detail.hints.review!.previous_binding??detail.hints.review!.binding)
-   ? priorEnvironment : reportedTarget;
+  const review="hints" in detail?detail.hints.review:undefined;
+  const clarified=review && previous && priorEnvironment &&
+   (reportedTarget==="mixed" || (reportedTarget==="unspecified" && review.observed_target_hint)) &&
+   (!review.deployment_target || review.deployment_target===priorEnvironment) &&
+   reviewedEnvironment?.source==="bug-hunt:current-functional-check" &&
+   resolvedTarget(previous,priorEnvironment,card.id,review.previous_binding??review.binding);
+  const target=clarified?priorEnvironment:reportedTarget;
   const current=installed?.components[card.component_id];
   const afterInstallation="hints" in detail && !!detail.hints.review?.installed_at;
   // Сама запись установки — только повод проверить. Версию берём из принятой квитанции.
@@ -138,7 +142,6 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
    !!previous?.scope.component_version && previous.evidence.some(item=>item!==reviewedEnvironment);
   const currentTool=toolReceipt && installed?.tools?.[tool[1]];
   const previousOnTarget=installed && (target===installed.environment || (target==="unspecified"&&priorEnvironment===installed.environment));
-  const review="hints" in detail?detail.hints.review:undefined;
   // В старом формате проверку оператора могли записать под версией приложения.
   const requiredTool=scenarioTool(review?.scenario);
   const missingTool=requiredTool && target==="DEV" && installed?.environment==="DEV" &&
@@ -147,7 +150,7 @@ export async function snapshotQueue(call:CallTool, now:Date, selected?:string[],
    (review.scenario && target===installed?.environment && current) ||
    approved.has(JSON.stringify([card.component_id,card.id,card.revision,review.binding,detail.investigation.id])));
   const wrongTarget=priorEnvironment && (target==="mixed" || (target!=="unspecified" && target && target!==priorEnvironment) ||
-   (review?.observed_target_hint && review.observed_target_hint!==priorEnvironment));
+   (!clarified && review?.observed_target_hint && review.observed_target_hint!==priorEnvironment));
   const stalePlatform=installed && previous && previous.scope.deployment_revision?.startsWith("DEV@sdk2:") &&
    (!needsPlatform(review?.scenario) || previous.scope.deployment_revision!==platformRevision(installed));
   const stale=installed &&

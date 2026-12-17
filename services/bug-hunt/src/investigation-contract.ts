@@ -19,10 +19,11 @@ export const resultSchema = object({
 }, ["verdict", "description", "evidence", "scope"]);
 
 const proof={representative:uuid,proof_hash:{type:"string",pattern:"^[a-f0-9]{64}$"}};
+const targetBinding={type:"string",pattern:"^[a-f0-9]{64}$"};
 const currentCheck={oneOf:[
- object({...proof,commit_sha:{type:"string",pattern:"^[a-f0-9]{40}$"},
+ object({...proof,target_binding:targetBinding,commit_sha:{type:"string",pattern:"^[a-f0-9]{40}$"},
   sdk_revision:{type:"string",pattern:"^DEV@sdk2:[a-f0-9]{64}$"}},[...Object.keys(proof),"commit_sha"]),
- object({...proof,tool_revision:{type:"string",pattern:"^DEV@tool:[a-z][a-z0-9.-]{0,63}:[a-f0-9]{64}$"},component_version:text}),
+ object({...proof,target_binding:targetBinding,tool_revision:{type:"string",pattern:"^DEV@tool:[a-z][a-z0-9.-]{0,63}:[a-f0-9]{64}$"},component_version:text},[...Object.keys(proof),"tool_revision","component_version"]),
 ]};
 const count={type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER};
 const totals={request_id:uuid,planned:count,groups:count,completed:count,remaining:count,failed:count,
@@ -59,14 +60,15 @@ export function resolvedTarget(result:DiagnosticResult,environment:string,caseId
   const entry=JSON.parse(records[0].fact);
   if(entry.environment!==environment || entry.case_id!==caseId || entry.binding!==binding ||
     !/^[0-9a-f]{64}$/.test(entry.operation_hash) || (operationHash && entry.operation_hash!==operationHash))return false;
-  const proof=result.evidence.find(e=>e!==records[0] && e.source===entry.source && e.source!=="bug-hunt:current-functional-check");
-  if(!proof)return false;
+  const proofs=result.evidence.filter(e=>e!==records[0] && e.source===entry.source && e.source!=="bug-hunt:current-functional-check");
+  if(proofs.length!==1)return false;
+  const [proof]=proofs;
   const record=JSON.parse(proof.fact);
   return record.case_id===caseId && record.environment===environment && record.operation_hash===entry.operation_hash &&
    typeof record.fact==="string" && !!record.fact.trim();
  } catch{return false;}
 }
-export type Claim = {request_id: string; batch_id?:string; current_check?:{representative:string;proof_hash:string;commit_sha?:string;sdk_revision?:string;tool_revision?:string;component_version?:string}; expected_case_revision?:number; previous_investigation_id?:string; case_id?: string; component?: "agent"|"hermes"};
+export type Claim = {request_id: string; batch_id?:string; current_check?:{representative:string;proof_hash:string;target_binding?:string;commit_sha?:string;sdk_revision?:string;tool_revision?:string;component_version?:string}; expected_case_revision?:number; previous_investigation_id?:string; case_id?: string; component?: "agent"|"hermes"};
 export type Complete = {request_id: string; investigation_id: string; result: DiagnosticResult; total_tokens?:number};
 export type Fail = {request_id: string; investigation_id: string; total_tokens?:number};
 

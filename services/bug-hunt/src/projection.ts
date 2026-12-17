@@ -6,9 +6,14 @@ import type { Observation } from "./contracts.js";
 export type ReportTarget="DEV"|"RELEASE"|"PROD"|"unspecified"|"mixed";
 
 /** Старые обращения могут называть несколько контуров. Такое указание требует проверки. */
-function declaredTarget(observation:Observation):ReportTarget {
+/** Контур из явной квитанции нельзя заменить косвенным свидетельством. */
+export function deploymentTarget(observation:Observation) {
  const revision = /^(DEV|RELEASE|PROD)@[a-zA-Z0-9][a-zA-Z0-9._-]*$/.exec(observation.deployment_revision ?? "");
- if (revision) return revision[1] as ReportTarget;
+ return revision?.[1] as "DEV"|"RELEASE"|"PROD"|undefined;
+}
+function declaredTarget(observation:Observation):ReportTarget {
+ const deployment=deploymentTarget(observation);
+ if(deployment)return deployment;
  const text=[observation.title,observation.operation].join(" ");
  const mentioned=new Set(text.match(/\b(?:DEV|RELEASE|PROD)\b/g)??[]);
  if(mentioned.size!==1)return mentioned.size?"mixed":"unspecified";

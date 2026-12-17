@@ -9,6 +9,7 @@ export interface InstalledVersions {native_admission?:{commit:string;observed_at
 export interface ReviewHints {
  registered_at?:string;
  previous_binding?:string;
+ deployment_target?:"DEV"|"RELEASE"|"PROD";
  installed_at?:string;
  family?:string;
  lookup_component?:string;

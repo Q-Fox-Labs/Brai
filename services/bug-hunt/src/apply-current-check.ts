@@ -69,6 +69,10 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
   observed_at:check.result.evidence[0].observed_at,fact:JSON.stringify({check_id:check.check_id,environment:check.environment,proof_hash:proofHash})}]};
  validateInvestigation("complete",{request_id:check.check_id,investigation_id:check.check_id,result});
  const actions=[];
+ const targetProof=members.length===1 && resolvedTarget(result,check.environment,representative,members[0].binding);
+ // Сервер сверяет исходную операцию до создания задания. Текст остаётся в карточке.
+ const targetBinding=targetProof ? createHash("sha256").update(canonical([members[0].binding,
+  JSON.parse(result.evidence.find(e=>e.source==="operator:verified-target")!.fact).operation_hash])).digest("hex") : undefined;
  let owner:string|undefined;
  for(const item of members){
   if(selected && !selected.has(item.id))continue;
@@ -77,7 +81,8 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
   const hints=(row.hints as {review?:ReviewHints})?.review;
   if(!hints||!hints.owner_scope||details.id!==item.id||details.component_id!==check.component||details.revision!==item.revision||
    hints.binding!==item.binding||details.review_state==="archived"||
-   (hints.observed_target_hint && hints.observed_target_hint!==check.environment)||
+   (hints.deployment_target && hints.deployment_target!==check.environment)||
+   (hints.observed_target_hint && hints.observed_target_hint!==check.environment && !(hints.target==="unspecified" && targetProof))||
    (hints.target!=="unspecified"&&hints.target!==check.environment&&
     !(hints.target==="mixed"&&resolvedTarget(result,check.environment,item.id,item.binding)))||(owner&&owner!==hints.owner_scope))throw Error("CURRENT_CHECK_SCOPE_CHANGED");
   owner=hints.owner_scope;
@@ -86,14 +91,16 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
   if(hints.installed_at && (!Number.isFinite(Date.parse(hints.installed_at)) ||
       check.result.evidence.some(e=>!(Date.parse(e.observed_at)>Date.parse(hints.installed_at!)))))throw Error("CURRENT_CHECK_PRECEDES_INSTALLATION");
   const alreadyRecorded=finding.result?.evidence.some(entry=>entry.source===currentCheckSource&&entry.fact===result.evidence.at(-1)!.fact);
-  actions.push({item,alreadyRecorded,failedAttempt:["failed","outcome_unknown"].includes(finding.state??"")?finding.id:undefined});
+  const clarify=targetProof && (hints.target==="mixed" ||
+   (hints.target==="unspecified" && hints.observed_target_hint && hints.observed_target_hint!==check.environment));
+  actions.push({item,alreadyRecorded,clarify,failedAttempt:["failed","outcome_unknown"].includes(finding.state??"")?finding.id:undefined});
  }
  let completed=0,reused=0,unavailable=0;
- for(const {item,alreadyRecorded,failedAttempt} of actions){
+ for(const {item,alreadyRecorded,clarify,failedAttempt} of actions){
   if(alreadyRecorded){reused++;continue;}
   const key=[check.check_id,item.id,item.revision,...(failedAttempt?[failedAttempt]:[])];
   const job=await call("investigation_claim",{request_id:operationId([...key,"claim"]),batch_id:check.check_id,
-   case_id:item.id,expected_case_revision:item.revision,current_check:{representative,proof_hash:proofHash,...identity},...(!failedAttempt&&item.previous_investigation_id?{previous_investigation_id:item.previous_investigation_id}:{})});
+   case_id:item.id,expected_case_revision:item.revision,current_check:{representative,proof_hash:proofHash,...identity,...(clarify?{target_binding:targetBinding}:{})},...(!failedAttempt&&item.previous_investigation_id?{previous_investigation_id:item.previous_investigation_id}:{})});
   if(job.state==="no_work"){unavailable++;continue;}
   if(job.state!=="running"||job.case_id!==item.id||job.case_revision!==item.revision)throw Error("CURRENT_CHECK_CLAIM_CHANGED");
   const done=await call("investigation_complete",{request_id:operationId([...key,"complete"]),investigation_id:job.investigation_id,result});

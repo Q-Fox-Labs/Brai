@@ -10,7 +10,7 @@ import {assertReviewTransition,type Store} from "./domain.js";
 import {functionalScenario,reviewedScenario} from "./functional-review.js";
 import {currentCheckSource} from "./apply-current-check.js";
 import {lookupComponent,operationFamily,reportTarget} from "./current-review.js";
-import {exactSignature,reviewLocation,prepareExternalProjection} from "./projection.js";
+import {deploymentTarget,exactSignature,reviewLocation,prepareExternalProjection} from "./projection.js";
 import {resolvedTarget,currentEventSource,requestWitnessSource,validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
 
 import {matchingCorrections} from "./source-corrections.js";
@@ -180,7 +180,7 @@ export function createStore(pool:Pool,options:Options) {
     ORDER BY created_at DESC,id DESC LIMIT 1`,[installationId,row.owner_id,row.id,row.revision]);
   const current = state.rows[0];
   // Перенос через просмотр не меняет привязку уже принятого доказательства.
-  if(current && (!worker || current.state!=="completed" || reportTarget(observation)!=="mixed" || !current.check_only))
+  if(current && (!worker || current.state!=="completed" || (reportTarget(observation)!=="mixed" && !reviewLocation(observation)) || !current.check_only))
    delete current.investigation_revision;
   if(current && (!worker||!current.check_only||current.state!=="failed"))delete current.check_only;
   if(current && (!worker||!current.installed_at))delete current.installed_at;
@@ -400,10 +400,15 @@ export function createStore(pool:Pool,options:Options) {
      throw new Fault("INVALID_ARGUMENT");
     let seal;
     try {seal=JSON.parse(seals[0].fact);}catch {throw new Fault("INVALID_ARGUMENT");}
+    const target=reportTarget(row.observation),deployment=deploymentTarget(row.observation);
+    const needsWitness=target==="mixed" || (target==="unspecified" && hint && hint!==seal?.environment);
+    const targetBinding=row.current_check.target_binding;
     if(seal?.check_id!==row.batch_id || seal?.proof_hash!==row.current_check.proof_hash ||
-       !["DEV","RELEASE","PROD"].includes(seal.environment) || ((tool || sdk) && seal.environment!=="DEV") || (hint && hint!==seal.environment) ||
-       (reportTarget(row.observation)!=="unspecified" && reportTarget(row.observation)!==seal.environment &&
-        !(reportTarget(row.observation)==="mixed" && resolvedTarget(result,seal.environment,row.case_id,binding,digest(row.observation.operation)))))throw new Fault("INVALID_ARGUMENT");
+       !["DEV","RELEASE","PROD"].includes(seal.environment) || ((tool || sdk) && seal.environment!=="DEV") ||
+       (deployment && deployment!==seal.environment) ||
+       (target!=="mixed" && target!=="unspecified" && target!==seal.environment) ||
+       (targetBinding && (targetBinding!==digest([binding,digest(row.observation.operation)]) || !needsWitness)) ||
+       (needsWitness && !resolvedTarget(result,seal.environment,row.case_id,binding,digest(row.observation.operation))))throw new Fault("INVALID_ARGUMENT");
    }
    // Недоказанный вывод завершает только попытку. Исторические записи доступны для уточнения.
    const state = result && result.verdict!=="insufficient_evidence" ? "completed" : "failed";
@@ -710,7 +715,7 @@ export function createStore(pool:Pool,options:Options) {
      ? reportBinding(finding.investigation_revision) : undefined;
     const review={...(previousBinding?{previous_binding:previousBinding}:{}),...("installed_at" in finding&&finding.installed_at?{installed_at:finding.installed_at}:{}),...(family?{family:createHmac("sha256",cursorKey).update(canonical(["review-family",installationId,row.owner_id,family])).digest("hex")}:{}),
      registered_at:new Date(row.registered_at).toISOString(),lookup_component:lookupComponent(observation,family),scenario,owner_scope:createHmac("sha256",cursorKey).update(canonical(["current-review",installationId,row.owner_id])).digest("hex"),
-     binding:reportBinding(revision),
+     binding:reportBinding(revision),deployment_target:deploymentTarget(observation),
      target,observed_target_hint,source:row.source,group_id:group.group_id,excluded:group.excluded,related:group.related,
      suspected_type:labels.suspected_type??null,suspected_impact:labels.suspected_impact??null};
     return {case:{id,component_id,review_state,revision},hints:{review,...(group.has_correction?{has_correction:true}:{}),
@@ -792,6 +797,9 @@ export function createStore(pool:Pool,options:Options) {
              ELSE i.result->'scope'->>'commit_sha' END) IS DISTINCT FROM $7 OR
            ($9::text IS NOT NULL AND (i.result->'scope'->>'deployment_revision') IS DISTINCT FROM $9) OR
            ($8::text IS NOT NULL AND (i.result->'scope'->>'component_version') IS DISTINCT FROM $8) OR
+           -- Однократное уточнение источника прежнего результата при той же версии.
+           ($10::boolean AND i.current_check IS NOT NULL AND NOT EXISTS (
+             SELECT FROM jsonb_array_elements(i.result->'evidence') e WHERE e->>'source'='operator:verified-target')) OR
            -- Только новая проверка с доказательством
            -- может уточнить прежнее подтверждение на том же коммите без отметки установки.
            ($6::int IS NOT NULL AND i.result->>'verdict'='confirmed' AND i.current_check IS NULL AND NOT EXISTS (
@@ -802,10 +810,16 @@ export function createStore(pool:Pool,options:Options) {
           ORDER BY i.created_at DESC,i.id DESC LIMIT 1),$5::uuid IS NULL)
       ORDER BY (SELECT max(i.finished_at) FROM diagnostics i WHERE i.case_id=c.id
         AND i.case_revision=c.revision AND i.state='failed') NULLS FIRST,
-        c.registered_at,c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED`,[installationId,p.installationInvestigator?null:p.ownerId,input.case_id??null,input.component??null,input.previous_investigation_id??null,input.expected_case_revision??null,input.current_check?.commit_sha??input.current_check?.tool_revision??null,input.current_check?.component_version??null,input.current_check?.sdk_revision??null]);
+        c.registered_at,c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED`,[installationId,p.installationInvestigator?null:p.ownerId,input.case_id??null,input.component??null,input.previous_investigation_id??null,input.expected_case_revision??null,input.current_check?.commit_sha??input.current_check?.tool_revision??null,input.current_check?.component_version??null,input.current_check?.sdk_revision??null,!!input.current_check?.target_binding]);
     if (!selected.rowCount) return {state:"no_work"};
     const {id:caseId,owner_id:ownerId,revision,observation,registered_at} = selected.rows[0];
     if(input.current_check){
+     if(input.current_check.target_binding){
+      const expected=createHmac("sha256",cursorKey).update(canonical(["review-report",installationId,ownerId,caseId,revision,observation])).digest("hex");
+      if(input.expected_case_revision!==revision || input.current_check.representative!==caseId ||
+         input.current_check.target_binding!==digest([expected,digest(observation.operation)]) ||
+         (reportTarget(observation)!=="mixed" && !reviewLocation(observation)))throw new Fault("INVALID_ARGUMENT");
+     }
      const claimKey=[installationId,p.ownerId,p.actorId,"current-proof",input.batch_id];
      const binding=digest([ownerId,input.current_check]);
      const published=await db.query(`INSERT INTO verification_mutation(installation_id,owner_id,actor_id,operation,request_id,input_hash,result)

@@ -582,6 +582,35 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal((await plannedMixed(currentCommit)).review_sets.length,0);
   assert.equal((await plannedMixed("9".repeat(40))).review_sets.length,1);
   await assert.rejects(applyCurrentCheck(invokeCurrent,mixedProof,currentInstallation),/SCOPE_CHANGED/);
+  // Установка в побочном условии не подменяет источник проверяемой операции.
+  const indirect={...input.observation,operation:"local repositories check",observed:"Stopped before RELEASE"};
+  const {case_id:indirectId}=await store.report(principal,{request_id:randomUUID(),observation:indirect},noEvidence);
+  const indirectRead=()=>store.readInvestigationCard(service,{case_id:indirectId});
+  const indirectCard=await indirectRead();
+  assert.equal(indirectCard.hints.review.observed_target_hint,"RELEASE");
+  const attested=(base,operation=indirect.operation)=>{
+   const binding=base.hints.review.binding;
+   const ref={case_id:indirectId,environment:"DEV",operation_hash:createHash("sha256").update(canonical(operation)).digest("hex")};
+   return {...shared,check_id:randomUUID(),covered:[{id:indirectId,binding,revision:base.case.revision,
+      ...(base.investigation.id?{previous_investigation_id:base.investigation.id}:{})}],
+    result:{...shared.result,scope:{commit_sha:currentCommit,deployment_revision:"DEV@"+currentCommit},
+     evidence:[{source:"fixture",observed_at,fact:JSON.stringify({...ref,fact:"measured local checkout"})},
+      {source:"operator:verified-target",observed_at,fact:JSON.stringify({...ref,binding,source:"fixture"})}]}};
+  };
+  const direct=attested(indirectCard);
+  await assert.rejects(applyCurrentCheck(invokeCurrent,{...direct,result:shared.result},currentInstallation),/SCOPE_CHANGED/);
+  // Ошибочный хеш операции отбрасывает сервер, даже если клиент выполнил предварительную сверку.
+  await assert.rejects(applyCurrentCheck(invokeCurrent,attested(indirectCard,"other operation"),currentInstallation),{code:"INVALID_ARGUMENT"});
+  assert.equal((await indirectRead()).investigation.state,indirectCard.investigation.state);
+  assert.equal((await applyCurrentCheck(invokeCurrent,direct,currentInstallation)).completed,1);
+  const boundCard=await indirectRead();
+  assert.equal((await applyCurrentCheck(invokeCurrent,attested(boundCard),currentInstallation)).completed,0);
+  await store.review(reviewer,{request_id:randomUUID(),case_id:indirectId,expected_revision:1,review_state:"triaged",explanation:"Seen"});
+  const reviewedIndirect=await indirectRead();
+  const indirectPlan=version=>snapshotQueue(async op=>op==="list"?{items:[reviewedIndirect.case]}:reviewedIndirect,
+   new Date(),undefined,{environment:"DEV",components:{hermes:version}});
+  assert.equal((await indirectPlan(currentCommit)).review_sets.length,0);
+  assert.equal((await indirectPlan("9".repeat(40))).review_sets.length,1);
   // Проверяем внешний клиент отдельно от версии установки, в которую записано наблюдение.
   const ext=await observationFor(principal,"external fixture client");
   const toolCard=await store.readInvestigationCard(service,{case_id:ext.case_id});

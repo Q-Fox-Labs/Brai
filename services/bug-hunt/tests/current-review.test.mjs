@@ -166,6 +166,14 @@ test("mixed environments need a separate operation binding to actual evidence",a
  await assert.rejects(applyCurrentCheck(w.call,check,manifest),/SCOPE_CHANGED/);
  check.result.evidence[0].fact=JSON.stringify({...binding,fact:"fixture"});
  await assert.rejects(applyCurrentCheck(worker({target:"unspecified",observed_target_hint:"PROD"}).call,check,manifest),/SCOPE_CHANGED/);
+ const one={...check,covered:[covered(second)]};
+ const ambiguous=worker({target:"unspecified",observed_target_hint:"PROD"});
+ assert.equal((await applyCurrentCheck(ambiguous.call,one,manifest)).completed,1);
+ assert.match(ambiguous.writes[0].current_check.target_binding,/^[a-f0-9]{64}$/);
+ await assert.rejects(applyCurrentCheck(worker({target:"mixed",deployment_target:"PROD"}).call,one,manifest),/SCOPE_CHANGED/);
+ await assert.rejects(applyCurrentCheck(worker({target:"PROD"}).call,one,manifest),/SCOPE_CHANGED/);
+ await assert.rejects(applyCurrentCheck(worker({target:"mixed"}).call,
+  {...one,result:{...one.result,evidence:[...one.result.evidence,one.result.evidence[0]]}},manifest),/SCOPE_CHANGED/);
  assert.equal((await applyCurrentCheck(w.call,check,manifest)).completed,2);
 });
 
