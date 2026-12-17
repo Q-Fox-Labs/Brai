@@ -9,6 +9,7 @@ import {createStore} from '../../dist/storage.js';
 import {canonical,RequestContentConflict} from '../../dist/contracts.js';
 import {validateOperator} from '../../dist/operator.js';
 import {runBatch,snapshotQueue} from '../../dist/investigation-batch.js';
+import {telegramRevision,delayedSnapshot} from '../../dist/telegram-input-probe.js';
 import {applyCurrentCheck} from '../../dist/apply-current-check.js';
 import {platformRevision} from '../../dist/hermes-platform-probe.js';
 import {requestWitnessSource} from '../../dist/investigation-contract.js';
@@ -598,6 +599,9 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
       {source:"operator:verified-target",observed_at,fact:JSON.stringify({...ref,binding,source:"fixture"})}]}};
   };
   const direct=attested(indirectCard);
+  const conflict=attested(indirectCard);
+  conflict.result.scope.deployment_revision="RELEASE@"+currentCommit;
+  await assert.rejects(applyCurrentCheck(invokeCurrent,conflict,currentInstallation),/CURRENT_CHECK_INVALID/);
   await assert.rejects(applyCurrentCheck(invokeCurrent,{...direct,result:shared.result},currentInstallation),/SCOPE_CHANGED/);
   // Ошибочный хеш операции отбрасывает сервер, даже если клиент выполнил предварительную сверку.
   await assert.rejects(applyCurrentCheck(invokeCurrent,attested(indirectCard,"other operation"),currentInstallation),{code:"INVALID_ARGUMENT"});
@@ -628,6 +632,28 @@ test('diagnostic result, exact reuse, isolation, replay and restore', {skip:!fix
   assert.equal((await publishTool("1",externalFinding.id,"2")).completed,1);
   const newer=(await store.readInvestigationCard(service,{case_id:ext.case_id})).investigation;
   assert.equal((await publishTool("2",newer.id)).completed,1);
+  const telegramCase=await observationFor(principal,"Telegram input snapshot");
+  const telegramDetail=()=>store.readInvestigationCard(service,{case_id:telegramCase.case_id});
+  const telegramCard=await telegramDetail();
+  const telegramInstall={...currentInstallation,payloads:{hermes:"/opt/brai-components/dev/hermes/"+"a".repeat(64)}};
+  const telegramProof=previous=>({...shared,check_id:randomUUID(),
+   covered:[{id:telegramCase.case_id,revision:1,binding:telegramCard.hints.review.binding,...(previous?{previous_investigation_id:previous}:{})}],
+   result:{...result,verdict:"fixed",evidence:[{...result.evidence[0],source:delayedSnapshot}],
+    scope:{commit_sha:currentCommit,deployment_revision:telegramRevision(telegramInstall)}}});
+  const telegramPlan=async()=>{
+   const card=await telegramDetail();
+   return (await snapshotQueue(async op=>op==="list"?{items:[card.case]}:card,new Date(),undefined,telegramInstall)).review_sets;
+  };
+  const firstReceipt=telegramProof();
+  assert.equal((await applyCurrentCheck(invokeCurrent,firstReceipt,telegramInstall)).completed,1);
+  const firstInput=(await telegramDetail()).investigation.id;
+  assert.equal((await telegramPlan()).length,0);
+  assert.equal((await applyCurrentCheck(invokeCurrent,telegramProof(firstInput),telegramInstall)).unavailable,1);
+  telegramInstall.payloads.hermes="/opt/brai-components/dev/hermes/"+"b".repeat(64);
+  assert.equal((await telegramPlan()).length,1);
+  await assert.rejects(applyCurrentCheck(invokeCurrent,firstReceipt,telegramInstall),/CURRENT_CHECK_INVALID/);
+  assert.equal((await applyCurrentCheck(invokeCurrent,telegramProof(firstInput),telegramInstall)).completed,1);
+  assert.equal((await telegramPlan()).length,0);
   // Одинаковый SHA не означает, что осталась та же сборка SDK.
   const sdkCase=await observationFor(principal,"SDK generation");
   const sdkDetail=()=>store.readInvestigationCard(service,{case_id:sdkCase.case_id});

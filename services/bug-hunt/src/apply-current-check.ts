@@ -1,6 +1,7 @@
 // ABOUTME: Применяет одну проверенную оператором квитанцию к явному списку наблюдений.
 // ABOUTME: Совпадение группы, оценки сходства или класса не разрешает закрыть карточку.
 import {createHash} from "node:crypto";
+import {telegramRevision,needsTelegramProbe} from "./telegram-input-probe.js";
 import {platformRevision} from "./hermes-platform-probe.js";
 import {canonical} from "./contracts.js";
 import {currentEventSource,resolvedTarget,validateInvestigation,type DiagnosticResult} from "./investigation-contract.js";
@@ -35,7 +36,12 @@ export function matchesInstallation(check:CurrentCheck,installation:InstalledVer
  if(!scope || installation.environment!==check.environment)return false;
  if(scope.deployment_revision?.startsWith("DEV@sdk2:") &&
     (check.component!=="hermes" || scope.deployment_revision!==platformRevision(installation)))return false;
+ if(scope.deployment_revision?.startsWith("DEV@telegram:") &&
+    (check.component!=="hermes" || scope.deployment_revision!==telegramRevision(installation) ||
+     !needsTelegramProbe(check.result.evidence?.[0]?.source)))return false;
  if(check.tool===undefined){
+  if(scope.deployment_revision!==undefined && scope.deployment_revision!==check.environment+"@"+check.commit_sha &&
+     !scope.deployment_revision.startsWith("DEV@sdk2:") && !scope.deployment_revision.startsWith("DEV@telegram:"))return false;
   return !!check.commit_sha && /^[a-f0-9]{40}$/.test(check.commit_sha) &&
    installation.components[check.component]===check.commit_sha && scope.commit_sha===check.commit_sha;
  }
@@ -63,7 +69,8 @@ export async function applyCurrentCheck(call:CallTool,check:CurrentCheck,install
  const representative=members[0].id;
  const identity=check.tool ? {tool_revision:check.result.scope.deployment_revision,component_version:check.result.scope.component_version}
   : {commit_sha:check.commit_sha,...(check.result.scope.deployment_revision?.startsWith("DEV@sdk2:")?
-    {sdk_revision:check.result.scope.deployment_revision}:{})};
+    {sdk_revision:check.result.scope.deployment_revision}:check.result.scope.deployment_revision?.startsWith("DEV@telegram:")?
+    {probe_revision:check.result.scope.deployment_revision}:{})};
  const proofHash=createHash("sha256").update(canonical([check.check_id,check.component,check.environment,check.commit_sha??identity.tool_revision,check.result,members])).digest("hex");
  const result={...check.result,evidence:[...check.result.evidence,{source:currentCheckSource,
   observed_at:check.result.evidence[0].observed_at,fact:JSON.stringify({check_id:check.check_id,environment:check.environment,proof_hash:proofHash})}]};

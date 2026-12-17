@@ -7,6 +7,7 @@ import type {RemediationInput} from "./operator.js";
 import {Fault,RequestContentConflict,canonical,type Principal,type Observation,type ReportInput,type GetInput,type ListInput} from "./contracts.js";
 import {enqueueProcessing} from "./processing-store.js";
 import {assertReviewTransition,type Store} from "./domain.js";
+import {needsTelegramProbe} from "./telegram-input-probe.js";
 import {functionalScenario,reviewedScenario} from "./functional-review.js";
 import {currentCheckSource} from "./apply-current-check.js";
 import {lookupComponent,operationFamily,reportTarget} from "./current-review.js";
@@ -395,6 +396,10 @@ export function createStore(pool:Pool,options:Options) {
     const sdk=row.current_check.sdk_revision;
     if((sdk || result.scope.deployment_revision?.startsWith("DEV@sdk2:")) &&
        (sdk!==result.scope.deployment_revision || row.component_id!=="hermes"))throw new Fault("INVALID_ARGUMENT");
+    const probe=row.current_check.probe_revision;
+    if((probe || result.scope.deployment_revision?.startsWith("DEV@telegram:")) &&
+       (probe!==result.scope.deployment_revision || row.component_id!=="hermes" ||
+        !needsTelegramProbe(result.evidence[0]?.source)))throw new Fault("INVALID_ARGUMENT");
     const tool=row.current_check.tool_revision;
     if(tool && (result.scope.deployment_revision!==tool || result.scope.component_version!==row.current_check.component_version))
      throw new Fault("INVALID_ARGUMENT");
@@ -404,7 +409,9 @@ export function createStore(pool:Pool,options:Options) {
     const needsWitness=target==="mixed" || (target==="unspecified" && hint && hint!==seal?.environment);
     const targetBinding=row.current_check.target_binding;
     if(seal?.check_id!==row.batch_id || seal?.proof_hash!==row.current_check.proof_hash ||
-       !["DEV","RELEASE","PROD"].includes(seal.environment) || ((tool || sdk) && seal.environment!=="DEV") ||
+       !["DEV","RELEASE","PROD"].includes(seal.environment) || ((tool || sdk || probe) && seal.environment!=="DEV") ||
+       (!tool && !sdk && !probe && result.scope.deployment_revision!==undefined &&
+        result.scope.deployment_revision!==seal.environment+"@"+result.scope.commit_sha) ||
        (deployment && deployment!==seal.environment) ||
        (target!=="mixed" && target!=="unspecified" && target!==seal.environment) ||
        (targetBinding && (targetBinding!==digest([binding,digest(row.observation.operation)]) || !needsWitness)) ||
@@ -810,10 +817,11 @@ export function createStore(pool:Pool,options:Options) {
           ORDER BY i.created_at DESC,i.id DESC LIMIT 1),$5::uuid IS NULL)
       ORDER BY (SELECT max(i.finished_at) FROM diagnostics i WHERE i.case_id=c.id
         AND i.case_revision=c.revision AND i.state='failed') NULLS FIRST,
-        c.registered_at,c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED`,[installationId,p.installationInvestigator?null:p.ownerId,input.case_id??null,input.component??null,input.previous_investigation_id??null,input.expected_case_revision??null,input.current_check?.commit_sha??input.current_check?.tool_revision??null,input.current_check?.component_version??null,input.current_check?.sdk_revision??null,!!input.current_check?.target_binding]);
+        c.registered_at,c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED`,[installationId,p.installationInvestigator?null:p.ownerId,input.case_id??null,input.component??null,input.previous_investigation_id??null,input.expected_case_revision??null,input.current_check?.commit_sha??input.current_check?.tool_revision??null,input.current_check?.component_version??null,input.current_check?.sdk_revision??input.current_check?.probe_revision??null,!!input.current_check?.target_binding]);
     if (!selected.rowCount) return {state:"no_work"};
     const {id:caseId,owner_id:ownerId,revision,observation,registered_at} = selected.rows[0];
     if(input.current_check){
+     if(input.current_check.probe_revision && input.current_check.sdk_revision)throw new Fault("INVALID_ARGUMENT");
      if(input.current_check.target_binding){
       const expected=createHmac("sha256",cursorKey).update(canonical(["review-report",installationId,ownerId,caseId,revision,observation])).digest("hex");
       if(input.expected_case_revision!==revision || input.current_check.representative!==caseId ||

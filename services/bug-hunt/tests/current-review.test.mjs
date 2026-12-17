@@ -236,3 +236,12 @@ test('environment in the details restricts evidence without attributing a versio
  assert.equal(reportTarget({...o,title:'DEV',observed:'Ошибка',expected:'Получить ответ на PROD'}),'mixed');
  assert.equal(reviewLocation({...o,observed:'Нет ответа'}),undefined);
 });
+
+test('a receipt cannot name another deployment while keeping the same component SHA',async()=>{
+ for(const deployment_revision of ['RELEASE@'+version,'PROD@'+version,'DEV@'+'e'.repeat(40),'DEV@tool:other:'+'a'.repeat(64)]){
+  const check=proof(),w=worker();
+  check.result.scope.deployment_revision=deployment_revision;
+  await assert.rejects(applyCurrentCheck(w.call,check,manifest),/CURRENT_CHECK_INVALID/);
+  assert.equal(w.writes.length,0);
+ }
+});

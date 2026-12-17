@@ -326,13 +326,15 @@ test('one accepted Telegram package runs once, returns distinct operation eviden
  const receipt=verdict=>({verdict,description:'Проверка очереди',fact:verdict});
  const facts={[savedCommands]:receipt('expected_behavior'),[duplicateRecovery]:receipt('confirmed'),[delayedSnapshot]:receipt('fixed')};
  let count=0;
- const run=()=>executeFunctionalReviews(call,sets,installed,undefined,async()=>{count++;return facts;});
+ const generation={...installed,payloads:{hermes:'/opt/brai-components/dev/hermes/'+'1'.repeat(64)}};
+ const run=()=>executeFunctionalReviews(call,sets,generation,undefined,async()=>{count++;return facts;});
  assert.deepEqual(await run(),{executed:1,checked:4,completed:4,failed:0});
  assert.equal(count,1);
  assert.equal(new Set([...jobs.values()].map(j=>j.batch_id)).size,4);
  for(const row of rows){
   const {result}=findings.get(row.id);
   assert.equal(result.verdict,facts[row.scenario].verdict);
+  assert.match(result.scope.deployment_revision,/^DEV@telegram:[a-f0-9]{64}$/);
   assert.equal(result.evidence[0].source,row.scenario);
   assert.equal(result.evidence[0].fact,result.verdict);
  }

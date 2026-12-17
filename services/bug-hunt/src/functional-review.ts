@@ -14,7 +14,7 @@ import {admission,needsPlatform,platformRevision,checkOverlay,matchesOverlay,pla
 import {mixedJournal,dependencyScenario,checkDependencies,scenarioTool,checkMixedJournal} from "./operator-probe.js";
 import {checkAgentReadState,readStateScenario} from "./agent-read-probe.js";
 
-import {checkTelegramInputs,delayedSnapshot,duplicateRecovery,savedCommands} from "./telegram-input-probe.js";
+import {telegramRevision,checkTelegramInputs,delayedSnapshot,duplicateRecovery,savedCommands} from "./telegram-input-probe.js";
 
 const voice="hermes:telegram:prepared-voice-join";
 const readFailure="dialogues:mcp:readonly-unknown-outcome";
@@ -201,8 +201,9 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
     version={tool,scope:{component_version:receipt.version,deployment_revision:"DEV@tool:"+tool+":"+receipt.sha256}};
    }else{
     if(!set.current_commit||set.current_commit!==installed.components[set.component])continue;
-    const generation=needsPlatform(m.scenario)?platformRevision(installed):undefined;
-    if(needsPlatform(m.scenario)&&!generation){failed++;continue;}
+    const generation=needsPlatform(m.scenario)?platformRevision(installed):
+     telegramScenario(m.scenario)?telegramRevision(installed):undefined;
+    if((needsPlatform(m.scenario)||telegramScenario(m.scenario))&&!generation){failed++;continue;}
     version={commit_sha:set.current_commit,scope:{commit_sha:set.current_commit,...(generation?{deployment_revision:generation}:{})}};
    }
    seen.add(m.id);
@@ -224,7 +225,7 @@ export async function executeFunctionalReviews(call:CallTool,sets:ReviewSet[],in
      const prior=finding.result?.scope;
      const sameVersion=version.tool ? prior?.deployment_revision===version.scope.deployment_revision &&
       prior?.component_version===version.scope.component_version : prior?.commit_sha===version.commit_sha &&
-       (!needsPlatform(m.scenario)||prior?.deployment_revision===version.scope.deployment_revision);
+       (!version.scope.deployment_revision||prior?.deployment_revision===version.scope.deployment_revision);
      if(finding.applicability==="investigated"){
       if(finding.result?.verdict==="superseded")continue;
       if(!m.installed_at && finding.result?.verdict!=="insufficient_evidence" &&

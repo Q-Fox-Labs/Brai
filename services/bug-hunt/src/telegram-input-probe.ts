@@ -1,5 +1,6 @@
 // ABOUTME: Воспроизводит поведение очереди входящих сообщений на принятом коде Hermes.
 // ABOUTME: Вместо сети и личных профилей использует локальный транспорт и два синтетических журнала.
+import type {InstalledVersions} from "./current-review.js";
 import {execFile} from "node:child_process";
 import {createHash} from "node:crypto";
 import {promisify} from "node:util";
@@ -86,6 +87,18 @@ async def run():
         duplicate=await replay("hello",True),commands=[await replay("/commands"),await replay("/help")])
 print(json.dumps(asyncio.run(run())))
 `;
+
+export function needsTelegramProbe(scenario?:string) {
+ return scenario===delayedSnapshot||scenario===duplicateRecovery||scenario===savedCommands;
+}
+
+/** Версия проверки включает данные пакета, сценарий и алгоритм оценки его результатов. */
+export function telegramRevision(installed:InstalledVersions) {
+ const payload=installed.payloads?.hermes;
+ if(installed.environment!=="DEV" || !payload || !/^\/opt\/brai-components\/dev\/hermes\/[a-f0-9]{64}$/.test(payload))return;
+ return "DEV@telegram:"+createHash("sha256").update(JSON.stringify([payload,hashes,fixture,
+  delayedSnapshot,duplicateRecovery,savedCommands,checkTelegramInputs.toString()])).digest("hex");
+}
 
 export async function checkTelegramInputs(admission:Buffer,pump:Buffer) {
  const inputs=[admission,pump];
