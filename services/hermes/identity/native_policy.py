@@ -106,7 +106,7 @@ def install_managed_stt(path):
     provider = stt.get('providers', {}).get('brai_local_ai', {})
     if (stt.get('enabled') is True and stt.get('provider') == 'brai_local_ai'
             and provider.get('type') == 'command'):
-        from tools import transcription_tools
+        from speech.transcription import transcriber as transcription_tools
         from .audio_parts import PREPARE_TIMEOUT
         managed = deepcopy(stt)
         # AIDEV-NOTE: Внешний idle timeout должен покрывать декодирование
@@ -422,7 +422,8 @@ def install_project_worker_policy():
     from gateway.hooks import HookRegistry
     # Both skill_view and slash commands call expand_inline_shell in this module.
     skill_preprocessing.expand_inline_shell = lambda content, *_args, **_kwargs: content
-    HookRegistry.discover_and_load = HookRegistry._register_builtin_hooks
+    # В Hermes 1 этот метод загружает только исполняемые файлы из личного профиля.
+    HookRegistry.discover_and_load = lambda self: None
     # Existing scheduled scripts use the same call as manual runs and monitors.
     scheduler_script._run_job_script = lambda *_args, **_kwargs: (
         False, 'Запускайте личный скрипт через personal_project в поручении по расписанию.')
@@ -463,7 +464,7 @@ def install_executor_guard():
             return project_terminal(name, args, send, getattr(agent,'task_id',None))
         return bug_hunt_dispatch(bug_hunt_turn.get(),name,args,perform)
     def guarded_common(agent, state, ref, *, execute, scope_block, display_index,
-                       begin_execution, authorization_gate):
+                       begin_execution, authorization_gate, emit_tool_start=True):
         before = execution_grant(ref.name)
         if before is None or not arguments_permitted(ref.name,getattr(ref,'args',{}),before):
             state.blocked = True
@@ -490,7 +491,7 @@ def install_executor_guard():
         try:
             result = common(agent, state, ref, execute=guarded_execute, scope_block=scope_block,
                             display_index=display_index, begin_execution=begin_execution,
-                            authorization_gate=authorization_gate)
+                            authorization_gate=authorization_gate, emit_tool_start=emit_tool_start)
         except RevokedInvocation:
             state.blocked = True
             return changed

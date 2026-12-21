@@ -65,6 +65,93 @@ class NativeIdentityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(pending.values()), [first, other])
         self.assertEqual(first._brai_identity_inputs, [{'itemId': 'first'}, {'itemId': 'second'}])
 
+    async def test_queued_failure_cannot_overwrite_the_delivered_partial(self):
+        from gateway.config import Platform
+        from gateway.run import GatewayRunner
+        runner = object.__new__(GatewayRunner)
+        runner._record_room_silence_decision = AsyncMock()
+        runner._pop_post_delivery_callback = Mock(return_value=None)
+        runner._send_queued_final_text = AsyncMock(return_value=SimpleNamespace(success=True))
+        runner._is_intentional_silence = lambda *_: False
+        runner._run_agent_stream_confirmed_final_delivery = lambda *_a, **_kw: False
+        stream = SimpleNamespace(message_id='221', has_durably_delivered_text=lambda text: text == 'Уже показано')
+        adapter = SimpleNamespace(edit_message=AsyncMock(), extract_media=lambda text: ([], text))
+        ctx = SimpleNamespace(mute_notification_reply=False, session_key='s', stream_consumer_holder=[stream],
+            source=SimpleNamespace(platform=Platform.TELEGRAM, chat_id='42'), _status_thread_metadata={},
+            event_message_id='12', inbound_message_id='12', run_generation=1,
+            persist_user_display_kind='human', reply_expected=True)
+        result = dict(failed=True, failure_reason='timeout', brai_delivered_partial='Уже показано')
+        await runner._run_agent_deliver_first_response(ctx, adapter, result, result, None)
+        self.assertTrue(result['_brai_failure_notice_delivered'])
+        adapter.edit_message.assert_not_awaited()
+        runner._send_queued_final_text.assert_awaited_once()
+        text = runner._send_queued_final_text.await_args.args[2]
+        self.assertIn('вовремя', text)
+        self.assertNotIn('Уже показано', text)
+
+    async def test_album_keeps_names_before_merge(self):
+        from files import transport
+        from gateway.config import Platform
+        from gateway.platforms.event import MessageEvent
+        from gateway.session import SessionSource
+        from plugins.platforms.telegram import adapter as plugin
+        adapter = object.__new__(plugin.TelegramAdapter)
+        pending = {}
+        async def enqueue(instance, key, event):
+            instance._merge_into_pending(pending, key, event)
+        with (patch.dict(os.environ, BRAI_IDENTITY_MODE='telegram'), patch.dict('sys.modules', brai_files=transport),
+              patch.object(plugin, 'queue_media_group_event', enqueue)):
+            for number in (101, 102):
+                source = SessionSource(platform=Platform.TELEGRAM, chat_id='-1', chat_type='group',
+                                       user_id='11', thread_id='7')
+                raw = SimpleNamespace(media_group_id='album', document=SimpleNamespace(file_name=f'Имя {number}.png'))
+                event = MessageEvent(text='Фото', source=source, message_id=str(number), raw_message=raw,
+                                     media_urls=[f'/tmp/{number}.png'], media_types=['image/png'])
+                await adapter._queue_media_group_event('album', event)
+        combined, = pending.values()
+        self.assertEqual([item['filename'] for item in combined._brai_identity_inputs], ['Имя 101.png', 'Имя 102.png'])
+
+    async def test_photo_burst_uses_one_file_set_per_sender(self):
+        from files import transport
+        from gateway.config import Platform
+        from gateway.platforms.event import MessageEvent
+        from gateway.session import SessionSource
+        from plugins.platforms.telegram.adapter import TelegramAdapter
+        adapter = object.__new__(TelegramAdapter)
+        pending = adapter._pending_photo_batches = {}
+        raw = SimpleNamespace(media_group_id=None)
+        with patch.dict(os.environ, BRAI_IDENTITY_MODE='telegram'), patch.dict('sys.modules', brai_files=transport):
+            for number, sender in ((101, '11'), (102, '11'), (103, '22')):
+                source = SessionSource(platform=Platform.TELEGRAM, chat_id='-1', chat_type='group',
+                                       user_id=sender, thread_id='7')
+                event = MessageEvent(text='Фото', source=source, message_id=str(number),
+                                     media_urls=[f'/tmp/{number}.jpg'], media_types=['image/jpeg'])
+                key = transport.prepare_photo_batch(adapter, event, raw)
+                self.assertFalse(await transport.capture(adapter, event))
+                self.assertEqual(adapter._merge_into_pending(pending, key, event), key)
+        groups = [[item['groupId'] for item in ev._brai_identity_inputs] for ev in pending.values()]
+        self.assertEqual(groups, [['101', '101'], ['103']])
+
+    async def test_shared_ingress_keeps_ownership_of_text_before_photo(self):
+        from gateway.platforms.event import MessageType
+        from plugins.platforms.telegram.telegram_text_photo_pairing import claim_pending_text, absorb_claimed_text
+        for generation in (1, 2):
+            with self.subTest(generation=generation), patch.dict(os.environ, BRAI_IDENTITY_MODE='telegram'):
+                message = SimpleNamespace(photo=True, from_user=SimpleNamespace(id=7))
+                pending = SimpleNamespace(sender_id=lambda: '7', message_type=MessageType.TEXT, media_urls=[],
+                                          text='Вопрос', _brai_release_updates=[11], _brai_release_binding=(7, 1))
+                image = SimpleNamespace(text='Подпись', _brai_release_updates=[12],
+                                        _brai_release_binding=(7, generation))
+                task = Mock()
+                adapter = SimpleNamespace(_text_batch_key=lambda _: 'chat', _pending_text_batches={'chat': pending},
+                                          _pending_text_batch_tasks={'chat': task})
+                claim_pending_text(adapter, message, image)
+                absorb_claimed_text(adapter, message, image)
+                self.assertIs(adapter._pending_text_batches['chat'], pending)
+                self.assertFalse(hasattr(pending, '_photo_claim'))
+                self.assertEqual((image.text, image._brai_release_updates), ('Подпись', [12]))
+                task.cancel.assert_not_called()
+
     async def test_native_recovery_respects_the_worker_fence(self):
         from contextlib import nullcontext
         from gateway.run_runtime import recover_profile_native_sessions

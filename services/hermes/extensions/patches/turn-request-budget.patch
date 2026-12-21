@@ -1,339 +1,77 @@
-diff --git a/agent/relay_llm.py b/agent/relay_llm.py
---- a/agent/relay_llm.py
-+++ b/agent/relay_llm.py
-@@ -14,6 +14,7 @@
- from typing import Any
- 
- from agent import relay_runtime
-+from agent.brai_turn_budget import physical_callback, physical_async_callback
- 
- logger = logging.getLogger(__name__)
- 
-@@ -184,6 +185,10 @@
- ) -> Any:
-     """Run one non-streaming physical provider attempt through Relay.
-     ``session_id`` defaults to the inherited Hermes turn's session (unmanaged when there is none)."""
-+    # Codex primary delegates to run_codex_stream, whose inner seam owns the physical request.
-+    if not ((metadata or {}).get("api_mode") == "codex_responses"
-+            and not str((metadata or {}).get("call_role") or "").startswith("auxiliary:")):
-+        callback = physical_callback(callback, metadata)
-     attempt = _ManagedAttempt.resolve(session_id, request, metadata, name=name, model_name=model_name)
-     if attempt is None:
-         return callback(request)
-@@ -201,6 +206,7 @@
-     session_id: str | None = None, metadata: dict[str, Any] | None = None, defer_logical_completion: bool = False,
- ) -> Any:
-     """Async ``execute``."""
-+    callback = physical_async_callback(callback, metadata)
-     attempt = _ManagedAttempt.resolve(session_id, request, metadata, name=name, model_name=model_name)
-     if attempt is None:
-         return await callback(request)
-@@ -243,7 +249,7 @@
-     # Inside a managed callback (on the Relay session's loop) a nested ManagedLlmStream would be
-     # iterated synchronously on that loop, which asyncio forbids; the outer stream tracks this attempt.
-     if session_id is None or _has_running_event_loop():
--        return stream_factory(request)
-+        return physical_callback(stream_factory, metadata, streaming=True)(request)
-     managed = stream(
-         request, stream_factory, session_id=session_id, name=name, model_name=model_name,
-         finalizer=finalizer, metadata=metadata, defer_logical_completion=defer_logical_completion,
-@@ -322,7 +328,8 @@
-         auxiliary = str((metadata or {}).get("call_role") or "").startswith("auxiliary:")
-         self._logical_model_name, self._logical_provider_name = (model_name, name) if auxiliary else (None, None)
-         self._on_chunk, self._chunk_adapter, self._accept_chunk = on_chunk, chunk_adapter or _namespace, accept_chunk
--        self._stream_factory, self._on_stream_created, self._finalizer = stream_factory, on_stream_created, finalizer
-+        self._stream_factory = physical_callback(stream_factory, metadata, streaming=True)
-+        self._on_stream_created, self._finalizer = on_stream_created, finalizer
-         self._completed_response_predicate = completed_response_predicate
-         self._raw_chunks: list[tuple[Any, Any]] = []
-         self._prefetched_chunks: list[Any] = []
-@@ -490,6 +497,8 @@
-             if chunk is self or (self._accept_chunk is not None and not self._accept_chunk(chunk)):
-                 self._close(logical_outcome="cancelled")
-                 raise StopIteration
-+            if self._on_chunk is not None:
-+                self._on_chunk(_jsonable(chunk))
-             return chunk
- 
-         async def next_chunk() -> Any:
-diff --git a/agent/conversation_loop.py b/agent/conversation_loop.py
---- a/agent/conversation_loop.py
-+++ b/agent/conversation_loop.py
-@@ -37,6 +37,7 @@
- from agent.turn_context import PreflightCompressionTimedOut, build_turn_context
- from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
- from agent.turn_retry_state import TurnRetryState
-+from agent.brai_turn_budget import turn_budget, TurnRequestBudgetExhausted, confirmed_dialogues_final
- from agent.turn_scripted_prelude import Prelude, play_prelude
- # Phase helpers of the turn loop, bound at import so a source-tree swap cannot load a
- # skewed phase mid-turn.
-@@ -1517,6 +1518,19 @@
-         except InterruptedError:
-             if _run_phase(handle_api_interrupt, agent, s).action == "break":
-                 return None
-+        except TurnRequestBudgetExhausted as api_error:
-+            from agent.turn_api_call import stop_thinking_spinner
-+            from agent.turn_recovery import settle_delivered_partial, _with_delivered_partial
-+            s.thinking_spinner = stop_thinking_spinner(agent, s.thinking_spinner)
-+            s._request_budget_error = str(api_error)
-+            s._request_budget_reason = api_error.reason
-+            from agent.brai_turn_budget import failure_cause
-+            s._request_budget_cause, s._request_budget_status = failure_cause(api_error)
-+            s._request_budget_delivered = settle_delivered_partial(agent, s.messages, s.current_turn_user_idx)
-+            s.final_response, _ = _with_delivered_partial(
-+                s._request_budget_error, s._request_budget_error, s._request_budget_delivered)
-+            s.failed, s.response, s._turn_exit_reason = True, None, "request_budget_exhausted"
-+            return None
-         except Exception as api_error:
-             _ae = _run_phase(handle_api_error, agent, s, api_error=api_error)
-             if _ae.action == "return":
-@@ -1668,6 +1679,8 @@
-         early_result = _run_api_retry_loop(agent, s)
-         if early_result is not None:
-             return early_result
-+        if getattr(s, "_request_budget_error", None):
-+            break
- 
-         _rs = _run_phase(apply_retry_restarts, agent, s)
-         if _rs.action == "break":
-@@ -1683,5 +1696,13 @@
-             if _v.action == "break":
-                 break
-+            if s.assistant_message.tool_calls:
-+                ready = confirmed_dialogues_final(s.messages, s.current_turn_user_idx)
-+                if ready is not None:
-+                    # Квитанция finish уже закрепила точные байты финала. Следующий
-+                    # inference не нужен; обычный finalizer и transport сохраняются.
-+                    s.final_response, s.failed = ready, False
-+                    s._turn_exit_reason = "text_response(confirmed_dialogues_final)"
-+                    break
-             if _v.action == "continue":
-                 continue
-         except Exception as e:
-@@ -1699,6 +1712,20 @@
-         name: getattr(s, name)
-         for name in inspect.signature(finalize_turn).parameters if name != "agent"
-     })
-+    if getattr(s, "_request_budget_error", None):
-+        result.update(error=s._request_budget_error, completed=False, failed=True, partial=True)
-+        reason = getattr(s, "_request_budget_reason", "retry_budget")
-+        result["brai_original_error"] = "TurnRequestBudgetExhausted: " + reason
-+        cause = getattr(s, "_request_budget_cause", "")
-+        if cause:
-+            result["brai_original_error"] += "; cause=" + cause
-+        status = getattr(s, "_request_budget_status", None)
-+        if status is not None:
-+            result["brai_http_status"] = status
-+        if reason in {"partial_emitted", "deadline", "retry_limit"}:
-+            result["brai_failure_kind"] = {"partial_emitted": "stream_drop", "deadline": "timeout", "retry_limit": "retry_limit"}[reason]
-+        if s._request_budget_delivered:
-+            result["brai_delivered_partial"] = s._request_budget_delivered
-     if s._compression_timeout_exhausted:
-         # Reuse the gateway's context-recovery contract: transcript stays intact while
-         # future input can move to a clean session (#98722).
-@@ -1706,6 +1723,7 @@
-     return result
- 
- 
-+@turn_budget
- def run_conversation(
-     agent,
-     user_message: Any,
-diff --git a/agent/codex_runtime.py b/agent/codex_runtime.py
---- a/agent/codex_runtime.py
-+++ b/agent/codex_runtime.py
-@@ -955,6 +955,8 @@
-         done_item = _event_field(event, "item")
-         if done_item is None:
-             return
-+        if "function_call" in str(_event_field(done_item, "type", "")):
-+            self.has_tool_calls = True
-         self.output_items.append(done_item)
-         # Reuse the announced position when known (fresh tail sequence for unannounced items); the .done
-         # event's own output_index wins over the announced one.
-@@ -1039,9 +1041,11 @@
-         # per-item done events on a successful completion.
-         if self.pending_function_calls and self.saw_response_completed:
-             output = self._settled_output()
--        # No terminal frame AND no usable content = truncated / rejected stream.
--        if not self.saw_terminal and not output:
-+        # Без terminal нельзя объявлять текст завершённым или запускать tool calls.
-+        if not self.saw_terminal:
-             raise RuntimeError("Codex Responses stream did not emit a terminal response")
-+        if self.has_tool_calls and not self.saw_response_completed:
-+            raise RuntimeError("Codex Responses tool calls require a completed response")
-         return SimpleNamespace(
-             output=output, output_text="".join(self.text_deltas), usage=self.terminal_usage, status=self.terminal_status,
-             id=self.terminal_response_id, model=self.model, incomplete_details=self.terminal_incomplete_details,
-@@ -1053,8 +1057,8 @@
-     on_first_delta=None, on_event=None, interrupt_check=None,
- ) -> SimpleNamespace:
-     """Consume a Codex Responses SSE stream into a Response-shaped ``SimpleNamespace`` (see
--    :class:`_CodexResponseAssembler`; ``status`` is ``completed`` when the stream ended with content but no
--    terminal frame; ``model`` comes from kwargs).
-+    :class:`_CodexResponseAssembler`; terminal frame is required, and partial tool calls are rejected;
-+    ``model`` comes from kwargs).
- 
-     Callbacks: ``on_text_delta`` per output_text delta, suppressed once a function_call is seen;
-     ``on_reasoning_delta`` for reasoning and ``phase=analysis`` deltas (also commentary without a commentary
-@@ -1072,7 +1076,9 @@
-                 raise  # watchdog / cancellation control flow must propagate
-             except Exception:
-                 logger.debug("Codex stream on_event hook raised", exc_info=True)
--        if (interrupt_check is not None and interrupt_check()) or assembler.feed(event):
-+        if interrupt_check is not None and interrupt_check():
-+            raise InterruptedError("Agent interrupted before Codex stream completion")
-+        if assembler.feed(event):
-             break
-     return assembler.result()
- 
-diff --git a/agent/context_compressor.py b/agent/context_compressor.py
---- a/agent/context_compressor.py
-+++ b/agent/context_compressor.py
-@@ -757,7 +757,7 @@
-         # APIResponseValidationError "expecting value"; treat as transient.
-         json_decode=isinstance(e, json.JSONDecodeError) or "expecting value" in err,
-         # httpx premature-close errors are transient; treat like a timeout, not a 60s cooldown.
--        streaming_closed=_is_connection_error(e) and not stall,
-+        streaming_closed=(_is_connection_error(e) or isinstance(e, (ConnectionError, TimeoutError))) and not stall,
-         # HTTP 200 with empty body from a degraded provider, plus the sibling "no usable response"
-         # shapes from _validate_llm_response.
-         empty_content=isinstance(e, RuntimeError) and any(
-@@ -4281,6 +4281,11 @@
-         from agent.conversation_compression import _raise_if_stale_attempt
- 
-         _raise_if_stale_attempt(self)
-+        from agent.brai_turn_budget import TurnRequestBudgetExhausted
-+        if isinstance(e, TurnRequestBudgetExhausted):
-+            self._last_summary_network_failure = True
-+            self._last_summary_error = "Обработка запроса прервана; история сохранена."
-+            return None
-         # Only a genuine no-provider RuntimeError gets the long cooldown; empty/invalid-response
-         # RuntimeErrors are transient and must get the main-model retry below first.
-         # ``call_llm`` raises ``RuntimeError`` for two very different cases: 1. 2. An empty/invalid response
-@@ -5481,6 +5486,7 @@
-         self._last_summary_dropped_count = n_dropped
-         self._last_summary_fallback_used = True
-         telemetry["fallback_used"] = True
-+        telemetry["degraded"] = True
-         # Feasibility skip is deliberate, not aux-model breakage — keep the telemetry class distinct.
-         # An escalated overload outranks the aux->main retry's earlier aux_model_fallback label.
-         telemetry["failure_class"] = "summary_overload_degraded" if self._last_summary_overload_degraded else (
-@@ -5491,6 +5497,7 @@
-             # A stale error from an earlier failure must not be embedded in a feasibility-skip fallback.
-             reason=None if feasibility_skip else self._last_summary_error,
-         )
-+        summary = "[DEGRADED CONTEXT: deterministic recovery anchors, not a model summary.]\n" + summary
-         # The fallback row replaces the older handoff in the transcript, and the next compaction drops
-         # handoff rows from its window as "already folded into _previous_summary". Publish it like a
-         # real summary so its anchors reach the next summarizer instead of the stale in-memory one.
-diff --git a/agent/chat_completion_helpers.py b/agent/chat_completion_helpers.py
---- a/agent/chat_completion_helpers.py
-+++ b/agent/chat_completion_helpers.py
-@@ -26,6 +26,7 @@
- from types import SimpleNamespace
- from typing import Any, Dict, Optional
+diff --git a/agent/auxiliary_client.py b/agent/auxiliary_client.py
+--- a/agent/auxiliary_client.py
++++ b/agent/auxiliary_client.py
+@@ -430,9 +430,9 @@
+ def aux_stream_deadline(deadline: float | Callable[[], float | None] | None):
+     """Publish the host's absolute ``time.monotonic()`` deadline to the stream consumer.
 
-+from agent.brai_turn_budget import turn_budget
- from hermes_cli.timeouts import get_provider_request_timeout, get_provider_stale_timeout
- from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
- from agent.error_classifier import (
-@@ -2253,7 +2254,13 @@ def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
-         # Route through the same seam as normal Codex turns: a direct _run_codex_stream
-         # bypasses the stale/TTFB watchdogs, interrupt handling and client cleanup, so an
-         # unattended cron summary could wedge forever (#70943).
--        return _summary_text(agent, agent._interruptible_api_call(codex_kwargs))
-+        # AIDEV-NOTE: Codex берёт ID для watchdog и Relay из самого агента.
-+        previous_request_id = getattr(agent, "_current_api_request_id", "")
-+        agent._current_api_request_id = api_request_id
-+        try:
-+            return _summary_text(agent, agent._interruptible_api_call(codex_kwargs))
-+        finally:
-+            agent._current_api_request_id = previous_request_id
-     return _attempt
+-    ``None`` is a passthrough; re-entrant-safe. Host->worker return leg of the progress hook:
+-    without it the isolated provider daemon streams to its own ceiling after the host stopped
+-    waiting, billing a summary the commit fence refuses.
++    ``None`` очищает унаследованный срок для вызова, у которого нет своего.
++    Если срок задан, рабочий поток прекращает чтение после завершения ожидания
++    владельцем сжатия.
 
-
-@@ -2293,6 +2300,7 @@ def _chat_summary_attempt(agent, api_messages: list, api_request_id: str):
- _SUMMARY_ATTEMPT_BUILDERS = {"codex_responses": _codex_summary_attempt, "anthropic_messages": _anthropic_summary_attempt}
-
-
-+@turn_budget
- def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
-     """Request a summary when max iterations are reached. Returns the final response text."""
-     warning = f"⚠️  Reached maximum iterations ({agent.max_iterations}). Requesting summary..."
-diff --git a/agent/chat_completion_nonstream.py b/agent/chat_completion_nonstream.py
---- a/agent/chat_completion_nonstream.py
-+++ b/agent/chat_completion_nonstream.py
-@@ -27,6 +27,19 @@
-         self.codex_token = object() if agent.api_mode == "codex_responses" else None
-         self.codex_retired = False
-         self.wd = h._resolve_nonstream_watchdogs(agent, api_kwargs)
+     ``8207862212`` releases the compression OWNER when the fence is cancelled, but the isolated provider
+     daemon (:func:`_run_protected_sync_provider_call`) that holds the socket keeps streaming to its own
+@@ -441,7 +441,7 @@
+     session that compression never managed to shrink. See #99692.
+     """
+     previous = getattr(_aux_stream_deadline, "value", None)
+-    _aux_stream_deadline.value = deadline if isinstance(deadline, (int, float)) or callable(deadline) else previous
++    _aux_stream_deadline.value = deadline if isinstance(deadline, (int, float)) or callable(deadline) else None
+     try:
+         yield
+     finally:
+@@ -1125,6 +1125,11 @@
+         host_deadline = _current_aux_stream_deadline()
+         if isinstance(host_deadline, (int, float)) and host_deadline < self.hard_deadline:
+             self.hard_deadline = float(host_deadline)
 +        from agent.brai_turn_budget import validate_client_timeouts
-+        wire_timeout = api_kwargs.get("timeout")
-+        if wire_timeout is None:
-+            wire_timeout = agent._resolved_api_call_timeout()
-+        idle = self.wd.idle_timeout if self.wd.idle_enabled else float("inf")
-+        pre_progress = (self.wd.progress_timeout
-+                        if self.wd.idle_requires_progress and self.wd.progress_timeout > 0 else idle)
-+        validate_client_timeouts(wire_timeout, {
-+            "first_event": min(self.wd.stale_timeout,
-+                               self.wd.ttfb_timeout if self.wd.ttfb_enabled else float("inf")),
-+            "first_progress": min(self.wd.stale_timeout, pre_progress),
-+            "idle": min(self.wd.stale_timeout, idle),
-+        }, operation="primary", request_id=str(getattr(agent, "_current_api_request_id", "") or ""))
-         self.codex_watchdog_state = (
-             h.SimpleNamespace(
-                 token=self.codex_token,
-@@ -39,6 +52,9 @@
-             if self.codex_token is not None
-             else None
-         )
-+        from agent.brai_turn_budget import logical_deadline
-+        self.logical_deadline = logical_deadline(
-+            self.wd.stale_timeout, request_id=str(getattr(agent, "_current_api_request_id", "") or ""))
-         self.call_start = h.time.time()
-         self.wait_notice_started_ts = None
-         self.wait_notice = wn.WaitNoticeState()
-@@ -270,6 +286,11 @@
-         raise InterruptedError("Agent interrupted during API call")
- 
-     def run(self):
-+        from agent.brai_turn_budget import TurnRequestBudgetExhausted
-+        if h.time.monotonic() >= self.logical_deadline:
-+            raise TurnRequestBudgetExhausted(
-+                "Истёк срок исходного запроса; история сохранена.", reason="deadline",
-+                request_id=str(getattr(self.agent, "_current_api_request_id", "") or ""))
-         agent, wd = self.agent, self.wd
-         if wd.codex:
-             # Reset before the worker starts so a marker left over from a previous
-@@ -306,7 +327,7 @@
-                     and idle_elapsed > wd.idle_timeout):
-                 self._idle_kill(idle_elapsed)
-                 break
--            if elapsed > wd.stale_timeout:
-+            if h.time.monotonic() >= self.logical_deadline or elapsed > wd.stale_timeout:
-                 self._stale_kill(elapsed)
-                 break
-             if agent._interrupt_requested:
-diff --git a/agent/conversation_compression.py b/agent/conversation_compression.py
---- a/agent/conversation_compression.py
-+++ b/agent/conversation_compression.py
-@@ -495,7 +495,8 @@
-         seconds = float(seconds)
-         if seconds <= 0:
-             raise ValueError("total compression ceiling must be positive")
--        self._deadline = time.monotonic() + seconds
-+        deadline = time.monotonic() + seconds
-+        self._deadline = deadline if self._deadline is None else min(self._deadline, deadline)
++        validate_client_timeouts(total_timeout, {
++            "first_progress": min(self.no_progress_timeout, self.hard_deadline - self._start),
++            "idle": min(self.no_progress_timeout, self.hard_deadline - self._start),
++        }, operation="compression")
+         self._deadline_lock = threading.Lock()
+         self._progress_deadline = self._start + self.no_progress_timeout
+         self.saw_content = threading.Event()
+@@ -7680,6 +7685,9 @@
+     strips → Nous heal/refresh → credential refresh/pool rotation → provider fallback.
+     Each rung returns a response, narrows ``first_err`` and falls through, or re-raises.
+     Raises the narrowed ``first_err`` when exhausted (after evicting a connection-poisoned client)."""
++    from agent.brai_turn_budget import TurnRequestBudgetExhausted
++    if isinstance(first_err, TurnRequestBudgetExhausted):
++        raise first_err
+     tag = " (async)" if async_mode else ""
+     route = _LadderRoute(
+         client, task, tag, async_mode, base_info, resolved_provider, resolved_model,
+@@ -7728,6 +7736,10 @@
+         except StopIteration as stop:
+             return stop.value
+         value, exc = _outcome(time.sleep, step.args[0]) if step.kind == "wait" else _outcome(perform, step)
++        if exc is not None:
++            from agent.brai_turn_budget import TurnRequestBudgetExhausted
++            if isinstance(exc, TurnRequestBudgetExhausted):
++                raise exc
+         resume, value = (ladder.send, value) if exc is None else (ladder.throw, exc)
 
-     def touch_progress(self) -> None:
-         """Record forward progress (a streamed token); a bare float store is atomic, so no lock."""
+
+@@ -7741,6 +7753,10 @@
+         except StopIteration as stop:
+             return stop.value
+         value, exc = await _aoutcome(asyncio.sleep(step.args[0]) if step.kind == "wait" else perform(step))
++        if exc is not None:
++            from agent.brai_turn_budget import TurnRequestBudgetExhausted
++            if isinstance(exc, TurnRequestBudgetExhausted):
++                raise exc
+         resume, value = (ladder.send, value) if exc is None else (ladder.throw, exc)
+
+
 diff --git a/agent/brai_turn_budget.py b/agent/brai_turn_budget.py
 new file mode 100644
-index 0000000..ee2ae9c
 --- /dev/null
 +++ b/agent/brai_turn_budget.py
-@@ -0,0 +1,406 @@
+@@ -0,0 +1,442 @@
 +# ABOUTME: Наблюдает попытки запроса и защищает видимый ответ от повтора.
 +# ABOUTME: Хранит только техническое состояние; текст запросов и ответов не журналирует.
 +"""Наблюдение попыток и защита от повтора видимого ответа."""
@@ -444,6 +182,8 @@ index 0000000..ee2ae9c
 +        self.terminal = False
 +        self.stage = "connect"
 +        self.message_phase = None
++        self.message_phases = {}
++        self.commentary_has_text = False
 +        self.last_event = "none"
 +
 +    def record(self, stage):
@@ -474,17 +214,31 @@ index 0000000..ee2ae9c
 +            if kind == "response.output_item.added":
 +                item = _field(event, "item", {})
 +                phase = _field(item, "phase") if _field(item, "type") == "message" else None
++                phase = phase.strip().lower() if isinstance(phase, str) else None
 +                self.message_phase = phase if phase in ("analysis", "commentary", "final_answer", "final") else None
++                item_id = str(_field(item, "id", ""))
++                if item_id and _field(item, "type") == "message":
++                    self.message_phases[item_id] = self.message_phase
++                if self.message_phase == "commentary":
++                    self.commentary_has_text = False
 +            visible = self.lane == "primary"
 +            if visible and kind in {"response.output_text.delta", "response.text.delta",
-+                        "response.refusal.delta"} and delta and self.message_phase not in {"analysis", "commentary"}:
-+                self.emitted = True
++                                    "response.refusal.delta"} and delta:
++                # Hermes может чередовать фрагменты разных сообщений в одном потоке.
++                phase = self.message_phases.get(str(_field(event, "item_id", "") or ""), self.message_phase)
++                if phase == "commentary":
++                    if isinstance(delta, str) and delta.strip():
++                        self.commentary_has_text = True
++                elif phase != "analysis":
++                    self.emitted = True
 +            if visible and kind == "response.output_item.done":
 +                item = _field(event, "item", {})
-+                if _field(item, "type") == "message" and _field(item, "phase") == "commentary":
-+                    if any(_field(part, "type") == "output_text" and _field(part, "text")
-+                           for part in (_field(item, "content", []) or [])):
++                if str(_field(item, "phase") or "").strip().lower() == "commentary":
++                    if self.commentary_has_text or any(
++                            _field(part, "type") == "output_text" and str(_field(part, "text") or "").strip()
++                            for part in (_field(item, "content", []) or [])):
 +                        self.emitted = True
++                    self.commentary_has_text = False
 +            choices = _field(event, "choices", []) or []
 +            if visible and any(_field(_field(choice, "delta", {}), "content") for choice in choices):
 +                self.emitted = True
@@ -513,6 +267,26 @@ index 0000000..ee2ae9c
 +                    reason="partial_emitted",
 +                    request_id=self.request_id, budget=self.budget,
 +                )
++
++
++def protect_delivered(error, request_id):
++    """Остановить повтор до сброса счётчика текста при новом запросе."""
++    if isinstance(error, TurnRequestBudgetExhausted):
++        return error
++    budget = _current.get()
++    if budget is None:
++        return None
++    with budget.lock:
++        attempt = budget.lanes.get("primary")
++        if attempt is None or (attempt.finished and not attempt.failed and request_id
++                               and attempt.request_id != request_id):
++            return None
++        try:
++            attempt.check_retry()
++        except TurnRequestBudgetExhausted as stop:
++            stop.__cause__ = error
++            return stop
++    return None
 +
 +
 +def _field(value, name, default=None):
@@ -740,68 +514,351 @@ index 0000000..ee2ae9c
 +        finally:
 +            _current.reset(token)
 +    return invoke
-diff --git a/agent/auxiliary_client.py b/agent/auxiliary_client.py
---- a/agent/auxiliary_client.py
-+++ b/agent/auxiliary_client.py
-@@ -419,7 +419,7 @@
- def aux_stream_deadline(deadline: Optional[float]):
-     """Publish the host's absolute ``time.monotonic()`` deadline to the stream consumer.
+diff --git a/agent/chat_completion_helpers.py b/agent/chat_completion_helpers.py
+--- a/agent/chat_completion_helpers.py
++++ b/agent/chat_completion_helpers.py
+@@ -25,6 +25,7 @@
+ from types import SimpleNamespace
+ from typing import Any, Dict, Optional
 
--    ``None`` is a passthrough; re-entrant-safe. Host->worker return leg of the progress hook:
--    without it the isolated provider daemon streams to its own ceiling after the host stopped
--    waiting, billing a summary the commit fence refuses.
-+    ``None`` очищает унаследованный срок для вызова, у которого нет своего.
-+    Если срок задан, рабочий поток прекращает чтение после завершения ожидания
-+    владельцем сжатия.
++from agent.brai_turn_budget import turn_budget
+ from hermes_cli.timeouts import get_provider_request_timeout, get_provider_stale_timeout
+ from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
+ from agent.error_classifier import (
+@@ -2138,7 +2139,13 @@
+         # Route through the same seam as normal Codex turns: a direct _run_codex_stream
+         # bypasses the stale/TTFB watchdogs, interrupt handling and client cleanup, so an
+         # unattended cron summary could wedge forever (#70943).
+-        return _summary_text(agent, agent._interruptible_api_call(codex_kwargs))
++        # AIDEV-NOTE: Codex берёт ID для watchdog и Relay из самого агента.
++        previous_request_id = getattr(agent, "_current_api_request_id", "")
++        agent._current_api_request_id = api_request_id
++        try:
++            return _summary_text(agent, agent._interruptible_api_call(codex_kwargs))
++        finally:
++            agent._current_api_request_id = previous_request_id
+     return _attempt
 
-@@ -430,7 +430,7 @@
-     session that compression never managed to shrink. See #99692.
-     """
-     previous = getattr(_aux_stream_deadline, "value", None)
--    _aux_stream_deadline.value = deadline if isinstance(deadline, (int, float)) else previous
-+    _aux_stream_deadline.value = deadline if isinstance(deadline, (int, float)) else None
-     try:
-         yield
-     finally:
-@@ -1196,6 +1196,11 @@
-         host_deadline = _current_aux_stream_deadline()
-         if isinstance(host_deadline, (int, float)) and host_deadline < self.hard_deadline:
-             self.hard_deadline = float(host_deadline)
+
+@@ -2170,6 +2177,7 @@
+ _SUMMARY_ATTEMPT_BUILDERS = {"codex_responses": _codex_summary_attempt}
+
+
++@turn_budget
+ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
+     """Request a summary when max iterations are reached. Returns the final response text."""
+     warning = f"⚠️  Reached maximum iterations ({agent.max_iterations}). Requesting summary..."
+diff --git a/agent/chat_completion_nonstream.py b/agent/chat_completion_nonstream.py
+--- a/agent/chat_completion_nonstream.py
++++ b/agent/chat_completion_nonstream.py
+@@ -27,6 +27,19 @@
+         self.codex_token = object() if agent.api_mode == "codex_responses" else None
+         self.codex_retired = False
+         self.wd = h._resolve_nonstream_watchdogs(agent, api_kwargs)
 +        from agent.brai_turn_budget import validate_client_timeouts
-+        validate_client_timeouts(total_timeout, {
-+            "first_progress": min(self.no_progress_timeout, self.hard_deadline - self._start),
-+            "idle": min(self.no_progress_timeout, self.hard_deadline - self._start),
-+        }, operation="compression")
-         self._deadline_lock = threading.Lock()
-         self._progress_deadline = self._start + self.no_progress_timeout
-         self.saw_content = threading.Event()
-@@ -7967,6 +7972,9 @@
-     strips → Nous heal/refresh → credential refresh/pool rotation → provider fallback.
-     Each rung returns a response, narrows ``first_err`` and falls through, or re-raises.
-     Raises the narrowed ``first_err`` when exhausted (after evicting a connection-poisoned client)."""
-+    from agent.brai_turn_budget import TurnRequestBudgetExhausted
-+    if isinstance(first_err, TurnRequestBudgetExhausted):
-+        raise first_err
-     tag = " (async)" if async_mode else ""
-     route = _LadderRoute(
-         client, task, tag, async_mode, base_info, resolved_provider, resolved_model,
-@@ -8012,6 +8020,9 @@
-             try:
-                 result = perform(step)
-             except Exception as exc:
-+                from agent.brai_turn_budget import TurnRequestBudgetExhausted
-+                if isinstance(exc, TurnRequestBudgetExhausted):
-+                    raise
-                 step = ladder.throw(exc)
-             else:
-                 step = ladder.send(result)
-@@ -8027,6 +8038,9 @@
-             try:
-                 result = await perform(step)
-             except Exception as exc:
-+                from agent.brai_turn_budget import TurnRequestBudgetExhausted
-+                if isinstance(exc, TurnRequestBudgetExhausted):
-+                    raise
-                 step = ladder.throw(exc)
-             else:
-                 step = ladder.send(result)
++        wire_timeout = api_kwargs.get("timeout")
++        if wire_timeout is None:
++            wire_timeout = agent._resolved_api_call_timeout()
++        idle = self.wd.idle_timeout if self.wd.idle_enabled else float("inf")
++        pre_progress = (self.wd.progress_timeout
++                        if self.wd.idle_requires_progress and self.wd.progress_timeout > 0 else idle)
++        validate_client_timeouts(wire_timeout, {
++            "first_event": min(self.wd.stale_timeout,
++                               self.wd.ttfb_timeout if self.wd.ttfb_enabled else float("inf")),
++            "first_progress": min(self.wd.stale_timeout, pre_progress),
++            "idle": min(self.wd.stale_timeout, idle),
++        }, operation="primary", request_id=str(getattr(agent, "_current_api_request_id", "") or ""))
+         self.codex_watchdog_state = (
+             h.SimpleNamespace(
+                 token=self.codex_token,
+@@ -39,6 +52,9 @@
+             if self.codex_token is not None
+             else None
+         )
++        from agent.brai_turn_budget import logical_deadline
++        self.logical_deadline = logical_deadline(
++            self.wd.stale_timeout, request_id=str(getattr(agent, "_current_api_request_id", "") or ""))
+         self.call_start = h.time.time()
+         self.wait_notice_started_ts = None
+         self.wait_notice = wn.WaitNoticeState()
+@@ -270,6 +286,11 @@
+         raise InterruptedError("Agent interrupted during API call")
+
+     def run(self):
++        from agent.brai_turn_budget import TurnRequestBudgetExhausted
++        if h.time.monotonic() >= self.logical_deadline:
++            raise TurnRequestBudgetExhausted(
++                "Истёк срок исходного запроса; история сохранена.", reason="deadline",
++                request_id=str(getattr(self.agent, "_current_api_request_id", "") or ""))
+         agent, wd = self.agent, self.wd
+         if wd.codex and self.codex_watchdog_state is not None:
+             # Reset before the worker starts so a marker left over from a previous
+@@ -306,7 +327,7 @@
+                     and idle_elapsed > wd.idle_timeout):
+                 self._idle_kill(idle_elapsed)
+                 break
+-            if elapsed > wd.stale_timeout:
++            if h.time.monotonic() >= self.logical_deadline or elapsed > wd.stale_timeout:
+                 self._stale_kill(elapsed)
+                 break
+             if agent._interrupt_requested:
+diff --git a/agent/codex_runtime.py b/agent/codex_runtime.py
+--- a/agent/codex_runtime.py
++++ b/agent/codex_runtime.py
+@@ -1081,6 +1081,8 @@
+         done_item = _event_field(event, "item")
+         if done_item is None:
+             return
++        if "function_call" in str(_event_field(done_item, "type", "")):
++            self.has_tool_calls = True
+         self.output_items.append(done_item)
+         # Reuse the announced position when known (fresh tail sequence for unannounced items); the .done
+         # event's own output_index wins over the announced one.
+@@ -1201,9 +1203,11 @@
+             first_call = next((i for i, item in enumerate(output)
+                                if "function_call" in str(_event_field(item, "type", ""))), len(output))
+             output.insert(first_call, message)
+-        # No terminal frame AND no usable content = truncated / rejected stream.
+-        if not self.saw_terminal and not output:
++        # Без terminal нельзя объявлять текст завершённым или запускать tool calls.
++        if not self.saw_terminal:
+             raise RuntimeError("Codex Responses stream did not emit a terminal response")
++        if self.has_tool_calls and not self.saw_response_completed:
++            raise RuntimeError("Codex Responses tool calls require a completed response")
+         return SimpleNamespace(
+             output=output, output_text="".join(self.text_deltas), usage=self.terminal_usage, status=self.terminal_status,
+             id=self.terminal_response_id, model=self.model, incomplete_details=self.terminal_incomplete_details,
+@@ -1215,8 +1219,8 @@
+     on_first_delta=None, on_event=None, interrupt_check=None,
+ ) -> SimpleNamespace:
+     """Consume a Codex Responses SSE stream into a Response-shaped ``SimpleNamespace`` (see
+-    :class:`_CodexResponseAssembler`; ``status`` is ``completed`` when the stream ended with content but no
+-    terminal frame; ``model`` comes from kwargs).
++    :class:`_CodexResponseAssembler`; terminal frame is required, and partial tool calls are rejected;
++    ``model`` comes from kwargs).
+
+     Callbacks: ``on_text_delta`` per output_text delta, suppressed once a function_call is seen;
+     ``on_reasoning_delta`` for reasoning and ``phase=analysis`` deltas (also commentary without a commentary
+@@ -1234,7 +1238,9 @@
+                 raise  # watchdog / cancellation control flow must propagate
+             except Exception:
+                 logger.debug("Codex stream on_event hook raised", exc_info=True)
+-        if (interrupt_check is not None and interrupt_check()) or assembler.feed(event):
++        if interrupt_check is not None and interrupt_check():
++            raise InterruptedError("Agent interrupted before Codex stream completion")
++        if assembler.feed(event):
+             break
+     return assembler.result()
+
+diff --git a/agent/context_compressor.py b/agent/context_compressor.py
+--- a/agent/context_compressor.py
++++ b/agent/context_compressor.py
+@@ -576,7 +576,9 @@
+         # APIResponseValidationError "expecting value"; treat as transient.
+         json_decode=isinstance(e, json.JSONDecodeError) or "expecting value" in err,
+         # Premature-close / dead-network errors (a TLS certificate failure too): short cooldown, then abort.
+-        streaming_closed=(verdict.reason is FailoverReason.ssl_cert_verification or bool(verdict.error_context.get("transport"))) and not stall,
++        streaming_closed=(verdict.reason is FailoverReason.ssl_cert_verification
++                          or bool(verdict.error_context.get("transport"))
++                          or isinstance(e, (ConnectionError, TimeoutError))) and not stall,
+         # HTTP 200 with empty body from a degraded provider, the sibling "no usable response" shapes from
+         # _validate_llm_response, and Gemini's prompt block of the summary request (once empty content).
+         empty_content=getattr(e, "code", None) == "gemini_prompt_blocked" or (isinstance(e, RuntimeError) and any(
+@@ -3667,6 +3669,11 @@
+         _raise_if_stale_attempt(self)
+         # Clear any prior server-error abort before recording this fresh attempt (cooldown bypasses this).
+         self._last_summary_server_failure = False
++        from agent.brai_turn_budget import TurnRequestBudgetExhausted
++        if isinstance(e, TurnRequestBudgetExhausted):
++            self._last_summary_network_failure = True
++            self._last_summary_error = "Обработка запроса прервана; история сохранена."
++            return None
+         # Only a genuine no-provider RuntimeError gets the long cooldown; empty/invalid-response
+         # RuntimeErrors are transient and must get the main-model retry below first (#11978, #11914).
+         if isinstance(e, RuntimeError) and "no llm provider configured" in str(e).lower():
+@@ -4672,6 +4679,7 @@
+         self._last_summary_dropped_count = n_dropped
+         self._last_summary_fallback_used = True
+         telemetry["fallback_used"] = True
++        telemetry["degraded"] = True
+         # Feasibility skip is deliberate, not aux-model breakage — keep the telemetry class distinct.
+         # An escalated overload outranks the aux->main retry's earlier aux_model_fallback label.
+         telemetry["failure_class"] = "summary_overload_degraded" if self._last_summary_overload_degraded else (
+@@ -4682,6 +4690,7 @@
+             # A stale error from an earlier failure must not be embedded in a feasibility-skip fallback.
+             reason=None if feasibility_skip else self._last_summary_error,
+         )
++        summary = "[DEGRADED CONTEXT: deterministic recovery anchors, not a model summary.]\n" + summary
+         # The fallback row replaces the older handoff in the transcript, and the next compaction drops
+         # handoff rows from its window as "already folded into _previous_summary". Publish it like a
+         # real summary so its anchors reach the next summarizer instead of the stale in-memory one.
+diff --git a/agent/conversation_compression.py b/agent/conversation_compression.py
+--- a/agent/conversation_compression.py
++++ b/agent/conversation_compression.py
+@@ -449,7 +449,8 @@
+         seconds = float(seconds)
+         if seconds <= 0:
+             raise ValueError("total compression ceiling must be positive")
+-        self._deadline = self._capped(time.monotonic() + seconds)
++        deadline = self._capped(time.monotonic() + seconds)
++        self._deadline = deadline if self._deadline is None else min(self._deadline, deadline)
+
+     def set_precommit_deadline_monotonic(self, deadline: float) -> None:
+         """Arm one absolute pre-commit deadline shared across route attempts (primary + stall retry)."""
+diff --git a/agent/conversation_loop.py b/agent/conversation_loop.py
+--- a/agent/conversation_loop.py
++++ b/agent/conversation_loop.py
+@@ -40,6 +40,7 @@
+ from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
+ from hermes_cli.plugins_dispatch import held_stream_transforms
+ from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
++from agent.brai_turn_budget import turn_budget, confirmed_dialogues_final
+ from agent.turn_scripted_prelude import Prelude, play_prelude
+ # Phase helpers of the turn loop, bound at import so a source-tree swap cannot load a
+ # skewed phase mid-turn.
+@@ -1601,12 +1602,28 @@
+         except InterruptedError:
+             if _run_phase(handle_api_interrupt, agent, s).action == "break":
+                 return None
+-        except Exception as api_error:
+-            _ae = _run_phase(handle_api_error, agent, s, api_error=api_error)
+-            if _ae.action == "return":
+-                return _ae.result
+-            if _ae.action == "break":
+-                return None
++        except Exception as error:
++            from agent.brai_turn_budget import protect_delivered
++            api_error = protect_delivered(error, getattr(s, "api_request_id", None))
++            if api_error is None:
++                _ae = _run_phase(handle_api_error, agent, s, api_error=error)
++                if _ae.action == "return":
++                    return _ae.result
++                if _ae.action == "break":
++                    return None
++                continue
++            from agent.turn_api_call import stop_thinking_spinner
++            from agent.turn_recovery import settle_delivered_partial, _with_delivered_partial
++            s.thinking_spinner = stop_thinking_spinner(agent, s.thinking_spinner)
++            s._request_budget_error = str(api_error)
++            s._request_budget_reason = api_error.reason
++            from agent.brai_turn_budget import failure_cause
++            s._request_budget_cause, s._request_budget_status = failure_cause(api_error)
++            s._request_budget_delivered = settle_delivered_partial(agent, s.messages, s.current_turn_user_idx)
++            s.final_response, _ = _with_delivered_partial(
++                s._request_budget_error, s._request_budget_error, s._request_budget_delivered)
++            s.failed, s.response, s._turn_exit_reason = True, None, "request_budget_exhausted"
++            return None
+     return None
+
+
+@@ -1770,6 +1787,8 @@
+         early_result = _run_api_retry_loop(agent, s)
+         if early_result is not None:
+             return early_result
++        if getattr(s, "_request_budget_error", None):
++            break
+
+         _rs = _run_phase(apply_retry_restarts, agent, s)
+         if _rs.action == "break":
+@@ -1790,6 +1809,14 @@
+                 return _v.result
+             if _v.action == "break":
+                 break
++            if s.assistant_message.tool_calls:
++                ready = confirmed_dialogues_final(s.messages, s.current_turn_user_idx)
++                if ready is not None:
++                    # Квитанция finish уже закрепила точные байты финала. Следующий
++                    # inference не нужен; обычный finalizer и transport сохраняются.
++                    s.final_response, s.failed = ready, False
++                    s._turn_exit_reason = "text_response(confirmed_dialogues_final)"
++                    break
+             if _v.action == "continue":
+                 continue
+         except Exception as e:
+@@ -1797,6 +1824,20 @@
+                 break
+
+     result = _finalize_from_state(agent, s)
++    if getattr(s, "_request_budget_error", None):
++        result.update(error=s._request_budget_error, completed=False, failed=True, partial=True)
++        reason = getattr(s, "_request_budget_reason", "retry_budget")
++        result["brai_original_error"] = "TurnRequestBudgetExhausted: " + reason
++        cause = getattr(s, "_request_budget_cause", "")
++        if cause:
++            result["brai_original_error"] += "; cause=" + cause
++        status = getattr(s, "_request_budget_status", None)
++        if status is not None:
++            result["brai_http_status"] = status
++        if reason in {"partial_emitted", "deadline", "retry_limit"}:
++            result["brai_failure_kind"] = {"partial_emitted": "stream_drop", "deadline": "timeout", "retry_limit": "retry_limit"}[reason]
++        if s._request_budget_delivered:
++            result["brai_delivered_partial"] = s._request_budget_delivered
+     if s._compression_timeout_exhausted:
+         # Reuse the gateway's context-recovery contract: transcript stays intact while
+         # future input can move to a clean session (#98722).
+@@ -1804,6 +1845,7 @@
+     return result
+
+
++@turn_budget
+ def run_conversation(
+     agent,
+     user_message: Any,
+diff --git a/agent/relay_llm.py b/agent/relay_llm.py
+--- a/agent/relay_llm.py
++++ b/agent/relay_llm.py
+@@ -14,6 +14,7 @@
+ from typing import Any
+
+ from agent import relay_runtime
++from agent.brai_turn_budget import physical_callback, physical_async_callback
+
+ logger = logging.getLogger(__name__)
+
+@@ -191,6 +192,10 @@
+ ) -> Any:
+     """Run one non-streaming physical provider attempt through Relay.
+     ``session_id`` defaults to the inherited Hermes turn's session (unmanaged when there is none)."""
++    # Codex primary delegates to run_codex_stream, whose inner seam owns the physical request.
++    if not ((metadata or {}).get("api_mode") == "codex_responses"
++            and not str((metadata or {}).get("call_role") or "").startswith("auxiliary:")):
++        callback = physical_callback(callback, metadata)
+     attempt = _ManagedAttempt.resolve(session_id, request, metadata, name=name, model_name=model_name)
+     if attempt is None:
+         return callback(request)
+@@ -208,6 +213,7 @@
+     session_id: str | None = None, metadata: dict[str, Any] | None = None, defer_logical_completion: bool = False,
+ ) -> Any:
+     """Async ``execute``."""
++    callback = physical_async_callback(callback, metadata)
+     attempt = _ManagedAttempt.resolve(session_id, request, metadata, name=name, model_name=model_name)
+     if attempt is None:
+         return await callback(request)
+@@ -250,7 +256,7 @@
+     # Inside a managed callback (on the Relay session's loop) a nested ManagedLlmStream would be
+     # iterated synchronously on that loop, which asyncio forbids; the outer stream tracks this attempt.
+     if session_id is None or _has_running_event_loop():
+-        return stream_factory(request)
++        return physical_callback(stream_factory, metadata, streaming=True)(request)
+     managed = stream(
+         request, stream_factory, session_id=session_id, name=name, model_name=model_name,
+         finalizer=finalizer, metadata=metadata, defer_logical_completion=defer_logical_completion,
+@@ -329,7 +335,8 @@
+         auxiliary = str((metadata or {}).get("call_role") or "").startswith("auxiliary:")
+         self._logical_model_name, self._logical_provider_name = (model_name, name) if auxiliary else (None, None)
+         self._on_chunk, self._chunk_adapter, self._accept_chunk = on_chunk, chunk_adapter or _namespace, accept_chunk
+-        self._stream_factory, self._on_stream_created, self._finalizer = stream_factory, on_stream_created, finalizer
++        self._stream_factory = physical_callback(stream_factory, metadata, streaming=True)
++        self._on_stream_created, self._finalizer = on_stream_created, finalizer
+         self._completed_response_predicate = completed_response_predicate
+         self._raw_chunks: list[tuple[Any, Any]] = []
+         self._prefetched_chunks: list[Any] = []
+@@ -497,6 +504,8 @@
+             if chunk is self or (self._accept_chunk is not None and not self._accept_chunk(chunk)):
+                 self._close(logical_outcome="cancelled")
+                 raise StopIteration
++            if self._on_chunk is not None:
++                self._on_chunk(_jsonable(chunk))
+             return chunk
+
+         async def next_chunk() -> Any:

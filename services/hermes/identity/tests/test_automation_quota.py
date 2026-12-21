@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.append(str(Path(__file__).resolve().parents[2]))
 
 
 def reserve_in_child(job_id, channel):
@@ -238,9 +238,11 @@ class AutomationQuotaTests(unittest.TestCase):
             explain.assert_called_once()
             self.assertTrue(explain.call_args.kwargs["single_attempt"])
             self.assertNotIn("Original action", str(explain.call_args.kwargs["messages"]))
-            self.assertIn("нужен админский доступ", deliver.call_args_list[1].args[1])
-            self.assertIn("Можно выпускать сводку реже.", deliver.call_args_list[1].args[1])
-            self.assertIn("3-е срабатывание", deliver.call_args_list[2].args[1])
+            notices = [call.args[1] for call in deliver.call_args_list if call.args[0].get("_brai_quota_notice")]
+            self.assertEqual(len(notices), 2)
+            self.assertIn("нужен админский доступ", notices[0])
+            self.assertIn("Можно выпускать сводку реже.", notices[0])
+            self.assertIn("3-е срабатывание", notices[1])
 
     def test_managed_worker_cannot_turn_off_quota_via_personal_environment(self):
         from cron import scheduler_delivery
@@ -324,7 +326,8 @@ class AutomationQuotaTests(unittest.TestCase):
         self.assertEqual(self.jobs.get_job(job["id"])["last_status"], "quota_skipped")
 
     def test_background_quota_suppresses_completion_wake(self):
-        from tools import async_delegation, cronjob_tools
+        from agent.subagents import background as async_delegation
+        from tools import cronjob_tools
 
         self.set_limit(0)
         job = self.jobs.create_job("Original action", "every 1m", name="Сводка")
@@ -337,6 +340,7 @@ class AutomationQuotaTests(unittest.TestCase):
         with (
             patch.dict(os.environ, {"BRAI_IDENTITY_MODE": "worker"}),
             patch.object(async_delegation, "_records", {}),
+            patch("identity.permissions.secure_profile_parent", return_value=False),
             patch.object(async_delegation, "_get_executor", return_value=SimpleNamespace(submit=run_now)),
             patch.object(async_delegation, "_push_completion_event") as wake,
             patch.object(self.scheduler, "run_job") as run,
@@ -345,7 +349,7 @@ class AutomationQuotaTests(unittest.TestCase):
         ):
             result = json.loads(cronjob_tools.cronjob("run", job_id=job["id"], session_id="origin"))
             self.assertEqual(result["job"]["execution_mode"], "background")
-            with closing(async_delegation._connect()) as conn:
+            with closing(sqlite3.connect(self.home / "state.db")) as conn:
                 row = conn.execute(
                     "SELECT state, delivery_state, event_json FROM async_delegations WHERE delegation_id=?",
                     (result["job"]["delegation_id"],),
@@ -356,7 +360,7 @@ class AutomationQuotaTests(unittest.TestCase):
         wake.assert_not_called()
 
     def test_abandoned_managed_manual_run_leaves_recovery_to_cron(self):
-        from tools import async_delegation
+        from agent.subagents import background as async_delegation
 
         for delegation_id, role in (("cron", "cron_run"), ("other", "delegate_task")):
             async_delegation._persist_dispatch({
@@ -367,7 +371,7 @@ class AutomationQuotaTests(unittest.TestCase):
             patch.object(async_delegation, "_owner_liveness", return_value=lambda *args: False),
         ):
             self.assertEqual(async_delegation.recover_abandoned_delegations(), 2)
-        with closing(async_delegation._connect()) as conn:
+        with closing(sqlite3.connect(self.home / "state.db")) as conn:
             rows = conn.execute(
                 "SELECT delegation_id, state, delivery_state, event_json IS NULL "
                 "FROM async_delegations ORDER BY delegation_id",

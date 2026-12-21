@@ -1,11 +1,7 @@
 # ABOUTME: Проверяет учёт и восстановление входов Telegram на native fixture.
 # ABOUTME: Не подключается к настоящим профилям и службам Telegram.
 import asyncio
-import importlib.util
-import sys
 import tempfile
-import shutil
-import subprocess
 from pathlib import Path
 import unittest
 from types import SimpleNamespace
@@ -17,34 +13,13 @@ except ImportError:
     raise unittest.SkipTest('Нужен закреплённый python-telegram-bot')
 from identity.ordinary_admission import Tracker, Mirror
 
-BASE = Path(__file__).resolve().parents[1]
-FIXTURE = BASE / 'tests/fixtures/ordinary_release/plugins/platforms/telegram/update_admission.py'
-PATCH = BASE / 'native.patch'
-
-def patched_module(directory):
-    path = Path(directory) / 'plugins/platforms/telegram/update_admission.py'
-    path.parent.mkdir(parents=True)
-    shutil.copyfile(FIXTURE, path)
-    source = PATCH.read_text()
-    marker = '--- a/plugins/platforms/telegram/update_admission.py\n'
-    if source.count(marker) != 1:
-        raise ValueError('Pinned admission patch missing or duplicated')
-    section = marker + source.split(marker, 1)[1].split('\ndiff --git ', 1)[0] + '\n'
-    subprocess.run(['patch', '-p1', '--batch'], cwd=directory, input=section,
-                   text=True, check=True, stdout=subprocess.DEVNULL)
-    spec = importlib.util.spec_from_file_location('_brai_postflight_test',path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+from native_engine import native_module
 
 
 class TestRealPTBClaims(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         global module
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        module = patched_module(self.temp.name)
+        module = native_module('plugins.platforms.telegram.update_admission')
         self.authorizing=asyncio.Event();self.authorized=asyncio.Event();self.authorized.set()
         async def authorize(update):
             self.authorizing.set()
@@ -268,7 +243,7 @@ class MirrorTest(unittest.IsolatedAsyncioTestCase):
             'chat':{'id':42,'type':'private'},'from':{'id':42,'is_bot':False,'first_name':'synthetic'},
             'message_thread_id':3,'is_topic_message':True,'text':'synthetic'}},bot)
         with tempfile.TemporaryDirectory() as directory, patch.dict('os.environ', {'BRAI_IDENTITY_INSTANCE':'release'}):
-            module=patched_module(directory)
+            module=native_module('plugins.platforms.telegram.update_admission')
             journal=IdentityJournal(Path(directory)/'chats');inbox=UpdateInbox(journal)
             transport=TransportInbox(journal);inbox.install_v2(profile)
             if main_paused:
@@ -628,7 +603,7 @@ class FullAdmissionTest(unittest.IsolatedAsyncioTestCase):
         from identity.transport_inbox import TransportInbox
         with tempfile.TemporaryDirectory() as directory:
             global module
-            module=patched_module(directory)
+            module=native_module('plugins.platforms.telegram.update_admission')
             profile={'profileId':'11111111-1111-4111-8111-111111111111','userId':'u1',
                      'uid':1001,'telegramId':'42','authorTelegramId':'42','role':'user','generation':1}
             inbox=UpdateInbox(IdentityJournal(Path(directory)/'chats'));transport=TransportInbox(inbox.journal)
@@ -732,7 +707,7 @@ class FullAdmissionTest(unittest.IsolatedAsyncioTestCase):
         import uuid
         with tempfile.TemporaryDirectory() as directory:
             global module
-            module=patched_module(directory)
+            module=native_module('plugins.platforms.telegram.update_admission')
             journal=IdentityJournal(Path(directory)/'chats')
             inbox=UpdateInbox(journal);transport=TransportInbox(journal)
             bot=Bot('123:abc');bot._bot_user=User(123,'synthetic',True)
@@ -803,7 +778,7 @@ class FullAdmissionTest(unittest.IsolatedAsyncioTestCase):
         from telegram.ext import ApplicationHandlerStop
         with tempfile.TemporaryDirectory() as directory:
             global module
-            module=patched_module(directory)
+            module=native_module('plugins.platforms.telegram.update_admission')
             journal=IdentityJournal(Path(directory)/'chats')
             inbox=UpdateInbox(journal); transport=TransportInbox(journal)
             before={'profileId':'11111111-1111-4111-8111-111111111111','userId':'u1',
@@ -848,7 +823,7 @@ class FullAdmissionTest(unittest.IsolatedAsyncioTestCase):
         import uuid
         with tempfile.TemporaryDirectory() as directory:
             global module
-            module=patched_module(directory)
+            module=native_module('plugins.platforms.telegram.update_admission')
             profile={'profileId':'11111111-1111-4111-8111-111111111111','userId':'u1',
                      'uid':1001,'telegramId':'42','authorTelegramId':'42','role':'member','generation':1}
             inbox=UpdateInbox(IdentityJournal(Path(directory)/'chats'))
@@ -893,7 +868,7 @@ class FullAdmissionTest(unittest.IsolatedAsyncioTestCase):
         import uuid
         with tempfile.TemporaryDirectory() as directory:
             global module
-            module = patched_module(directory)
+            module = native_module('plugins.platforms.telegram.update_admission')
             inbox=UpdateInbox(IdentityJournal(Path(directory)/'chats'))
             profile1={'profileId':'11111111-1111-4111-8111-111111111111','userId':'u1',
                       'uid':1001,'telegramId':'42','authorTelegramId':'42','role':'member','generation':1}
@@ -937,7 +912,7 @@ class FullAdmissionTest(unittest.IsolatedAsyncioTestCase):
         from identity.update_inbox import UpdateInbox
         with tempfile.TemporaryDirectory() as directory:
             global module
-            module=patched_module(directory)
+            module=native_module('plugins.platforms.telegram.update_admission')
             inbox=UpdateInbox(IdentityJournal(Path(directory)/'chats'))
             profile={'profileId':'11111111-1111-4111-8111-111111111111','userId':'u1',
                      'uid':1001,'telegramId':'42','authorTelegramId':'42','role':'member','generation':1}

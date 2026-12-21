@@ -1,458 +1,3 @@
-diff --git a/agent/i18n.py b/agent/i18n.py
---- a/agent/i18n.py
-+++ b/agent/i18n.py
-@@ -1,3 +1,5 @@
-+# ABOUTME: Локализует пользовательские тексты и имя Brai.
-+# ABOUTME: Не зависит от механизма согласований или профильной SessionDB.
- """Lightweight i18n for Hermes' static user-facing strings (approval prompts, gateway replies, CLI, tips).
-
- Catalogs are flat dotted-key mappings resolved through layers, top first:
-@@ -25,6 +27,20 @@
-
- from agent import i18n_layers
- from agent.i18n_languages import language_options
-+
-+def brand_text(text, language=None):
-+    """Подставить имя ядра в прозу, сохранив код, URL и технические пути."""
-+    import re
-+    if not isinstance(text,str):
-+        return text
-+    protected=re.compile(r"(```[\s\S]*?```|`[^`\n]*`|https?://[^\s<>]+|(?:[A-Za-z]:)?/[^\s<>]+)")
-+    name=re.compile(r"(?<![\w./-])(?:Hermes(?: Agent)?|HERMES(?: AGENT)?|(?i:Гермес(?:а|у|ом|е)?))(?![\w./-])")
-+    if language is None:
-+        language = "ru" if re.search(r"[А-Яа-яЁё]", text) else "en"
-+    label = "Ядро Брай" if language == "ru" else "Brai Core"
-+    return "".join(part if protected.fullmatch(part) else name.sub(label, part)
-+                   for part in protected.split(text))
-+
-
- logger = logging.getLogger(__name__)
-
-@@ -234,6 +250,7 @@
-     if value is None:
-         logger.debug("i18n miss: key=%r lang=%r", key, target)
-         value = key
-+    value = brand_text(value, target)
-     if not format_kwargs:
-         return value
-     try:
-diff --git a/agent/terminal_approval_batch.py b/agent/terminal_approval_batch.py
---- a/agent/terminal_approval_batch.py
-+++ b/agent/terminal_approval_batch.py
-@@ -287,6 +287,10 @@
- 
- @contextmanager
- def terminal_approval_batch(agent, calls, messages, task_id):
-+    from tools.approval_conversation import enabled
-+    if enabled():
-+        yield
-+        return
-     from gateway.session_context import get_session_env
-     from tools import approval
-     from agent.tool_executor import _parse_tool_call
-diff --git a/agent/tool_executor.py b/agent/tool_executor.py
---- a/agent/tool_executor.py
-+++ b/agent/tool_executor.py
-@@ -746,12 +746,22 @@
-     elif ref.name == "skill_manage":
-         agent._iters_since_skill = 0
- 
-+    from tools.approval_conversation import update_arguments
-+    conversation_block=update_arguments(ref.args)
-+    if conversation_block is not None:
-+        _advance_start_order()
-+        state.blocked=True
-+        return _blocked_tool_result(agent,ref,block_body=conversation_block,block_error_type="consent_changed",guardrail_decision=None)
-     from agent.terminal_approval_batch import prepare_current_terminal
-     prepare_current_terminal(ref)
-     _advance_start_order(lambda: _begin_tool_execution(agent, ref, display_index))
-     return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
- 
- 
-+from tools.approval_conversation import conversation_tool
-+
-+
-+@conversation_tool
- def _run_agent_tool_execution_middleware(
-     agent,
-     *,
-diff --git a/apps/desktop/src/app/pet-overlay/pet-overlay-app.tsx b/apps/desktop/src/app/pet-overlay/pet-overlay-app.tsx
---- a/apps/desktop/src/app/pet-overlay/pet-overlay-app.tsx
-+++ b/apps/desktop/src/app/pet-overlay/pet-overlay-app.tsx
-@@ -448,7 +448,7 @@
-               stopPropagation keeps a click from starting a window drag. */}
-           {unread && (
-             <button
--              aria-label="Open in Hermes"
-+              aria-label="Open in Brai"
-               onClick={openApp}
-               onPointerDown={e => e.stopPropagation()}
-               onPointerUp={e => e.stopPropagation()}
-diff --git a/apps/desktop/src/app/quick-entry/quick-entry-app.tsx b/apps/desktop/src/app/quick-entry/quick-entry-app.tsx
---- a/apps/desktop/src/app/quick-entry/quick-entry-app.tsx
-+++ b/apps/desktop/src/app/quick-entry/quick-entry-app.tsx
-@@ -162,7 +162,7 @@
-                 dispatch({ type: 'dismiss' })
-               }
-             }}
--            placeholder={state.connected ? 'Ask Hermes…' : 'Not connected — open Hermes to reconnect'}
-+            placeholder={state.connected ? 'Ask Brai…' : 'Not connected — open Brai to reconnect'}
-             ref={inputRef}
-             spellCheck={false}
-             style={{
-diff --git a/apps/desktop/src/app/settings/computer-use-panel.tsx b/apps/desktop/src/app/settings/computer-use-panel.tsx
---- a/apps/desktop/src/app/settings/computer-use-panel.tsx
-+++ b/apps/desktop/src/app/settings/computer-use-panel.tsx
-@@ -173,7 +173,7 @@
-         <div className="min-w-0">
-           {status.can_grant ? (
-             <p className="text-[0.72rem] text-muted-foreground">
--              Grants attach to CuaDriver&apos;s own identity (com.trycua.driver), not Hermes — so the dialog is
-+              Grants attach to CuaDriver&apos;s own identity (com.trycua.driver), not Brai — so the dialog is
-               attributed to the process that drives your Mac.
-             </p>
-           ) : (
-diff --git a/apps/desktop/src/components/assistant-ui/thread/message-reactions.tsx b/apps/desktop/src/components/assistant-ui/thread/message-reactions.tsx
---- a/apps/desktop/src/components/assistant-ui/thread/message-reactions.tsx
-+++ b/apps/desktop/src/components/assistant-ui/thread/message-reactions.tsx
-@@ -197,7 +197,7 @@
-           <span
-             className="reaction-pop leading-none"
-             key={`${reaction.author}-${reaction.emoji}`}
--            title="Reacted by Hermes"
-+            title="Reacted by Brai"
-           >
-             {reaction.emoji}
-           </span>
-diff --git a/apps/desktop/src/i18n/registry.ts b/apps/desktop/src/i18n/registry.ts
---- a/apps/desktop/src/i18n/registry.ts
-+++ b/apps/desktop/src/i18n/registry.ts
-@@ -16,6 +16,7 @@
- 
- import {
-   adaptStringOverrides,
-+  brandDisplayCatalog,
-   type FlatMessages,
-   isRecord,
-   mergeTranslations,
-@@ -243,6 +244,7 @@
-     }
-   }
- 
-+  value = brandDisplayCatalog(value)
-   resolved.set(locale, { version, value })
- 
-   return value
-diff --git a/apps/desktop/src/plugins/hermes-bots/roster-pane-dialogs.tsx b/apps/desktop/src/plugins/hermes-bots/roster-pane-dialogs.tsx
---- a/apps/desktop/src/plugins/hermes-bots/roster-pane-dialogs.tsx
-+++ b/apps/desktop/src/plugins/hermes-bots/roster-pane-dialogs.tsx
-@@ -110,7 +110,7 @@
-             <span>
-               {'This will permanently delete the bot '}
-               <span className="font-medium text-foreground">{deleting.name}</span>
--              {' and its associated Hermes profile at '}
-+              {' and its associated Brai profile at '}
-               <span className="font-mono text-xs">{deleting.path}</span>. This cannot be undone.
-             </span>
-           ) : null
-diff --git a/apps/shared/src/i18n.ts b/apps/shared/src/i18n.ts
---- a/apps/shared/src/i18n.ts
-+++ b/apps/shared/src/i18n.ts
-@@ -1,3 +1,5 @@
-+// ABOUTME: Provides locale composition and product display naming for Brai.
-+// ABOUTME: Preserves technical identifiers and callable catalog interfaces.
- // Locale scaffolding shared by the desktop and web i18n layers. Generic over the
- // translation catalog type: each app supplies its own `Translations`/`en` and
- // wraps `mergeTranslations` in a one-line `defineLocale`.
-@@ -206,3 +208,25 @@
-   document.documentElement.lang = locale
-   document.documentElement.dir = rtl ? 'rtl' : 'ltr'
- }
-+
-+/** Product display name; source identifiers, code, links and paths stay exact. */
-+export function brandDisplayText(text: string): string {
-+  const protectedText = /(```[\s\S]*?```|`[^`\n]*`|https?:\/\/[^\s<>]+|(?:[A-Za-z]:)?\/[^\s<>]+)/g
-+  return text.split(protectedText).map((part, index) => index % 2
-+    ? part
-+    : part.replace(/(?<![\w./-])(?:Hermes(?: Agent)?|HERMES(?: AGENT)?|Гермес|ГЕРМЕС)(?![\w./-])/g, 'Brai')).join('')
-+}
-+
-+/** Brand catalog leaves without rewriting keys or changing callable leaf arity. */
-+export function brandDisplayCatalog<T>(catalog: T): T {
-+  if (typeof catalog === 'string') return brandDisplayText(catalog) as T
-+  if (typeof catalog === 'function') {
-+    const translated = (...args: unknown[]) => brandDisplayText(catalog(...args))
-+    Object.defineProperty(translated, 'length', { value: catalog.length })
-+    return translated as T
-+  }
-+  if (Array.isArray(catalog)) return catalog.map(value => brandDisplayCatalog(value)) as T
-+  if (!isRecord(catalog)) return catalog
-+  return Object.fromEntries(Object.entries(catalog).map(([key, value]) =>
-+    [key, brandDisplayCatalog(value)])) as T
-+}
-diff --git a/gateway/platforms/base.py b/gateway/platforms/base.py
---- a/gateway/platforms/base.py
-+++ b/gateway/platforms/base.py
-@@ -4582,12 +4582,15 @@
-     async def _process_message_background(self, event: MessageEvent, session_key: str) -> None:
-         """Background task that actually processes the message."""
-         delivery_attempted = delivery_succeeded = False  # feeds the processing-complete hook
-+        delivery_message_id = None
- 
-         def _record_delivery(result):
--            nonlocal delivery_attempted, delivery_succeeded
-+            nonlocal delivery_attempted, delivery_succeeded, delivery_message_id
-             if result is not None:
-                 delivery_attempted = True
-                 delivery_succeeded = delivery_succeeded or bool(getattr(result, "success", False))
-+                if getattr(result,"success",False):
-+                    delivery_message_id=getattr(result,"message_id",None)
-         # Reuse the interrupt event handle_message() installed; new Event only if removed externally.
-         interrupt_event = self._active_sessions.get(session_key) or asyncio.Event()
-         self._active_sessions[session_key] = interrupt_event
-@@ -4597,6 +4600,8 @@
-             await self._run_processing_hook("on_processing_start", event)
-             event._turn_marker_handoff = self.gateway_runner is not None  # it can release the marker
-             response = await self._message_handler(event)
-+            from tools.approval_conversation import brand_response
-+            response = brand_response(event, response)
-             # A muted diagnostic wake ran for the session; its reply is not presented. The
-             # policy read binds the routed profile; delivery itself stays in the launch scope.
-             with self._media_delivery_scope(event.source):
-@@ -4657,6 +4662,8 @@
-                     record_delivery=_record_delivery)
-             await self._release_turn_marker(event)
-             processing_ok = delivery_succeeded if delivery_attempted else not bool(response)
-+            from tools.approval_conversation import record_delivery
-+            await asyncio.to_thread(record_delivery,event,response,delivery_succeeded,delivery_message_id)
-             # Clean up the per-turn streaming-TTS flag.
-             self._streaming_tts_completed_turns.discard(self._streaming_tts_turn_key(
-                 session_key, getattr(interrupt_event, "_hermes_run_generation", None),
-diff --git a/gateway/run_inbound.py b/gateway/run_inbound.py
---- a/gateway/run_inbound.py
-+++ b/gateway/run_inbound.py
-@@ -70,6 +70,13 @@
- class GatewayInboundMixin(GatewayPluginInjectionMixin):
-     """Inbound message pipeline (_handle_message, text/media preparation, durable-turn markers, plugin injection) for GatewayRunner."""
-
-+    def _brai_cancel_consent_for_source(self, source):
-+        """Отозвать согласования через владельца SessionDB без импорта из identity worker."""
-+        from tools.approval_conversation import Store, conversation_key
-+        db = self.session_store._db_for_key(self._session_key_for_source(source))
-+        if db:
-+            Store(db).cancel(conversation_key(source), str(source.user_id))
-+
-     async def _hm_pre_gateway_dispatch_hook(
-         self, event: "MessageEvent", source: SessionSource
-     ) -> Optional["MessageEvent"]:
-@@ -1300,6 +1300,7 @@
-         """Handle an incoming message from any platform: auth → command check → running-agent
-         interrupt → get/create session → build context → run agent → return response."""
-         from gateway.run import _AGENT_PENDING_SENTINEL
-+        _original_consent_event = event
-         _admitted = await self._hm_admit_event(event)
-         if _admitted is None:
-             return None
-@@ -1321,6 +1322,10 @@
-             return _paused_notice
- 
-         _quick_key = self._session_key_for_source(source)
-+        from tools.approval_conversation import gateway_input_prepared
-+        _consent_reply = await gateway_input_prepared(self,event,_original_consent_event)
-+        if _consent_reply is not None:
-+            return _consent_reply
-         _reply = await self._hm_pending_reply_intercepts(event, source, _quick_key)
-         if _reply is not None:
-             return _reply
-@@ -1542,8 +1542,8 @@
-     async def _enrich_inbound_voice(
-         self, event: MessageEvent, source: SessionSource, message_text: str, audio_paths: list[str]
-     ) -> str:
--        message_text, _successful_transcripts = await self._enrich_message_with_transcription(
--            message_text, audio_paths,
-+        message_text, _successful_transcripts = await self._transcribe_pending_audio_event_once(
-+            event, message_text,
-         )
-         # Echo each successful transcript back immediately when configured so users can verify STT
-         # quality in real time. On transcription failure do NOT send a hardcoded notice: that
-@@ -1552,7 +1552,7 @@
-             _echo_adapter = self._delivery_adapter_for(source)
-             if _echo_adapter:
-                 _echo_meta = self._thread_metadata_for_source(source, self._reply_anchor_for_event(event))
--                await self._echo_stt_transcripts(_echo_adapter, source, _successful_transcripts, metadata=_echo_meta)
-+                await self._echo_pending_stt_transcripts_once(event, _echo_adapter, source, _successful_transcripts, metadata=_echo_meta)
-         return message_text
-
-     @staticmethod
-@@ -2037,6 +2037,8 @@
-         enriched_text, successful_transcripts = await self._enrich_message_with_transcription(text, audio_paths)
-         event._gateway_pending_stt_text = enriched_text
-         event._gateway_pending_stt_transcripts = list(successful_transcripts)
-+        from tools.approval_conversation import record_transcripts
-+        record_transcripts(self, event, successful_transcripts)
-         return enriched_text, successful_transcripts
-
-     async def _echo_pending_stt_transcripts_once(
-diff --git a/gateway/run_turn_runner.py b/gateway/run_turn_runner.py
---- a/gateway/run_turn_runner.py
-+++ b/gateway/run_turn_runner.py
-@@ -1457,6 +1457,9 @@
-     def _approval_notify_sync(self, approval_data: dict) -> None:
-         """Send the approval request from the agent thread: the adapter's interactive button
-         approvals (``send_exec_approval``) when available, else plain text with ``/approve`` steps."""
-+        from tools.approval_conversation import enabled
-+        if enabled():
-+            raise RuntimeError("BRAI_LEGACY_APPROVAL_DISABLED")
-         from gateway.run import _approval_send_outcome, _format_exec_approval_fallback, _interim_metadata, _redact_approval_command
-         from gateway.run_turn_runner_approval_settle import register_timeout_notice
-         ctx = self._ctx
-@@ -1720,7 +1723,12 @@
-                 kwargs["persist_user_platform_id"] = str(ctx.inbound_message_id)
-             from agent.notification_presentation import notification_turn
-             import brai_files
--            with notification_turn(agent, muted=ctx.mute_notification_reply, session_id=ctx.session_id or ""), brai_files.inbound_handoff(ctx.source, ctx.inbound_message_id, inline_images=getattr(self, "_brai_inline_images", ())):
-+            from tools.approval_conversation import turn_scope, enabled, resume_note, gateway_generation
-+            from contextlib import nullcontext
-+            consent_context=(turn_scope(self._runner.session_store._db_for_key(session_key),ctx.source,ctx.session_id,ctx.message,ctx.inbound_message_id,real_input=not ctx.persist_user_display_kind,generation_reader=lambda: gateway_generation(self._runner,ctx,session_key)) if enabled() else nullcontext(None))
-+            with notification_turn(agent, muted=ctx.mute_notification_reply, session_id=ctx.session_id or ""), brai_files.inbound_handoff(ctx.source, ctx.inbound_message_id, inline_images=getattr(self, "_brai_inline_images", ())), consent_context as consent_scope:
-+                if consent_scope is not None:
-+                    agent._gateway_turn_context_notes += "\n"+resume_note(consent_scope)
-                 result = agent.run_conversation(api_message, **kwargs)
-                 if isinstance(result, dict) and (result.get("failed") or (result.get("partial") and result.get("error"))):
-                     with suppress(Exception):
-diff --git a/hermes_cli/banner.py b/hermes_cli/banner.py
---- a/hermes_cli/banner.py
-+++ b/hermes_cli/banner.py
-@@ -70,12 +70,7 @@
- from hermes_cli import __release_date__ as RELEASE_DATE
- from hermes_cli.version_info import get_version_info
- 
--HERMES_AGENT_LOGO = """[bold #FFD700]██╗  ██╗███████╗██████╗ ███╗   ███╗███████╗███████╗       █████╗  ██████╗ ███████╗███╗   ██╗████████╗[/]
--[bold #FFD700]██║  ██║██╔════╝██╔══██╗████╗ ████║██╔════╝██╔════╝      ██╔══██╗██╔════╝ ██╔════╝████╗  ██║╚══██╔══╝[/]
--[#FFBF00]███████║█████╗  ██████╔╝██╔████╔██║█████╗  ███████╗█████╗███████║██║  ███╗█████╗  ██╔██╗ ██║   ██║[/]
--[#FFBF00]██╔══██║██╔══╝  ██╔══██╗██║╚██╔╝██║██╔══╝  ╚════██║╚════╝██╔══██║██║   ██║██╔══╝  ██║╚██╗██║   ██║[/]
--[#CD7F32]██║  ██║███████╗██║  ██║██║ ╚═╝ ██║███████╗███████║      ██║  ██║╚██████╔╝███████╗██║ ╚████║   ██║[/]
--[#CD7F32]╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝╚═╝     ╚═╝╚══════╝╚══════╝      ╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═╝  ╚═══╝   ╚═╝[/]"""
-+HERMES_AGENT_LOGO = "[bold #FFD700]Brai[/]"
- 
- HERMES_CADUCEUS = """[#CD7F32]⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⡀⠀⣀⣀⠀⢀⣀⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀[/]
- [#CD7F32]⠀⠀⠀⠀⠀⠀⢀⣠⣴⣾⣿⣿⣇⠸⣿⣿⠇⣸⣿⣿⣷⣦⣄⡀⠀⠀⠀⠀⠀⠀[/]
-@@ -210,7 +205,7 @@
- 
-     stamp = read_install_stamp(get_project_root())
-     if stamp.get("distribution") == "desktop-app":
--        label = f"Hermes Agent v{get_version_info().derived_version}"
-+        label = f"Brai v{get_version_info().derived_version}"
-         if stamp.get("source") == "commit-build":
-             return f"{label} · commit-build · {str(stamp.get('commit') or '')[:12]}"
-         if stamp.get("tag"):
-@@ -223,7 +218,7 @@
-             return f"{label} · installer"
-         return label
- 
--    base = f"Hermes Agent v{get_version_info().derived_version} ({RELEASE_DATE})"
-+    base = f"Brai v{get_version_info().derived_version} ({RELEASE_DATE})"
-     from hermes_cli.config import load_config
-     from hermes_cli.update_channel import resolve_update_channel
- 
-diff --git a/hermes_cli/cli_chat_turn_mixin.py b/hermes_cli/cli_chat_turn_mixin.py
---- a/hermes_cli/cli_chat_turn_mixin.py
-+++ b/hermes_cli/cli_chat_turn_mixin.py
-@@ -365,7 +365,11 @@
-         try:
-             from agent.notification_presentation import notification_turn
-             muted = getattr(turn, "mute_notification_reply", False)
--            with notification_turn(self.agent, muted=muted, session_id=self.session_id):
-+            from tools.approval_conversation import cli_turn
-+            with notification_turn(self.agent, muted=muted, session_id=self.session_id), cli_turn(self,turn,message) as consent_scope:
-+                if consent_scope is not None and consent_scope.reply_only:
-+                    turn.result={"final_response":consent_scope.reply_only,"messages":[],"completed":True,"api_calls":0}
-+                    return
-                 turn.result = self.agent.run_conversation(
-                     user_message=agent_message,
-                     conversation_history=self.conversation_history[:-1],
-@@ -554,6 +558,8 @@
- 
-         self._chat_print_reasoning_box(turn)
-         self._chat_print_response_panel(turn, response)
-+        from tools.approval_conversation import cli_delivered
-+        cli_delivered(turn,response)
- 
-         # History suppressed so the marker is never recorded in _OUTPUT_HISTORY
-         # (appending it to `response` duplicated it on redraw).
-diff --git a/hermes_cli/cli_commands_mixin.py b/hermes_cli/cli_commands_mixin.py
---- a/hermes_cli/cli_commands_mixin.py
-+++ b/hermes_cli/cli_commands_mixin.py
-@@ -1007,6 +1007,8 @@
-             return _cp(f"  {kanban_refusal}")
-         if target_id == self.session_id:
-             return _cp(f"  {_t('resume.already_on')}")
-+        from tools.approval_conversation import cancel_cli
-+        cancel_cli(self)
-         old_session_id = self.session_id
-         _end_current_session(self, "resumed_other")
-         self.session_id, self._resumed, self._pending_title = target_id, True, None
-diff --git a/hermes_cli/ui_localization.py b/hermes_cli/ui_localization.py
---- a/hermes_cli/ui_localization.py
-+++ b/hermes_cli/ui_localization.py
-@@ -97,8 +97,9 @@
- 
- def translate_ui(text: str, *, language: str | None = None) -> str:
-     """Translate known display copy; leave user values and machine identifiers untouched."""
-+    from agent.i18n import brand_text
-     language = language or _display_language()
-     if language == "en" or not isinstance(text, str):
--        return text
--    return "".join(part if _ANSI.fullmatch(part) else _plain(part, language)
--                   for part in _ANSI.split(text))
-+        return brand_text(text, language)
-+    return brand_text("".join(part if _ANSI.fullmatch(part) else _plain(part, language)
-+                   for part in _ANSI.split(text)), language)
-diff --git a/run_agent.py b/run_agent.py
---- a/run_agent.py
-+++ b/run_agent.py
-@@ -1241,6 +1241,8 @@
-             record_guardrail_decision(self, decision.action, decision.code)
- 
-     def _toolguard_controlled_halt_response(self, decision: ToolGuardrailDecision) -> str:
-+        if decision.code in {"brai_conversation", "brai_review_unavailable"}:
-+            return decision.message
-         # Shown to the user as the reply, so no decision codes; the code stays in result["guardrail"].
-         return (
-             f"I stopped retrying because I kept running {decision.tool_name or 'the same tool'} "
-diff --git a/tools/approval.py b/tools/approval.py
---- a/tools/approval.py
-+++ b/tools/approval.py
-@@ -146,6 +146,9 @@
-     (FIFO) or the one matching *request_id*. *reason* is the ``/deny <reason>`` free text,
-     relayed to the agent in the BLOCKED message. Returns the number resolved.
-     """
-+    from tools.approval_conversation import enabled
-+    if enabled():
-+        return 0
-     with _lock:
-         queue = _gateway_queues.get(session_key)
-         if not queue:
-@@ -547,6 +550,9 @@
-     """Queue an approval nobody can answer right now (no gateway notifier, no CLI panel) for
-     ``/approve`` / ``/deny`` review. Command/code gates return the backward-compatible
-     ``pending_approval`` shape (``pattern_keys`` + STOP text); the action gate ``approval_required``."""
-+    from tools.approval_conversation import enabled, gate
-+    if enabled():
-+        return gate(command,description)
-     pending = {"command": command, "pattern_key": pattern_key}
-     if spec.pending_keys:
-         pending["pattern_keys"] = pattern_keys
-@@ -780,6 +786,9 @@
-     owner override reduces every surface to once/deny and persists nothing. ``pending_body`` is a thunk, built only once a human is
-     actually asked, so a smart APPROVE never pays for redacting a large script.
-     """
-+    from tools.approval_conversation import enabled, gate
-+    if enabled():
-+        return gate(command,description)
-     from agent.redact import redact_sensitive_text
- 
-     smart_denied = False
 diff --git a/tools/approval_conversation.py b/tools/approval_conversation.py
 new file mode 100644
 --- /dev/null
@@ -475,276 +20,456 @@ new file mode 100644
 +module=importlib.util.module_from_spec(spec)
 +sys.modules[__name__]=module
 +spec.loader.exec_module(module)
-diff --git a/tools/approval_gateway_wait.py b/tools/approval_gateway_wait.py
---- a/tools/approval_gateway_wait.py
-+++ b/tools/approval_gateway_wait.py
-@@ -143,6 +143,10 @@
-     the user must /approve N times while the agent sits wedged. Followers adopt
-     the leader's ``session``/``always``/``deny``/timeout; a ``once`` covers only
-     the leader, so the follower falls through to a fresh prompt."""
+diff --git a/approval/gate.py b/approval/gate.py
+--- a/approval/gate.py
++++ b/approval/gate.py
+@@ -161,6 +161,9 @@
+     # Canonicalize where the answer is stored, not only in ``grant``: coalesced followers
+     # (``choice == "once"`` covers only the leader) and the protected-write and elicitation
+     # gates read ``entry.result`` directly, so an alias of "once" must already be "once" here.
++    from tools.approval_conversation import enabled
++    if enabled():
++        return 0
+     choice = canonical_approval_choice(choice)
+     with _lock:
+         queue = _gateway_queues.get(session_key)
+@@ -732,6 +735,9 @@
+         return _scan_incomplete_block(_NO_REVIEWER_PRESENT)
+     if (denied := stranded_denial(session_key, gateway, spec.noun, pattern_key, description)) is not None:
+         return denied
 +    from tools.approval_conversation import enabled, gate
 +    if enabled():
-+        result=gate(approval_data.get("command",""),approval_data.get("description",""))
-+        return {"resolved":False,"choice":None,"cancelled":"conversation","conversation_result":result}
-     from tools import approval as _approval
++        return gate(command, description)
+     if not spec.pending_keys:
+         return {
+             "approved": False, "pattern_key": pattern_key, "status": "approval_required",
+@@ -1118,6 +1124,18 @@
+     (#141346). The human answer then covers this one command; session/always are not offered.
+     """
+     from agent.redact import redact_approval_display
++
++    from tools.approval_conversation import enabled, gate
++    if enabled():
++        from approval.notify_lease import stranded_denial
++        if (denial := stranded_denial(session_key, is_gateway, spec.noun, pattern_key, description)) is not None:
++            return denial
++        if not SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(pattern_keys):
++            return _denied("Нужно личное подтверждение владельца.", pattern_key=pattern_key,
++                           description=description, outcome="blocked", noun=spec.noun)
++        if _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys:
++            return _scan_incomplete_block(_NO_REVIEWER_PRESENT)
++        return gate(command, description)
+
+     smart_denied = False
+     manual_only = not SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(pattern_keys)
+diff --git a/approval/gateway_wait.py b/approval/gateway_wait.py
+--- a/approval/gateway_wait.py
++++ b/approval/gateway_wait.py
+@@ -183,7 +183,12 @@
+     otherwise fire N identical prompts the user must /approve N times while the agent sits wedged. Followers adopt
+     the leader's ``session``/``always``/``deny``/timeout; a ``once`` covers only
+     the leader, so the followers fall through to ONE fresh prompt they coalesce on."""
++    from tools.approval_conversation import enabled, gate
++    if enabled():
++        result = gate(approval_data.get("command", ""), approval_data.get("description", ""))
++        return {"resolved": False, "choice": None, "cancelled": "conversation", "conversation_result": result}
+     from approval import gate as _approval
++
      from agent.terminal_approval_batch import approval_published, preparing_terminal_approval, register_prepared_approval
- 
+
+     primary_key = approval_data.get("pattern_key", "")
 diff --git a/tools/terminal_tool.py b/tools/terminal_tool.py
 --- a/tools/terminal_tool.py
 +++ b/tools/terminal_tool.py
-@@ -1023,6 +1023,8 @@
-         return _ApprovalVerdict(approved_run=True)
-     approval = _check_all_guards(command, env_type, has_host_access=_docker_has_host_access(config))
+@@ -1307,6 +1307,11 @@
+     else:
+         approval = _check_all_guards(command, env_type, has_host_access=has_host_access)
      if not approval["approved"]:
-+        if approval.get("status") in {"needs_information","needs_consent","review_unavailable","consent_pending","consent_changed","execution_unknown","execution_already_completed","denied","policy_denied"}:
-+            raise _Rejected(json.dumps({"output":"","exit_code":None,**approval},ensure_ascii=False))
++        if approval.get("status") in {
++            "needs_information", "needs_consent", "review_unavailable", "consent_pending", "consent_changed",
++            "execution_unknown", "execution_already_completed", "denied", "policy_denied",
++        }:
++            raise _Rejected(json.dumps({"output": "", "exit_code": None, **approval}, ensure_ascii=False))
          if approval.get("status") == "pending_approval":  # gateway ask mode
              raise _Rejected(_error_json(
                  "", status="pending_approval",
-@@ -1454,7 +1456,9 @@
-             ))
-         # Pre-exec security checks (floors + dangerous command detection);
-         # force=True means the user already confirmed.
--        verdict = _run_approval_guards(command, env_type, plan.config, force=force)
-+        from tools.approval_conversation import execution_context, enabled as conversation_enabled
-+        with execution_context(_resolve_command_cwd(workdir=workdir,default_cwd=cwd,session_key=session_key,env_type=env_type,mounted_host=getattr(env,"host_cwd",None) or plan.host_cwd),env_type):
-+            verdict = _run_approval_guards(command, env_type, plan.config, force=force and not conversation_enabled())
- 
-         pty_disabled = pty and _command_requires_pipe_stdin(command)
-         if plan.promoted_from_foreground_timeout is not None:
-diff --git a/web/index.html b/web/index.html
---- a/web/index.html
-+++ b/web/index.html
-@@ -7,7 +7,7 @@
-       name="viewport"
-       content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
-     />
--    <title>Hermes Agent — Панель управления</title>
-+    <title>Brai — Панель управления</title>
-   </head>
-   <body>
-     <div id="root"></div>
-diff --git a/web/src/App.tsx b/web/src/App.tsx
---- a/web/src/App.tsx
-+++ b/web/src/App.tsx
-@@ -619,7 +619,7 @@
-                 <PluginSlot name="header-left" />
- 
-                 <Typography className="font-bold text-[1.125rem] leading-[0.95] tracking-[0.0525rem] text-midground uppercase">
--                  Hermes
-+                  Brai
-                   <br />
-                   Agent
-                 </Typography>
-diff --git a/web/src/components/HermesConsoleModal.tsx b/web/src/components/HermesConsoleModal.tsx
---- a/web/src/components/HermesConsoleModal.tsx
-+++ b/web/src/components/HermesConsoleModal.tsx
-@@ -523,7 +523,7 @@
-               id="hermes-console-title"
-               className="font-mondwest text-display text-base tracking-wider"
-             >
--              Hermes Console
-+              Brai Console
-             </h2>
-             <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-               <Badge tone={statusTone}>{connectionState}</Badge>
-diff --git a/web/src/i18n/context.tsx b/web/src/i18n/context.tsx
---- a/web/src/i18n/context.tsx
-+++ b/web/src/i18n/context.tsx
-@@ -1,4 +1,6 @@
--import { applyDocumentLocale, LOCALE_ENDONYMS } from "@hermes/shared/i18n";
-+// ABOUTME: Selects and displays Brai language catalogs.
-+// ABOUTME: Keeps locale storage and technical keys compatible.
-+import { applyDocumentLocale, brandDisplayCatalog, LOCALE_ENDONYMS } from "@hermes/shared/i18n";
- import { createContext, useContext, useState, useCallback, useEffect, type ReactNode } from "react";
- import type { Locale, Translations } from "./types";
- import { en } from "./en";
-@@ -72,7 +74,7 @@
- const I18nContext = createContext<I18nContextValue>({
-   locale: "ru",
-   setLocale: () => {},
--  t: ru,
-+  t: brandDisplayCatalog(ru),
- });
- 
- export function I18nProvider({ children }: { children: ReactNode }) {
-@@ -94,7 +96,7 @@
-   const value: I18nContextValue = {
-     locale,
-     setLocale,
--    t: TRANSLATIONS[locale],
-+    t: brandDisplayCatalog(TRANSLATIONS[locale]),
-   };
- 
-   return (
-diff --git a/web/src/pages/ChannelsPage.tsx b/web/src/pages/ChannelsPage.tsx
---- a/web/src/pages/ChannelsPage.tsx
-+++ b/web/src/pages/ChannelsPage.tsx
-@@ -463,7 +463,7 @@
-                     </a>
-                   </div>
-                   <p className="text-xs">
--                    You can leave allowed users blank. Hermes will then send new DM
-+                    You can leave allowed users blank. Brai will then send new DM
-                     users a code that you approve from the Pairing page.
-                   </p>
-                 </div>
-@@ -1004,7 +1004,7 @@
- 
-               {phase === "waiting" && (
-                 <div className="text-xs text-muted-foreground">
--                  After saving, unknown DMs use Hermes pairing codes unless their
-+                  After saving, unknown DMs use Brai pairing codes unless their
-                   number is already allowed.
-                 </div>
-               )}
-@@ -1313,7 +1313,7 @@
-         </span>
-         <span className="text-xs text-muted-foreground">
-           Both options connect a bot you control and save its credentials only to
--          this Hermes installation.
-+          this Brai installation.
-         </span>
-       </div>
- 
-@@ -1326,7 +1326,7 @@
-             <Badge tone="success">recommended</Badge>
-           </div>
-           <p className="text-xs text-muted-foreground">
--            Scan a QR code and confirm in Telegram. Hermes creates the bot and
-+            Scan a QR code and confirm in Telegram. Brai creates the bot and
-             detects your Telegram user ID automatically.
-           </p>
-           <Button
-diff --git a/web/src/pages/McpPage.tsx b/web/src/pages/McpPage.tsx
---- a/web/src/pages/McpPage.tsx
-+++ b/web/src/pages/McpPage.tsx
-@@ -449,7 +449,7 @@
-                   )}
-                   {httpAuth === "oauth" && (
-                     <p className="text-xs text-muted-foreground">
--                      Add the server, then use Authenticate. Hermes opens the
-+                      Add the server, then use Authenticate. Brai opens the
-                       OAuth browser on the machine running the Dashboard
-                       backend.
-                     </p>
-diff --git a/web/src/pages/PluginsPage.tsx b/web/src/pages/PluginsPage.tsx
---- a/web/src/pages/PluginsPage.tsx
-+++ b/web/src/pages/PluginsPage.tsx
-@@ -164,7 +164,7 @@
-   if (!hasDetails || !setup) {
-     return (
-       <p className="border border-destructive/50 px-3 py-2 text-xs text-destructive">
--        This provider is installed but unavailable. It may need local dependencies or a manual setup step before Hermes can activate it.
-+        This provider is installed but unavailable. It may need local dependencies or a manual setup step before Brai can activate it.
-       </p>
-     );
-   }
-@@ -178,7 +178,7 @@
-     >
-       <p className={isBlocked ? "text-destructive" : "text-muted-foreground"}>
-         {needsDependencySetup
--          ? "Finish these setup steps before Hermes can activate this provider."
-+          ? "Finish these setup steps before Brai can activate this provider."
-           : "Provider dependency setup completed."}
-       </p>
- 
-@@ -247,7 +247,7 @@
-       {setup.required_env.length && needsDependencySetup ? (
-         <div className="grid gap-2">
-           <p className="text-muted-foreground">
--            Required environment values. Fill the matching fields below, or set them in the Hermes environment.
-+            Required environment values. Fill the matching fields below, or set them in the Brai environment.
-           </p>
-           <div className="flex flex-wrap gap-2">
-             {setup.required_env.map((envKey) => (
-@@ -612,7 +612,7 @@
- 
-                   {!selectedMemoryName && (
-                     <p className="text-xs text-muted-foreground">
--                      Hermes will use the built-in MEMORY.md and USER.md files.
-+                      Brai will use the built-in MEMORY.md and USER.md files.
-                     </p>
-                   )}
- 
-diff --git a/web/src/pages/SkillsPage.tsx b/web/src/pages/SkillsPage.tsx
---- a/web/src/pages/SkillsPage.tsx
-+++ b/web/src/pages/SkillsPage.tsx
-@@ -706,7 +706,7 @@
-           <DialogHeader>
-             <DialogTitle>Learn a skill</DialogTitle>
-             <DialogDescription>
--              Point Hermes at anything and it will distill a reusable skill —
-+              Point Brai at anything and it will distill a reusable skill —
-               following the house authoring standards. Fill in any combination
-               below; the agent gathers the sources and writes the skill in chat.
-             </DialogDescription>
-@@ -1117,7 +1117,7 @@
-                   Featured skills
-                 </span>
-                 <span className="text-xs text-text-tertiary">
--                  from the Hermes index — search above for thousands more
-+                  from the Brai index — search above for thousands more
-                 </span>
-               </div>
-               {featured.map((r) => (
-diff --git a/web/src/pages/SystemPage.tsx b/web/src/pages/SystemPage.tsx
---- a/web/src/pages/SystemPage.tsx
-+++ b/web/src/pages/SystemPage.tsx
-@@ -739,7 +739,7 @@
-         open={canUpdateHermes && updateConfirmOpen}
-         onCancel={() => setUpdateConfirmOpen(false)}
-         onConfirm={() => void applyUpdate()}
--        title="Update Hermes?"
-+        title="Update Brai?"
-         description={
-           updateInfo && updateInfo.behind && updateInfo.behind > 0
-             ? `This will run 'hermes update' (${updateInfo.update_command}) and pull ${updateInfo.behind} new commit${updateInfo.behind === 1 ? "" : "s"}. The gateway restarts when the update finishes; the current session keeps its prompt cache until then.`
-@@ -923,7 +923,7 @@
-                 <div>{stats?.python_impl} {stats?.python_version}</div>
-               </div>
-               <div>
--                <div className="text-xs uppercase tracking-wider text-muted-foreground">Hermes</div>
-+                <div className="text-xs uppercase tracking-wider text-muted-foreground">Brai</div>
-                 <div className="flex items-center gap-2">
-                   <span>v{stats?.hermes_version}</span>
-                   {canUpdateHermes &&
-@@ -1436,7 +1436,7 @@
-             </div>
-             <ConfirmDialog
-               open={!!importConfirmTarget}
--              title="Restore full Hermes backup?"
-+              title="Restore full Brai backup?"
-               description={`This will overwrite your current Hermes configuration, skills, sessions, and data with the contents of ${backupImportLabel(importConfirmTarget)}. This cannot be undone.`}
-               destructive
-               confirmLabel="Restore"
-@@ -1463,7 +1463,7 @@
-                   <span className="text-sm font-medium">Share debug report</span>
-                   <span className="text-xs text-muted-foreground max-w-prose">
-                     Uploads system info + logs to a public paste service and
--                    returns links to send the Hermes team. Pastes auto-delete
-+                    returns links to send the Brai team. Pastes auto-delete
-                     after 6 hours.
-                   </span>
-                 </div>
+@@ -1778,7 +1783,13 @@
+                 ))
+             # Pre-exec security checks (floors + dangerous command detection);
+             # force: the caller already vetted the command; the floor still runs.
+-            verdict = _run_approval_guards(command, env_type, plan.config, force=force)
++            from tools.approval_conversation import execution_context, enabled as conversation_enabled
++            command_cwd = _resolve_command_cwd(
++                workdir=workdir, default_cwd=cwd, session_key=cwd_key, env_type=env_type,
++                mounted_host=getattr(env, "host_cwd", None) or plan.host_cwd, env=env,
++            )
++            with execution_context(command_cwd, env_type):
++                verdict = _run_approval_guards(command, env_type, plan.config, force=force and not conversation_enabled())
+
+             pty_disabled = pty and _command_requires_pipe_stdin(command)
+             if plan.promoted_from_foreground_timeout is not None:
+diff --git a/agent/terminal_approval_batch.py b/agent/terminal_approval_batch.py
+--- a/agent/terminal_approval_batch.py
++++ b/agent/terminal_approval_batch.py
+@@ -312,6 +312,10 @@
+
+ @contextmanager
+ def terminal_approval_batch(agent, calls, messages, task_id):
++    from tools.approval_conversation import enabled
++    if enabled():
++        yield
++        return
+     from gateway.session_context import get_session_env
+     from approval import gate as approval
+     from agent.tool_executor import _parse_tool_call
+diff --git a/agent/tool_executor.py b/agent/tool_executor.py
+--- a/agent/tool_executor.py
++++ b/agent/tool_executor.py
+@@ -706,6 +706,9 @@
+     if block_body is not None or guardrail_decision is not None:
+         return _blocked(block_body, block_error_type, guardrail_decision)
+
++    from tools.approval_conversation import update_arguments
++    if (conversation_block := update_arguments(ref.args)) is not None:
++        return _blocked(conversation_block, "consent_changed")
+     from agent.terminal_approval_batch import prepare_current_terminal
+     prepare_current_terminal(ref)
+     # Before the start is announced: a call refused here never ran, so it must not show as started.
+@@ -730,7 +733,11 @@
+             state.facts = facts()
+
+
++from tools.approval_conversation import conversation_tool
++
++
+ @turn_tool_tally.track_attempt
++@conversation_tool
+ def _run_agent_tool_execution_middleware(
+     agent,
+     *,
 diff --git a/agent/turn_tool_round.py b/agent/turn_tool_round.py
 --- a/agent/turn_tool_round.py
 +++ b/agent/turn_tool_round.py
-@@ -1,3 +1,5 @@
-+# ABOUTME: Исполняет штатный раунд инструментов с сохранением до побочного эффекта.
-+# ABOUTME: Ожидание разговорного согласия пишет в журнал без технического статуса в чат.
- """One tool-calling round of the conversation turn loop: validate/cap/dedupe the model's
- tool calls, persist the tool-call turn BEFORE any side effect, execute the tools, honour
- guardrail halts / persistence failures, then compress after tool results. Nothing here
-@@ -177,7 +179,10 @@
+@@ -207,7 +207,10 @@
          decision = agent._tool_guardrail_halt_decision
          _turn_exit_reason = "guardrail_halt"
          final_response = agent._toolguard_controlled_halt_response(decision)
--        agent._emit_diagnostic_status(f"⚠️ Выполнение действия {decision.tool_name} остановлено проверкой безопасности.")
+-        agent._emit_diagnostic_status(f"⚠️ Tool guardrail halted {decision.tool_name}: {decision.code}")
 +        if decision.code in {"brai_conversation", "brai_review_unavailable"}:
 +            logger.info("Tool guardrail halted %s: %s", decision.tool_name, decision.code)
 +        else:
 +            agent._emit_diagnostic_status(f"⚠️ Выполнение действия {decision.tool_name} остановлено проверкой безопасности.")
          append_message(messages, {"role": "assistant", "content": final_response})
          # Emit the halt so it isn't mistaken for a crash; the stream callback is still
-         # alive, so SSE/TUI clients see the explanation.
+         # alive, so SSE/TUI clients see the explanation. A held turn shows it as the final only.
+diff --git a/run_agent.py b/run_agent.py
+--- a/run_agent.py
++++ b/run_agent.py
+@@ -1324,6 +1324,8 @@
+             record_guardrail_decision(self, decision.action, decision.code)
+
+     def _toolguard_controlled_halt_response(self, decision: ToolGuardrailDecision) -> str:
++        if decision.code in {"brai_conversation", "brai_review_unavailable"}:
++            return decision.message
+         # Shown to the user as the reply, so no decision codes; the code stays in result["guardrail"].
+         return (
+             f"I stopped retrying because I kept running {decision.tool_name or 'the same tool'} "
+diff --git a/agent/i18n.py b/agent/i18n.py
+--- a/agent/i18n.py
++++ b/agent/i18n.py
+@@ -1,3 +1,5 @@
++# ABOUTME: Локализует пользовательские тексты и имя Brai.
++# ABOUTME: Не зависит от механизма согласований или профильной SessionDB.
+ """Lightweight i18n for Hermes' static user-facing strings (approval prompts, gateway replies, CLI, tips).
+
+ Catalogs are flat dotted-key mappings resolved through layers, top first:
+@@ -9,7 +11,7 @@
+ 5. the bare key
+
+ Every layer may be partial. Language resolution: explicit ``lang=`` > ``HERMES_LANGUAGE`` >
+-``display.language`` > ``en``; any id that some layer supplies is accepted, so a pack-only language
++``display.language`` > ``ru``; any id that some layer supplies is accepted, so a pack-only language
+ (``pl``) works the moment its plugin loads. ``t()`` is a hot path: one cached merged dict per
+ ``(home, lang)``, invalidated by :func:`reset_language_cache` (which every pack registration calls).
+ """
+@@ -18,6 +20,7 @@
+
+ import logging
+ import os
++import re
+ import threading
+ from functools import lru_cache
+ from pathlib import Path
+@@ -25,6 +28,20 @@
+
+ from agent import i18n_layers
+ from agent.i18n_languages import language_options
++
++def brand_text(text, language=None):
++    """Подставить имя ядра в прозу, сохранив код, URL и технические пути."""
++    import re
++    if not isinstance(text,str):
++        return text
++    protected=re.compile(r"(```[\s\S]*?```|`[^`\n]*`|https?://[^\s<>]+|(?:[A-Za-z]:)?/[^\s<>]+)")
++    name=re.compile(r"(?<![\w./-])(?:Hermes(?: Agent)?|HERMES(?: AGENT)?|(?i:Гермес(?:а|у|ом|е)?))(?![\w./-])")
++    if language is None:
++        language = "ru" if re.search(r"[А-Яа-яЁё]", text) else "en"
++    label = "Ядро Брай" if language == "ru" else "Brai Core"
++    return "".join(part if protected.fullmatch(part) else name.sub(label, part)
++                   for part in protected.split(text))
++
+
+ logger = logging.getLogger(__name__)
+
+@@ -148,7 +165,7 @@
+
+ def _normalize_lang(value: Any, home: str | None = None) -> str:
+     """Map a user-supplied value to a supported code (any layer), else the default."""
+-    return resolve_language_id(value, home) or DEFAULT_LANGUAGE
++    return resolve_language_id(value, home) or "ru"
+
+
+ def _load_bundled(lang: str) -> dict[str, str]:
+@@ -231,7 +248,7 @@
+         env_lang = get_secret("HERMES_LANGUAGE")
+     except UnscopedSecretError:
+         env_lang = os.environ.get("HERMES_LANGUAGE")  # unscoped default-profile path: environ IS its own value
+-    return _normalize_lang(env_lang, home) if env_lang else _config_language_cached(home) or DEFAULT_LANGUAGE
++    return _normalize_lang(env_lang, home) if env_lang else _config_language_cached(home) or "ru"
+
+
+ def get_language() -> str:
+@@ -239,6 +256,55 @@
+     per-profile ``.env`` value, so it is read through the secret scope: under multiplexing a raw
+     environ read would impose the default profile's language on every other profile."""
+     return _resolve_language(_current_home())
++
++
++def _russian_gateway_error(error: Any) -> str:
++    """Объяснить подтверждённую причину, не выводя сырой текст внешней ошибки."""
++    text = str(error or "").strip()
++    if not text:
++        return "причина ошибки пока неизвестна"
++    try:
++        from agent.redact import redact_sensitive_text
++        safe = redact_sensitive_text(text, force=True)
++    except Exception:
++        safe = ""
++    english_error = r"\b(?:error|failed|forbidden|unauthorized|denied|invalid|timeout|refused|unknown|blocked)\b"
++    # Исключение может содержать техническую инструкцию, даже если оно по-русски.
++    command_hint = r"(?<![\w/])/[^\W\d_][\w-]*\b|\b(?:hermes|sudo|systemctl|docker|pip|python3?)\s+\S+|`continue`"
++    if (safe and re.search(r"[А-Яа-яЁё]", safe)
++            and not re.search(r"[a-z]{3,}\s+[a-z]{3,}|[\u3400-\u9fff]", safe)
++            and not re.search(english_error, safe, re.IGNORECASE)
++            and not re.search(command_hint, safe, re.IGNORECASE)):
++        return safe
++    logger.warning("Техническая причина ошибки команды: %s", safe or type(error).__name__)
++    if isinstance(error, FileNotFoundError):
++        return "нужный файл или папка не найдены"
++    if isinstance(error, PermissionError):
++        return "нет доступа к необходимому ресурсу"
++    if isinstance(error, TimeoutError):
++        return "превышено время ожидания"
++    if isinstance(error, ConnectionError):
++        return "не удалось подключиться к сервису"
++    lower = text.lower()
++    status = getattr(error, "status_code", None)
++    if not isinstance(status, int):
++        match = re.search(r"(?:http|status(?: code)?|error code)\s*[:=]?\s*(401|403|404|429|502|503|504)\b", lower)
++        status = int(match.group(1)) if match else None
++    if status in (401, 403) or any(word in lower for word in ("forbidden", "unauthorized", "access denied")):
++        return "сервис отказал в доступе; проверьте настройки подключения"
++    if status == 404:
++        return "сервис не нашёл запрошенный ресурс"
++    if "not found" in lower:
++        return "не найден запрошенный ресурс"
++    if status == 429:
++        return "сервис ограничил запрос; причина и время возобновления пока неизвестны"
++    if status in (502, 503, 504):
++        return "сервис временно недоступен"
++    if "timed out" in lower or "timeout" in lower:
++        return "превышено время ожидания"
++    if "connection refused" in lower or "connection reset" in lower:
++        return "соединение с сервисом не установлено или прервано"
++    return "причину ошибки нужно проверить"
+
+
+ def t(key: str, lang: str | None = None, **format_kwargs: Any) -> str:
+@@ -252,9 +318,14 @@
+     value = _load_catalog(target, home).get(key)
+     if value is None and target != DEFAULT_LANGUAGE:
+         value = _load_catalog(DEFAULT_LANGUAGE, home).get(key)
++    if target == "ru" and (key.startswith("gateway.") or key.startswith("cli.error.")):
++        fields = ("error", "error_detail") if key.startswith("gateway.") else ("error", "details")
++        format_kwargs = {**format_kwargs, **{field: _russian_gateway_error(format_kwargs[field])
++                                            for field in fields if field in format_kwargs}}
+     if value is None:
+         logger.debug("i18n miss: key=%r lang=%r", key, target)
+         value = key
++    value = brand_text(value, target)
+     if not format_kwargs:
+         return value
+     try:
+diff --git a/gateway/platforms/base.py b/gateway/platforms/base.py
+--- a/gateway/platforms/base.py
++++ b/gateway/platforms/base.py
+@@ -4098,10 +4098,14 @@
+         self, event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any],
+         is_ephemeral_response: bool, ephemeral_ttl: int, record_delivery: Callable) -> None:
+         """Normal-lane final: the ledger bracket plus the message-id owner's ephemeral delete."""
++        from tools.approval_conversation import delivery_question
++        pending = await asyncio.to_thread(delivery_question, event, text_content)
+         result, delivery_adapter = await self.send_final_ledgered(
+             event, session_key, text_content, metadata,
+             reply_to=_reply_anchor_for_event(event), is_ephemeral_response=is_ephemeral_response)
+         record_delivery(result)
++        if pending and result and result.success and result.message_id:
++            await asyncio.to_thread(pending[0].delivered, pending[1], result.message_id)
+         if ephemeral_ttl and ephemeral_ttl > 0 and result.success and result.message_id:
+             delivery_adapter._schedule_ephemeral_delete(event.source.chat_id, result.message_id, ephemeral_ttl)
+
+@@ -4267,6 +4271,9 @@
+             await self._run_processing_hook("on_processing_start", event)
+             event._turn_marker_handoff = self.gateway_runner is not None  # it can release the marker
+             response = await handler(event)
++            if type(response) is str:
++                from tools.approval_conversation import brand_response
++                response = await asyncio.to_thread(brand_response, event, response)
+             generation = getattr(interrupt_event, "_hermes_run_generation", None)
+             # A muted diagnostic wake ran for the session; its reply is not presented. The
+             # policy read binds the routed profile; delivery itself stays in the launch scope.
+diff --git a/gateway/run_inbound.py b/gateway/run_inbound.py
+--- a/gateway/run_inbound.py
++++ b/gateway/run_inbound.py
+@@ -80,6 +80,13 @@
+     GatewayInboundNativeMediaMixin,
+ ):
+     """Inbound message pipeline (_handle_message, text/media preparation, durable-turn markers, plugin injection) for GatewayRunner."""
++
++    def _brai_cancel_consent_for_source(self, source):
++        """Отозвать разовые разрешения у владельца сеанса."""
++        from tools.approval_conversation import Store, conversation_key, session_database
++        db = session_database(self.session_store, self._session_key_for_source(source))
++        if db:
++            Store(db).cancel(conversation_key(source), str(source.user_id))
+
+     async def _hm_offer_pairing_code(self, source: SessionSource) -> None:
+         """DM an unauthorized sender a pairing code (rate-limited; groups never reach here)."""
+@@ -1369,6 +1376,7 @@
+         """Handle an incoming message from any platform: auth → command check → running-agent
+         interrupt → get/create session → build context → run agent → return response."""
+         from gateway.run import _AGENT_PENDING_SENTINEL
++        _original_consent_event = event
+         _admitted = await self._hm_admit_event(event)
+         if _admitted is None:
+             return None
+@@ -1390,6 +1398,10 @@
+             return _paused_notice
+
+         _quick_key = self._session_key_for_source(source)
++        from tools.approval_conversation import gateway_input_prepared
++        consent_reply = await gateway_input_prepared(self, event, _original_consent_event)
++        if consent_reply is not None:
++            return consent_reply
+         _answered, _reply = await self._hm_pre_turn_intercepts(event, source, _quick_key, is_internal)
+         if _answered:
+             return _reply
+diff --git a/gateway/run_inbound_transcription.py b/gateway/run_inbound_transcription.py
+--- a/gateway/run_inbound_transcription.py
++++ b/gateway/run_inbound_transcription.py
+@@ -211,6 +211,8 @@
+     async def _enrich_inbound_voice(
+         self, event, source, message_text: str, audio_paths: list[str]
+     ) -> str:
++        if getattr(event, "_brai_consent_prepared", False):
++            await asyncio.to_thread(hand_prepared_voice_to_turn, event)
+         handed = await asyncio.to_thread(take_handed_off_clips, event, audio_paths)  # paid when it arrived busy
+         shown = {path for path, (_transcript, was_shown) in handed.items() if was_shown}
+         clips: dict = {path: (transcript, transcript_note(transcript, path)) for path, (transcript, _s) in handed.items()}
+@@ -218,6 +220,8 @@
+         # ``clips`` holds each clip once, in order (enrichment dedupes repeated paths and bytes).
+         _successful_transcripts = [transcript for path, (transcript, _note) in clips.items()
+                                    if transcript is not None and path not in shown]
++        from tools.approval_conversation import record_transcripts
++        record_transcripts(self, event, [text for text, _ in clips.values() if text])
+         # Echo each successful transcript back immediately when configured so users can verify STT
+         # quality in real time. On transcription failure do NOT send a hardcoded notice: that
+         # bypassed the LLM and produced two replies; enrichment leaves one neutral marker instead.
+@@ -279,6 +283,8 @@
+             enriched_text, successful_transcripts = await self._enrich_message_with_transcription(
+                 text, audio_paths, clip_memo,
+             )
++        from tools.approval_conversation import record_transcripts
++        record_transcripts(self, event, successful_transcripts)
+         event._gateway_pending_stt_text = enriched_text
+         event._gateway_pending_stt_transcripts = list(successful_transcripts)
+         return enriched_text, successful_transcripts
+diff --git a/gateway/run_turn_runner.py b/gateway/run_turn_runner.py
+--- a/gateway/run_turn_runner.py
++++ b/gateway/run_turn_runner.py
+@@ -922,6 +922,9 @@
+     def _render_approval_sync(self, approval_data: dict, *, background=False) -> None:
+         """Send the approval request from the agent thread: the adapter's interactive button
+         approvals (``send_exec_approval``) when available, else plain text with ``/approve`` steps."""
++        from tools.approval_conversation import enabled
++        if enabled():
++            raise RuntimeError("BRAI_LEGACY_APPROVAL_DISABLED")
+         from gateway.run import _approval_send_outcome, _interim_metadata, _redact_approval_command
+         from gateway.run_turn_runner_approval_settle import register_timeout_notice
+         from gateway.run_turn_runner_approval_text import approval_text_prompt
+@@ -1280,7 +1283,17 @@
+             captured = execution_result.get()
+             before = (getattr(agent, 'session_prompt_tokens', 0) or 0,
+                       getattr(agent, 'session_completion_tokens', 0) or 0)
+-            with notification_turn(agent, muted=ctx.mute_notification_reply, session_id=ctx.session_id or ""):
++            from contextlib import nullcontext
++            from tools.approval_conversation import enabled, gateway_generation, resume_note, session_database, turn_scope
++            consent_context = turn_scope(
++                session_database(self._runner.session_store, session_key), ctx.source, ctx.session_id,
++                ctx.message, ctx.inbound_message_id, real_input=not ctx.persist_user_display_kind,
++                generation_reader=lambda: gateway_generation(self._runner, ctx, session_key),
++            ) if enabled() else nullcontext(None)
++            with notification_turn(agent, muted=ctx.mute_notification_reply, session_id=ctx.session_id or ""), consent_context as consent_scope:
++                if consent_scope is not None and (note := resume_note(consent_scope)):
++                    prior = getattr(agent, "_gateway_turn_context_notes", "") or ""
++                    agent._gateway_turn_context_notes = prior + "\n" + note
+                 from gateway.response_filters import silence_allowed
+                 # Where a bare marker would become the "needed a reply" warning, the agent ends a
+                 # marker that follows a written reply on that reply, before transform/persistence.
+diff --git a/hermes_cli/cli_chat_turn_mixin.py b/hermes_cli/cli_chat_turn_mixin.py
+--- a/hermes_cli/cli_chat_turn_mixin.py
++++ b/hermes_cli/cli_chat_turn_mixin.py
+@@ -561,7 +561,11 @@
+         try:
+             from agent.notification_presentation import notification_turn
+             muted = getattr(turn, "mute_notification_reply", False)
+-            with notification_turn(self.agent, muted=muted, session_id=self.session_id):
++            from tools.approval_conversation import cli_turn
++            with notification_turn(self.agent, muted=muted, session_id=self.session_id), cli_turn(self, turn, message) as consent_scope:
++                if consent_scope is not None and consent_scope.reply_only:
++                    turn.result = {"final_response": consent_scope.reply_only, "messages": [], "completed": True, "api_calls": 0}
++                    return
+                 turn.result = self.agent.run_conversation(
+                     user_message=agent_message,
+                     conversation_history=self.conversation_history[:-1],
+@@ -790,6 +794,8 @@
+
+         self._chat_print_reasoning_box(turn)
+         self._chat_print_response_panel(turn, response)
++        from tools.approval_conversation import cli_delivered
++        cli_delivered(turn, response)
+
+         # History suppressed so the marker is never recorded in _OUTPUT_HISTORY
+         # (appending it to `response` duplicated it on redraw).
+diff --git a/hermes_cli/cli_commands_mixin.py b/hermes_cli/cli_commands_mixin.py
+--- a/hermes_cli/cli_commands_mixin.py
++++ b/hermes_cli/cli_commands_mixin.py
+@@ -687,6 +687,8 @@
+             return _cp(f"  {_gt('resume.switch_failed')} {target_id} ({refusal})")
+         if target_id == self.session_id:
+             return _cp(f"  {_t('resume.already_on')}")
++        from tools.approval_conversation import cancel_cli
++        cancel_cli(self)
+         old_session_id = self.session_id
+         _end_current_session(self, "resumed_other")
+         self.session_id, self._resumed, self._pending_title = target_id, True, None

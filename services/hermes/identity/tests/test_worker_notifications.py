@@ -1,6 +1,5 @@
 # ABOUTME: Проверяет автоматические темы, повторы и изоляцию личных Telegram-профилей.
 # ABOUTME: Использует настоящие SQLite, Bridge и Resolver с управляемым Telegram-портом.
-import ast
 import asyncio
 import os
 from pathlib import Path
@@ -10,13 +9,14 @@ from types import ModuleType, SimpleNamespace as NS
 import unittest
 from unittest.mock import AsyncMock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.append(str(Path(__file__).resolve().parents[2]))
 from identity.notifications import NotificationTopics
 from identity.routes import RouteLedger
 from identity.scope import request_scope, delivery_scope
 from identity import telegram_runtime as runtime
 from identity.ingress import Bridge
 from identity.adapter import make_adapter
+from native_engine import native_module
 
 
 class BadRequest(Exception):
@@ -357,65 +357,35 @@ class NotificationsTest(unittest.IsolatedAsyncioTestCase):
             delivery_scope.reset(token)
 
 
-@unittest.skipUnless(os.environ.get('HERMES_TEST_ENGINE'), 'Pinned public engine required')
 class NativeNotificationTest(unittest.IsolatedAsyncioTestCase):
-    def source(self, name):
-        from test_worker_lifecycle import patch_hunks
-        source = (Path(os.environ['HERMES_TEST_ENGINE']) / name).read_text()
-        patch_text = (Path(__file__).resolve().parents[1] / 'native.patch').read_text()
-        for _, old, new in patch_hunks(patch_text, {name}):
-            if (name == 'plugins/platforms/telegram/adapter.py'
-                    and 'identity_group' not in new and 'and index == 0' not in new):
-                continue
-            old, new = old.rstrip('\n') + '\n', new.rstrip('\n') + '\n'
-            self.assertEqual(source.count(old), 1, name)
-            source = source.replace(old, new, 1)
-        return ast.parse(source)
-
-    def function(self, filename, name, scope):
-        tree = self.source(filename)
-        functions = [node for node in ast.walk(tree)
-                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name]
-        self.assertEqual(len(functions), 1)
-        code = ast.Module(body=[ast.ImportFrom(module='__future__',
-            names=[ast.alias(name='annotations')], level=0), functions[0]], type_ignores=[])
-        exec(compile(ast.fix_missing_locations(code), filename, 'exec'), scope)
-        return scope[name]
-
     async def test_first_contact_never_sends_sethome_but_other_platforms_still_can(self):
-        import contextlib
-        platforms = NS(LOCAL='local', WEBHOOK='webhook', TELEGRAM='telegram', SLACK='slack')
-        module = ModuleType('gateway.run')
-        module._gateway_config_home, module._home_target_env_var = lambda: Path('/unused'), lambda name: None
-        module._load_gateway_config = lambda: None
-        note = self.function('gateway/run_turn.py', '_hmwa_first_contact_notes',
-                             {'os': os, 'Platform': platforms, 'suppress': contextlib.suppress,
-                              't': lambda *args, **kwargs: 'sethome notice'})
+        run = native_module('gateway.run')
+        platform = native_module('gateway.config').Platform
+        note = native_module('gateway.run_turn_prepare').GatewayTurnPrepareMixin._hmwa_first_contact_notes
         runner = NS(_deliver_platform_notice=AsyncMock(), config=NS(get_home_channel=lambda p: None),
                     async_session_store=NS(has_any_sessions=AsyncMock(return_value=True)))
-        with patch.dict(sys.modules, {'gateway.run': module}):
-            for platform in ('telegram', NS(value='discord')):
-                source = NS(platform=platform, chat_type='dm')
-                await note(runner, source, [], [], 'hello')
+        with (
+            patch.object(run, '_home_target_env_var', return_value=None),
+            patch('gateway.slash_access.policy_for_runner_source', return_value=NS(can_run=lambda *_: True)),
+        ):
+            for route in (platform.TELEGRAM, platform.DISCORD):
+                await note(runner, NS(platform=route, chat_type='dm', user_id='42'), [], [])
         runner._deliver_platform_notice.assert_awaited_once()
+        self.assertIs(runner._deliver_platform_notice.await_args.args[0].platform, platform.DISCORD)
 
     async def test_group_reply_keeps_its_topic_and_anchor_on_telegram_rejection(self):
-        filename = 'plugins/platforms/telegram/adapter.py'
-        scope = {'os': os, 'SendResult': NS, 'normalize_telegram_chat_id': int,
-                 '_redact_telegram_error_text': str}
-        routing = self.function(filename, '_chunk_reply_routing', scope)
-        send_chunk = self.function(filename, '_send_chunk_with_retries', scope)
+        from telegram.error import BadRequest
+        cls = native_module('plugins.platforms.telegram.adapter').TelegramAdapter
         for error in ('Message thread not found', 'Message to be replied not found'):
             send = AsyncMock(side_effect=BadRequest(error))
-            adapter = NS(_reply_to_mode='off', _metadata_reply_to_message_id=lambda meta: None,
-                         _is_private_dm_topic_send=lambda *args: False, _should_thread_reply=lambda *args: False,
-                         _thread_kwargs_for_send=lambda *args, **kwargs: {'message_thread_id': 77},
-                         _link_preview_kwargs=lambda: {}, _notification_kwargs=lambda meta: {},
-                         _is_thread_not_found_error=lambda err: 'thread not found' in str(err).lower(),
-                         _send_chunk_markdown_or_plain=send)
-            adapter._chunk_reply_routing = lambda *args: routing(adapter, *args)
+            adapter = object.__new__(cls)
+            adapter._reply_to_mode = 'off'
+            adapter._thread_kwargs_for_send = lambda *args, **kwargs: {'message_thread_id': 77}
+            adapter._link_preview_kwargs = lambda: {}
+            adapter._notification_kwargs = lambda _: {}
+            adapter._send_chunk_markdown_or_plain = send
             with patch.dict(os.environ, {'BRAI_IDENTITY_MODE': 'telegram'}):
-                result = await send_chunk(adapter, '-10012', 'Ответ', 0, '70', {'thread_id': '77'},
+                result = await adapter._send_chunk_with_retries('-10012', 'Ответ', 0, '70', {'thread_id': '77'},
                                           '77', False, (Exception, BadRequest, TimeoutError))
             self.assertFalse(result.success)
             self.assertFalse(result.retryable)
@@ -423,51 +393,37 @@ class NativeNotificationTest(unittest.IsolatedAsyncioTestCase):
                                                      'message_thread_id': 77})
 
     async def test_native_chunk_rejection_preserves_topic_and_never_duplicates_head(self):
-        import logging
-        from types import MethodType
+        from telegram.error import BadRequest
+        cls = native_module('plugins.platforms.telegram.adapter').TelegramAdapter
         ledger = RouteLedger()
         self.addCleanup(ledger.close)
         bot = NS(create_forum_topic=AsyncMock(side_effect=[NS(message_thread_id=7), NS(message_thread_id=8)]))
         topics = NotificationTopics(ledger, lambda: bot)
-        class Result(NS):
-            def __init__(self, **values):
-                super().__init__(**{'raw_response': None, **values})
-        scope = {'os': os, 'SendResult': Result, 'logger': logging.getLogger(__name__)}
-        telegram_source = 'plugins/platforms/telegram/adapter.py'
-        chunk = self.function(telegram_source, '_send_chunk_with_retries', scope)
-        chunks = self.function('plugins/platforms/telegram/adapter.py', '_send_chunks', scope)
-        partial = self.function('plugins/platforms/telegram/adapter.py', '_with_partial_send', scope)
         calls = []
         partial_mode = False
         async def send(text, kwargs):
             calls.append((text, kwargs.get('message_thread_id')))
             if kwargs.get('message_thread_id') == 7 and (not partial_mode or text == 'tail'):
                 raise BadRequest('Message thread not found')
-            return NS(message_id=100 + len(calls))
-        adapter = NS(name='test', _reply_to_mode='off',
-            _chunk_reply_routing=lambda *a: (False, False, None),
-            _thread_kwargs_for_send=lambda chat, thread, metadata, **kw: {'message_thread_id': int(thread)},
-            _link_preview_kwargs=lambda: {}, _notification_kwargs=lambda m: {},
-            _is_thread_not_found_error=lambda error: 'thread not found' in str(error).lower(),
-            _metadata_thread_id=lambda m: m['thread_id'], _message_thread_id_for_send=lambda t: int(t),
-            _retrigger_typing=AsyncMock(), _with_partial_send=partial,
-            _send_chunk_markdown_or_plain=send)
-        if '_brai_send_with_private_topic_retry' in chunk.__code__.co_names:
-            class PrivateTopicRetryFailed(Exception):
-                pass
+            return NS(message_id=100 + len(calls), chat=NS(id=kwargs['chat_id']),
+                      message_thread_id=kwargs['message_thread_id'])
 
-            scope['_BraiPrivateTopicRetryFailed'] = PrivateTopicRetryFailed
-            adapter._dm_topic_fallback = lambda metadata: bool(metadata.get('telegram_dm_topic_reply_fallback'))
-            adapter._telegram_error_types = lambda: (Exception, BadRequest, TimeoutError)
-            for method in ('_brai_private_topic_route', '_brai_private_topic_rejected',
-                           '_brai_send_with_private_topic_retry'):
-                setattr(adapter, method, MethodType(self.function(telegram_source, method, scope), adapter))
-        adapter._send_chunk_with_retries = MethodType(chunk, adapter)
-        scope['normalize_telegram_chat_id'] = int
+        adapter = object.__new__(cls)
+        adapter._reply_to_mode = 'off'
+        adapter._chunk_reply_routing = lambda *a: (True, True, None)
+        adapter._thread_kwargs_for_send = lambda chat, thread, metadata, **kw: {'message_thread_id': int(thread)}
+        adapter._link_preview_kwargs = lambda: {}
+        adapter._notification_kwargs = lambda _: {}
+        adapter._metadata_thread_id = lambda metadata: metadata['thread_id']
+        adapter._record_sent_text = AsyncMock()
+        adapter._retrigger_typing = AsyncMock()
+        adapter._send_chunk_markdown_or_plain = send
+
         async def operation(route, metadata):
-            value = await chunks(adapter, route[0], ['head', 'tail'] if partial_mode else ['body'],
-                                 [], None, metadata, (Exception, BadRequest, TimeoutError))
-            return runtime._receipt(value)
+            with patch.dict(os.environ, BRAI_IDENTITY_MODE='telegram'):
+                result = await adapter._send_chunks(route[0], ['head', 'tail'] if partial_mode else ['body'],
+                    [], None, metadata, (Exception, BadRequest, TimeoutError))
+            return runtime._receipt(result)
         result = await topics.deliver(profile(), '123', operation, text=True)
         self.assertTrue(result['success'])
         self.assertEqual(calls, [('body', 7), ('body', 8)])
@@ -485,30 +441,24 @@ class NativeNotificationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.create_forum_topic.await_count, 3)
 
     def test_stream_final_does_not_reclassify_unconfirmed_delivery_as_rejected(self):
-        ambiguous = self.function('gateway/stream_consumer_fallback.py',
-                                  '_send_failure_may_have_delivered', {})
+        module = native_module('gateway.stream_consumer_fallback')
+        ambiguous = module.StreamFallbackMixin._send_failure_may_have_delivered
         for kind in ('delivery_unknown', 'delivery_pending'):
             self.assertTrue(ambiguous(NS(error_kind=kind, retryable=False)))
         self.assertFalse(ambiguous(NS(error_kind='topic_unavailable', retryable=False)))
 
     async def test_native_silence_only_skips_output_while_waiting_for_incoming_files(self):
-        import logging
         import time
 
-        response_filters = 'gateway/response_filters.py'
-        is_machinery = self.function(response_filters, 'is_machinery_display_kind', {'MACHINERY_DISPLAY_KINDS': set()})
-        allowed = self.function(response_filters, 'silence_allowed', {'is_machinery_display_kind': is_machinery})
+        module = native_module('gateway.run_turn_persistence')
+        turn = native_module('gateway.run_turn')
+        run = native_module('gateway.run')
+        filters = native_module('gateway.response_filters')
         warning = 'Не удалось получить ответ'
-        shape = self.function('gateway/run_turn.py', '_hmwa_shape_agent_response',
-            {'is_machinery_display_kind': is_machinery, 'silence_allowed': allowed,
-             'logger': logging.getLogger('fixture.waiting'), 'time': time,
-             '_unexpected_silence_reply': lambda: warning})
-        run = ModuleType('gateway.run')
-        run._is_gateway_hidden_reasoning_incomplete_turn = lambda result: False
-        run._normalize_empty_agent_response = lambda result, response, **options: response or warning
-        run._sanitize_gateway_final_response = lambda platform, response: response
-        run._should_clear_resume_pending_after_turn = lambda result: False
-        runner = NS(_is_intentional_silence=lambda result, response: response == '[SILENT]' and not result.get('failed'))
+        shape = module.GatewayTurnPersistenceMixin._hmwa_shape_agent_response
+        runner = NS(_is_intentional_silence=module.GatewayTurnPersistenceMixin._is_intentional_silence,
+                    _silence_allowed_for_source=lambda source, kind, expected, result:
+                        filters.silence_allowed(kind, expected, agent_result=result))
         source = NS(chat_id='123', thread_id='77', chat_type='dm', platform='telegram')
         resolver = runtime.Resolver(NS())
         self.addAsyncCleanup(resolver.close)
@@ -522,8 +472,14 @@ class NativeNotificationTest(unittest.IsolatedAsyncioTestCase):
             ('Проверь итог', None, '[SILENT]', False),
         ]
         reports, files = [], []
-        with patch.dict(sys.modules, {'gateway.run': run}), \
-                patch.object(runtime, 'broker_call', new_callable=AsyncMock) as broker:
+        with (
+            patch.object(run, '_is_gateway_hidden_reasoning_incomplete_turn', return_value=False),
+            patch.object(run, '_normalize_empty_agent_response', side_effect=lambda result, response, **kw: response or warning),
+            patch.object(run, '_sanitize_gateway_final_response', side_effect=lambda platform, response: response),
+            patch.object(run, '_should_clear_resume_pending_after_turn', return_value=False),
+            patch.object(turn, '_unexpected_silence_reply', return_value=warning),
+            patch.object(runtime, 'broker_call', new_callable=AsyncMock) as broker,
+        ):
             broker.side_effect = lambda method, data, **options: {'paths': data.get('paths', [])}
             for index, (text, file, result, waiting) in enumerate(frames, start=150):
                 path = '/ingress/' + file if file else None
@@ -543,27 +499,25 @@ class NativeNotificationTest(unittest.IsolatedAsyncioTestCase):
                                    'Готово MEDIA:result.xlsx', warning])
 
     def test_native_home_and_cron_ignore_stale_thread_without_network(self):
-        from enum import Enum
-        class Platform(Enum):
-            TELEGRAM = 'telegram'
-            DISCORD = 'discord'
-        home = self.function('gateway/config.py', 'get_home_channel',
-                             {'os': os, 'Platform': Platform, 'HomeChannel': NS})
-        config = NS(platforms={})
+        module = native_module('gateway.config')
+        delivery = native_module('cron.scheduler_delivery')
+        platform = module.Platform.TELEGRAM
+        config = module.GatewayConfig()
         with patch.dict(os.environ, {'BRAI_IDENTITY_MODE': 'worker', 'BRAI_IDENTITY_TELEGRAM_ID': '123'}):
-            self.assertEqual(home(config, Platform.TELEGRAM).chat_id, '123')
-            config.platforms[Platform.TELEGRAM] = NS(home_channel=NS(chat_id='456', thread_id='deleted'))
-            self.assertEqual(home(config, Platform.TELEGRAM).chat_id, '456')
-            self.assertFalse(hasattr(home(config, Platform.TELEGRAM), 'thread_id'))
-            scope = {'os': os, '_get_config_home_channel': lambda p: home(config, Platform.TELEGRAM),
-                     '_env_home_target_chat_id': lambda p: 'foreign',
-                     '_home_env_lookup': lambda *args, **kwargs: 'stale'}
-            chat = self.function('cron/scheduler_delivery.py', '_get_home_target_chat_id', scope)
-            thread = self.function('cron/scheduler_delivery.py', '_get_home_target_thread_id', scope)
-            self.assertEqual(chat('telegram'), '456')
-            self.assertIsNone(thread('telegram'))
+            self.assertEqual(config.get_home_channel(platform).chat_id, '123')
+            config.platforms[platform] = module.PlatformConfig(
+                home_channel=module.HomeChannel(platform=platform, chat_id='456', name='Fixture', thread_id='deleted'))
+            self.assertEqual(config.get_home_channel(platform).chat_id, '456')
+            self.assertIsNone(config.get_home_channel(platform).thread_id)
+            with (
+                patch.object(delivery, '_get_config_home_channel', return_value=config.get_home_channel(platform)),
+                patch.object(delivery, '_env_home_target_chat_id', return_value='foreign'),
+                patch.object(delivery, '_home_env_lookup', return_value='stale'),
+            ):
+                self.assertEqual(delivery._get_home_target_chat_id('telegram'), '456')
+                self.assertIsNone(delivery._get_home_target_thread_id('telegram'))
         with patch.dict(os.environ, {'BRAI_IDENTITY_MODE': 'ordinary'}):
-            self.assertEqual(home(config, Platform.TELEGRAM).thread_id, 'deleted')
+            self.assertEqual(config.get_home_channel(platform).thread_id, 'deleted')
 
 
 if __name__ == '__main__':

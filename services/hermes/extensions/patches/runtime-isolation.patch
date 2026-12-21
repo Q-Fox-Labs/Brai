@@ -1,19 +1,18 @@
 diff --git a/pm/environments.py b/pm/environments.py
-index 59ef940..2b56653 100644
 --- a/pm/environments.py
 +++ b/pm/environments.py
-@@ -12,6 +12,7 @@ import json
+@@ -13,6 +13,7 @@
  import os
  import re
  import shlex
 +import stat
  from pathlib import Path
- 
+
  from hermes_constants import get_default_hermes_root, project_venv_dir
-@@ -22,6 +23,40 @@ def install_key(project_root: Path) -> str:
+@@ -23,6 +24,40 @@
      return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
- 
- 
+
+
 +def bound_runtime_root(project_root: Path) -> Path | None:
 +    """Read the installation binding, rejecting an unsafe or invalid existing file."""
 +    path = Path(project_root) / ".brai-runtime.json"
@@ -51,17 +50,26 @@ index 59ef940..2b56653 100644
  def dependency_home_root() -> Path:
      """Scope dependency state like a process launched in the active home."""
      from hermes_constants import get_default_hermes_root, get_hermes_home_override
-@@ -31,7 +66,8 @@ def dependency_home_root() -> Path:
- 
- 
+@@ -32,7 +67,8 @@
+
+
  def installs_root() -> Path:
 -    return dependency_home_root() / "installs"
 +    bound = bound_runtime_root(Path(__file__).resolve().parent.parent)
 +    return (bound if bound is not None else dependency_home_root()) / "installs"
- 
- 
- def install_state_dir(project_root: Path) -> Path:
-@@ -217,6 +253,9 @@ def store_root(project_root: Path, *, honor_runtime_override: bool = True) -> Pa
+
+
+ def named_install_state_dir() -> Path | None:
+@@ -48,6 +84,8 @@
+     absolute path names nothing; no ``.env`` or secret source can set it (``LAUNCH_ONLY_ENV_KEYS``).
+     """
+     # health: allow HX002 -- a launcher's fact about one process tree, read at start before any config loads
++    if bound_runtime_root(Path(__file__).resolve().parent.parent) is not None:
++        return None
+     value = os.environ.get("HERMES_INSTALL_STATE_DIR", "").strip()
+     return Path(value) if value and Path(value).is_absolute() else None
+
+@@ -308,6 +346,9 @@
      launcher) has to bind the store of the tree it serves, never a runtime
      directory inherited through the environment.
      """
@@ -71,3 +79,11 @@ index 59ef940..2b56653 100644
      if honor_runtime_override:
          override = os.environ.get("HERMES_RUNTIME_DIR")
          if override:
+@@ -420,5 +461,7 @@
+     the daemon selects from that home's root, whatever home the client runs under. Raises
+     ``RuntimeError`` like ``committed_venv``.
+     """
++    if bound_runtime_root(Path(project_root).resolve()) is not None:
++        return committed_venv(project_root)
+     state = get_default_hermes_root(home=home) / "installs" / install_key(project_root)
+     return _read_recorded_venv(state) or payload_venv(project_root)

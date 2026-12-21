@@ -1,6 +1,7 @@
 # ABOUTME: Проверяет переносимые части Hermes 1 на чистом архиве целевого коммита.
 # ABOUTME: Копия изолирована от профилей и от родительского Git-дерева Brai.
 """Запускать интерпретатором с зависимостями целевого Hermes. См. README расширений."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -12,9 +13,11 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 REVISION = 'a6a705983d77be85fa50121eb5f7768f4f6c321d'
 REPOSITORY = os.environ.get('BRAI_UPGRADE_REPOSITORY')
-PATCHES = ('runtime-isolation.patch', 'memory-recall.patch', 'profile-defaults.patch',
-           'consent.patch', 'turn-request-budget.patch', 'core.patch', 'files.patch',
-           'notices.patch', 'identity.patch')
+PATCHES = tuple(ROOT / 'patches' / (name + '.patch') for name in (
+    'runtime-isolation', 'memory-recall', 'profile-defaults', 'conversational-approvals',
+    'turn-request-budget', 'hermes-core',
+)) + (ROOT.parent / 'files/native.patch', ROOT / 'patches/russian-failure-notice.patch',
+      ROOT.parent / 'identity/native.patch')
 
 
 @unittest.skipUnless(REPOSITORY, 'Укажите BRAI_UPGRADE_REPOSITORY с объектами Hermes 1')
@@ -35,6 +38,7 @@ class UpgradeTests(unittest.TestCase):
                        PYTHONPATH=os.pathsep.join(map(str, (engine, fixtures))),
                        BRAI_QUOTA_NATIVE_ENGINE=str(engine), BRAI_SCHEDULED_NATIVE_ENGINE=str(engine), GIT_CEILING_DIRECTORIES=str(root),
                        BRAI_NATIVE_ENGINE=str(engine), HERMES_TEST_ENGINE=str(engine),
+                       HERMES_TEST_CANDIDATE=str(engine), TMPDIR=str(root),
                        HERMESCUSTOM_ROOT=str(ROOT), BRAI_UPGRADE_ENGINE=str(engine))
             with tempfile.TemporaryFile() as archive:
                 subprocess.run(['git', '--no-replace-objects', '-C', str(Path(REPOSITORY).resolve()),
@@ -42,16 +46,32 @@ class UpgradeTests(unittest.TestCase):
                 archive.seek(0)
                 with tarfile.open(fileobj=archive) as files:
                     files.extractall(engine, filter='data')
-            for name in PATCHES:
-                path = ROOT / 'patches/v1' / name
+            provenance = json.loads((ROOT / 'provenance.json').read_text())
+            self.assertEqual(provenance['upstream_hermes'], REVISION)
+            self.assertEqual([ROOT.parents[2] / p if p.startswith('services/') else ROOT / p
+                              for p in provenance['standalone_overlay_order']], list(PATCHES[:-1]))
+            for path in PATCHES:
                 subprocess.run(['git', 'apply', '--check', path], cwd=engine, env=env, check=True)
                 subprocess.run(['git', 'apply', path], cwd=engine, env=env, check=True)
             for test in ('tests/test_runtime_isolation.py', 'tests/test_native_memory.py',
                          'plugins/memos-rest/tests/test_recall_delivery.py', 'tests/test_memory_scope_v1.py',
                          'tests/test_native_conversation.py', 'tests/test_consent_v1.py',
-                         'tests/test_native_turn_budget.py', 'tests/test_identity_v1.py',
+                         'tests/test_native_turn_budget.py', 'tests/test_identity_v1.py', 'tests/test_boot_v1.py',
                          '../identity/tests/test_native_scheduled_messages.py',
-                         'tests/test_notices_v1.py'):
+                         '../identity/tests/test_automation_quota.py',
+                         'tests/test_notices_v1.py',
+                         'tests/test_russian_failure_notice.py',
+                         'tests/test_kanban_parser_russian.py',
+                         '../files/tests/test_engine.py',
+                         '../identity/tests/test_codex_progress_native.py',
+                         '../identity/tests/test_durable_delivery.py',
+                         '../identity/tests/test_interim_notifications.py',
+                         '../identity/tests/test_ordinary_admission.py',
+                         '../identity/tests/test_ordinary_batches.py',
+                         '../identity/tests/test_redaction_lock.py',
+                         '../identity/tests/test_worker_delivery.py',
+                         '../identity/tests/test_worker_lifecycle.py',
+                         '../identity/tests/test_worker_notifications.py'):
                 with self.subTest(test=test):
                     file = ROOT / test
                     self.assertTrue(file.is_file(), test)

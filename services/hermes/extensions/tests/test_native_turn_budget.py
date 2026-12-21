@@ -64,8 +64,6 @@ class PortableTurnBudgetTests(unittest.TestCase):
 
     def setUp(self):
         patch_root = EXTENSIONS / "patches"
-        if UPGRADE:
-            patch_root /= "v1"
         section = (patch_root / "turn-request-budget.patch").read_text().split(
             "diff --git a/agent/brai_turn_budget.py b/agent/brai_turn_budget.py", 1)[1].split("diff --git ", 1)[0]
         source = "\n".join(line[1:] for line in section.splitlines()

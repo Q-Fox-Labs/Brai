@@ -4,30 +4,12 @@ import ast
 import functools
 import logging
 import os
-from pathlib import Path
-import subprocess
-import tempfile
 import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-IDENTITY = Path(__file__).resolve().parents[1]
-
-
-def patched_tree(target, fixture):
-    """Применить продуктовый патч к закреплённому участку исходника."""
-    marker = f'--- a/{target}\n+++ b/{target}\n'
-    source = (IDENTITY / 'native.patch').read_text()
-    block = marker + source.split(marker, 1)[1].split('--- a/', 1)[0].split('diff --git ', 1)[0]
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        path = root / target
-        path.parent.mkdir(parents=True)
-        path.write_text((IDENTITY / 'tests/fixtures/ordinary_release/agent' / fixture).read_text())
-        subprocess.run(['patch', '-p1', '--batch'], cwd=root, input=block, text=True,
-                       stdout=subprocess.DEVNULL, check=True)
-        return ast.parse(path.read_text())
+from native_engine import engine_path
 
 
 def load_function(tree, name, scope):
@@ -46,8 +28,8 @@ def guarded(callback, _message, *_args, args=(), kwargs=None):
 
 class CodexProgressNativeTests(unittest.TestCase):
     def setUp(self):
-        self.runtime = patched_tree('agent/codex_runtime.py', 'codex_runtime.py')
-        self.session = patched_tree('agent/transports/codex_app_server_session.py', 'codex_app_server_session.py')
+        self.runtime = ast.parse(engine_path('agent/codex_runtime.py').read_text())
+        self.session = ast.parse(engine_path('agent/transports/codex_app_server_session.py').read_text())
 
     def test_bridge_only_publishes_confirmed_commentary(self):
         tools = {'commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall'}
@@ -123,6 +105,7 @@ class CodexProgressNativeTests(unittest.TestCase):
                      _codex_wire_model=lambda *_: 'model', _codex_turn_effort=lambda *_: None,
                      _codex_turn_service_tier=lambda *_: None,
                      _persist_projected_messages=lambda *a: False, _close_codex_session=lambda *_: None,
+                     _transform_codex_reply=lambda agent, turn, turn_id: {"final_response": turn.final_text},
                      _finish_codex_turn=lambda *a, **kw: {}, logger=logging.getLogger('test-codex-turn'))
         load_function(self.runtime, '_consume_user_interrupt', scope)
         load_function(self.runtime, '_turn_result', scope)

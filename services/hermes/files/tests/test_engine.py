@@ -3,6 +3,7 @@
 import ast
 import base64
 import dataclasses
+import importlib
 import importlib.util
 import asyncio
 from contextlib import nullcontext, suppress
@@ -28,7 +29,10 @@ import uuid
 import wave
 from unittest.mock import AsyncMock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+# test_files adds the Brai services directory to sys.path. Load upstream PTB first.
+import telegram
+
 from files import native
 from files.store import FileError
 from files.tests.test_files import Backend
@@ -42,6 +46,10 @@ budget_spec.loader.exec_module(budget_module)
 def function(path, names, namespace):
     """Исполнять точные тела patched функций, заменяя только внешние model/channel ports."""
     namespace.setdefault('os', os)
+    module_name = path.removesuffix('.py').replace('/', '.')
+    engine_module = importlib.import_module(module_name)
+    for name, value in vars(engine_module).items():
+        namespace.setdefault(name, value)
     tree = ast.parse((ENGINE / path).read_text())
     nodes = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in names]
     if len(nodes) != len(names):
@@ -94,10 +102,12 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         stored = {'private': 'Private result', 'normal': 'Ordinary result'}
         async_store = SimpleNamespace(load_transcript=AsyncMock(side_effect=stored.get),
                                       clear_turn_active=AsyncMock(return_value=True),
-                                      recover_interrupted_turns=AsyncMock(return_value=0))
-        native_store = SimpleNamespace(_lock=threading.RLock(), _entries=entries, _ensure_loaded_locked=lambda: None)
+                                      recover_interrupted_turns=AsyncMock(return_value=0),
+                                      get_session_metadata=AsyncMock(return_value={}),
+                                      turn_strikes=AsyncMock(return_value=[]))
+        native_store = SimpleNamespace(_lock=threading.RLock(), _entries=entries, _ensure_loaded_locked=lambda: None, _ensure_loaded=lambda: None)
         runner = SimpleNamespace(session_store=native_store, async_session_store=async_store,
-                                 _crash_left_reply=lambda transcript, timestamp, origin: transcript,
+                                 _crash_left_reply=lambda transcript, timestamp, origin, **kwargs: transcript,
                                  _hmwa_shape_agent_response=AsyncMock(), _hmwa_agent_error_reply=AsyncMock(),
                                  _hmwa_deliver_turn_response=AsyncMock(), _run_startup_resume_event=AsyncMock())
 
@@ -243,10 +253,10 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             transcribe_audio(audio, output, model, call=broker, operation_id=operation)
             return SimpleNamespace(stdout='HERMES_IDENTITY_STT_PART 1')
 
-        render = function('tools/tts_command_provider.py',
+        render = function('speech/command_provider.py',
                           {'render_command_template', 'shell_quote_context', 'quote_command_placeholder'},
                           {'os': os, 're': re, 'shlex': shlex, 'subprocess': subprocess})['render_command_template']
-        command = function('tools/transcription_command.py', {'_transcribe_command_stt', '_read_command_stt_output'}, {
+        command = function('speech/transcription/command.py', {'_transcribe_command_stt', '_read_command_stt_output'}, {
             'tempfile': tempfile, 'Path': Path, 'subprocess': subprocess, 'logger': logging.getLogger(__name__),
             '_get_command_stt_timeout': lambda config: config['timeout'], '_get_command_stt_output_format': lambda _: 'txt',
             '_command_stt_env_passthrough': lambda _: [], '_normalize_command_stt_input': lambda audio, *_: (str(audio), None),
@@ -258,11 +268,11 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         def reject_generic_route(*args, **kwargs):
             self.fail('Managed long audio entered the generic remote splitting path')
 
-        hooks = function('tools/transcription_tools.py', {'transcribe_audio', '_transcribe_prepared_audio'}, {
+        hooks = function('speech/transcription/transcriber.py', {'transcribe_audio', '_transcribe_prepared_audio'}, {
             'Path': Path, '_read_block_error': lambda *_: None, '_validate_audio_file': lambda *_, **__: None,
             '_validate_audio_source_file': lambda *_, **__: None, '_load_stt_config': lambda: config,
             '_prepare_audio_for_transcription': lambda path: (path, None, None), 'is_stt_enabled': lambda _: True,
-            '_get_provider': lambda _: 'brai_local_ai', '_is_local_stt_provider': reject_generic_route,
+            '_action_provider': lambda _: 'brai_local_ai', '_is_local_stt_provider': reject_generic_route,
             '_dispatch_stt_provider': lambda path, name, stt, *_: command(path, name, stt, stt),
         })
 
@@ -272,7 +282,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         operation = 'd' * 64
         with patch.dict(os.environ, {'BRAI_IDENTITY_MODE': 'worker', 'HERMES_HOME': str(self.root)}), \
                 patch.dict(sys.modules, {'brai_files': native,
-                                        'tools.transcription_tools': module(_resolve_stt_language=lambda *_: 'ru')}):
+                                        'speech.transcription.transcriber': module(_resolve_stt_language=lambda *_: 'ru')}):
             first = await native.transcribe_voice_once(SimpleNamespace(_brai_voice_operations={str(source): operation}),
                                                        str(source), transcribe)
             recovered = await native.transcribe_voice_once(SimpleNamespace(_brai_voice_operations={str(source): operation}),
@@ -288,7 +298,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
     async def test_prepared_voice_reaches_agent_without_second_transcription(self):
         """Готовые записи и прямая расшифровка дают одинаковые текст хода и список для эха."""
         methods = {'_enrich_message_with_transcription', '_transcribe_one_clip', '_prepend_media_prefix'}
-        inbound = function('gateway/run_inbound.py', methods, {'logger': logging.getLogger(), 'asyncio': asyncio})
+        inbound = function('gateway/run_inbound_transcription.py', methods, {'logger': logging.getLogger(), 'asyncio': asyncio})
         runner = type('Runner', (), {name: inbound[name] for name in methods})()
         runner.config = SimpleNamespace(stt_enabled=True)
         type(runner)._EMPTY_TEXT_PLACEHOLDER = '(empty)'
@@ -300,7 +310,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             return {'success': True, 'transcript': clips[path]}
 
         ports = {'brai_files': native, 'gateway.run': module(_probe_audio_duration=None),
-                 'tools.transcription_tools': module(transcribe_audio=recognize, transcribe_audio_local_fallback=None)}
+                 'speech.transcription.transcriber': module(transcribe_audio=recognize, transcribe_audio_local_fallback=None)}
         with patch.dict(sys.modules, ports):
             for paths, caption in [(['/first.ogg'], ''), (list(clips), 'Подпись')]:
                 operations = {path: str(i) for i, path in enumerate(paths)}
@@ -326,18 +336,18 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
                 await release.wait()
             return path
 
-        async def enrich(text, paths, *, event):
+        async def enrich(text, paths, clip_memo=None, *, event):
             results = [await native.transcribe_voice_once(event, path, transcribe) for path in paths]
             return text, results
 
         async def echo(adapter, source, transcripts, **kwargs):
             echoes.extend(transcripts)
 
-        inbound = function('gateway/run_inbound.py', {
+        inbound = function('gateway/run_inbound_transcription.py', {
             '_transcribe_pending_audio_event_once', '_echo_pending_stt_transcripts_once',
         }, {})
         base = function('gateway/platforms/base.py', {'merge_pending_message_event'}, {
-            'MessageType': SimpleNamespace(PHOTO='photo', TEXT='text'),
+            'MessageType': importlib.import_module('gateway.platforms.event').MessageType,
             'BasePlatformAdapter': SimpleNamespace(_merge_caption=lambda previous, later: previous + ' ' + later),
         })
         runner = SimpleNamespace(_enrich_message_with_transcription=enrich, _echo_stt_transcripts=echo,
@@ -345,14 +355,14 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
                                  _pending_event_audio_paths=lambda event: list(event.media_urls))
 
         def event(path, text):
-            return SimpleNamespace(text=text, message_type='voice', media_urls=[path], media_types=['audio/ogg'],
-                                   media_text_inlined=[], absorb_reply_expected=lambda incoming: None)
+            from gateway.platforms.event import MessageEvent, MessageType
+            return MessageEvent(text=text, message_type=MessageType.VOICE, media_urls=[path], media_types=['audio/ogg'])
 
         first = event('/first.ogg', 'start')
         pending = inbound['_transcribe_pending_audio_event_once']
         earlier = asyncio.create_task(pending(runner, first, first.text))
         duplicate = asyncio.create_task(pending(runner, first, first.text))
-        await ready.wait()
+        await asyncio.wait_for(ready.wait(), 2)
         with patch.dict(sys.modules, {'brai_files': SimpleNamespace(merge_events=lambda *_: None)}):
             base['merge_pending_message_event']({'session': first}, 'session', event('/second.ogg', 'append'))
         approvals = module(record_transcripts=lambda _, _event, text: consent_transcripts.append(list(text)))
@@ -414,6 +424,15 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('fileSets', actual)
                 self.assertEqual(self.backend.calls, [])
 
+    def bind_telegram_batch(self, adapter):
+        from plugins.platforms.telegram.adapter import TelegramAdapter
+        adapter._note_arrival = TelegramAdapter._note_arrival
+        adapter._brai_merge_admitted_batch = MethodType(TelegramAdapter._brai_merge_admitted_batch, adapter)
+        adapter._event_session_key = lambda event: 'fixture-topic'
+        adapter._apply_topic_recovery = lambda event: None
+        adapter._coerce_float_extra = lambda name, default, **kwargs: default
+        return adapter
+
     async def test_actual_telegram_album_waits_for_fifo_publication_before_dispatch(self):
         """Альбом ждёт медленную публикацию без отдельного хода."""
         await self._assert_telegram_fifo_publication(photo_burst=False)
@@ -427,13 +446,15 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         scope = {'asyncio': asyncio, 'logger': SimpleNamespace(info=lambda *a:None)}
         function('plugins/platforms/telegram/update_admission.py',
                  ['do_process_update', 'wait_for_chat_idle'], scope)
-        processor = SimpleNamespace(_tails={})
+        processor = SimpleNamespace(_tails={}, _adopt=None)
+        from plugins.platforms.telegram.update_admission import PerChatUpdateProcessor
+        processor._lane_keys = MethodType(PerChatUpdateProcessor._lane_keys, processor)
         processor.do_process_update = MethodType(scope['do_process_update'], processor)
         real_wait = MethodType(scope['wait_for_chat_idle'], processor)
         waiting = asyncio.Event()
-        async def wait(chat_id):
+        async def wait(chat_id, thread_id=None):
             waiting.set()
-            await real_wait(chat_id)
+            await real_wait(chat_id, thread_id)
         processor.wait_for_chat_idle = wait
         function('plugins/platforms/telegram/adapter.py',
                  ['_queue_media_group_event', '_flush_media_group_event', '_flush_buffered', '_merge_into_pending',
@@ -456,13 +477,15 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             _hold_inbound_event=lambda event, **kw:held.append(event), handle_message=handle,
             _merge_caption=lambda a,b:(a+'\n'+b if a else b),
             gateway_runner=SimpleNamespace(_is_user_authorized_for_source=lambda source:True))
+        self.bind_telegram_batch(adapter)
         for name in ['_queue_media_group_event','_flush_media_group_event','_flush_buffered','_merge_into_pending',
                      '_route_photo_event','_enqueue_photo_event','_flush_photo_batch']:
             setattr(adapter,name,MethodType(scope[name],adapter))
         source = SimpleNamespace(platform='telegram',chat_id='1',thread_id=None,user_id='2',profile=None)
         def event(index):
             path=self.input/('delayed-'+str(index)+'.jpg');path.write_bytes(('image-'+str(index)).encode())
-            return SimpleNamespace(source=source,message_id=str(10+index),text=['album caption','second caption','','fourth caption','late caption'][index],
+            from gateway.platforms.event import MessageEvent
+            return MessageEvent(source=source,message_id=str(10+index),text=['album caption','second caption','','fourth caption','late caption'][index],
                 raw_message=SimpleNamespace(media_group_id=None if photo_burst else 'one-album'),media_urls=[str(path)],media_types=['image/jpeg'],metadata={})
         entered, release = threading.Event(), threading.Event()
         original = self.backend.call
@@ -529,6 +552,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             _photo_batch_key=lambda event, msg:'same-topic', _should_drop_delayed_delivery=lambda:False,
             _accept_update=lambda:None, _merge_caption=lambda a,b:(a+'\n'+b if a else b),
             gateway_runner=SimpleNamespace(_is_user_authorized_for_source=lambda source:True))
+        self.bind_telegram_batch(adapter)
         for name in ['_route_photo_event', '_enqueue_photo_event', '_flush_photo_batch', '_flush_buffered', '_merge_into_pending']:
             setattr(adapter, name, MethodType(scope[name], adapter))
         source = SimpleNamespace(platform='telegram',chat_id='1',thread_id=None,user_id='2',profile=None)
@@ -537,7 +561,8 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             with patch.dict(sys.modules, {'brai_files':native}):
                 for number in (86,87,88):
                     path=self.input/(str(number)+'.jpg'); path.write_bytes(str(number).encode())
-                    event=SimpleNamespace(source=source,message_id=str(number),text='подпись '+str(number),
+                    from gateway.platforms.event import MessageEvent
+                    event=MessageEvent(source=source,message_id=str(number),text='подпись '+str(number),
                         raw_message=SimpleNamespace(media_group_id=None),media_urls=[str(path)],
                         media_types=['image/jpeg'],metadata={})
                     events.append(event)
@@ -577,7 +602,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         photo=SimpleNamespace(source=source,message_id='86')
         text_event=SimpleNamespace(source=source,message_id='89')
         received=[]
-        async def wait_for_chat_idle(chat):pass
+        async def wait_for_chat_idle(chat, thread_id=None):pass
         async def handle(event):received.append(event.message_id)
         adapter=SimpleNamespace(_app=SimpleNamespace(update_processor=SimpleNamespace(wait_for_chat_idle=wait_for_chat_idle)),
             _should_drop_delayed_delivery=lambda:False, _hold_inbound_event=lambda *a,**kw:None,
@@ -602,7 +627,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         text_event=SimpleNamespace(source=source,message_id='89')
         failed=asyncio.get_running_loop().create_future(); failed.set_exception(RuntimeError('synthetic failure'))
         held=[];received=[]
-        async def idle(chat):pass
+        async def idle(chat, thread_id=None):pass
         async def handle(event):received.append(event)
         adapter=SimpleNamespace(_app=SimpleNamespace(update_processor=SimpleNamespace(wait_for_chat_idle=idle)),
             _should_drop_delayed_delivery=lambda:False, _hold_inbound_event=lambda event,**kw:held.append(event),
@@ -622,16 +647,16 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         for where,cancel in [('media-group',False),('media-group',True),('photo',False),('photo',True)]:
             with self.subTest(where=where,cancel_after_pop=cancel):
                 entered=asyncio.Event();held=[]
-                event=SimpleNamespace(source=SimpleNamespace(chat_id='1'))
+                event=SimpleNamespace(source=SimpleNamespace(chat_id='1', thread_id=None))
                 pending={'album':event};tasks={}
-                async def wait(chat_id):pass
+                async def wait(chat_id, thread_id=None):pass
                 async def handle(ev):
                     entered.set()
                     await asyncio.Event().wait()
                 adapter=SimpleNamespace(_app=SimpleNamespace(update_processor=SimpleNamespace(wait_for_chat_idle=wait)) if cancel else None,
                     _should_drop_delayed_delivery=lambda:False,
                     _hold_inbound_event=lambda event,**kw:held.append(event),handle_message=handle)
-                task=asyncio.create_task(scope['_flush_buffered'](adapter,pending,tasks,'album',0,'media-group'))
+                task=asyncio.create_task(scope['_flush_buffered'](adapter,pending,tasks,'album',0,where))
                 tasks['album']=task
                 if cancel:
                     await asyncio.wait_for(entered.wait(),2)
@@ -656,6 +681,8 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         function('agent/interrupt_control.py', ['steer'], scope)
         agent = SimpleNamespace(_pending_steer=None, _pending_steer_lock=threading.Lock())
         agent.steer = MethodType(scope['steer'], agent)
+        from agent.interrupt_control import InterruptControlMixin
+        agent._drain_pending_steer = MethodType(InterruptControlMixin._drain_pending_steer, agent)
         ctx = SimpleNamespace(source=source, inbound_message_id='initial', session_key='session')
         turn = SimpleNamespace(agent=agent, ctx=None if preparing else ctx, event=None, started_ts=1, busy_ack_ts=0)
         state = SimpleNamespace(turn=turn)
@@ -708,12 +735,17 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         runner,agent,turn,ctx = self.steering_runner(event.source)
         async def approval(*a):return False
         runner._route_plaintext_approval_while_busy = approval
+        runner._authorize_source_prepared = AsyncMock(return_value=True)
+        runner._admit_bot_chain = lambda e: True
+        runner._mute_drops = lambda e: False
+        runner._hm_busy_plugin_command = AsyncMock(return_value=(False, None))
+        runner._busy_command_turn = AsyncMock(return_value=(False, None))
         scope = {'MessageType':SimpleNamespace(TEXT='text')}
         path = 'gateway/run_busy.py' if primary else 'gateway/run_inbound.py'
         name = '_handle_active_session_busy_message' if primary else '_hm_busy_slash_or_photo'
         function(path,[name],scope)
         ports = {'brai_files':native,'gateway.run':module(_AGENT_PENDING_SENTINEL=object()),
-                 'hermes_cli.commands':module(resolve_command=lambda _:None)}
+                 'hermes_cli.commands':module(resolve_command=lambda _:None, retired_command_notice=lambda _:None)}
         routing_spec=importlib.util.spec_from_file_location('real_image_routing',ENGINE/'agent/image_routing.py')
         routing=importlib.util.module_from_spec(routing_spec);routing_spec.loader.exec_module(routing)
         ports['agent.image_routing']=routing
@@ -795,25 +827,29 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         routing_spec=importlib.util.spec_from_file_location('real_image_routing',ENGINE/'agent/image_routing.py')
         routing=importlib.util.module_from_spec(routing_spec);routing_spec.loader.exec_module(routing)
         scope={};function('plugins/platforms/telegram/adapter.py',['_route_photo_event'],scope)
-        collected=[]
-        async def collect(group,event):collected.append(event)
+        function('plugins/platforms/telegram/adapter.py', ['_queue_media_group_event', '_merge_into_pending'], scope)
+        async def wait_to_dispatch(group):
+            await asyncio.Event().wait()
         adapter=SimpleNamespace(gateway_runner=runner,_drop_unresolved=lambda _:False,
-            _accept_update=lambda:None,_queue_media_group_event=collect)
-        events=[SimpleNamespace(source=source,message_id=str(201+i),text='Подпись '+str(i),
+            _accept_update=lambda:None, _should_drop_delayed_delivery=lambda:False,
+            _media_group_events={}, _media_group_tasks={},
+            _merge_caption=lambda previous, incoming: previous+'\n'+incoming,
+            _flush_media_group_event=wait_to_dispatch)
+        self.bind_telegram_batch(adapter)
+        for name in ('_queue_media_group_event', '_merge_into_pending'):
+            setattr(adapter, name, MethodType(scope[name], adapter))
+        from gateway.platforms.event import MessageEvent
+        events=[MessageEvent(source=source,message_id=str(201+i),text='Подпись '+str(i),
             raw_message=SimpleNamespace(media_group_id='actual-album'),media_urls=[path],media_types=['image/png'],
             metadata={},internal=False) for i,path in enumerate(paths)]
         try:
             with patch.dict(sys.modules,{'brai_files':native,'agent.image_routing':routing}):
                 for event in events:await scope['_route_photo_event'](adapter,event.raw_message,event)
-                self.assertEqual(collected,events);self.assertIsNone(agent._pending_steer)
+                self.assertEqual(len(adapter._media_group_events), 1)
+                self.assertIsNone(agent._pending_steer)
                 self.assertEqual(len(turn._brai_preparing_inputs),1)
                 self.assertFalse(next(iter(turn._brai_preparing_inputs.values())).is_set())
-                # Настоящий native merge сохраняет состав и подписи целого пакета.
-                merge={};function('plugins/platforms/telegram/adapter.py',['_merge_into_pending'],merge)
-                adapter._merge_caption=lambda a,b:a+'\n'+b
-                pending={}
-                for event in collected:merge['_merge_into_pending'](adapter,pending,'album',event)
-                album=pending['album']
+                album=next(iter(adapter._media_group_events.values()))
                 self.assertTrue(await native.steer_active_input(runner,album,'session'))
                 self.assertEqual(len(agent._pending_steer.images),2)
                 self.assertIn('Подпись 0',agent._pending_steer);self.assertIn('Подпись 1',agent._pending_steer)
@@ -844,7 +880,8 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         async def noop(*a):return None
         async def build(*a):return event
         adapter=SimpleNamespace(gateway_runner=runner,_effective_update_message=lambda _:SimpleNamespace(text='Уточнение'),
-            _is_user_authorized_from_message=lambda _:True,_gate_or_observe=lambda *a:True,
+            _is_user_authorized_from_message=lambda _:True,consume_vault_code_reply=AsyncMock(return_value=False),
+            _gate_or_observe=lambda *a:True,
             _ensure_forum_commands=noop,_build_triggered_event=build,_accept_update=lambda:None,
             _enqueue_text_event=lambda _:self.fail('Busy text entered debounce'))
         scope={'MessageType':SimpleNamespace(TEXT='text')}
@@ -866,6 +903,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             entered.set()
             await asyncio.Event().wait()
         adapter=SimpleNamespace(gateway_runner=runner,_is_user_authorized_from_message=lambda _:True,
+            _effective_update_message=lambda update:update.message,
             _should_process_message=lambda _:True,_media_message_type=lambda _:'document',
             _build_message_event=lambda *a,**kw:event,_apply_telegram_group_observe_attribution=lambda value:value,
             _cache_inbound_document=download)
@@ -977,7 +1015,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             return SimpleNamespace(**{**defaults,**values})
         ports={'gateway.session':module(SessionSource=source),
             'gateway.platforms.base':module(resolve_channel_prompt=lambda *a:None),
-            'plugins.platforms.telegram.telegram_context':module(group_identity_prompt=lambda *a:None)}
+            'plugins.platforms.telegram.telegram_context':module(group_identity_prompt=lambda *a:None, group_reply_expected=lambda *a:True)}
         cases=[('supergroup',True,1312,True,None),('supergroup',True,None,False,None),
             ('supergroup',True,1312,True,'secondary'),('private',False,None,False,None),
             ('private',False,7,True,None),('group',False,None,False,None)]
@@ -991,7 +1029,11 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
                         else str(m.message_thread_id) if m.is_topic_message and m.message_thread_id is not None else None,
                     _resolve_topic_binding=lambda *a:(None,None),_reply_context=lambda m:(None,None),
                     build_source=lambda **kw:source(platform=platform.TELEGRAM,profile=profile,**kw))
+                from plugins.platforms.telegram.adapter import TelegramAdapter
                 adapter._normalize_chat_type=scope['_normalize_chat_type']
+                adapter._gateway_chat_type=TelegramAdapter._gateway_chat_type
+                adapter._adopt_created_topic_thread=lambda message, kind, thread:thread
+                adapter._edit_revision=TelegramAdapter._edit_revision
                 for name in ['_source_from_message_for_auth','_build_message_event']:
                     setattr(adapter,name,MethodType(scope[name],adapter))
                 initial=adapter._build_message_event(message,'text')
@@ -1022,12 +1064,10 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(agent._pending_steer)
         with patch.dict(sys.modules,{'brai_files':native}):native.bind_steer_turn(agent,runner,ctx)
         self.assertIn('Новое условие',agent._pending_steer)
-        scope={};function('agent/turn_iteration_prep.py',['_inject_steer_after_newest_tool_result'],scope)
+        scope={};function('agent/turn_iteration_prep.py', ['_deliver_pending_steer_at_tool_tail'], scope)
         messages=[{'role':'user','content':'Исходное поручение'}]
-        ports={'agent.prompt_builder':module(steer_user_row=lambda text:{'role':'user','content':text}),
-            'agent.message_metadata':module(append_message=lambda rows,row:rows.append(row))}
-        with patch.dict(sys.modules,ports):
-            scope['_inject_steer_after_newest_tool_result'](agent,messages,agent._pending_steer)
+        with patch.dict(sys.modules, {'brai_files': native}):
+            self.assertTrue(scope['_deliver_pending_steer_at_tool_tail'](agent, messages))
         self.assertIn('Новое условие',messages[-1]['content'])
         native.clear_steer_turn(turn)
 
@@ -1066,7 +1106,8 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         source=SimpleNamespace(platform='telegram',chat_id='1',thread_id='topic',user_id='2')
         runner,agent,turn,ctx=self.steering_runner(source)
         event=SimpleNamespace(source=source,message_id='voice-1',text='',internal=False,
-            metadata={},media_urls=['/voice.ogg'],media_types=['audio/ogg'],_gateway_accepted=False)
+            metadata={},media_urls=['/voice.ogg'],media_types=['audio/ogg'],_gateway_accepted=False,
+                get_command=lambda:None)
         started,finish=asyncio.Event(),asyncio.Event()
         calls=[]
         async def transcribe(value):
@@ -1128,7 +1169,8 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             runner._prepare_busy_steer_text=transcribe
         def event():
             return SimpleNamespace(source=source,message_id='same-update',text='',internal=False,
-                metadata={},media_urls=['/voice.ogg'],media_types=['audio/ogg'],_gateway_accepted=False)
+                metadata={},media_urls=['/voice.ogg'],media_types=['audio/ogg'],_gateway_accepted=False,
+                get_command=lambda:None)
         async def accepted(_):return True
         async def capture(_adapter, _event):
             return True  # This case covers receipts. The next case uses real file capture.
@@ -1140,6 +1182,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(value._gateway_pending_stt_echoed,1)
             return True
         target=SimpleNamespace(_message_handler=True,_drop_unresolved=lambda _:False,
+            _shared_runtime_owns_input=lambda _:False,
             _event_session_key=lambda _:'session',_active_sessions={},_start_session_processing=start_prepared)
         handle=function('gateway/platforms/base.py',['handle_message'],{})['handle_message']
         async def dispatch(value,owner):
@@ -1194,6 +1237,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         def event():
             return SimpleNamespace(source=source,message_id='same-update',text='',internal=False,
                 raw_message=SimpleNamespace(media_group_id=None), metadata={}, media_urls=[str(path)],
+                get_command=lambda:None,
                 media_types=['audio/ogg'],_gateway_accepted=False)
         worker = Worker(os.getuid() + 1, 'owner', '2', None)
         worker.active = {'turn': object()}
@@ -1206,6 +1250,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             native.release_event(value)
             return True
         adapter._message_handler=True
+        adapter._shared_runtime_owns_input=lambda _:False
         adapter._drop_unresolved=lambda _:False
         adapter._event_session_key=lambda _:'session'
         adapter._active_sessions={}
@@ -1241,7 +1286,8 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
                 source=SimpleNamespace(platform='telegram',chat_id='1',thread_id='topic',user_id='2')
                 runner,agent,turn,ctx=self.steering_runner(source)
                 event=SimpleNamespace(source=source,message_id='voice-1',text='',internal=False,
-                    metadata={},media_urls=['/voice.ogg'],media_types=['audio/ogg'],_gateway_accepted=False)
+                    metadata={},media_urls=['/voice.ogg'],media_types=['audio/ogg'],_gateway_accepted=False,
+                get_command=lambda:None)
                 started,finish=asyncio.Event(),asyncio.Event()
                 async def transcribe(value):
                     started.set();await finish.wait()
@@ -1321,7 +1367,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
     def test_telegram_does_not_start_provisional_streaming_tts(self):
         """Отдельная commentary не может занять доставку ещё не принятого голосового финала."""
         scope={}
-        function('gateway/run_turn.py',['_run_agent_start_streaming_tts'],scope)
+        function('gateway/run_voice.py',['_run_agent_start_streaming_tts'],scope)
         runner=SimpleNamespace(_delivery_adapter_for=lambda _:
             self.fail('Telegram must retain the whole-file final voice path'))
         holder=[None]
@@ -1506,7 +1552,8 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             media_types: list
             raw_message: object
         scope={'dataclasses':dataclasses}
-        function('gateway/run_inbound.py',['_handle_message','_hm_pre_gateway_dispatch_hook'],scope)
+        function('gateway/run_inbound.py', ['_handle_message'], scope)
+        function('gateway/run_inbound_hooks.py', ['_hm_pre_gateway_dispatch_hook'], scope)
         async def hook(*args,**kwargs):return [{'action':'rewrite','text':'rewritten caption'}]
         ports={'brai_files':native,'hermes_cli.lifecycle':module(ainvoke_hook=hook)}
         source=SimpleNamespace(platform='telegram',chat_id='1',thread_id=None,user_id='2',profile=None)
@@ -1545,6 +1592,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         scope={'asyncio':asyncio,'suppress':suppress,
             'logger':SimpleNamespace(debug=lambda *a,**kw:None),
             'display_kind_for_event':lambda e:'file','reply_expected_metadata':lambda e:{},
+            'display_metadata_for_event':lambda e:{},
             'diagnostic_metadata':lambda e:{},'ProcessingOutcome':SimpleNamespace(SUCCESS='ok',FAILURE='failed')}
         function('gateway/run_turn.py',['_run_agent_queued_followup','_brai_run_agent_queued_followup'],scope)
         async def noop(*args,**kwargs):pass
@@ -1552,7 +1600,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             'gateway.platforms.base':module(merge_pending_message_event=lambda *a:None),
             'gateway.run':module(_preserve_queued_followup_history_offset=lambda a,b:b),
             'gateway.run_inbound':module(strip_discord_triggering_note=lambda e,t:t),
-            'gateway.run_turn_followup_ack':module(_run_followup_processing_hook=noop,_followup_cancel_outcome=lambda a:'cancel')}
+            'gateway.run_turn_followup_ack':module(_run_followup_processing_hook=noop,_followup_cancel_outcome=lambda a:'cancel', _close_superseded_followup=noop)}
         source=SimpleNamespace(platform='telegram',chat_id='1',thread_id=None,user_id='2',profile=None)
         for index,phase in enumerate(['success','failure','cancel']):
             with self.subTest(phase=phase),patch.dict(sys.modules,ports):
@@ -1576,10 +1624,17 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
                     _session_key_for_source=lambda s:'session',_prepare_profile_scoped_inbound_message_text=prepare,
                     _reply_anchor_for_event=lambda e:None,_pinned_channel_inputs=lambda k,p,s,**kw:(p,s),
                     _persist_prompt_pins=noop,_delivery_adapter_for=lambda s:None,_intake_adapter_for=lambda s:None,
-                    _refresh_agent_cache_message_count=noop,_run_agent_deliver_first_response=noop,_run_agent=run)
+                    _refresh_agent_cache_message_count=noop,_run_agent_deliver_first_response=noop,_run_agent=run,
+                    _follow_up_turn_event=lambda *args: nullcontext((adapter, event)),
+                    _followup_superseded=lambda *args: False, _reply_is_private=lambda e:False,
+                    _rotate_durable_active_turn=AsyncMock(return_value=True),
+                    _follow_up_turn_scope=lambda *args, **kwargs:nullcontext())
                 runner._brai_run_agent_queued_followup=MethodType(scope['_brai_run_agent_queued_followup'],runner)
                 ctx=SimpleNamespace(source=source,session_id='session',session_key='session',run_generation=1,
                     _interrupt_depth=0,history=[],_status_thread_metadata=None,context_prompt='context')
+                ctx._cleanup_adapter = None
+                ctx._cleanup_msg_ids = []
+                ctx._cleanup_progress = False
                 call=scope['_run_agent_queued_followup'](runner,ctx,adapter,'queued',event,'first',{'messages':[]},None)
                 if phase=='failure':
                     with self.assertRaisesRegex(RuntimeError,'synthetic queued failure'):await call
@@ -1721,7 +1776,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         path.write_bytes(b'image fixture')
         scope = {'logger': SimpleNamespace(debug=lambda *a, **kw: None),
                  '_tool_result_observer_fields': lambda *a: ('success', None, None)}
-        function('model_tools.py', ['_apply_transform_tool_result_hook', '_brai_optional_transform_tool_result_hook'], scope)
+        function('tools/calls.py', ['_apply_transform_tool_result_hook', '_optional_transform_tool_result_hook'], scope)
         def broken(*a, **kw):
             raise RuntimeError('optional plugin failed')
         ports = {'brai_files': native, 'hermes_constants': module(get_hermes_home=lambda: self.root),
@@ -1737,8 +1792,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         scope = {'re': re, '_MDV2_ESCAPE_RE': re.compile(r'([_*\[\]()~`>#\+\-=|{}.!\\])'),
                  '_wrap_markdown_tables': lambda value: value, '_rich_normalize_linebreaks': lambda value: value}
         function('plugins/platforms/telegram/adapter.py',
-                 ['_brai_hide_bare_urls', '_escape_mdv2', '_escape_bare_bracket', 'format_message', '_rich_message_payload'], scope)
-        scope['TelegramAdapter'] = SimpleNamespace(_escape_bare_bracket=scope['_escape_bare_bracket'])
+                 ['_brai_hide_bare_urls', 'format_message', '_rich_message_payload'], scope)
         source = '# Источники\n[Название](https://example.org/a) и https://example.org/b. `https://example.org/code`'
         rich = scope['_rich_message_payload'](None, source)['markdown']
         formatted = scope['format_message'](None, source)
@@ -1822,7 +1876,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         adapter._link_preview_kwargs = dict
         adapter._notification_kwargs = lambda metadata: {}
         adapter._rich_payload_base = lambda chat, content: {'chat_id': int(chat), 'rich_message': {'markdown': content}}
-        adapter._record_rich_sent = record
+        adapter._record_sent_text = record
         adapter._rich_rejected = lambda *_: self.fail('private topic rejection fell back to Markdown')
         anchor = 93
         topic = {'thread_id': '88', 'telegram_dm_topic_reply_fallback': True,
@@ -2028,14 +2082,15 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         bot = Bot()
         adapter = SimpleNamespace(_bot=bot, strip_media_directives_for_display=lambda value: value,
             _should_attempt_rich_draft=lambda value: False, MAX_MESSAGE_LENGTH=4096,
+            _send_flood_cooldown_remaining=lambda chat:None,
             format_message=lambda value: '*formatted*', _thread_kwargs_for_draft=lambda chat, meta: {}, name='test')
         scope = {'SendResult': lambda **kwargs: SimpleNamespace(**kwargs),
                  '_await_with_thread_deadline': deadline, '_TEXT_SEND_DEADLINE': 1,
                  'ParseMode': SimpleNamespace(MARKDOWN_V2='MarkdownV2'),
                  'normalize_telegram_chat_id': int, '_redact_telegram_error_text': str,
                  'logger': SimpleNamespace(debug=lambda *args: None)}
-        function('plugins/platforms/telegram/adapter.py', ['send_draft'], scope)
-        result = await scope['send_draft'](adapter, '1', 2, '**raw**')
+        function('plugins/platforms/telegram/telegram_flood_window.py', ['send_draft'], scope)
+        result = await scope['send_draft'](adapter, '1', 2, '**raw**', None)
         self.assertFalse(result.success)
         self.assertEqual(len(bot.calls), 1)
         self.assertEqual(bot.calls[0]['text'], '*formatted*')
@@ -2043,7 +2098,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_pinned_standalone_telegram_rejects_direct_file_and_raw_fallback(self):
         scope = {}
-        function('tools/send_message_senders.py', ['_send_telegram'], scope)
+        function('plugins/platforms/telegram/standalone.py', ['_send_telegram'], scope)
         result = await scope['_send_telegram']('token', '1', 'text', media_files=[('/raw/file.pdf', False)])
         self.assertIn('Artifacts', result['error'])
         calls = []
@@ -2051,7 +2106,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             calls.append(kwargs)
             raise ValueError('cannot parse entities')
         scope = {'_send_telegram_message_with_retry': send, '_is_telegram_thread_not_found': lambda error: False}
-        function('tools/send_message_senders.py', ['_telegram_send_text_chunk'], scope)
+        function('plugins/platforms/telegram/standalone.py', ['_telegram_send_text_chunk'], scope)
         with self.assertRaisesRegex(ValueError, 'cannot parse'):
             await scope['_telegram_send_text_chunk'](None, '1', '*formatted*', 'MarkdownV2', False, {})
         self.assertEqual(len(calls), 1)
@@ -2088,12 +2143,14 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
                 items.append({'artifactId': value['artifactId'], 'caption': str(index)})
             text = native.final_text('BRAI_FILES:' + json.dumps({'mode': 'album', 'items': items}), str(count))
             paths = [json.loads(line.removeprefix('MEDIA:')) for line in text.splitlines()]
-            extracted = SimpleNamespace(images=[], media_files=[(path, False) for path in paths], local_files=[], force_document_attachments=False)
+            extracted = SimpleNamespace(images=[], media_files=[(path, False) for path in paths], local_files=[],
+                                        force_document_attachments=False, staging_failed=False, pre_extract=text)
             event = SimpleNamespace(source=SimpleNamespace(platform='telegram', chat_id='1', thread_id='2', user_id='3', profile=None),
                                     message_id=str(count), ledger_message_id=None)
             bot = Bot()
             adapter, receipts = SimpleNamespace(platform='telegram', _bot=bot, format_message=lambda value: value,
                 truncate_message=lambda value, maximum, len_fn: list(native.text_chunks(value, maximum))), []
+            adapter._final_delivery_adapter = lambda source: adapter
             if count == 2:
                 bot.lost = True
             with patch.dict(sys.modules, ports):

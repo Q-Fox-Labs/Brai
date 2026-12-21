@@ -1,13 +1,13 @@
 # ABOUTME: Проверяет сохранение доставки, потерянные квитанции и автоматический возврат очереди.
 # ABOUTME: Использует настоящие SQLite/PTB Update и перезапуск объектов без пользовательских данных.
 import asyncio
+from native_engine import native_method
 import ast
 from contextlib import asynccontextmanager, closing
 import json
 import os
 from pathlib import Path
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import threading
@@ -709,6 +709,7 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.runner._delivery_adapter_for = lambda _source: adapter
                 self.runner._event_thread_metadata = lambda _event, _source: {'thread_id': '7'}
                 self.runner._should_send_voice_reply = lambda *args, **kwargs: False
+                self.runner._voice_realtime_controller_for_event = lambda _event: None
                 self.runner._hmwa_deliver_turn_response = MethodType(GatewayTurnMixin._hmwa_deliver_turn_response, self.runner)
                 self.worker._install_failure_recovery(self.runner)
                 nested_input, nested_response = input_delivery.set(stream_input), prepared_response.set(None)
@@ -956,25 +957,12 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_native_watcher_recovers_even_when_return_notice_is_broken(self):
         """Проверить связку поставляемого native watcher, журнала и worker scheduler."""
-        root = Path(self.tmp.name) / 'native'
-        target = root / 'gateway/return_notices.py'
-        target.parent.mkdir(parents=True)
-        extensions = Path(__file__).resolve().parents[2] / 'extensions'
-        core = (extensions / 'patches/hermes-core.patch').read_text()
-        section = core.split('diff --git a/gateway/return_notices.py b/gateway/return_notices.py', 1)[1]
-        section = section.split('diff --git ', 1)[0]
-        target.write_text('\n'.join(line[1:] for line in section.splitlines()
-                                    if line.startswith('+') and not line.startswith('+++')) + '\n')
-        identity = Path(__file__).resolve().parents[1] / 'native.patch'
-        subprocess.run(['git', 'apply', '--include=gateway/return_notices.py', str(identity)],
-                       cwd=root, check=True, capture_output=True)
-        node = next(node for node in ast.walk(ast.parse(target.read_text()))
-                    if isinstance(node, ast.AsyncFunctionDef) and node.name == '_return_notice_watcher')
+        node = native_method('gateway/return_notices.py', '_return_notice_watcher')
         scope = {'logger': Mock()}
         async def tick(_):
             fake._running = False
         scope['asyncio'] = NS(sleep=tick)
-        exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), str(target), 'exec'), scope)
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), 'gateway/return_notices.py', 'exec'), scope)
         @asynccontextmanager
         async def release_source():
             yield

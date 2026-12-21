@@ -44,7 +44,7 @@ class NativeReleaseTest(unittest.IsolatedAsyncioTestCase):
             'cron': module('cron'),
             'cron.scheduler': module('cron.scheduler', get_running_job_ids=lambda: []),
             'tools': module('tools'),
-            'tools.async_delegation': module('tools.async_delegation', active_count=lambda: 0),
+            'agent.subagents.background': module('agent.subagents.background', active_count=lambda: 0),
             'tools.process_registry': module('tools.process_registry', process_registry=self.registry),
         }
         self.modules = patch.dict('sys.modules', packages)
@@ -338,6 +338,18 @@ subprocess.check_call([sys.executable, '-B', '-c', 'import os; assert all(k not 
             stop.set()
             cron_thread.join()
             housekeeping_thread.join()
+
+    async def test_release_reads_v1_session_queues_and_fails_closed(self):
+        del self.runner._queued_events, self.runner._deferred_agent_workers
+        state = SimpleNamespace(conversation=SimpleNamespace(queued_events=['incoming']))
+        self.runner._sessions_map = lambda: {'s': state}
+        self.runner._active_deferred_agent_worker_count = lambda: 0
+        self.assertEqual((await self.release.begin('op'))['state'], 'draining')
+        state.conversation.queued_events.clear()
+        self.assertEqual((await self.release.status('op'))['state'], 'ready')
+        await self.release.resume('op')
+        state.conversation.queued_events = None
+        self.assertEqual((await self.release.begin('next'))['state'], 'blocked')
 
     async def test_real_native_session_views_expose_idle_and_live_work(self):
         import sys

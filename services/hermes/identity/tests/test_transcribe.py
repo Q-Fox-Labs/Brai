@@ -584,22 +584,22 @@ class ManagedVoiceSettingsTests(unittest.TestCase):
         from unittest.mock import patch
         from identity import native_policy
 
-        tools = ModuleType('tools')
-        tools.transcription_tools = ModuleType('tools.transcription_tools')
-        tools.transcription_tools._load_stt_config = lambda: {'enabled': False}
+        speech = ModuleType('speech.transcription')
+        speech.transcriber = ModuleType('speech.transcription.transcriber')
+        speech.transcriber._load_stt_config = lambda: {'enabled': False}
         expected = {'enabled': True, 'provider': 'brai_local_ai',
                     'providers': {'brai_local_ai': {'type': 'command'}}}
         with patch.object(Path, 'is_file', return_value=True), patch.object(
                 native_policy, 'protected_config', return_value={'stt': expected}), patch.dict(
-                sys.modules, {'tools': tools}):
+                sys.modules, {'speech.transcription': speech}):
             self.assertTrue(native_policy.install_managed_stt(Path('/operator/profile-config.json')))
-            loaded = tools.transcription_tools._load_stt_config()
+            loaded = speech.transcriber._load_stt_config()
             self.assertGreater(loaded['providers']['brai_local_ai'].pop('timeout'), PREPARE_TIMEOUT)
             self.assertEqual(loaded, expected)
-            self.assertEqual(tools.transcription_tools.transcribe_audio_local_fallback('voice.ogg'),
+            self.assertEqual(speech.transcriber.transcribe_audio_local_fallback('voice.ogg'),
                              {'success': False, 'error': 'TRANSCRIPTION_UNAVAILABLE'})
             loaded['enabled'] = False
-            self.assertTrue(tools.transcription_tools._load_stt_config()['enabled'])
+            self.assertTrue(speech.transcriber._load_stt_config()['enabled'])
 
     def test_native_foreground_and_pending_paths_accept_audio_documents(self):
         from types import SimpleNamespace

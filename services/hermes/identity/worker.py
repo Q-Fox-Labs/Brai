@@ -85,7 +85,7 @@ class Worker:
         if not self.activation.is_set():
             return False
         from cron.scheduler import get_running_job_ids
-        from tools.async_delegation import active_count
+        from agent.subagents.background import active_count
         return bool(get_running_job_ids() or active_count()
                     or any(getattr(self.runner, '_running_agents', {}).values()))
 
@@ -322,9 +322,9 @@ class Worker:
 
         system_prompt = getattr(runner, '_get_system_prompt_for_channel', None)
         if callable(system_prompt):
-            def assignment_prompt(platform, chat_id, *, thread_id=None, parent_id=None):
+            def assignment_prompt(platform, chat_id, *, thread_id=None, parent_id=None, **kwargs):
                 from .scope import operator_assignment
-                prompt = system_prompt(platform, chat_id, thread_id=thread_id, parent_id=parent_id)
+                prompt = system_prompt(platform, chat_id, thread_id=thread_id, parent_id=parent_id, **kwargs)
                 assignment = operator_assignment.get()
                 if (assignment is not None and getattr(assignment, 'public_facts', None)
                         and getattr(platform, 'value', platform) == 'telegram'

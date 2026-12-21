@@ -1,115 +1,167 @@
---- a/hermes_constants.py
-+++ b/hermes_constants.py
-@@ -216,6 +216,9 @@
- def get_default_hermes_root(*, home: str | Path | None = None) -> Path:
-     """Root of an explicit home, or the process home when none is supplied."""
-     global _default_hermes_root_memo
-+    # One Brai OS user owns one HOME, including when its parent is named profiles.
-+    if os.environ.get("BRAI_IDENTITY_MODE") == "worker":
-+        return get_process_hermes_home()
-     native_home = _get_platform_default_hermes_home()
-     env_home = str(home).strip() if home is not None else os.environ.get("HERMES_HOME", "").strip()
-     env_path = _expand_hermes_home(env_home) if env_home else None
-
---- a/hermes_cli/profiles.py
-+++ b/hermes_cli/profiles.py
-@@ -2545,6 +2545,9 @@
-     if not env_home:
-         return default_root
-     env_path = Path(env_home)
-+    if os.environ.get("BRAI_IDENTITY_MODE") == "worker":
-+        from hermes_constants import get_default_hermes_root
-+        return get_default_hermes_root(home=env_path)
-     return env_path.parent.parent if env_path.parent.name == "profiles" else env_path
-
-
-
---- a/hermes_cli/service_manager.py
-+++ b/hermes_cli/service_manager.py
-@@ -243,7 +243,8 @@
-     profile = _profile_from_service(name)
-     validate_profile_name(profile)
-     hermes_home = Path(os.environ.get("HERMES_HOME", "/opt/data"))
--    root = hermes_home.parent.parent if hermes_home.parent.name == "profiles" else hermes_home
-+    from hermes_constants import get_default_hermes_root
-+    root = get_default_hermes_root(home=hermes_home)
-     return root if profile == "default" else root / "profiles" / profile
-
-
-
---- a/tui_gateway/change_watcher.py
-+++ b/tui_gateway/change_watcher.py
-@@ -270,7 +270,8 @@
-     """
-     global _bot_relay_outbox_seen
-     home = _watcher_home()
--    root = home.parent.parent if home.parent.name == "profiles" else home
-+    from hermes_constants import get_default_hermes_root
-+    root = get_default_hermes_root(home=home)
-     with contextlib.suppress(OSError):
-         for entry in (root / "bot_relay" / "outbox").iterdir():
-             if entry.name.endswith(".json"):
-
---- a/tools/bot_mode_probe.py
-+++ b/tools/bot_mode_probe.py
-@@ -57,11 +57,13 @@
-
- def _hermes_root(home: Path) -> Path:
-     """Root ~/.hermes for both the default profile and named profiles."""
--    return home.parent.parent if home.parent.name == "profiles" else home
-+    from hermes_constants import get_default_hermes_root
-+    return get_default_hermes_root(home=home)
-
-
- def _profile_name(home: Path) -> str:
--    return home.name if home.parent.name == "profiles" else "default"
-+    from hermes_constants import profile_name_for_home
-+    return profile_name_for_home(home) or "default"
-
-
- def _handle(name: str) -> str:
-
---- a/gateway/hosted_rooms.py
-+++ b/gateway/hosted_rooms.py
-@@ -408,6 +408,11 @@
-     tables in a dedicated file means profile gateways never open the master
-     session store writable.
-     """
-+    import os
-     from hermes_constants import get_hermes_home
-     home = get_hermes_home()
-+    # Brai profiles are independent OS users, not native profiles of one user.
-+    # Keep coordination state inside the same personal writable HOME boundary.
-+    if os.environ.get("BRAI_IDENTITY_MODE") == "worker":
-+        return home / "shared-state.db"
-     return (home.parent.parent if home.parent.name == "profiles" else home) / "shared-state.db"
-
+diff --git a/agent/conversation_loop.py b/agent/conversation_loop.py
 --- a/agent/conversation_loop.py
 +++ b/agent/conversation_loop.py
-@@ -1738,7 +1738,8 @@
-     agent._turn_user_intervened = False
+@@ -1887,7 +1887,8 @@
+     agent._voice_review_reasoning = None
      # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
      # it does not embed the same pixels a second time into the same request (#76411).
--    with native_turn_images(user_message):
+-    with native_turn_images(user_message), observe_turn_completion(agent) as observation, turn_token_scope():
 +    import brai_files
-+    with brai_files.conversation(agent, user_message, task_id) as user_message, native_turn_images(user_message):
++    with brai_files.conversation(agent, user_message, task_id) as user_message, native_turn_images(user_message), observe_turn_completion(agent) as observation, turn_token_scope():
          try:
              result = _run_conversation_turn(
                  agent,
-@@ -1760,6 +1761,7 @@
-         finally:
-             end_voice_turn_route(agent)
+@@ -1917,6 +1918,7 @@
+     lead_failed_turn_with_primary_auth(agent, result)
+     settle_held_final(agent, result)
      result = export_current_turn_boundary(agent, result, user_message)
 +    result = brai_files.result_envelope(result, agent)
      if isinstance(result, dict):
          result["user_intervened"] = bool(getattr(agent, "_turn_user_intervened", False))
-     _close_durable_failed_turn(agent, result)
+     turn_tool_tally.export(agent, result)
+diff --git a/agent/interrupt_control.py b/agent/interrupt_control.py
+--- a/agent/interrupt_control.py
++++ b/agent/interrupt_control.py
+@@ -175,7 +175,11 @@
+
+ def _set_steer_parts(agent, parts: list) -> None:
+     agent._pending_steer_parts = parts
+-    agent._pending_steer = "\n".join(part.text for part in parts) or None
++    # SteerText carries verified images and preserves them through addition.
++    text = None
++    for part in parts:
++        text = part.text if text is None else text + "\n" + part.text
++    agent._pending_steer = text
+
+
+ def last_drained_steer_parts(agent, steer_text: str) -> list:
+@@ -439,6 +443,9 @@
+             return False
+         cleaned = text.strip()
+         with _ic_lock(self, "_pending_steer_lock"):
++            import brai_files
++            if not brai_files.admit_steer(self, cleaned):
++                return False
+             _set_steer_parts(self, _steer_parts(self) + [SteerPart(ticket, cleaned, voice)])
+         # The turn no longer ran on its own (first-task-done detection reads this off the result).
+         self._turn_user_intervened = True
+diff --git a/agent/prompt_builder.py b/agent/prompt_builder.py
+--- a/agent/prompt_builder.py
++++ b/agent/prompt_builder.py
+@@ -589,8 +589,9 @@
+     result). Its own row — never smeared onto the already-persisted tool row, which append-only
+     persistence would leave divergent from the live request — and typed so the alternation repair
+     never merges the next real prompt into it and history renderers can label it."""
+-    return {"role": "user", "content": format_steer_marker(steer_text).lstrip(),
+-            "display_kind": STEER_DISPLAY_KIND}
++    import brai_files
++    content = brai_files.steer_content(steer_text, format_steer_marker(steer_text).lstrip())
++    return {"role": "user", "content": content, "display_kind": STEER_DISPLAY_KIND}
+
+
+ STEER_CHANNEL_NOTE = (
+diff --git a/agent/subagents/background.py b/agent/subagents/background.py
+--- a/agent/subagents/background.py
++++ b/agent/subagents/background.py
+@@ -158,6 +158,49 @@
+     """A read-only handle on the ledger's store, which opens no store writer; the caller closes it."""
+     from persistence_assembly import open_persistence_reader
+     return open_persistence_reader(_scope().profile_dir)
++
++
++def context_completion_consumed(delegation_id: str) -> bool:
++    """Whether this profile durably included the result in its owning session."""
++    if not delegation_id or not _ledger_exists():
++        return False
++    with _ledger_reader() as store:
++        return store.coordination.delegation_context_consumed(delegation_id=delegation_id)
++
++
++def consume_completed_context(agent, final_msg, messages, conversation_history) -> bool:
++    """Persist ready results before the foreground final and acknowledge only a confirmed flush."""
++    sid = getattr(agent, "session_id", None)
++    if not sid or not getattr(agent, "_session_db", None) or getattr(agent, "_delegate_depth", 0):
++        return False
++    from agent.runtime_session_store import is_worker_process
++    if is_worker_process() or not _ledger_exists():
++        return False
++    started = getattr(agent, "_brai_delegation_turn_started", time.time())
++    internal_ids = tuple(getattr(agent, "_brai_internal_delegation_ids", ()))
++    with _ledger_reader() as store:
++        ready = store.coordination.ready_delegation_context(
++            session_id=sid, started_at=started, internal_ids=internal_ids)
++    if not ready:
++        return False
++    fresh = [(identity, event) for identity, event, persisted in ready if identity not in internal_ids and not persisted]
++    from agent.message_metadata import append_message
++    from agent.completion_notices.rendering import _format_async_delegation
++    if fresh:
++        append_message(messages, dict(final_msg, display_kind="hidden"))
++        text = "\n\n".join(_format_async_delegation(event) for _, event in fresh)
++        append_message(messages, {"role": "user",
++            "content": "[INTERNAL COMPLETIONS: use these results before your final answer; "
++                       "do not repeat an earlier answer or file. Use [SILENT] if nothing changed.]\n" + text,
++            "display_kind": "hidden",
++            "display_metadata": {"brai_delegation_ids": [identity for identity, _ in fresh]}})
++        agent._session_messages = messages
++    if agent._flush_messages_to_session_db(messages, conversation_history) is not True:
++        raise RuntimeError("DELEGATION_CONTEXT_NOT_PERSISTED")
++    with _DB_LOCK, _ledger() as store:
++        store.coordination.acknowledge_delegation_context(
++            session_id=sid, delegation_ids=tuple(identity for identity, _, _ in ready))
++    return bool(fresh)
+
+
+ def _capture_routing_origin() -> dict[str, Any]:
+diff --git a/agent/turn_final_response.py b/agent/turn_final_response.py
+--- a/agent/turn_final_response.py
++++ b/agent/turn_final_response.py
+@@ -424,6 +424,12 @@
+         final_response = None
+         return _verdict("continue")
+
++    # Принятое уточнение делает ещё не зафиксированный ответ черновиком того же хода.
++    import brai_files
++    if brai_files.continue_final_steer(agent, messages):
++        final_response = None
++        return _verdict("continue")
++
+     # Plugins rewrite the reply BEFORE it is appended and flushed: SQLite treats a non-blank
+     # assistant row as settled, so a transform after this write would reach the user but never
+     # the stored/replayed transcript (#44239). finalize_turn reads the recorded outcome; like
+@@ -434,12 +440,13 @@
+         final_response, _transformed, _ = apply_llm_output_transform(
+             agent, final_response, turn_id=getattr(agent, "_current_turn_id", "") or "", logger=logger,
+         )
++    history_response = brai_files.history_text(final_response)
+     if _transformed:
+         if _promoted:
+-            final_msg["api_content"] = final_response
++            final_msg["api_content"] = history_response
+         else:
+-            final_msg["content"] = final_response
+-    publish_held_final_row(agent, final_msg, final_response, _joined)
++            final_msg["content"] = history_response
++    publish_held_final_row(agent, final_msg, history_response, _joined)
+
+     append_message(messages, final_msg)
+     # Make the answer durable before leaving the loop (_DB_PERSISTED_MARKER keeps
+diff --git a/agent/turn_finalizer.py b/agent/turn_finalizer.py
 --- a/agent/turn_finalizer.py
 +++ b/agent/turn_finalizer.py
-@@ -515,6 +515,10 @@
-         if isinstance(_hook_result, str) and _hook_result:
-             pre_transform, final_response, transformed = final_response, _hook_result, True
-             break
+@@ -264,6 +264,8 @@
+     # row; enforce "delivered final_response ⇒ assistant row" here. Compare content,
+     # not role, so a matching verification candidate isn't dup'd.
+     if final_response and not interrupted:
++        import brai_files
++        final_response = brai_files.history_text(final_response)
+         # Some recovery/fallback paths return a real final_response without adding a closing assistant
+         # message to the transcript (e.g. the partial-stream and prior-turn-content recovery ``break`` sites
+         # in ``conversation_loop``). If persisted as-is, the durable session can end at a tool/user message
+@@ -584,6 +586,10 @@
+                         if isinstance(r, str) and r), None)
+     if rewrite:
+         pre_transform, final_response, transformed = final_response, rewrite, True
 +    import brai_files
 +    _stored = brai_files.final_text(final_response, turn_id, final_output=True)
 +    if _stored != final_response:
@@ -117,89 +169,288 @@
      agent._llm_output_transform = (turn_id, transformed, pre_transform)
      return final_response, transformed, pre_transform
 
---- a/model_tools.py
-+++ b/model_tools.py
-@@ -479,6 +479,9 @@
- def _apply_dynamic_schemas(tool_defs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-     """Apply _DYNAMIC_SCHEMA_REWRITERS in list order; the availability set is a
-     snapshot taken before any rewrite (no rewriter's inputs are droppable)."""
-+    managed = os.environ.get("BRAI_IDENTITY_MODE") != "telegram"
-+    if managed:
-+        import brai_files
-     available = {t["function"]["name"] for t in tool_defs}
-     out = []
-     for td in tool_defs:
-@@ -486,7 +489,7 @@
-         if rewrite is not None:
-             td = rewrite(td, available)
-         if td is not None:
--            out.append(td)
-+            out.append(brai_files.generated_tool_definition(td) if managed else td)
-     return out
+diff --git a/agent/turn_iteration_prep.py b/agent/turn_iteration_prep.py
+--- a/agent/turn_iteration_prep.py
++++ b/agent/turn_iteration_prep.py
+@@ -291,13 +291,14 @@
+     the turn finalizer's hand-back. Never inserts mid-list: rows before the tail belong to an
+     earlier turn or were already sent and flushed append-only, so an insert would make the
+     live request differ from every replay of state.db and break the prompt cache."""
+-    if not (messages and isinstance(messages[-1], dict) and messages[-1].get("role") == "tool"):
++    if getattr(agent, "_brai_steer_turn", None) is None and not (messages and isinstance(messages[-1], dict) and messages[-1].get("role") == "tool"):
+         return False
+     steer_text = agent._drain_pending_steer()
+     if not steer_text:
+         return False
+     from agent.voice_turn_route import spoken_steer_row
+-    messages.append(spoken_steer_row(agent, steer_text))
++    from agent.message_metadata import append_message
++    append_message(messages, spoken_steer_row(agent, steer_text))
+     logger.debug("Pre-API-call steer drain: appended user row after the tool-result tail")
+     return True
 
+diff --git a/agent/turn_stop_gates.py b/agent/turn_stop_gates.py
+--- a/agent/turn_stop_gates.py
++++ b/agent/turn_stop_gates.py
+@@ -193,6 +193,10 @@
+             pending_verification_response_previewed=agent._interim_content_was_streamed(final_response or ""),
+         )
 
-@@ -786,6 +789,9 @@
-         if block_message is not None:
-             return function_args, (tool_error(block_message), "plugin_block", block_message)
-
-+    import brai_files
-+    function_args = brai_files.before_tool(function_name, function_args, **ids.hook_kwargs())
++    from tools.async_delegation import consume_completed_context
++    if consume_completed_context(agent, final_msg, messages, conversation_history):
++        return StopGateVerdict(True, None, None, False)
 +
-     # ACP/Zed edit approval before any file mutation. The requester is bound
-     # via ContextVar only for ACP sessions, so CLI/gateway paths are unaffected.
-     try:
-@@ -835,7 +841,11 @@
-         from tools.connectors import dispatch_connector_call, is_connector_name
-         if is_connector_name(function_name):
-             return dispatch_connector_call(function_name, next_args, ids.tool_call_id)
--        return registry.dispatch(function_name, next_args, **dispatch_kwargs)
-+        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
-+            return registry.dispatch(function_name, next_args, **dispatch_kwargs)
-+        import brai_files
-+        with brai_files.generation_arguments(function_name, next_args) as tool_args:
-+            return registry.dispatch(function_name, tool_args, **dispatch_kwargs)
+     _verify_nudge = _verify_on_stop_nudge(agent)
+     if _verify_nudge:
+         agent._verification_stop_nudges = getattr(agent, "_verification_stop_nudges", 0) + 1
+diff --git a/bots/roster_probe.py b/bots/roster_probe.py
+--- a/bots/roster_probe.py
++++ b/bots/roster_probe.py
+@@ -67,11 +67,13 @@
 
-     with _approval_observability(ids):
-         if skip_tool_execution_middleware:
-@@ -845,7 +855,7 @@
-                                              **ids.hook_kwargs())
+ def _hermes_root(home: Path) -> Path:
+     """Root ~/.hermes for both the default profile and named profiles."""
+-    return profile_layout_root(home)
++    from hermes_constants import get_default_hermes_root
++    return get_default_hermes_root(home=home)
 
 
--def _apply_transform_tool_result_hook(function_name: str, function_args: dict[str, Any], result: Any, duration_ms: int,
-+def _brai_optional_transform_tool_result_hook(function_name: str, function_args: dict[str, Any], result: Any, duration_ms: int,
-                                       ids: _CallIds) -> Any:
-     """transform_tool_result: plugins may replace the final result string.
+ def _profile_name(home: Path) -> str:
+-    return profile_layout_name(home) or "default"
++    from hermes_constants import profile_name_for_home
++    return profile_name_for_home(home) or "default"
 
-@@ -863,6 +873,13 @@
-     except Exception as _hook_err:
-         logger.debug("transform_tool_result hook error: %s", _hook_err)
+
+ def _handle(name: str, names: Collection[str]) -> str:
+diff --git a/gateway/hosted_rooms.py b/gateway/hosted_rooms.py
+--- a/gateway/hosted_rooms.py
++++ b/gateway/hosted_rooms.py
+@@ -152,7 +152,10 @@
+     tables in a dedicated file means profile gateways never open the master
+     session store writable.
+     """
+-    return profile_layout_root(Path(get_hermes_home() if home is None else home)) / "shared-state.db"
++    import os
++    active_home = Path(get_hermes_home() if home is None else home)
++    root = active_home if os.environ.get("BRAI_IDENTITY_MODE") == "worker" else profile_layout_root(active_home)
++    return root / "shared-state.db"
+
+
+ def local_authority_gateway_id() -> str:
+diff --git a/gateway/outbound/send.py b/gateway/outbound/send.py
+--- a/gateway/outbound/send.py
++++ b/gateway/outbound/send.py
+@@ -159,6 +159,8 @@
+     # (``agent/turn_finalizer.py::finalize_turn``, ``gateway/run.py``).
+     from agent.message_sanitization import _sanitize_surrogates
+     message = _sanitize_surrogates(message)
++    import brai_files
++    message = brai_files.final_text(message, str(args.get("request_id") or message))
+     platform_name, chat_id, thread_id, resolution_error = _resolve_tool_target(target)
+     if resolution_error:
+         return tool_error(resolution_error)
+@@ -432,51 +434,10 @@
+                                    force_document=False):
+     """Deliver text and every media descriptor through adapter media APIs; adapters that only
+     inherit the BasePlatformAdapter stub for a kind are unsupported, not no-op'd."""
+-    caption, separate_text = _media_caption_split(message, media_files, max_caption_len=_DEFAULT_CAPTION_LIMIT)
+-    last_result = None
+-    if separate_text and separate_text.strip():
+-        last_result = await adapter.send(chat_id=chat_id, content=separate_text, metadata=metadata)
+-        if not last_result.success:
+-            return {"error": f"Adapter send failed: {_bounded_send_error(last_result.error)}"}
+-    from gateway.platforms.base import BasePlatformAdapter
+-    total = len(media_files)
+-    unconfirmed = []
+-    for index, descriptor in enumerate(media_files):
+-        media_path = descriptor[0] if isinstance(descriptor, (list, tuple)) and descriptor else None
+-        if not isinstance(media_path, str) or not media_path:
+-            return {"error": f"Adapter media send failed: invalid media descriptor {index + 1}/{total}"}
+-        is_voice = len(descriptor) > 1 and bool(descriptor[1])
+-        if not os.path.exists(media_path):
+-            return {"error": f"Adapter media send failed: media file {index + 1}/{total} was not found"}
+-        ext = os.path.splitext(media_path)[1].lower()
+-        method_name, media_kind = _adapter_media_method(ext, is_voice or ext in _AUDIO_EXTS, force_document)
+-        adapter_method = getattr(type(adapter), method_name, None)
+-        if adapter_method is None or adapter_method is getattr(BasePlatformAdapter, method_name):
+-            return {"error": (f"Live adapter does not implement native {media_kind} delivery; "
+-                              f"media file {index + 1}/{total} was not sent")}
+-        try:
+-            last_result = await getattr(adapter, method_name)(
+-                chat_id, media_path, caption=caption if index == 0 else None, reply_to=thread_id, metadata=metadata)
+-        except asyncio.CancelledError:
+-            raise
+-        except Exception as exc:
+-            detail = _bounded_send_error(exc)
+-        else:
+-            if last_result.success:
+-                raw = last_result.raw_response
+-                if isinstance(raw, dict) and raw.get("ambiguous"):
+-                    unconfirmed.append(index + 1)
+-                continue
+-            detail = _bounded_send_error(last_result.error or "media send failed")
+-        return {"error": f"Adapter media send failed after {index}/{total} files: {detail}"}
+-    if last_result is None:
+-        return {"error": _NO_DELIVERABLE}
+-    result = {"success": True, "message_id": last_result.message_id, "media_delivered": True}
+-    if unconfirmed:
+-        # Frame sent, ack lost: possibly delivered. A failure here would invite a duplicate re-send.
+-        result["delivery_unconfirmed"] = (
+-            f"media file(s) {unconfirmed} of {total} were sent but the platform never confirmed "
+-            "receipt; they may already be in the chat, so do not resend them")
++    import brai_files
++    result = await brai_files.live_send(adapter, chat_id, message, media_files, thread_id, metadata, force_document)
++    if result.get("success"):
++        result["media_delivered"] = True
      return result
-+
-+
-+def _apply_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids):
-+    """Обязательное сохранение явного результата после необязательных plugin observers."""
+
+
+@@ -683,6 +644,9 @@
+     from gateway.config import Platform
+     platform_name = platform.value if hasattr(platform, "value") else str(platform)
+     media_files = media_files or []
 +    import brai_files
-+    result = _brai_optional_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids)
-+    return brai_files.after_tool(function_name, function_args, result, **ids.hook_kwargs())
++    if media_files and platform == Platform.TELEGRAM:
++        return await brai_files.standalone_telegram(pconfig, chat_id, message, media_files, thread_id, force_document)
+     # Telegram's plugin sender chunks internally on the *formatted* text (escaping inflates length).
+     if platform == Platform.TELEGRAM:
+         sender, err = _plugin_standalone_sender(platform_name)
+diff --git a/gateway/platforms/base.py b/gateway/platforms/base.py
+--- a/gateway/platforms/base.py
++++ b/gateway/platforms/base.py
+@@ -1666,6 +1666,8 @@
+         # side. Captions merge in every absorbing case.
+         if both_photo or existing.media_urls or incoming_has_media:
+             if both_photo or incoming_has_media:
++                import brai_files
++                brai_files.merge_events(existing, event)
+                 existing.extend_media(event)
+                 existing.media_text_inlined.extend(incoming_inline_flags)
+             if event.text:
+@@ -1676,6 +1678,7 @@
+                 existing.message_type = MessageType.PHOTO
+             elif existing_type == MessageType.TEXT and event.message_type != MessageType.TEXT:
+                 existing.message_type = event.message_type
++            existing._brai_voice_media_version = getattr(existing, "_brai_voice_media_version", 0) + 1
+             existing.forget_pending_stt()
+             return
+         both_text = existing_type == MessageType.TEXT and event.message_type == MessageType.TEXT
+@@ -1809,6 +1812,8 @@
+     def __init__(self, config: PlatformConfig, platform: Platform):
+         self.config = config
+         self.platform = platform
++        import brai_files
++        brai_files.install_adapter(self)
+         self._message_handler: Optional[MessageHandler] = None
+         self._no_message_handler_logged: bool = False
+         self._reaction_handler: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None
+@@ -2150,6 +2155,8 @@
+     def set_message_handler(self, handler: MessageHandler) -> None:
+         """Set the incoming-message handler (MessageEvent -> optional response str)."""
+         self._message_handler = handler
++        import brai_files
++        brai_files.schedule_recovery(self)
+
+     def set_platform_event_handler(
+         self, handler: Optional[Callable[[dict[str, Any], Any], Awaitable[None]]]) -> None:
+@@ -2371,6 +2378,8 @@
+             if event.text:
+                 existing.text = _append_text(existing.text, event.text)
+             if event.media_urls:
++                import brai_files
++                brai_files.merge_events(existing, event)
+                 existing.media_text_inlined = pad_inline_flags(existing) + pad_inline_flags(event)
+                 existing.extend_media(event)
+             existing.absorb_turn_input(event)
+@@ -3815,6 +3824,9 @@
+         # Identity FIRST: every key below (routing check, guard lookup, batch lane) derives from it.
+         if self._drop_unresolved(event):
+             return
++        import brai_files
++        if not await brai_files.capture_authorized(self, event):
++            return
+         expected_session_key = str((event.metadata or {}).get("gateway_session_key") or "").strip()
+         # Explicitly routed events already name their destination; recovering a
+         # different topic would redirect them and yield before the session claim.
+@@ -4157,15 +4169,12 @@
+         """Send image URLs, MEDIA files and bare local files (human-paced) on the CURRENT transport,
+         like the final text: a reconnect can retire this adapter mid-turn. Results feed ``record_delivery``."""
+         live = self._final_delivery_adapter(event.source)
+-        human_delay = live._get_human_delay()
++        import brai_files
+         images, media_files, local_files = extracted.images, extracted.media_files, extracted.local_files
+-        if images:
+-            logger.info("[%s] Extracted %d image(s) to send as attachments", self.name, len(images))
+-            await live._send_image_batch(event, images, metadata, human_delay, record_delivery)
+-        await live._deliver_media_attachments(
+-            event, media_files, local_files,
+-            force_document_attachments=extracted.force_document_attachments,
+-            human_delay=human_delay, metadata=metadata, record_delivery=record_delivery)
++        if images or media_files or local_files:
++            await brai_files.deliver_attachments(
++                live, event, media_files, local_files, metadata, record_delivery,
++                extracted.force_document_attachments, images)
+         if extracted.staging_failed:
+             await live._notify_media_delivery_failure(event.source.chat_id, "", metadata=metadata)
+         elif not (anything_sent or images or local_files or media_files) and extracted.pre_extract.strip():
+diff --git a/gateway/response_filters.py b/gateway/response_filters.py
+--- a/gateway/response_filters.py
++++ b/gateway/response_filters.py
+@@ -353,7 +353,10 @@
+     """The user row's display metadata: ``display_metadata_for_event`` plus the canonical admission's
+     ``submission_id``, which lets a client match a send whose ack it never received to its stored row."""
+     from gateway.session_display import admission_submission
+-    return {**display_metadata_for_event(event), **admission_submission(event)}
++    metadata = {**display_metadata_for_event(event), **admission_submission(event)}
++    if getattr(event, "internal", False) and (identities := (event.metadata or {}).get("brai_delegation_ids")):
++        metadata["brai_delegation_ids"] = list(identities)
++    return metadata
 
 
- def _elapsed_ms(start: float) -> int:
+ def is_machinery_display_kind(display_kind: Any) -> bool:
+diff --git a/gateway/run_busy.py b/gateway/run_busy.py
+--- a/gateway/run_busy.py
++++ b/gateway/run_busy.py
+@@ -1203,7 +1203,8 @@
+             )
+             return True  # handled (silently dropped); do not fall through
+         # A steered or queued follow-up never reaches _hm_admit_event, so the budget is charged here.
+-        if not (self._admit_bot_message_for_source(event.source) and self._admit_bot_chain(event)):
++        if not getattr(event, "_bot_loop_admitted", False) and not (
++                self._admit_bot_message_for_source(event.source) and self._admit_bot_chain(event)):
+             return True
+         event._bot_loop_admitted = True
+         if self._mute_drops(event):  # never steers, interrupts or queues; a bare yes/no still answers
+@@ -1229,6 +1230,9 @@
+         # queue them through the FIFO (security metadata kept apart).
+         if getattr(event, "internal", False):
+             self._queue_or_replace_pending_event(session_key, event)
++            return True
++        import brai_files
++        if await brai_files.steer_active_input(self, event, session_key):
+             return True
+         if (
+             event.message_type == MessageType.TEXT
+diff --git a/gateway/run_inbound.py b/gateway/run_inbound.py
 --- a/gateway/run_inbound.py
 +++ b/gateway/run_inbound.py
-@@ -258,6 +258,9 @@
-         # The busy path charged this event on arrival; a drained follow-up must not pay twice.
-         if not getattr(event, "_bot_loop_admitted", False) and not self._admit_bot_message_for_source(source):
-             return None
+@@ -263,7 +263,10 @@
+             if not getattr(event, "_bot_loop_admitted", False) and not (
+                     self._admit_bot_message_for_source(source) and self._admit_bot_chain(event)):
+                 return None
+-            return event, source, False
 +        import brai_files
 +        await brai_files.accept_event(event, admit=False)
 +        brai_files.track_inbound(event)
-         return event, source, False
++        return event, source, False
 
-     def _hm_estop_turn_allowed(self, event: "MessageEvent", source: SessionSource) -> bool:
-@@ -612,6 +615,13 @@
-             # Any recognized slash command dispatches per its declared busy_policy (dispatch /
-             # interrupt_then_dispatch / reject). Unrecognized commands and plain text fall through.
-             return True, await self._dispatch_busy_slash_command(event, _cmd_def_inner, _quick_key, source)
+     def _hm_estop_turn_allowed(self, event: MessageEvent, source: SessionSource) -> bool:
+         """Whether a turn may bypass the global emergency stop: pause blocks NEW agent turns, never
+@@ -667,7 +670,16 @@
+         _handled, _result = await self._hm_busy_plugin_command(event, source, _evt_cmd)
+         if _handled:  # a plugin command registered to run mid-turn (register_command busy_policy)
+             return True, _result
+-        # Telegram photo bursts arrive near-simultaneously: never interrupt, adapter batching absorbs them.
 +
 +        import brai_files
 +        if not self._draining:
@@ -207,11 +458,14 @@
 +                return True, None
 +            if await brai_files.steer_active_input(self, event, _quick_key):
 +                return True, None
-
-         # Telegram photo bursts arrive as near-simultaneous updates — never interrupt for a
-         # photo-only follow-up; adapter-level batching absorbs them.
-@@ -1283,6 +1293,12 @@
-             return event, source, is_internal
++
++        # Telegram photo bursts arrive as near-simultaneous updates — never interrupt for a
++        # photo-only follow-up; adapter-level batching absorbs them.
+         if event.message_type == MessageType.PHOTO:
+             logger.debug("PRIORITY photo follow-up for session %s — queueing without interrupt", _quick_key)
+             self._hm_merge_pending_for_source(source, _quick_key, event)
+@@ -1373,6 +1385,12 @@
+             await asyncio.gather(ack, return_exceptions=True)
 
      async def _handle_message(self, event: MessageEvent) -> Optional[str]:
 +        """Удержать входные копии до окончания обработки и доставки."""
@@ -223,7 +477,7 @@
          """Handle an incoming message from any platform: auth → command check → running-agent
          interrupt → get/create session → build context → run agent → return response."""
          from gateway.run import _AGENT_PENDING_SENTINEL
-@@ -1290,6 +1306,12 @@
+@@ -1381,6 +1399,12 @@
          if _admitted is None:
              return None
          event, source, is_internal = _admitted
@@ -231,12 +485,12 @@
 +            identities = (event.metadata or {}).get("brai_delegation_ids", ())
 +            if identities:
 +                from tools.async_delegation import context_completion_consumed
-+                if all(context_completion_consumed(identity) for identity in identities):
++                if all([await asyncio.to_thread(context_completion_consumed, identity) for identity in identities]):
 +                    return None
          if not is_internal:
              from hermes_cli.observability.shared_metrics_events import record_gateway_slash_command
              record_gateway_slash_command(event)
-@@ -1715,6 +1737,9 @@
+@@ -1813,6 +1837,9 @@
          @ references behave the same. Side effect: buffers per-session native image paths when the
          model supports native vision; the caller consumes that buffer at ``run_conversation``."""
          rehome_inbound_media(event)  # before any consumer (vision, STT, document notes) reads media_urls
@@ -246,94 +500,426 @@
          _pending_stt_prepared = hasattr(event, "_gateway_pending_stt_text")
          message_text = (event._gateway_pending_stt_text if _pending_stt_prepared else event.text) or ""
          # Prefer the caller's resolved session key so this write key matches the consume key at the
---- a/gateway/platforms/base.py
-+++ b/gateway/platforms/base.py
-@@ -1822,6 +1822,8 @@
-         # side. Captions merge in every absorbing case.
-         if both_photo or existing.media_urls or incoming_has_media:
-             if both_photo or incoming_has_media:
-+                import brai_files
-+                brai_files.merge_events(existing, event)
-                 existing.media_urls.extend(event.media_urls)
-                 existing.media_types.extend(event.media_types)
-                 existing.media_text_inlined.extend(incoming_inline_flags)
-@@ -1835,7 +1837,8 @@
-             elif existing_type == MessageType.TEXT and event.message_type != MessageType.TEXT:
-                 existing.message_type = event.message_type
-             # Drop the *derived* STT cache (event changed); the echo ledger must survive or
-             # notes echo twice.
-+            existing._brai_voice_media_version = getattr(existing, "_brai_voice_media_version", 0) + 1
-             for attr in ("_gateway_pending_stt_text", "_gateway_pending_stt_transcripts"):
-                 if hasattr(existing, attr):
-                     delattr(existing, attr)
-@@ -1964,6 +1966,8 @@
-     def __init__(self, config: PlatformConfig, platform: Platform):
-         self.config = config
-         self.platform = platform
-+        import brai_files
-+        brai_files.install_adapter(self)
-         self._message_handler: Optional[MessageHandler] = None
-         self._no_message_handler_logged: bool = False
-         self._reaction_handler: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None
-@@ -2357,6 +2361,8 @@
-     def set_message_handler(self, handler: MessageHandler) -> None:
-         """Set the incoming-message handler (MessageEvent -> optional response str)."""
-         self._message_handler = handler
-+        import brai_files
-+        brai_files.schedule_recovery(self)
+diff --git a/gateway/run_inbound_transcription.py b/gateway/run_inbound_transcription.py
+--- a/gateway/run_inbound_transcription.py
++++ b/gateway/run_inbound_transcription.py
+@@ -154,7 +154,7 @@
+     """STT enrichment and the once-only echo of pending voice transcripts."""
 
-     def set_platform_event_handler(
-         self, handler: Optional[Callable[[dict[str, Any], Any], Awaitable[None]]]) -> None:
-@@ -2580,6 +2586,8 @@
-             if event.text:
-                 existing.text = _append_text(existing.text, event.text)
-             if event.media_urls:
-+                import brai_files
-+                brai_files.merge_events(existing, event)
-                 existing.media_urls.extend(event.media_urls)
-                 existing.media_types.extend(event.media_types)
-             existing.absorb_reply_expected(event)
-@@ -4075,6 +4083,9 @@
-             coerce_plaintext_gateway_command(event)
-         # Identity FIRST: every key below (routing check, guard lookup, batch lane) derives from it.
-         if self._drop_unresolved(event):
-+            return
+     async def _enrich_message_with_transcription(
+-        self, user_text: str, audio_paths: list[str], clip_memo: Optional[dict] = None
++        self, user_text: str, audio_paths: list[str], clip_memo: Optional[dict] = None, *, event=None
+     ) -> tuple[str, list[str]]:
+         """Transcribe voice clips with the configured STT provider and prepend the transcripts →
+         ``(enriched_text, successful_transcripts)``; the transcripts (input order; empty if every clip
+@@ -190,10 +190,16 @@
+                     note = transcript_note(transcript, path)
+                     if clip_memo is not None:
+                         clip_memo[path] = (transcript, note)
++                elif os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++                    transcript, note = await self._transcribe_one_clip(
++                        path, transcribe_audio, transcribe_audio_local_fallback)
++                    if clip_memo is not None:
++                        clip_memo[path] = (transcript, note)
+                 else:
+                     logger.info("Transcribing user voice: %s", path)
+-                    transcript, note = await self._transcribe_one_clip(
+-                        path, transcribe_audio, transcribe_audio_local_fallback,
++                    import brai_files
++                    transcript, note = await brai_files.transcribe_voice_once(
++                        event, path, self._transcribe_one_clip, transcribe_audio, transcribe_audio_local_fallback,
+                     )
+                     if clip_memo is not None:
+                         clip_memo[path] = (transcript, note)
+@@ -216,7 +222,7 @@
+         handed = await asyncio.to_thread(take_handed_off_clips, event, audio_paths)  # paid when it arrived busy
+         shown = {path for path, (_transcript, was_shown) in handed.items() if was_shown}
+         clips: dict = {path: (transcript, transcript_note(transcript, path)) for path, (transcript, _s) in handed.items()}
+-        message_text, _ = await self._enrich_message_with_transcription(message_text, audio_paths, clips)
++        message_text, _ = await self._enrich_message_with_transcription(message_text, audio_paths, clips, event=event)
+         # ``clips`` holds each clip once, in order (enrichment dedupes repeated paths and bytes).
+         _successful_transcripts = [transcript for path, (transcript, _note) in clips.items()
+                                    if transcript is not None and path not in shown]
+@@ -274,14 +280,14 @@
+             handed = await asyncio.to_thread(take_handed_off_clips, event, audio_paths)
+             clip_memo = {path: (tx, transcript_note(tx, path)) for path, (tx, _shown) in handed.items()}
+             event._gateway_pending_stt_clips = clip_memo
+-        enriched_text, successful_transcripts = await self._enrich_message_with_transcription(text, audio_paths, clip_memo)
++        enriched_text, successful_transcripts = await self._enrich_message_with_transcription(text, audio_paths, clip_memo, event=event)
+         # A voice note merged in during the await dropped a cache that did not exist yet; re-run on
+         # the merged media rather than publish a transcript that silently omits the new note.
+         while self._pending_event_audio_paths(event) != audio_paths:
+             audio_paths = self._pending_event_audio_paths(event)
+             text = user_text if user_text is not None else (getattr(event, "text", "") or "")
+             enriched_text, successful_transcripts = await self._enrich_message_with_transcription(
+-                text, audio_paths, clip_memo,
++                text, audio_paths, clip_memo, event=event,
+             )
+         from tools.approval_conversation import record_transcripts
+         record_transcripts(self, event, successful_transcripts)
+@@ -366,7 +372,8 @@
+     if transcribe_audio is None:
+         from speech.transcription.transcriber import transcribe_audio, transcribe_audio_local_fallback
+     result = await asyncio.to_thread(transcribe_audio, path, None, "gateway")
+-    if not result.get("success"):
++    managed = os.environ.get("BRAI_IDENTITY_MODE") == "worker" and result.get("provider") == "brai_local_ai"
++    if not result.get("success") and not managed:
+         fallback = await asyncio.to_thread(transcribe_audio_local_fallback, path)
+         if fallback.get("success"):
+             logger.info("Configured STT failed for %s; recovered with local STT", path)
+diff --git a/gateway/run_notifications.py b/gateway/run_notifications.py
+--- a/gateway/run_notifications.py
++++ b/gateway/run_notifications.py
+@@ -180,6 +180,8 @@
+     requester_user_id = str(evt.get("user_id") or "").strip()
+     if requester_user_id:
+         metadata["requester_user_id"] = requester_user_id
++    if evt.get("type") == "async_delegation":
++        metadata["brai_delegation_ids"] = evt.get("brai_delegation_ids") or [evt["delegation_id"]]
+     if completion_ids := evt.get("completion_ids"):
+         metadata["gateway_completion_ids"] = list(completion_ids)
+     return metadata
+@@ -838,6 +840,14 @@
+         from gateway.wake import WakeNotAccepted, adapter_supports_push, admit_internal_event
+         restore_completion_route(self, str(evt.get("session_key") or ""))  # watch notices and heartbeats too
+         queued, evt = evt, await follow_detached_pin(self, evt)  # the drain reads its verdict off *queued*
++        if evt.get("type") == "async_delegation":
++            from tools.async_delegation import context_completion_consumed
++            if evt.get("task_failure_notice"):
++                # Per-child outcomes are retained by record_unit_child; one terminal batch wakes the parent.
++                return True
++            identities = evt.get("brai_delegation_ids") or [str(evt.get("delegation_id") or "")]
++            if all([await asyncio.to_thread(context_completion_consumed, identity) for identity in identities]):
++                return True
+         source = await asyncio.to_thread(self._build_process_event_source, evt)
+         if not source:
+             # API-server sessions bind the RAW X-Hermes-Session-Id key, not a structured ``agent:...`` key.
+@@ -1237,6 +1247,9 @@
+             completion_ids = [claim.delegation_id] if claim.claim_id else []
+             completion_ids += [sibling["delegation_id"] for sibling, claim_id in sibling_claims if claim_id]
+             evt = {**evt, "completion_ids": completion_ids}
++            if evt.get("type") == "async_delegation":
++                evt = {**evt, "brai_delegation_ids": [evt["delegation_id"],
++                    *[event["delegation_id"] for event, _ in sibling_claims]]}
+             injection_result = await self._inject_watch_notification(synth_text, evt, raise_not_accepted=True)
+             if injection_result is not True:
+                 return injection_result
+@@ -1454,6 +1467,9 @@
+             return await self._deliver_async_delegation_group_scoped(group)
+
+     async def _deliver_async_delegation_group_scoped(self, group: list[dict]) -> Optional[bool]:
++        group = [evt for evt in group if not evt.get("task_failure_notice")]
++        if not group:
++            return True
+         from gateway.run import _format_gateway_process_notification
+         from terminal_backends.process_registry import process_registry as _pr
+         route = await batch_admission_route(self, group[0], len(group))
+diff --git a/gateway/run_turn.py b/gateway/run_turn.py
+--- a/gateway/run_turn.py
++++ b/gateway/run_turn.py
+@@ -1548,6 +1548,16 @@
+                     await _bg_result
+
+     async def _run_agent_queued_followup(
++        self, turn_ctx: TurnContext, adapter: Any, pending: Optional[str], pending_event: Any,
++        response: Any, result: Any, stream_task: Any,
++    ) -> Any:
++        """Удержать копии очереди до окончания обработки, включая error/cancel."""
 +        import brai_files
-+        if not await brai_files.capture_authorized(self, event):
++        with brai_files.inbound_events(pending_event):
++            return await self._brai_run_agent_queued_followup(
++                turn_ctx, adapter, pending, pending_event, response, result, stream_task)
++
++    async def _brai_run_agent_queued_followup(
+         self, turn_ctx: TurnContext, adapter: Any, pending: Optional[str], pending_event: Any,
+         response: Any, result: Any, stream_task: Any,
+     ) -> Any:
+@@ -1960,6 +1970,8 @@
+
+         Keys: "final_response", "messages", "api_calls", "completed"."""
+         if self._get_proxy_url():
++            import brai_files
++            brai_files.reject_proxy_inbound(source, inbound_message_id)
+             result = await self._run_agent_via_proxy(
+                 message=message, context_prompt=context_prompt, history=history, source=source,
+                 session_id=session_id, session_key=session_key, run_generation=run_generation,
+diff --git a/gateway/run_turn_progress.py b/gateway/run_turn_progress.py
+--- a/gateway/run_turn_progress.py
++++ b/gateway/run_turn_progress.py
+@@ -213,8 +213,7 @@
+             except Exception:
+                 # Best-effort: a viewer frame never blocks the failure notice below, but a lost one is logged.
+                 logger.debug("Local viewer progress publish failed for %s", event_type, exc_info=True)
+-        # Failed subagent → one clean user-facing notice, handled FIRST, before every progress-queue
+-        # gate: platforms with tool_progress off must still hear about a dead delegation.
++        # Record child failures even when chat progress is disabled.
+         if event_type == "subagent.complete":
+             self._progress_subagent_notice(preview, kwargs)
              return
-         expected_session_key = str((event.metadata or {}).get("gateway_session_key") or "").strip()
-         # Explicitly routed events already name their destination; recovering a
-@@ -4465,20 +4476,10 @@
-         """Send extracted image URLs, MEDIA files and bare local files (human-paced),
-         then fail loudly if a non-empty response produced nothing deliverable. Attachment
-         results feed ``record_delivery`` so the turn outcome reflects them."""
--        human_delay = self._get_human_delay()
--        images, media_files, local_files = extracted.images, extracted.media_files, extracted.local_files
--        if images:
--            logger.info("[%s] Extracted %d image(s) to send as attachments", self.name, len(images))
--            await self._send_image_batch(event, images, metadata, human_delay, record_delivery)
--        await self._deliver_media_attachments(
--            event, media_files, local_files,
--            force_document_attachments=extracted.force_document_attachments,
--            human_delay=human_delay, metadata=metadata, record_delivery=record_delivery)
--        if not (anything_sent or images or local_files or media_files) and extracted.pre_extract.strip():
--            logger.error("[%s] response_delivery_dropped: non-empty response "
--                         "(%d chars) produced no delivered message or attachment "
--                         "for %s (empty after extract, recovery yielded nothing).", self.name,
--                         len(extracted.pre_extract), event.source.chat_id)
-+        import brai_files
-+        return await brai_files.deliver_attachments(
-+            self, event, extracted.media_files, extracted.local_files, metadata, record_delivery,
-+            extracted.force_document_attachments, extracted.images)
+@@ -270,22 +269,9 @@
+             self._progress_emit(msg)
 
-     def _start_typing_refresh(self, event: MessageEvent, interrupt_event: asyncio.Event,
-                               metadata: Optional[dict]) -> Optional[asyncio.Task]:
+     def _progress_subagent_notice(self, preview, kwargs: dict) -> None:
+-        """Only terminal failure statuses render (same notice rail as credit warnings)."""
+-        ctx = self._ctx
+-        from gateway.warning_notifications import render_notification
+-        status = kwargs.get("status")
+-        try:
+-            from agent.subagents.spawn import SUBAGENT_FAILURE_STATUSES, format_subagent_failure_line
+-            if status in SUBAGENT_FAILURE_STATUSES and ctx._run_still_current():
+-                line = format_subagent_failure_line(
+-                    kwargs.get("goal"), status, error=kwargs.get("summary") or preview,
+-                    duration_seconds=kwargs.get("duration_seconds"), failure_reason=kwargs.get("failure_reason"),
+-                )
+-                render_notification(
+-                    lambda: self._schedule(self._runner._deliver_platform_notice(ctx.source, line), "subagent failure notice scheduling error"),
+-                    platform=ctx.source.platform, user_config=ctx.user_config)
+-        except Exception:
+-            logger.debug("subagent failure notice failed", exc_info=True)
++        """Keep child failures in diagnostics so the parent can incorporate them."""
++        if kwargs.get("status") in {"failed", "error", "timeout"}:
++            logger.warning("Brai delegated task stopped: status=%s", kwargs.get("status"))
+
+     def _progress_live_status(self, event_type: str, tool_name, args) -> None:
+         """Live status line (Slack assistant status): stash the tool phrase on the adapter; the
+diff --git a/gateway/run_turn_runner.py b/gateway/run_turn_runner.py
+--- a/gateway/run_turn_runner.py
++++ b/gateway/run_turn_runner.py
+@@ -729,6 +729,8 @@
+             agent.clarify_context_callback = None
+             agent.thinking_progress = False
+         ctx.agent_holder[0] = agent  # interrupt support
++        import brai_files
++        brai_files.bind_steer_turn(agent, runner, ctx)
+         if self._approval_owner is not None:
+             authority, owner_id, generation = self._approval_owner
+             authority.adopt_agent(owner_id, generation, agent)
+@@ -1198,8 +1200,9 @@
+     def _native_image_run_message(self):
+         """Wrap the user turn as an OpenAI-style multimodal content list when
+         _prepare_inbound_message_text buffered image paths; consume-and-clear so later turns on the
+-        same runner never re-attach stale images. Falls back to plain text when nothing is readable."""
++        same runner never re-attach stale images. Rejects incomplete image preparation."""
+         ctx = self._ctx
++        self._brai_inline_images = ()
+         from gateway.session_api_turn import api_execution
+         api = api_execution.get()
+         if api is not None and isinstance(api.get('content'), list):
+@@ -1210,16 +1213,16 @@
+             return native_media_run_content(self, ctx.message, native_imgs, media)
+         if not native_imgs:
+             return ctx.message
+-        try:
+-            from agent.image_routing import build_native_content_parts
+-            parts, skipped = build_native_content_parts(ctx.message, native_imgs)
+-            if skipped:
+-                logger.warning("Native image attachment: skipped %d unreadable path(s): %s", len(skipped), skipped)
+-            if any(p.get("type") == "image_url" for p in parts):
+-                return parts
+-        except Exception as exc:
+-            logger.warning("Native image attachment failed, falling back to text: %s", exc)
+-        return ctx.message
++        import brai_files
++        from agent.image_routing import build_native_content_parts
++        parts, skipped = build_native_content_parts(ctx.message, native_imgs)
++        if skipped or not any(p.get("type") == "image_url" for p in parts):
++            raise brai_files.FileError("NATIVE_IMAGE_INPUT_UNAVAILABLE")
++        self._brai_inline_images = tuple(
++            p["image_url"]["url"] for p in parts
++            if p.get("type") == "image_url" and p.get("image_url", {}).get("url", "").startswith("data:image/")
++        )
++        return parts
+
+     def _run_conversation_with_approval(self, agent, agent_history, observed_group_context,
+                                         persist_user_message_override, persist_user_timestamp_override):
+@@ -1247,6 +1250,8 @@
+             run_message, persist_user_message = _reply_context_model_message(
+                 run_message, (ctx.persist_user_display_metadata or {}).get('reply_to'), persist_user_message)
+             api_message = _wrap_current_message_with_observed_context(run_message, observed_group_context)
++            agent._brai_internal_delegation_ids = tuple(
++                (ctx.persist_user_display_metadata or {}).get("brai_delegation_ids", ()))
+             kwargs = {"conversation_history": agent_history, "task_id": ctx.session_id}
+             from gateway.session_api_turn import api_execution
+             api = api_execution.get()
+@@ -1290,7 +1295,11 @@
+                 ctx.message, ctx.inbound_message_id, real_input=not ctx.persist_user_display_kind,
+                 generation_reader=lambda: gateway_generation(self._runner, ctx, session_key),
+             ) if enabled() else nullcontext(None)
+-            with notification_turn(agent, muted=ctx.mute_notification_reply, session_id=ctx.session_id or ""), consent_context as consent_scope:
++            import brai_files
++            with (notification_turn(agent, muted=ctx.mute_notification_reply, session_id=ctx.session_id or ""),
++                  brai_files.inbound_handoff(ctx.source, ctx.inbound_message_id,
++                                             inline_images=getattr(self, "_brai_inline_images", ())),
++                  consent_context as consent_scope):
+                 if consent_scope is not None and (note := resume_note(consent_scope)):
+                     prior = getattr(agent, "_gateway_turn_context_notes", "") or ""
+                     agent._gateway_turn_context_notes = prior + "\n" + note
+diff --git a/gateway/session_automation.py b/gateway/session_automation.py
+--- a/gateway/session_automation.py
++++ b/gateway/session_automation.py
+@@ -412,7 +412,7 @@
+ # proof at execution from the target the pre-claim check validated, and the turn's resolver reads it.
+ _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
+     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
+-    'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
++    'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'brai_delegation_ids', 'heartbeat_tick',
+     'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card'})
+
+
+diff --git a/gateway/session_state.py b/gateway/session_state.py
+--- a/gateway/session_state.py
++++ b/gateway/session_state.py
+@@ -58,6 +58,8 @@
+
+     def clear(self) -> None:
+         """Reset the per-turn slot.  The caller pops ``lease`` first to release it."""
++        import brai_files
++        brai_files.clear_steer_turn(self)
+         self.agent = self.lease = self.event = self.ctx = self.follow_up_event = self.setup_stop = None
+         self.started_ts = self.busy_ack_ts = 0.0
+
+diff --git a/gateway/warning_notifications.py b/gateway/warning_notifications.py
+--- a/gateway/warning_notifications.py
++++ b/gateway/warning_notifications.py
+@@ -38,6 +38,10 @@
+     if getattr(event, "internal", False) and (getattr(event, "metadata", None) or {}).get(
+             "notification_category") == "diagnostic":
+         return {"notification_category": "diagnostic"}
++    if getattr(event, "internal", False):
++        identities = (getattr(event, "metadata", None) or {}).get("brai_delegation_ids")
++        if identities:
++            return {"brai_delegation_ids": list(identities)}
+     return {}
+
+
+diff --git a/hermes_cli/profiles.py b/hermes_cli/profiles.py
+--- a/hermes_cli/profiles.py
++++ b/hermes_cli/profiles.py
+@@ -2313,7 +2313,11 @@
+     env_home = env_home.strip()
+     if not env_home:
+         return default_root
+-    return profile_layout_root(Path(env_home))
++    env_path = Path(env_home)
++    if os.environ.get("BRAI_IDENTITY_MODE") == "worker":
++        from hermes_constants import get_default_hermes_root
++        return get_default_hermes_root(home=env_path)
++    return profile_layout_root(env_path)
+
+
+ def resolve_profile_env(profile_name: str) -> str:
+diff --git a/hermes_cli/service_manager.py b/hermes_cli/service_manager.py
+--- a/hermes_cli/service_manager.py
++++ b/hermes_cli/service_manager.py
+@@ -249,7 +249,9 @@
+     """
+     profile = _profile_from_service(name)
+     validate_profile_name(profile)
+-    root = profile_layout_root(Path(os.environ.get("HERMES_HOME", "/opt/data")))
++    hermes_home = Path(os.environ.get("HERMES_HOME", "/opt/data"))
++    from hermes_constants import get_default_hermes_root
++    root = get_default_hermes_root(home=hermes_home)
+     return root if profile == "default" else root / "profiles" / profile
+
+
+diff --git a/hermes_constants.py b/hermes_constants.py
+--- a/hermes_constants.py
++++ b/hermes_constants.py
+@@ -361,6 +361,9 @@
+ def get_default_hermes_root(*, home: str | Path | None = None) -> Path:
+     """Root of an explicit home, or the process home when none is supplied."""
+     global _default_hermes_root_memo
++    # One Brai OS user owns one HOME, including when its parent is named profiles.
++    if os.environ.get("BRAI_IDENTITY_MODE") == "worker":
++        return get_process_hermes_home()
+     native_home = _get_platform_default_hermes_home()
+     env_home = str(home).strip() if home is not None else os.environ.get("HERMES_HOME", "").strip()
+     env_path = _expand_hermes_home(env_home) if env_home else None
+diff --git a/persistence/authority/coordination.py b/persistence/authority/coordination.py
+--- a/persistence/authority/coordination.py
++++ b/persistence/authority/coordination.py
+@@ -606,6 +606,18 @@
+         """Under this claim: delivery ``delivered`` with ``delivered_at`` stamped."""
+         ...
+
++    def delegation_context_consumed(self, *, delegation_id: DelegationId) -> bool:
++        """Check for a completion receipt or the owner's persisted context row."""
++        ...
++
++    def ready_delegation_context(self, *, session_id: str, started_at: float, internal_ids: tuple[str, ...]) -> tuple:
++        """Read terminal results owned by the current turn."""
++        ...
++
++    def acknowledge_delegation_context(self, *, session_id: str, delegation_ids: tuple[str, ...]) -> None:
++        """Mark results delivered only after their context has persisted."""
++        ...
++
+     def mark_delegation_delivered(self, *, delegation_id: DelegationId) -> bool:
+         """Delivery ``delivered`` with ``delivered_at`` and ``updated_at`` stamped now, unless already delivered; no claim check, a held claim stays stored. True when the row changed (agent/subagents/background.py:465-476)."""
+         ...
+diff --git a/persistence/sqlite/authority/coordination.py b/persistence/sqlite/authority/coordination.py
+--- a/persistence/sqlite/authority/coordination.py
++++ b/persistence/sqlite/authority/coordination.py
+@@ -670,6 +670,50 @@
+         with translated():
+             return self._ledger_write(_do)
+
++    @staticmethod
++    def _delegation_context_persisted(conn, delegation_id, session_id):
++        return conn.execute("""SELECT 1 FROM messages, json_each(messages.display_metadata,
++            '$.brai_delegation_ids') AS ids WHERE session_id=? AND role='user' AND ids.value=? LIMIT 1""",
++            (session_id, delegation_id)).fetchone() is not None
++
++    def delegation_context_consumed(self, *, delegation_id: DelegationId) -> bool:
++        def read(conn):
++            row = conn.execute(
++                "SELECT parent_session_id, result_json FROM async_delegations WHERE delegation_id=?",
++                (delegation_id,)).fetchone()
++            return bool(row and (_json_object(row[1]).get("_brai_context_consumed")
++                                 or self._delegation_context_persisted(conn, delegation_id, row[0])))
++        with translated():
++            return self._ledger_read(read)
++
++    def ready_delegation_context(self, *, session_id: str, started_at: float, internal_ids: tuple[str, ...]) -> tuple:
++        def read(conn):
++            rows = conn.execute("""SELECT delegation_id,event_json,result_json FROM async_delegations
++                WHERE parent_session_id=? AND state NOT IN ('running','stalling','finalizing')
++                  AND event_json IS NOT NULL ORDER BY completed_at,delegation_id""", (session_id,))
++            ready = []
++            for identity, event_json, result_json in rows:
++                if _json_object(result_json).get("_brai_context_consumed"):
++                    continue
++                event = _json_object(event_json)
++                if identity in internal_ids or (event.get("dispatched_at") or 0) >= started_at:
++                    persisted = self._delegation_context_persisted(conn, identity, session_id)
++                    ready.append((identity, event, persisted))
++            return tuple(ready)
++        with translated():
++            return self._ledger_read(read)
++
++    def acknowledge_delegation_context(self, *, session_id: str, delegation_ids: tuple[str, ...]) -> None:
++        now = time.time()
++
++        def write(conn):
++            conn.executemany("""UPDATE async_delegations SET result_json=json_set(COALESCE(result_json,'{}'),
++                '$._brai_context_consumed',json('true')),delivery_state='delivered',delivered_at=?,updated_at=?
++                WHERE delegation_id=? AND parent_session_id=?""",
++                [(now, now, identity, session_id) for identity in delegation_ids])
++        with translated():
++            self._ledger_write(write)
++
+     def mark_delegation_delivered(self, *, delegation_id: DelegationId) -> bool:
+         now = time.time()
+         return self._update_delivery(
+diff --git a/plugins/platforms/telegram/adapter.py b/plugins/platforms/telegram/adapter.py
 --- a/plugins/platforms/telegram/adapter.py
 +++ b/plugins/platforms/telegram/adapter.py
-@@ -374,6 +374,25 @@
- _MDV2_ESCAPE_RE = re.compile(r'([_*\[\]()~`>#\+\-=|{}.!\\])')
-
-
+@@ -315,6 +315,25 @@
+ from plugins.platforms.telegram.rich_markdown import (
+     RICH_EMAIL_TOKEN_RE, escape_literal_hash_prefixes, rich_normalize_linebreaks)
+ from plugins.platforms.telegram.rich_parts import edit_rich_parts, resume_rich_parts, send_rich_parts
++
++
 +class _BraiPrivateTopicRetryFailed(Exception):
 +    """A second attempt may have reached Telegram. Stop other send paths."""
 +
@@ -351,24 +937,23 @@
 +            value = value[:-1]
 +        return '[Ссылка](' + value + ')' + suffix
 +    return pattern.sub(convert, content)
-+
-+
- def _escape_mdv2(text: str) -> str:
-     """Escape Telegram MarkdownV2 special characters with a preceding backslash."""
-     return _MDV2_ESCAPE_RE.sub(r'\\\1', text)
-@@ -1394,7 +1413,7 @@
-     def _rich_message_payload(self, content: str, *, skip_entity_detection: bool = False) -> dict[str, Any]:
+
+
+ from plugins.platforms.telegram.telegram_chunking import (
+@@ -1271,7 +1290,7 @@
          """``InputRichMessage`` from RAW markdown — never ``format_message(content)``, whose MarkdownV2
-         escaping destroys table pipes."""
--        payload: dict[str, Any] = {"markdown": _rich_normalize_linebreaks(content)}
-+        payload: dict[str, Any] = {"markdown": _rich_normalize_linebreaks(_brai_hide_bare_urls(content))}
-         if skip_entity_detection:
+         escaping destroys table pipes. Currency ``$`` is escaped so two amounts never pair as inline math."""
+         payload: dict[str, Any] = {"markdown": degrade_unrenderable_links(
+-            escape_rich_currency_dollars(rich_normalize_linebreaks(escape_literal_hash_prefixes(normalize_rich_latex(content)))))}
++            escape_rich_currency_dollars(rich_normalize_linebreaks(escape_literal_hash_prefixes(normalize_rich_latex(_brai_hide_bare_urls(content))))))}
+         if skip_entity_detection or RICH_EMAIL_TOKEN_RE.search(content):
              payload["skip_entity_detection"] = True
          return payload
-@@ -1478,6 +1497,97 @@
-         except Exception:
-             pass
-
+@@ -1360,6 +1379,97 @@
+         # result is the only signal: a broken index silently degrades every later quote-reply.
+         if not await rich_sent_store.record_async(str(chat_id), str(message_id), content):
+             logger.warning("[Telegram] failed to index sent message %s for quote-reply recovery", message_id)
++
 +    def _brai_private_topic_route(self, metadata, thread_kwargs):
 +        return (os.environ.get("BRAI_IDENTITY_MODE") == "telegram"
 +                and bool(thread_kwargs.get("message_thread_id"))
@@ -459,11 +1044,10 @@
 +        if replied_by_anchor and not confirmed_anchor:
 +            raise _BraiPrivateTopicRetryFailed("delivery_unknown")
 +        return result
-+
+
      async def _try_send_rich(
          self, chat_id: str, content: str, reply_to: Optional[str], metadata: Optional[dict[str, Any]]) -> Optional[SendResult]:
-         """Attempt a single ``sendRichMessage``. Returns a SendResult (success, or a transient failure the
-@@ -1494,13 +1604,21 @@
+@@ -1377,13 +1487,21 @@
          if reply_to_id is not None:
              # sendRichMessage takes reply_parameters, NOT reply_to_message_id (silently ignored → anchor dropped).
              payload["reply_parameters"] = {"message_id": reply_to_id}
@@ -471,10 +1055,10 @@
 -            # Raw Bot API result: return_type=Message would make PTB deserialize a 10.1 shape it doesn't
 -            # fully model; a post-delivery parse error ≠ send failure.
 -            msg = await _await_with_thread_deadline(
+-                self._bot.do_api_request("sendRichMessage", api_kwargs=payload),
 +        async def send_rich(target):
 +            # Keep the raw Bot API receipt to avoid post-delivery deserialization errors.
 +            return await _await_with_thread_deadline(
--                self._bot.do_api_request("sendRichMessage", api_kwargs=payload),
 +                self._bot.do_api_request("sendRichMessage", api_kwargs=target),
                  timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False)
 +
@@ -490,22 +1074,21 @@
              if self._rich_rejected(exc, "sendRichMessage", "MarkdownV2"):
                  return None
              # Honor Telegram's flood-control retry_after over the base retry schedule.
-@@ -3461,18 +3579,10 @@
+@@ -3220,17 +3338,10 @@
          return _NetErr, _BadReq, _TimedOut
 
      async def _send_chunk_markdown_or_plain(self, chunk: str, send_kwargs: dict[str, Any]):
--        """MarkdownV2 first; on a parse/markdown rejection resend as stripped plain text."""
+-        """MarkdownV2 first; on a Bot API entity-parse refusal resend as stripped plain text."""
+-        def send(text: str, mode: Any):
+-            return _await_with_thread_deadline(self._bot.send_message(text=text, parse_mode=mode, **send_kwargs),
+-                                               timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False)
 -        try:
--            return await _await_with_thread_deadline(
--                self._bot.send_message(text=chunk, parse_mode=ParseMode.MARKDOWN_V2, **send_kwargs),
--                timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False)
+-            return await send(chunk, ParseMode.MARKDOWN_V2)
 -        except Exception as md_error:
--            if "parse" in str(md_error).lower() or "markdown" in str(md_error).lower():
--                logger.warning("[%s] MarkdownV2 parse failed, falling back to plain text: %s", self.name, md_error)
--                return await _await_with_thread_deadline(
--                    self._bot.send_message(text=_strip_mdv2(chunk), parse_mode=None, **send_kwargs),
--                    timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False)
--            raise
+-            if not is_entity_parse_error(md_error):  # an HTML 5xx page is no refusal: it may be in the chat
+-                raise
+-            logger.warning("[%s] MarkdownV2 parse failed, falling back to plain text: %s", self.name, md_error)
+-            return await send(_strip_mdv2(chunk), None)
 +        """Отправить только форматированный фрагмент; отказ разметки не раскрывает сырой текст."""
 +        return await _await_with_thread_deadline(
 +            self._bot.send_message(text=chunk, parse_mode=ParseMode.MARKDOWN_V2, **send_kwargs),
@@ -513,7 +1096,7 @@
 
      async def _send_chunk_with_retries(
          self, chat_id: str, chunk: str, index: int, reply_to: Optional[str], metadata: Optional[dict[str, Any]],
-@@ -3497,10 +3607,18 @@
+@@ -3255,10 +3366,18 @@
                  send_kwargs = {
                      "chat_id": normalize_telegram_chat_id(chat_id), "reply_to_message_id": reply_to_id, **thread_kwargs,
                      **self._link_preview_kwargs(), **self._notification_kwargs(metadata)}
@@ -530,10 +1113,10 @@
 +                    if self._brai_private_topic_rejected(send_err, metadata, thread_kwargs):
 +                        return SendResult(success=False, error="Message thread not found", retryable=False,
 +                                          error_kind="topic_unavailable")
-                     if self._is_thread_not_found_error(send_err) and effective_thread_id is not None:
-                         if private_dm_topic_send or (metadata and metadata.get("telegram_dm_topic_created_for_send")):
+                     if topic_gone(chat_id, send_err) and (effective_thread_id or (private_chat(chat_id) and thread_kwargs.get("direct_messages_topic_id"))):
+                         if metadata and metadata.get("telegram_dm_topic_created_for_send"):
                              return SendResult(success=False, error=str(send_err), retryable=False)
-@@ -3722,9 +3840,9 @@
+@@ -3451,9 +3570,9 @@
              outcome = await self._send_chunk_with_retries(
                  chat_id, chunk, len(delivered), reply_to, metadata, thread_id, used_thread_fallback, error_types)
              if isinstance(outcome, SendResult):
@@ -545,13 +1128,12 @@
 +                                               tail_certain=getattr(outcome, "error_kind", None) != "delivery_unknown")
              msg, used_thread_fallback = outcome
              delivered.append(str(msg.message_id))
-         await self._retrigger_typing(chat_id, metadata)
-@@ -3811,22 +3929,13 @@
+             # Telegram echoes no body in ``reply_to_message``: a later quote-reply resolves only here.
+@@ -3522,21 +3641,13 @@
              self._bot.edit_message_text(**kwargs), timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False)
 
      async def _edit_markdown_or_plain(self, chat_id: str, message_id: str, formatted: str, plain: str, warn_fmt: str) -> bool:
--        """MarkdownV2 edit with plain-text fallback. Returns True on a "not modified" no-op (caller may
--        skip further work); the fallback edit's exceptions propagate."""
+-        """MarkdownV2 edit, plain fallback on a parse error; True on a "not modified" no-op. Errors propagate."""
 +        """Редактировать форматированный текст; при отказе не повторять сырую разметку."""
          try:
              await self._edit_text(chat_id, message_id, formatted, ParseMode.MARKDOWN_V2)
@@ -560,8 +1142,8 @@
 +        except Exception as error:
 +            if "not modified" in str(error).lower():
                  return True
--            # A transport refusal is independent of formatting. Retrying it as plain
--            # text spends the same flood budget and can leave the live preview frozen.
+-            if getattr(fmt_err, "retry_after", None) is not None or "retry after" in str(fmt_err).lower():
+-                raise  # flood, not formatting: a plain re-edit is one more call into the penalty (#76494)
 -            if not any(marker in str(fmt_err).lower() for marker in (
 -                "can't parse entities", "cannot parse entities", "can't find end",
 -                "unsupported start tag", "entity bounds", "parse entities",
@@ -572,8 +1154,8 @@
 +            raise
          return False
 
-     async def edit_message(
-@@ -3928,7 +4037,7 @@
+     async def _after_legacy_edit(
+@@ -3642,7 +3753,7 @@
                  truncated = self._truncate_stream_overflow_preview(content)
                  if self._last_overflow_preview.get(_preview_key) == truncated:
                      return SendResult(success=True, message_id=message_id)
@@ -581,48 +1163,48 @@
 +                await self._edit_text(chat_id, message_id, self.format_message(truncated), ParseMode.MARKDOWN_V2)
                  self._last_overflow_preview[_preview_key] = truncated
                  return SendResult(success=True, message_id=message_id)
-             # Flood control: short waits retry inline; long waits fail immediately so streaming falls back
-@@ -3989,42 +4098,28 @@
+             # Flood control: short waits retry inline; long ones fail closed (``flood_control:<s>``) to the caller.
+@@ -3701,44 +3812,34 @@
      async def _send_overflow_continuation(
          self, chat_id: str, chunk: str, reply_to_id: Optional[int], thread_kwargs: dict[str, Any],
          thread_id: Optional[str], metadata: Optional[dict[str, Any]], finalize: bool):
--        """Send one continuation chunk (MarkdownV2 then plain on finalize; raw when streaming); drops the
--        reply anchor once on 'reply message not found'. Returns the sent message or None."""
+-        """Send a continuation, recovering a lost anchor or private topic one constraint at a time.
+-        Returns the sent message, a flood-cap result, or None."""
 +        """Отправить продолжение с разметкой; сырая версия не используется при ошибке."""
          base = {**self._link_preview_kwargs(), **self._notification_kwargs(metadata)}
 -        for use_markdown in (True, False) if finalize else (False,):
 -            try:
--                if use_markdown:
--                    text = _separate_chunk_indicator_from_fence(self.format_message(chunk))
--                else:
--                    # Degrade to stripped text on finalize (raw ** / ``` would render literally); previews stay raw.
--                    text = _strip_mdv2(chunk) if finalize else chunk
+-                # Final plain retries strip Markdown; streaming previews stay raw.
+-                text = (_separate_chunk_indicator_from_fence(self.format_message(chunk)) if use_markdown
+-                        else _strip_mdv2(chunk) if finalize else chunk)
 -                return await _await_with_thread_deadline(
 -                    self._bot.send_message(
 -                    chat_id=normalize_telegram_chat_id(chat_id), text=text, parse_mode=ParseMode.MARKDOWN_V2 if use_markdown else None,
 -                    reply_to_message_id=reply_to_id, **thread_kwargs, **base),
 -                    timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False)
 -            except Exception as send_err:
--                if "reply message not found" in str(send_err).lower():
--                    # Private DM topic fallback needs anchor + topic id together; forum topics keep thread id.
--                    retry_thread_kwargs = (
--                        {} if self._dm_topic_fallback(metadata)
--                        else self._thread_kwargs_for_send(chat_id, thread_id, metadata, reply_to_message_id=None))
+-                gone = thread_id and dead_topic_may_reroute(chat_id, metadata) and topic_gone(chat_id, send_err)
+-                if gone or self._is_reply_anchor_missing_error(send_err):
+-                    if gone:  # Retry the private thread once; its anchor may also be stale.
+-                        retry_thread_kwargs = {**thread_kwargs, "reply_to_message_id": reply_to_id}
+-                        metadata = {**(metadata or {}), "telegram_dm_topic_reply_fallback": True}
+-                    else:
+-                        retry_thread_kwargs = self._thread_kwargs_for_send(chat_id, thread_id, metadata, reply_to_message_id=None)
 -                    try:
--                        return await _await_with_thread_deadline(
--                            self._bot.send_message(
--                            chat_id=normalize_telegram_chat_id(chat_id), text=_strip_mdv2(chunk) if finalize else chunk,
--                            **retry_thread_kwargs, **base),
--                            timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False)
+-                        return await self._send_with_dm_topic_reply_anchor_retry(
+-                            self._bot.send_message,
+-                            {"chat_id": normalize_telegram_chat_id(chat_id), "text": _strip_mdv2(chunk) if finalize else chunk,
+-                             **retry_thread_kwargs, **base}, metadata, "overflow", deadline=_TEXT_SEND_DEADLINE, same_thread_retried=bool(gone))
 -                    except Exception as _retry_err:
--                        logger.warning(
--                            "[%s] Overflow continuation no-reply retry failed: %s", self.name, _redact_telegram_error_text(_retry_err))
+-                        if getattr(_retry_err, "retry_after", None) is not None or "retry after" in str(_retry_err).lower():
+-                            return _flood_cap_result(flood_wait_seconds(_retry_err) or 30.0)
+-                        logger.warning("[%s] Overflow continuation retry failed: %s", self.name, _redact_telegram_error_text(_retry_err))
 -                        return None
+-                if getattr(send_err, "retry_after", None) is not None or "retry after" in str(send_err).lower():
+-                    return _flood_cap_result(flood_wait_seconds(send_err) or 30.0)  # no plain retry into the penalty (#76494)
 -                if use_markdown:
 -                    continue  # try plain text on next loop iteration
 -                logger.warning("[%s] Overflow continuation send failed: %s", self.name, _redact_telegram_error_text(send_err))
--                return None
--        return None
 +        text = _separate_chunk_indicator_from_fence(self.format_message(chunk))
 +        try:
 +            return await _await_with_thread_deadline(
@@ -630,80 +1212,30 @@
 +                    parse_mode=ParseMode.MARKDOWN_V2, reply_to_message_id=reply_to_id, **thread_kwargs, **base),
 +                timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False)
 +        except Exception as send_err:
-+            if "reply message not found" in str(send_err).lower():
-+                retry_thread_kwargs = ({} if self._dm_topic_fallback(metadata)
-+                    else self._thread_kwargs_for_send(chat_id, thread_id, metadata, reply_to_message_id=None))
++            if getattr(send_err, "retry_after", None) is not None or "retry after" in str(send_err).lower():
++                return _flood_cap_result(flood_wait_seconds(send_err) or 30.0)
++            if self._brai_private_topic_route(metadata, thread_kwargs):
++                logger.warning("[%s] Private topic overflow send failed: %s", self.name, _redact_telegram_error_text(send_err))
+                 return None
+-        return None
++            if self._is_reply_anchor_missing_error(send_err):
++                retry_kwargs = self._thread_kwargs_for_send(chat_id, thread_id, metadata, reply_to_message_id=None)
 +                try:
 +                    return await _await_with_thread_deadline(
 +                        self._bot.send_message(chat_id=normalize_telegram_chat_id(chat_id), text=text,
-+                            parse_mode=ParseMode.MARKDOWN_V2, **retry_thread_kwargs, **base),
++                            parse_mode=ParseMode.MARKDOWN_V2, **retry_kwargs, **base),
 +                        timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False)
 +                except Exception as retry_err:
-+                    logger.warning("[%s] Overflow continuation no-reply retry failed: %s", self.name, _redact_telegram_error_text(retry_err))
++                    if getattr(retry_err, "retry_after", None) is not None or "retry after" in str(retry_err).lower():
++                        return _flood_cap_result(flood_wait_seconds(retry_err) or 30.0)
++                    logger.warning("[%s] Overflow no-reply retry failed: %s", self.name, _redact_telegram_error_text(retry_err))
 +                    return None
 +            logger.warning("[%s] Overflow continuation send failed: %s", self.name, _redact_telegram_error_text(send_err))
 +            return None
 
      async def _edit_overflow_split(
          self, chat_id: str, message_id: str, content: str, *, finalize: bool, metadata: Optional[dict[str, Any]] = None) -> SendResult:
-@@ -4041,7 +4136,7 @@
-                     chat_id, message_id, _separate_chunk_indicator_from_fence(self.format_message(first_chunk)), _strip_mdv2(first_chunk),
-                     "[%s] Overflow split: MarkdownV2 first-chunk edit failed, falling back to plain text: %s")
-             else:
--                await self._edit_text(chat_id, message_id, first_chunk)
-+                await self._edit_text(chat_id, message_id, self.format_message(first_chunk), ParseMode.MARKDOWN_V2)
-         except Exception as e:
-             if "not modified" not in str(e).lower():  # identical first chunk still sends continuations
-                 logger.error("[%s] Overflow split: first-chunk edit failed: %s", self.name, _redact_telegram_error_text(e), exc_info=True)
-@@ -4114,35 +4209,18 @@
-         # Drafts share the regular-send UTF-16 length contract.
-         text = content if len(
-             content) <= self.MAX_MESSAGE_LENGTH else self.truncate_message(content, self.MAX_MESSAGE_LENGTH, len_fn=utf16_len)[0]
--        # Same MarkdownV2 conversion as ``send`` (MarkdownV2 then plain) so the draft doesn't snap at the end. Exception: a Rich
--        # final with rich drafts disabled previews raw — the legacy formatter would turn pipe tables into bullets.
--        plain_rich_preview = bool(
--            getattr(self, "_rich_messages_enabled", False) and not getattr(self, "_rich_drafts_enabled", False)
--            and self._needs_rich_rendering(text))
--        draft_thread_kwargs = self._thread_kwargs_for_draft(chat_id, metadata)
--        for use_markdown in ((False,) if plain_rich_preview else (True, False)):
--            kwargs: dict[str, Any] = {
--                "chat_id": normalize_telegram_chat_id(chat_id), "draft_id": int(draft_id),
--                "text": self.format_message(text) if use_markdown else text}
--            if use_markdown:
--                kwargs["parse_mode"] = ParseMode.MARKDOWN_V2
--            kwargs.update(draft_thread_kwargs)
--            try:
--                if await _await_with_thread_deadline(
--                    self._bot.send_message_draft(**kwargs), timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False):
--                    return SendResult(success=True, message_id=None)
--                return SendResult(success=False, error="draft_rejected")
--            except Exception as e:
--                # MarkdownV2 parse failure → retry once as plain text; anything else returns to the caller,
--                # which falls back to edit-based streaming for this response.
--                if use_markdown and self._is_bad_request_error(e):
--                    logger.debug(
--                        "[%s] sendMessageDraft MarkdownV2 rejected, retrying as plain text (chat=%s draft_id=%s): %s",
--                        self.name, chat_id, draft_id, _redact_telegram_error_text(e))
--                    continue
--                logger.debug("[%s] sendMessageDraft failed (chat=%s draft_id=%s): %s", self.name, chat_id, draft_id, e)
--                return SendResult(success=False, error=_redact_telegram_error_text(e))
--        return SendResult(success=False, error="draft_rejected")
-+        # Черновик использует тот же формат; сырую разметку не отправляем даже при ошибке.
-+        kwargs = {"chat_id": normalize_telegram_chat_id(chat_id), "draft_id": int(draft_id),
-+                  "text": self.format_message(text), "parse_mode": ParseMode.MARKDOWN_V2}
-+        kwargs.update(self._thread_kwargs_for_draft(chat_id, metadata))
-+        try:
-+            if await _await_with_thread_deadline(
-+                self._bot.send_message_draft(**kwargs), timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False):
-+                return SendResult(success=True, message_id=None)
-+            return SendResult(success=False, error="draft_rejected")
-+        except Exception as error:
-+            logger.debug("[%s] Formatted draft failed: %s", self.name, _redact_telegram_error_text(error))
-+            return SendResult(success=False, error=_redact_telegram_error_text(error))
-
-     async def _send_message_with_thread_fallback(self, **kwargs):
-         """Send a control-style message (approval prompts, pickers), retrying once without
-@@ -4370,13 +4448,12 @@
+@@ -3999,13 +4100,12 @@
              reply_to_mode=self._reply_to_mode)
 
      async def _edit_result_text(self, query, result_text: str) -> None:
@@ -719,15 +1251,16 @@
 
      async def _handle_choice_picker_callback(self, query, data: str, chat_id: str) -> None:
          """Handle choice picker button taps (cp:<index>)."""
-@@ -5651,6 +5728,7 @@
-         modified), markdown constructs become MarkdownV2 syntax, everything else is escaped."""
-         if not content:
-             return content
-+        content = _brai_hide_bare_urls(content)
-         placeholders: dict = {}
-         counter = [0]
+@@ -5219,7 +5319,7 @@
 
-@@ -6514,8 +6592,15 @@
+     def format_message(self, content: str) -> str:
+         """Convert standard markdown to Telegram MarkdownV2 (``telegram_markdown.to_markdown_v2``)."""
+-        return to_markdown_v2(content)
++        return to_markdown_v2(_brai_hide_bare_urls(content) if content else content)
+
+
+     # ── Group mention gating ──────────────────────────────────────────────
+@@ -5924,8 +6024,15 @@
              return
          if not self._gate_or_observe(msg, update, MessageType.TEXT):
              return
@@ -745,10 +1278,10 @@
 
      async def _handle_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
          """Handle incoming command messages."""
-@@ -6591,6 +6676,24 @@
+@@ -5996,6 +6103,24 @@
          event = None
          try:
-             await asyncio.sleep(delay)
+             await (pause or asyncio.sleep)(delay)
 +            if where in {"media-group", "photo", "text"}:
 +                album_event = pending.get(key)
 +                app = self._app
@@ -756,7 +1289,7 @@
 +                if not callable(wait_for_chat):
 +                    app = None
 +                elif album_event is not None:
-+                    await wait_for_chat(int(album_event.source.chat_id))
++                    await wait_for_chat(int(album_event.source.chat_id), album_event.source.thread_id)
 +                    if where == "text":
 +                        import brai_files
 +                        try:
@@ -770,10 +1303,10 @@
              # Superseded flush (a newer chunk re-armed the timer while our sleep was already done):
              # CancelledError only lands at the next await, so check synchronously before the pop.
              owner = tasks.get(key)
-@@ -6599,7 +6702,9 @@
-             event = pending.pop(key, None)
-             if not event:
-                 return
+@@ -6011,7 +6136,9 @@
+             committed[(where, key)] = current_task
+             if prior is not None and not prior.done():
+                 await asyncio.wait({prior})  # dispatch in order, after the earlier batch settles
 -            if self._should_drop_delayed_delivery():
 +            if self._should_drop_delayed_delivery() or (
 +                where in {"media-group", "photo", "text"} and (app is None or app is not self._app)
@@ -781,32 +1314,61 @@
                  self._hold_inbound_event(event, where=f"{where}-flush")
                  event = None
                  return
-@@ -6657,6 +6762,8 @@
-         if existing is None:
-             pending[key] = event
-             return
-+        import brai_files
-+        brai_files.merge_events(existing, event)
-         existing.media_urls.extend(event.media_urls)
-         existing.media_types.extend(event.media_types)
-         if event.text:
-@@ -6678,7 +6785,15 @@
+@@ -6069,9 +6196,14 @@
+         """Merge ``event`` into ``pending[key]`` (media, caption, reply expectation) or seed it; return the lane used."""
+         from plugins.platforms.telegram.telegram_batching import merge_batched_event, resolve_routing
+         resolve_routing(self, event)  # routed BEFORE it may join a batch: one resolved session key per batch
+-        return merge_batched_event(pending, key, event, merge_caption=self._merge_caption,
++        lane = merge_batched_event(pending, key, event, merge_caption=self._merge_caption,
+                                    route_key=lambda ev: ev.source and self._event_session_key(ev),
+                                    reroute=lambda ev: resolve_routing(self, ev, unbound_again=True))
++        existing = pending[lane]
++        if existing is not event:
++            import brai_files
++            brai_files.merge_events(existing, event)
++        return lane
+
+     def _enqueue_photo_event(self, batch_key: str, event: MessageEvent) -> None:
+         """Merge photo events into a pending batch and schedule flush."""
+@@ -6090,9 +6222,17 @@
          """Album items debounce on media_group_id; singles go through the photo burst batcher."""
          if self._drop_unresolved(event):  # identity FIRST: the batch lane is derived from it
              return
 +        import brai_files
          media_group_id = getattr(msg, "media_group_id", None)
+         burst_key = "" if media_group_id else self._photo_batch_key(event, msg)  # pre-absorb: one lane per burst
+         absorb_claimed_text(self, msg, event)  # the question typed just before this image joins its turn (and topic)
 +        if not media_group_id:
 +            brai_files.prepare_photo_batch(self, event, msg)
-+        if await brai_files.capture(self, event):
-+            return
-+        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
-+            from identity.telegram_runtime import capture_attachment_name
-+            capture_attachment_name(event)
++            if await brai_files.capture(self, event):
++                return
++            if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++                from identity.telegram_runtime import capture_attachment_name
++                capture_attachment_name(event)
          if media_group_id:
              await self._queue_media_group_event(str(media_group_id), event)
          else:
-@@ -6714,6 +6826,9 @@
+@@ -6108,16 +6248,15 @@
+                     return candidate
+         return default
+
+-    async def _cache_inbound_av(self, msg, event: MessageEvent, source: Any, label: str, kind: str, ext: str, mime: str) -> None:
+-        """Download a voice/audio/video attachment into the local cache. An oversized one only gets a note:
+-        the caller's tail dispatches the event, so an album item still joins its album's turn."""
++    async def _cache_inbound_av(self, msg, event: MessageEvent, source: Any, label: str, kind: str, ext: str, mime: str) -> bool:
++        """Cache a clip and report whether Brai already accepted it into active steering."""
+         try:
+             name = getattr(source, "file_name", None)
+             allowed, note = self._telegram_media_size_allowed(source, f"{label} '{name}'" if isinstance(name, str) and name else label)
+             if not allowed:
+                 self._note_instead_of_media(event, note or "")
+                 logger.info("[Telegram] Skipped oversized user %s (size=%s)", kind, getattr(source, "file_size", None))
+-                return
++                return False
+             file_obj, data = await fetch_telegram_file(source, f"user {kind}", local_root(self))
+             if kind == "video":
+                 ext = self._ext_from_path(getattr(file_obj, "file_path", None), SUPPORTED_VIDEO_TYPES, ext)
+@@ -6127,10 +6266,14 @@
                  cached_path = await cache_audio_from_bytes_async(bytes(data), ext=ext)
              event.media_urls = [cached_path]
              event.media_types = [mime]
@@ -816,17 +1378,23 @@
              logger.info("[Telegram] Cached user %s at %s", kind, cached_path)
          except Exception as e:
              logger.warning("[Telegram] Failed to cache %s: %s", kind, _redact_telegram_error_text(e), exc_info=True)
-@@ -6782,7 +6897,7 @@
+             await self._surface_media_cache_failure(msg, event, label, e)
++        return False
+
+     @staticmethod
+     def _note_instead_of_media(event: MessageEvent, text: str) -> bool:
+@@ -6192,7 +6335,8 @@
                  self._set_cached_media(
                      event, await cache_video_from_bytes_async(bytes(video_bytes), ext=ext), SUPPORTED_VIDEO_TYPES[ext], MessageType.VIDEO,
                      "[Telegram] Cached user video document at %s")
--                await self.handle_message(event)
+-                return False  # the caller's tail dispatches (album queue for an album item)
 +                await self._route_photo_event(msg, event)
-                 return True
++                return True
              # Any file type is accepted (authorization is the gate, not the extension); unknown types get
              # application/octet-stream. Image documents already returned above.
-@@ -6794,6 +6909,9 @@
-                 return await self._dispatch_with_text(event, f"Document '{display}' could not be cached.")
+             _, raw_bytes = await fetch_telegram_file(doc, "document", local_root(self))
+@@ -6202,6 +6346,9 @@
+                 return self._note_instead_of_media(event, f"Document '{display}' could not be cached.")
              event.media_urls = [cached.path]
              event.media_types = [cached.media_type]
 +            import brai_files
@@ -835,56 +1403,64 @@
              event.media_text_inlined = [False]  # flipped below once the text is actually injected
              if cached.kind == "audio":
                  event.message_type = MessageType.AUDIO
-@@ -6833,46 +6951,53 @@
+@@ -6240,46 +6387,65 @@
                  self._observe_unmentioned_group_message(msg, _event.message_type, update_id=update.update_id, event=_event)
              return
          event = self._build_message_event(msg, self._media_message_type(msg), update_id=update.update_id)
 -        if msg.caption:
 -            from plugins.platforms.telegram.telegram_context import group_trigger_text
--            event.text = group_trigger_text(self, msg, expand_link_entities(msg))
+-            event.text = group_trigger_text(self, msg, expand_link_entities(msg)) or ""
 -        # Stickers: _handle_sticker overwrites event.text with its vision description, so observe attribution must run after it.
 -        if msg.sticker:
 -            await self._handle_sticker(msg, event)
 -            await self.handle_message(self._apply_telegram_group_observe_attribution(event))
 -            return
 -        event = self._apply_telegram_group_observe_attribution(event)
+-        claim_pending_text(self, msg, event)  # before the first await: the comment typed just before waits for us
 -        # Cache photo locally: Telegram's file URLs expire (~1 hour) before vision may run.
 -        if msg.photo:
 -            try:
--                file_obj = await msg.photo[-1].get_file()  # PhotoSize list sorted by size; largest last
--                image_bytes = await file_obj.download_as_bytearray()
+-                file_obj, image_bytes = await fetch_telegram_file(msg.photo[-1], "photo", local_root(self))  # PhotoSize list: largest last
 -                ext = self._ext_from_path(file_obj.file_path, [".png", ".webp", ".gif", ".jpeg", ".jpg"], ".jpg")
 -                self._set_cached_media(
 -                    event, await cache_image_from_bytes_async(bytes(image_bytes), ext=ext), f"image/{ext.lstrip('.')}", event.message_type,
 -                    "[Telegram] Cached user photo at %s")
 -                await self._route_photo_event(msg, event)
--                return
--            except Exception as e:
--                logger.warning("[Telegram] Failed to cache photo: %s", _redact_telegram_error_text(e), exc_info=True)
--                await self._surface_media_cache_failure(msg, event, "photo", e)
--        # Voice/audio cached for STT transcription; video for vision.
--        if msg.voice:
--            if await self._cache_inbound_av(msg, event, msg.voice, "voice message", "voice", ".ogg", "audio/ogg"):
 +        import brai_files
 +        runner = getattr(self, "gateway_runner", None)
 +        reservation = brai_files.reserve_steer_input(runner, event) if runner is not None else None
 +        try:
 +            if msg.caption:
 +                from plugins.platforms.telegram.telegram_context import group_trigger_text
-+                event.text = group_trigger_text(self, msg, expand_link_entities(msg))
++                event.text = group_trigger_text(self, msg, expand_link_entities(msg)) or ""
 +            # Stickers: _handle_sticker overwrites event.text with its vision description, so observe attribution must run after it.
 +            if msg.sticker:
 +                await self._handle_sticker(msg, event)
 +                await self.handle_message(self._apply_telegram_group_observe_attribution(event))
                  return
+-            except Exception as e:
+-                logger.warning("[Telegram] Failed to cache photo: %s", _redact_telegram_error_text(e), exc_info=True)
+-                await self._surface_media_cache_failure(msg, event, "photo", e)
+-        if msg.voice:  # voice/audio cached for STT transcription; video for vision
+-            await cache_inbound_voice(self, msg, event, clips)
 -        elif msg.audio:
--            if await self._cache_inbound_av(msg, event, msg.audio, "audio file", "audio", ".mp3", "audio/mp3"):
+-            await self._cache_inbound_av(msg, event, msg.audio, "audio file", "audio", ".mp3", "audio/mp3")
+-        elif video := msg.video or getattr(msg, "video_note", None):
+-            await self._cache_inbound_av(msg, event, video, "video file" if msg.video else "video note", "video", ".mp4", "video/mp4")
+-        elif msg.document and await self._cache_inbound_document(msg, event):
+-            return
+-        absorb_claimed_text(self, msg, event)  # the comment sent just before this attachment joins its turn
+-        media_group_id = getattr(msg, "media_group_id", None)
+-        if media_group_id:
+-            await self._queue_media_group_event(str(media_group_id), event)
+-            return
+-        await self.handle_message(event)
 +            event = self._apply_telegram_group_observe_attribution(event)
++            claim_pending_text(self, msg, event)  # before the first await: the comment typed just before waits for us
 +            # Cache photo locally: Telegram's file URLs expire (~1 hour) before vision may run.
 +            if msg.photo:
 +                try:
-+                    file_obj = await msg.photo[-1].get_file()  # PhotoSize list sorted by size; largest last
-+                    image_bytes = await file_obj.download_as_bytearray()
++                    file_obj, image_bytes = await fetch_telegram_file(msg.photo[-1], "photo", local_root(self))  # PhotoSize list: largest last
 +                    ext = self._ext_from_path(file_obj.file_path, [".png", ".webp", ".gif", ".jpeg", ".jpg"], ".jpg")
 +                    self._set_cached_media(
 +                        event, await cache_image_from_bytes_async(bytes(image_bytes), ext=ext), f"image/{ext.lstrip('.')}", event.message_type,
@@ -894,42 +1470,31 @@
 +                except Exception as e:
 +                    logger.warning("[Telegram] Failed to cache photo: %s", _redact_telegram_error_text(e), exc_info=True)
 +                    await self._surface_media_cache_failure(msg, event, "photo", e)
-+            # Voice/audio cached for STT transcription; video for vision.
++            captured = False
 +            if msg.voice:
-+                if await self._cache_inbound_av(msg, event, msg.voice, "voice message", "voice", ".ogg", "audio/ogg"):
-+                    return
++                if clips:
++                    await cache_inbound_voice(self, msg, event, clips)
++                    captured = await brai_files.capture(self, event)
++                else:
++                    captured = await self._cache_inbound_av(msg, event, msg.voice, "voice message", "voice", ".ogg", "audio/ogg")
 +            elif msg.audio:
-+                if await self._cache_inbound_av(msg, event, msg.audio, "audio file", "audio", ".mp3", "audio/mp3"):
-+                    return
-+            elif msg.video:
-+                if await self._cache_inbound_av(msg, event, msg.video, "video file", "video", ".mp4", "video/mp4"):
-+                    return
-+            elif msg.document and await self._cache_inbound_document(msg, event):
-                 return
--        elif msg.video:
--            if await self._cache_inbound_av(msg, event, msg.video, "video file", "video", ".mp4", "video/mp4"):
++                captured = await self._cache_inbound_av(msg, event, msg.audio, "audio file", "audio", ".mp3", "audio/mp3")
++            elif video := msg.video or getattr(msg, "video_note", None):
++                captured = await self._cache_inbound_av(msg, event, video, "video file" if msg.video else "video note", "video", ".mp4", "video/mp4")
++            if captured or (msg.document and await self._cache_inbound_document(msg, event)):
++                return
++            absorb_claimed_text(self, msg, event)  # the comment sent just before this attachment joins its turn
 +            media_group_id = getattr(msg, "media_group_id", None)
 +            if media_group_id:
 +                await self._queue_media_group_event(str(media_group_id), event)
-                 return
--        elif msg.document and await self._cache_inbound_document(msg, event):
--            return
--        media_group_id = getattr(msg, "media_group_id", None)
--        if media_group_id:
--            await self._queue_media_group_event(str(media_group_id), event)
--            return
--        await self.handle_message(event)
++                return
 +            await self.handle_message(event)
 +        finally:
 +            if reservation is not None and not (event.metadata or {}).get("_brai_waiting_album"):
 +                reservation.set()
 
      async def _queue_media_group_event(self, media_group_id: str, event: MessageEvent) -> None:
-         """Debounce album items (shared media_group_id) into one MessageEvent so the second image isn't
-@@ -6880,7 +7008,16 @@
-         if self._should_drop_delayed_delivery():
-             self._hold_inbound_event(event, where="media-group-enqueue")
-             return
+         """Debounce album items (shared media_group_id) into one MessageEvent (see telegram_media_group)."""
 +        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
 +            from identity.telegram_runtime import capture_attachment_name
 +            capture_attachment_name(event)
@@ -937,15 +1502,12 @@
 +        if await brai_files.capture(self, event):
 +            return
 +        media_group_id = brai_files.batch_key(event, media_group_id)
-         self._merge_into_pending(self._media_group_events, media_group_id, event)
-+        event.metadata = dict(event.metadata or {})
-+        event.metadata["_brai_waiting_album"] = True
-         self._accept_update()
-         prior_task = self._media_group_tasks.get(media_group_id)
-         if prior_task:
-@@ -6912,6 +7043,11 @@
-             file_obj = await sticker.get_file()
-             image_bytes = await file_obj.download_as_bytearray()
+         await queue_media_group_event(self, media_group_id, event)
+
+     async def _flush_media_group_event(self, media_group_id: str) -> None:
+@@ -6305,6 +6471,11 @@
+         try:
+             _, image_bytes = await fetch_telegram_file(sticker, "sticker", local_root(self))
              cached_path = await cache_image_from_bytes_async(bytes(image_bytes), ext=".webp")
 +            import brai_files
 +            event.media_urls, event.media_types = [cached_path], ["image/webp"]
@@ -955,610 +1517,246 @@
              logger.info("[Telegram] Analyzing sticker at %s", cached_path)
              from tools.vision_tools import vision_analyze_tool
              self._accept_update()  # Cancellation cannot undo an already submitted auxiliary LLM request.
---- a/tools/send_message_tool.py
-+++ b/tools/send_message_tool.py
-@@ -214,6 +245,8 @@
-     # (``agent/turn_finalizer.py::finalize_turn``, ``gateway/run.py``).
-     from agent.message_sanitization import _sanitize_surrogates
-     message = _sanitize_surrogates(message)
-+    import brai_files
-+    message = brai_files.final_text(message, str(args.get("request_id") or message))
-     platform_name, chat_id, thread_id, resolution_error = _resolve_tool_target(target)
-     if resolution_error:
-         return tool_error(resolution_error)
-@@ -483,42 +516,8 @@
-                                    force_document=False):
-     """Deliver text and every media descriptor through adapter media APIs; adapters that only
-     inherit the BasePlatformAdapter stub for a kind are unsupported, not no-op'd."""
--    caption, separate_text = _media_caption_split(message, media_files, max_caption_len=_DEFAULT_CAPTION_LIMIT)
--    last_result = None
--    if separate_text and separate_text.strip():
--        last_result = await adapter.send(chat_id=chat_id, content=separate_text, metadata=metadata)
--        if not last_result.success:
--            return {"error": f"Adapter send failed: {_bounded_send_error(last_result.error)}"}
--    from gateway.platforms.base import BasePlatformAdapter
--    total = len(media_files)
--    for index, descriptor in enumerate(media_files):
--        media_path = descriptor[0] if isinstance(descriptor, (list, tuple)) and descriptor else None
--        if not isinstance(media_path, str) or not media_path:
--            return {"error": f"Adapter media send failed: invalid media descriptor {index + 1}/{total}"}
--        is_voice = len(descriptor) > 1 and bool(descriptor[1])
--        if not os.path.exists(media_path):
--            return {"error": f"Adapter media send failed: media file {index + 1}/{total} was not found"}
--        ext = os.path.splitext(media_path)[1].lower()
--        method_name, media_kind = _adapter_media_method(ext, is_voice or ext in _AUDIO_EXTS, force_document)
--        adapter_method = getattr(type(adapter), method_name, None)
--        if adapter_method is None or adapter_method is getattr(BasePlatformAdapter, method_name):
--            return {"error": (f"Live adapter does not implement native {media_kind} delivery; "
--                              f"media file {index + 1}/{total} was not sent")}
--        try:
--            last_result = await getattr(adapter, method_name)(
--                chat_id, media_path, caption=caption if index == 0 else None, reply_to=thread_id, metadata=metadata)
--        except asyncio.CancelledError:
--            raise
--        except Exception as exc:
--            detail = _bounded_send_error(exc)
--        else:
--            if last_result.success:
--                continue
--            detail = _bounded_send_error(last_result.error or "media send failed")
--        return {"error": f"Adapter media send failed after {index}/{total} files: {detail}"}
--    if last_result is None:
--        return {"error": _NO_DELIVERABLE}
--    return {"success": True, "message_id": last_result.message_id, "media_delivered": True}
-+    import brai_files
-+    return await brai_files.live_send(adapter, chat_id, message, media_files, thread_id, metadata, force_document)
+diff --git a/plugins/platforms/telegram/standalone.py b/plugins/platforms/telegram/standalone.py
+--- a/plugins/platforms/telegram/standalone.py
++++ b/plugins/platforms/telegram/standalone.py
+@@ -186,10 +186,7 @@
 
 
- async def _dispatch_on_gateway_loop(runner, make_coro, log_message):
-@@ -694,6 +693,9 @@
-     from gateway.config import Platform
-     platform_name = platform.value if hasattr(platform, "value") else str(platform)
-     media_files = media_files or []
-+    import brai_files
-+    if media_files and platform == Platform.TELEGRAM:
-+        return await brai_files.standalone_telegram(pconfig, chat_id, message, media_files, thread_id, force_document)
-     if platform == Platform.WEIXIN:
-         return await _send_weixin(pconfig, chat_id, message, media_files=media_files)
-     # Telegram chunks internally on the *formatted* text (escaping inflates length).
---- a/tools/send_message_senders.py
-+++ b/tools/send_message_senders.py
-@@ -166,9 +197,7 @@
-
-
- async def _telegram_send_text_chunk(bot, chat_id, chunk, parse_mode, has_html, text_kwargs):
+ async def _telegram_send_text_chunk(bot, chat_id, chunk, parse_mode, has_html, text_kwargs, outcome=None):
 -    """One text chunk with adapter-matching fallbacks: thread-not-found -> retry without
 -    ``message_thread_id`` (dropped from ``text_kwargs`` for later chunks too); parse failure
--    -> plain text."""
-+    """Send formatted text; retry only a rejected thread route, never raw markup."""
+-    -> plain text. A rejected HTML chunk (an unsupported tag beside supported ones) first
+-    retries as MarkdownV2, so its Markdown still renders. ``outcome`` sees every attempt."""
++    """Send formatted text and retry a rejected thread route."""
      async def send(text, mode):
-         return await _send_telegram_message_with_retry(bot, chat_id=chat_id, text=text, parse_mode=mode, **text_kwargs)
-     try:
-@@ -180,11 +209,6 @@
+         return await _send_telegram_message_with_retry(
+             bot, chat_id=chat_id, text=text, parse_mode=mode, outcome=outcome, **text_kwargs)
+@@ -202,17 +199,7 @@
              logger.warning("Thread %s not found in _send_telegram, retrying without message_thread_id",
                             text_kwargs.pop("message_thread_id"))
              return await send(chunk, parse_mode)
--        err_text = str(md_error).lower()
--        if "parse" in err_text or "markdown" in err_text or "html" in err_text:
--            logger.warning("Parse mode %s failed in _send_telegram, falling back to plain text: %s",
--                           parse_mode, _sanitize_error_text(md_error))
--            return await send(chunk if has_html else _strip_mdv2_safe(chunk), None)
-         raise
+-        if not _is_telegram_parse_error(md_error):
+-            raise
+-        logger.warning("Parse mode %s failed in _send_telegram, falling back: %s",
+-                       parse_mode, _sanitize_error_text(md_error))
+-        if has_html and (mdv2 := _telegram_mdv2(chunk, max_units=4096)) is not None:
+-            try:
+-                return await send(mdv2, "MarkdownV2")
+-            except Exception as mdv2_error:
+-                if not _is_telegram_parse_error(mdv2_error):
+-                    raise
+-        return await send(chunk if has_html else _strip_mdv2_safe(chunk), None)
++        raise
 
 
-@@ -249,15 +273,14 @@
-     from telegram.constants import ParseMode
-     if re.search(r'<[a-zA-Z/][^>]*>', message):
-         return message, ParseMode.HTML, True
--    try:
--        from plugins.platforms.telegram.adapter import TelegramAdapter
--        return TelegramAdapter.__new__(TelegramAdapter).format_message(message), ParseMode.MARKDOWN_V2, False
--    except Exception:
--        return message, ParseMode.MARKDOWN_V2, False  # formatting unavailable: send as-is
+ async def _telegram_send_one_media(bot, chat_id, media_path, is_voice, *, caption, parse_mode, has_html,
+@@ -326,8 +313,8 @@
+     # A tag shown as Markdown code (any backtick width, as the MarkdownV2 path reads it) is an example.
+     if _TELEGRAM_HTML_TAG_RE.search(strip_code(message)):
+         return _escape_non_telegram_markup(message), ParseMode.HTML, True
+-    mdv2 = _telegram_mdv2(message)
+-    return (message if mdv2 is None else mdv2), ParseMode.MARKDOWN_V2, False  # None: send as-is
 +    from plugins.platforms.telegram.adapter import TelegramAdapter
 +    return TelegramAdapter.__new__(TelegramAdapter).format_message(message), ParseMode.MARKDOWN_V2, False
 
 
- async def _send_telegram(token, chat_id, message, media_files=None, thread_id=None, disable_link_previews=False, force_document=False):
--    """One-shot Telegram Bot API send; parse failures fall back to plain text."""
-+    """One-shot formatted Telegram text; files use the Artifacts delivery boundary."""
+ def _telegram_mdv2(text, *, max_units=None):
+@@ -368,8 +355,9 @@
+ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=None, disable_link_previews=False,
+                          force_document=False, extra=None, notify=None):
+     """One-shot Telegram Bot API send over the platform's ``extra`` (base_url, proxy, fallback IPs,
+-    ``rich_messages``), under the adapter's push-notification mode (``notify`` rings regardless);
+-    parse failures fall back to plain text."""
++    ``rich_messages``), under the adapter's push-notification mode (``notify`` rings regardless)."""
 +    if media_files:
-+        return {"error": "Telegram files must be delivered through Artifacts"}
-     try:
-         formatted, send_parse_mode, _has_html = _telegram_format(message)
-         bot = _telegram_bot(token)
---- a/tools/file_tools.py
-+++ b/tools/file_tools.py
-@@ -612,6 +643,8 @@
-     → Hermes internal denylist → document extraction → binary-extension guard
-     → negative-result cache → dedup stub → real read.
-     """
-+    import brai_files
-+    path = brai_files.before_tool("read_file", {"path": path}, task_id=task_id)["path"]
-     try:
-         offset, limit = normalize_read_pagination(offset, limit)
++        return _error("Telegram files must be delivered through Artifacts")
+     if str(thread_id or "").strip() and not str(thread_id).strip().lstrip("-").isdigit():
+         # ``<chat>:<topic name>`` parses for every caller, but only the live gateway's cron router
+         # resolves a name (ensure_dm_topic): the Bot API has no topic lookup by name (#80483).
+diff --git a/plugins/platforms/telegram/telegram_flood_window.py b/plugins/platforms/telegram/telegram_flood_window.py
+--- a/plugins/platforms/telegram/telegram_flood_window.py
++++ b/plugins/platforms/telegram/telegram_flood_window.py
+@@ -13,7 +13,7 @@
+ import logging
+ from typing import Any, Awaitable, Callable, Optional
 
-@@ -776,7 +809,9 @@
-     guard run before anything that could prompt the user, and ONE approval
-     prompt covers every path of a multi-file patch.
-     """
-+    import brai_files
-     for p in paths:
-+        brai_files.guard_write(p, task_id)
-         err = _check_sensitive_path(p, task_id) or (
-             None if cross_profile else _check_cross_profile_path(p, task_id))
-         if err:
-@@ -869,6 +904,8 @@
-     (unadvertised in the schema; the mirror rejection error teaches it — the
-     cross-PROFILE guard it was named for no longer exists).
-     """
-+    import brai_files
-+    path = brai_files.guard_write(path, task_id)
-     # write_file checks the binary-document guard before the mirror guard.
-     err = (_check_sensitive_path(path, task_id)
-            or _check_binary_document_write(path, task_id)
---- a/tools/file_tools_paths.py
-+++ b/tools/file_tools_paths.py
-@@ -255,6 +286,8 @@
-     SSH resolves in the remote namespace (callers passing *container_paths* have
-     already ruled SSH out).
-     """
-+    import brai_files
-+    return Path(brai_files.workspace_for(task_id))
-     if container_paths is None:
-         if _terminal_env_type_for_task(task_id) == "ssh":
-             return _resolve_ssh_path(".", task_id)
---- a/tools/terminal_tool.py
-+++ b/tools/terminal_tool.py
-@@ -1234,4 +1265,7 @@
- def _yield_kwargs(command: str, **ctx) -> dict:
-     """``env.execute`` kwargs enabling yield-to-background (local backend only)."""
-+    import brai_files
-+    if brai_files.operator_assignment_requires_foreground():
-+        return {}
-     handler = yield_to_background_handler(command=command, **ctx)
-     return {"yield_handler": handler} if handler is not None else {}
-@@ -1403,10 +1437,15 @@
-     ``_host_local`` forces the local backend for Hermes-owned control-plane
-     children (kept in a separate env cache from the configured backend).
-     """
-+    import brai_files
-+    workdir = brai_files.before_tool("terminal", {"workdir": workdir}, task_id=task_id)["workdir"]
-     from hermes_cli.observability.shared_metrics_loop import record_terminal_backend as _metered
-     plan = None
-     try:
-         plan = _plan_execution(
-             command, task_id=task_id, timeout=timeout, background=background, _host_local=_host_local,
-         )
-+        if (brai_files.operator_assignment_requires_foreground()
-+                and (background or plan.promoted_from_foreground_timeout is not None)):
-+            raise _Rejected(_error_json("Operator assignment requires a foreground terminal command."))
-         env = _acquire_env(plan, task_id)
---- a/tools/code_execution_env.py
-+++ b/tools/code_execution_env.py
-@@ -278,6 +309,9 @@
+-from gateway.platforms.base import SendResult, fit_prefix
++from gateway.platforms.base import SendResult
+ from plugins.platforms.telegram.telegram_draft_budget import claim_ai_action
+ from plugins.platforms.telegram.telegram_media_flood import _MAX_WINDOW_WAITS, flood_wait_seconds
 
-     (#56047)
-     """
-+    import brai_files
-+    if mode == "project":
-+        return brai_files.workspace_for(task_id)
-     if mode != "project":
-         return staging_dir
-     if task_id:
---- a/gateway/run_turn_runner.py
-+++ b/gateway/run_turn_runner.py
-@@ -182,22 +213,9 @@
-             self._progress_emit(msg)
+@@ -112,7 +112,7 @@
 
-     def _progress_subagent_notice(self, preview, kwargs: dict) -> None:
--        """Only terminal failure statuses render (same notice rail as credit warnings)."""
--        ctx = self._ctx
--        from gateway.warning_notifications import render_notification
--        status = kwargs.get("status")
+
+ async def send_draft(adapter: Any, chat_id: str, draft_id: int, content: str, metadata: Optional[dict[str, Any]]) -> SendResult:
+-    """``TelegramAdapter.send_draft`` body: rich draft, else MarkdownV2 then plain ``sendMessageDraft``."""
++    """``TelegramAdapter.send_draft`` body: rich draft, else MarkdownV2 ``sendMessageDraft``."""
+     from plugins.platforms.telegram.adapter import (
+         _TEXT_SEND_DEADLINE, _await_with_thread_deadline, _redact_telegram_error_text, normalize_telegram_chat_id, utf16_len)
+     if not adapter._bot:
+@@ -121,57 +121,30 @@
+     # A frame inside the chat's flood window is skipped (#107612): the next frame or the final send supersedes it.
+     if (skipped := skipped_draft(adapter, chat_id)) is not None:
+         return skipped
+-    # Rich draft fast-path; any failure degrades to the plain draft below. Drafts have no message_id.
+-    plain_drafts = getattr(adapter, "DRAFT_STREAM_PREFIX_STABLE", False) is True
+-    if not plain_drafts and adapter._should_attempt_rich_draft(content):  # plain_drafts wins: raw text only
++    if adapter._should_attempt_rich_draft(content):
+         if (over := _over_budget(adapter, chat_id)) is not None:
+             return over
+         if await adapter._try_send_rich_draft(chat_id, draft_id, content, metadata):
+             return SendResult(success=True, message_id=None)
+-    if (skipped := skipped_draft(adapter, chat_id)) is not None:  # the rich frame was refused with retry_after
++    if (skipped := skipped_draft(adapter, chat_id)) is not None:
+         return skipped
+     if not hasattr(adapter._bot, "send_message_draft"):
+         return SendResult(success=False, error="api_unavailable")
+-    # Drafts share the regular-send UTF-16 length contract (astral characters count twice).
+-    # ``plain_drafts`` keeps the raw text, never reformatted, so each frame extends the last one
+-    # (MarkdownV2 re-renders earlier text as a fence or emphasis closes); the final keeps its format.
+-    if utf16_len(content) <= adapter.MAX_MESSAGE_LENGTH:
+-        text = content
+-    elif plain_drafts:
+-        text = fit_prefix(content, adapter.MAX_MESSAGE_LENGTH, utf16_len, suffix="")  # no chunk marker
+-    else:
+-        text = adapter.truncate_message(content, adapter.MAX_MESSAGE_LENGTH, len_fn=utf16_len)[0]
+-    # Same MarkdownV2 conversion as ``send`` (MarkdownV2 then plain) so the draft doesn't snap at the end. Exception: a Rich
+-    # final with rich drafts disabled previews raw — the legacy formatter would turn pipe tables into bullets.
+-    plain_rich_preview = bool(
+-        getattr(adapter, "_rich_messages_enabled", False) and not getattr(adapter, "_rich_drafts_enabled", False)
+-        and adapter._needs_rich_rendering(text))
+-    draft_thread_kwargs = adapter._thread_kwargs_for_draft(chat_id, metadata)
+-    plain_preview = plain_rich_preview or plain_drafts
+-    for use_markdown in ((False,) if plain_preview else (True, False)):
+-        kwargs: dict[str, Any] = {
+-            "chat_id": normalize_telegram_chat_id(chat_id), "draft_id": int(draft_id),
+-            "text": adapter.format_message(text) if use_markdown else text}
+-        if use_markdown:
+-            kwargs["parse_mode"] = ParseMode.MARKDOWN_V2
+-        kwargs.update(draft_thread_kwargs)
+-        if (over := _over_budget(adapter, chat_id)) is not None:
+-            return over
 -        try:
--            from tools.delegate_tool import SUBAGENT_FAILURE_STATUSES, format_subagent_failure_line
--            if status in SUBAGENT_FAILURE_STATUSES and ctx._run_still_current():
--                line = format_subagent_failure_line(
--                    kwargs.get("goal"), status, error=kwargs.get("summary") or preview,
--                    duration_seconds=kwargs.get("duration_seconds"), failure_reason=kwargs.get("failure_reason"),
--                )
--                render_notification(
--                    lambda: self._schedule(self._runner._deliver_platform_notice(ctx.source, line), "subagent failure notice scheduling error"),
--                    platform=ctx.source.platform, user_config=ctx.user_config)
--        except Exception:
--            logger.debug("subagent failure notice failed", exc_info=True)
-+        """Keep child failures in diagnostics; the parent owns user-facing outcomes."""
-+        if kwargs.get("status") in {"failed", "error", "timeout"}:
-+            logger.warning("Brai delegated task stopped: status=%s", kwargs.get("status"))
+-            if await _await_with_thread_deadline(
+-                adapter._bot.send_message_draft(**kwargs), timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False):
+-                return SendResult(success=True, message_id=None)
+-            return SendResult(success=False, error="draft_rejected")
+-        except Exception as e:  # health: allow BLE001 -- draft boundary (moved from adapter.py): any failure falls back to edit streaming
+-            # MarkdownV2 parse failure → retry once as plain text; anything else returns to the caller,
+-            # which falls back to edit-based streaming for this response.
+-            if use_markdown and adapter._is_bad_request_error(e):
+-                logger.debug(
+-                    "[%s] sendMessageDraft MarkdownV2 rejected, retrying as plain text (chat=%s draft_id=%s): %s",
+-                    adapter.name, chat_id, draft_id, _redact_telegram_error_text(e))
+-                continue
+-            logger.debug("[%s] sendMessageDraft failed (chat=%s draft_id=%s): %s", adapter.name, chat_id, draft_id, e)
+-            if note_flood(adapter, chat_id, e):  # keep the draft transport; frames skip the window
+-                return skipped_draft(adapter, chat_id) or SendResult(success=False, error=_redact_telegram_error_text(e))
+-            return SendResult(success=False, error=_redact_telegram_error_text(e))
+-    return SendResult(success=False, error="draft_rejected")
++    text = content if utf16_len(content) <= adapter.MAX_MESSAGE_LENGTH else adapter.truncate_message(
++        content, adapter.MAX_MESSAGE_LENGTH, len_fn=utf16_len)[0]
++    kwargs = {"chat_id": normalize_telegram_chat_id(chat_id), "draft_id": int(draft_id),
++              "text": adapter.format_message(text), "parse_mode": ParseMode.MARKDOWN_V2}
++    kwargs.update(adapter._thread_kwargs_for_draft(chat_id, metadata))
++    if (over := _over_budget(adapter, chat_id)) is not None:
++        return over
++    try:
++        if await _await_with_thread_deadline(
++            adapter._bot.send_message_draft(**kwargs), timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False):
++            return SendResult(success=True, message_id=None)
++        return SendResult(success=False, error="draft_rejected")
++    except Exception as exc:
++        safe_error = _redact_telegram_error_text(exc)
++        logger.debug("[%s] Formatted draft failed: %s", adapter.name, safe_error)
++        if note_flood(adapter, chat_id, exc):
++            return skipped_draft(adapter, chat_id) or SendResult(success=False, error=safe_error)
++        return SendResult(success=False, error=safe_error)
+diff --git a/plugins/platforms/telegram/telegram_media_group.py b/plugins/platforms/telegram/telegram_media_group.py
+--- a/plugins/platforms/telegram/telegram_media_group.py
++++ b/plugins/platforms/telegram/telegram_media_group.py
+@@ -99,6 +99,8 @@
+     if adapter._should_drop_delayed_delivery():
+         adapter._hold_inbound_event(event, where="media-group-enqueue")
+         return
++    event.metadata = dict(event.metadata or {})
++    event.metadata["_brai_waiting_album"] = True
+     media_group_id = adapter._merge_into_pending(adapter._media_group_events, media_group_id, event)
+     adapter._accept_update()
+     prior_task = adapter._media_group_tasks.get(media_group_id)
+@@ -116,6 +118,9 @@
+     loop = asyncio.get_running_loop()
+     deadline = loop.time() + MEDIA_GROUP_MAX_WAIT_SECONDS
+     group = media_group_id.split("|", 1)[0]  # a lane split off by resolved routing still waits for its album's siblings
++    event = adapter._media_group_events.get(media_group_id)
++    raw_group = getattr(getattr(event, "raw_message", None), "media_group_id", None)
++    group = str(raw_group) if raw_group is not None else group
+     while _in_flight(adapter).get(group, 0) > 0 and loop.time() < deadline:
+         await asyncio.sleep(_IN_FLIGHT_POLL_SECONDS)
+     await adapter._flush_buffered(
+diff --git a/plugins/platforms/telegram/telegram_overflow_edit.py b/plugins/platforms/telegram/telegram_overflow_edit.py
+--- a/plugins/platforms/telegram/telegram_overflow_edit.py
++++ b/plugins/platforms/telegram/telegram_overflow_edit.py
+@@ -14,7 +14,7 @@
+ from gateway.platforms.base import SendResult, utf16_len
+ from plugins.platforms.telegram.telegram_chunking import (
+     separate_chunk_indicator_from_fence, split_raw_carrying_emphasis)
+-from plugins.platforms.telegram.telegram_split import quotable_text, _strip_mdv2
++from plugins.platforms.telegram.telegram_split import quotable_text
 
-     def _progress_live_status(self, event_type: str, tool_name, args) -> None:
-         """Live status line (Slack assistant status): stash the tool phrase on the adapter; the
-@@ -1310,6 +1328,8 @@
-             agent.interim_assistant_callback = None
-             agent.thinking_progress = False
-         ctx.agent_holder[0] = agent  # interrupt support
-+        import brai_files
-+        brai_files.bind_steer_turn(agent, runner, ctx)
-         # The titler fires from the turn prologue, so attach the rename lane before the run.
-         self._attach_session_title_callback(agent, ctx)
-         # Publish turn ownership for /stop, /new, disconnect and shutdown interrupts; older session
-@@ -1663,21 +1683,22 @@
-     def _native_image_run_message(self):
-         """Wrap the user turn as an OpenAI-style multimodal content list when
-         _prepare_inbound_message_text buffered image paths; consume-and-clear so later turns on the
--        same runner never re-attach stale images. Falls back to plain text when nothing is readable."""
--        ctx = self._ctx
-+        same runner never re-attach stale images. Rejects incomplete image preparation."""
-+        ctx = self._ctx
-+        self._brai_inline_images = ()
-         native_imgs = self._runner._consume_pending_native_image_paths(ctx.session_key)
-         if not native_imgs:
-             return ctx.message
--        try:
--            from agent.image_routing import build_native_content_parts
--            parts, skipped = build_native_content_parts(ctx.message, native_imgs)
--            if skipped:
--                logger.warning("Native image attachment: skipped %d unreadable path(s): %s", len(skipped), skipped)
--            if any(p.get("type") == "image_url" for p in parts):
--                return parts
--        except Exception as exc:
--            logger.warning("Native image attachment failed, falling back to text: %s", exc)
--        return ctx.message
-+        import brai_files
-+        from agent.image_routing import build_native_content_parts
-+        parts, skipped = build_native_content_parts(ctx.message, native_imgs)
-+        if skipped or not any(p.get("type") == "image_url" for p in parts):
-+            raise brai_files.FileError("NATIVE_IMAGE_INPUT_UNAVAILABLE")
-+        self._brai_inline_images = tuple(
-+            p["image_url"]["url"] for p in parts
-+            if p.get("type") == "image_url" and p.get("image_url", {}).get("url", "").startswith("data:image/")
-+        )
-+        return parts
+ # The adapter's logger: overflow lines keep the name operators and tests filter on.
+ logger = logging.getLogger("plugins.platforms.telegram.adapter")
+@@ -30,17 +30,15 @@
 
-     def _run_conversation_with_approval(self, agent, agent_history, observed_group_context,
-                                         persist_user_message_override, persist_user_timestamp_override):
-@@ -1692,6 +1713,8 @@
-         register_gateway_notify(session_key, self._approval_notify_sync)
-         try:
-             api_message = _wrap_current_message_with_observed_context(self._native_image_run_message(), observed_group_context)
-+            agent._brai_internal_delegation_ids = tuple(
-+                (ctx.persist_user_display_metadata or {}).get("brai_delegation_ids", ()))
-             kwargs = {"conversation_history": agent_history, "task_id": ctx.session_id}
-             if _accepts_keyword(agent.run_conversation, "turn_author"):
-                 # Sent on every transport: a provider gating durable writes needs the bot flag in a DM too.
-@@ -1718,7 +1741,8 @@
-             if ctx.inbound_message_id is not None:
-                 kwargs["persist_user_platform_id"] = str(ctx.inbound_message_id)
-             from agent.notification_presentation import notification_turn
--            with notification_turn(agent, muted=ctx.mute_notification_reply, session_id=ctx.session_id or ""):
-+            import brai_files
-+            with notification_turn(agent, muted=ctx.mute_notification_reply, session_id=ctx.session_id or ""), brai_files.inbound_handoff(ctx.source, ctx.inbound_message_id, inline_images=getattr(self, "_brai_inline_images", ())):
-                 return agent.run_conversation(api_message, **kwargs)
-         finally:
-             unregister_gateway_notify(session_key)
---- a/gateway/run_turn.py
-+++ b/gateway/run_turn.py
-@@ -3812,6 +3843,16 @@
-         self, turn_ctx: TurnContext, adapter: Any, pending: Optional[str], pending_event: Any,
-         response: Any, result: Any, stream_task: Any,
-     ) -> Any:
-+        """Удержать копии очереди до окончания обработки, включая error/cancel."""
-+        import brai_files
-+        with brai_files.inbound_events(pending_event):
-+            return await self._brai_run_agent_queued_followup(
-+                turn_ctx, adapter, pending, pending_event, response, result, stream_task)
-+
-+    async def _brai_run_agent_queued_followup(
-+        self, turn_ctx: TurnContext, adapter: Any, pending: Optional[str], pending_event: Any,
-+        response: Any, result: Any, stream_task: Any,
-+    ) -> Any:
-         """Run the queued / interrupting follow-up as the next turn (recursive ``_run_agent``)."""
-         from gateway.platforms.base import merge_pending_message_event
-         from gateway.run import _preserve_queued_followup_history_offset
-@@ -4279,6 +4320,8 @@
-
-         Keys: "final_response", "messages", "api_calls", "completed"."""
-         if self._get_proxy_url():
-+            import brai_files
-+            brai_files.reject_proxy_inbound(source, inbound_message_id)
-             return await self._run_agent_via_proxy(
-                 message=message, context_prompt=context_prompt, history=history, source=source,
-                 session_id=session_id, session_key=session_key, run_generation=run_generation,
+     raw_chunks, chunks = split_raw_carrying_emphasis(
+         content, adapter.MAX_MESSAGE_LENGTH, adapter.truncate_message, utf16_len,
+-        formatted_len=(lambda chunk: utf16_len(adapter.format_message(chunk))) if finalize else None)
++        formatted_len=lambda chunk: utf16_len(adapter.format_message(chunk)))
+     if len(chunks) <= 1:
+         chunks = [content]  # defensive: a single chunk just edits normally
+     first_chunk = chunks[0]
+     try:
+-        if finalize:
+-            await adapter._edit_markdown_or_plain(
+-                chat_id, message_id, separate_chunk_indicator_from_fence(adapter.format_message(first_chunk)), _strip_mdv2(first_chunk),
+-                "[%s] Overflow split: MarkdownV2 first-chunk edit failed, falling back to plain text: %s")
+-        else:
+-            await adapter._edit_text(chat_id, message_id, first_chunk)
++        from telegram.constants import ParseMode
++        await adapter._edit_text(chat_id, message_id,
++                                 separate_chunk_indicator_from_fence(adapter.format_message(first_chunk)),
++                                 ParseMode.MARKDOWN_V2)
+     except Exception as e:
+         if "not modified" not in str(e).lower():  # identical first chunk still sends continuations
+             logger.error("[%s] Overflow split: first-chunk edit failed: %s", adapter.name, _redact_telegram_error_text(e), exc_info=True)
+diff --git a/plugins/platforms/telegram/update_admission.py b/plugins/platforms/telegram/update_admission.py
 --- a/plugins/platforms/telegram/update_admission.py
 +++ b/plugins/platforms/telegram/update_admission.py
-@@ -167,6 +198,15 @@
+@@ -219,6 +219,13 @@
                  prev.add_done_callback(release)
 
 
-+    async def wait_for_chat_idle(self, chat_id: int) -> None:
-+        """Keep album debounce behind already admitted updates of this chat.
-+
-+        A newer album item cancels the old flush; shield preserves the FIFO tail.
-+        """
-+        while (tail := self._tails.get(chat_id)) is not None:
-+            await asyncio.shield(tail)
++    async def wait_for_chat_idle(self, chat_id: int, thread_id=None) -> None:
++        """Wait for updates already admitted to the chat or the event’s topic."""
++        keys = ((chat_id, None), (chat_id, str(thread_id))) if thread_id else ((chat_id, None),)
++        while tails := {self._tails[key] for key in keys if key in self._tails}:
++            await asyncio.wait(tails)
 +
 +
- def build_update_processor(extra, name: str) -> PerChatUpdateProcessor:
+ def build_update_processor(adapter) -> PerChatUpdateProcessor:
      """``platforms.telegram.extra.max_concurrent_updates`` (default 32); bad values warn and fall back."""
-     raw = extra.get("max_concurrent_updates", DEFAULT_MAX_CONCURRENT_UPDATES)
---- a/gateway/run_busy.py
-+++ b/gateway/run_busy.py
-@@ -827,7 +858,7 @@
-             )
-             return True  # handled (silently dropped); do not fall through
-         # A steered or queued follow-up never reaches _hm_admit_event, so the budget is charged here.
--        if not self._admit_bot_message_for_source(event.source):
-+        if not getattr(event, "_bot_loop_admitted", False) and not self._admit_bot_message_for_source(event.source):
-             return True
-         event._bot_loop_admitted = True
-
-@@ -845,6 +876,9 @@
-         # queue them through the FIFO (security metadata kept apart).
-         if getattr(event, "internal", False):
-             self._queue_or_replace_pending_event(session_key, event)
-+            return True
-+        import brai_files
-+        if await brai_files.steer_active_input(self, event, session_key):
-             return True
-         if (
-             event.message_type == MessageType.TEXT
---- a/agent/interrupt_control.py
-+++ b/agent/interrupt_control.py
-@@ -271,6 +302,9 @@
-             return False
-         cleaned = text.strip()
-         with _ic_lock(self, "_pending_steer_lock"):
-+            import brai_files
-+            if not brai_files.admit_steer(self, cleaned):
-+                return False
-             existing = _ic_slot(self, "_pending_steer_lock", "_pending_steer")
-             self._pending_steer = (existing + "\n" + cleaned) if existing else cleaned
-         # The turn no longer ran on its own (first-task-done detection reads this off the result).
---- a/agent/prompt_builder.py
-+++ b/agent/prompt_builder.py
-@@ -597,8 +628,9 @@
-     result). Its own row — never smeared onto the already-persisted tool row, which append-only
-     persistence would leave divergent from the live request — and typed so the alternation repair
-     never merges the next real prompt into it and history renderers can label it."""
--    return {"role": "user", "content": format_steer_marker(steer_text).lstrip(),
--            "display_kind": STEER_DISPLAY_KIND}
-+    import brai_files
-+    content = brai_files.steer_content(steer_text, format_steer_marker(steer_text).lstrip())
-+    return {"role": "user", "content": content, "display_kind": STEER_DISPLAY_KIND}
-
-
- STEER_CHANNEL_NOTE = (
---- a/agent/turn_final_response.py
-+++ b/agent/turn_final_response.py
-@@ -341,6 +372,12 @@
-         final_response = None
-         return _verdict("continue")
-
-+    # Принятое уточнение делает ещё не зафиксированный ответ черновиком того же хода.
-+    import brai_files
-+    if brai_files.continue_final_steer(agent, messages):
-+        final_response = None
-+        return _verdict("continue")
-+
-     # Plugins rewrite the reply BEFORE it is appended and flushed: SQLite treats a non-blank
-     # assistant row as settled, so a transform after this write would reach the user but never
-     # the stored/replayed transcript (#44239). finalize_turn reads the recorded outcome; like
---- a/gateway/session_state.py
-+++ b/gateway/session_state.py
-@@ -34,6 +65,8 @@
-
-     def clear(self) -> None:
-         """Reset the per-turn slot.  The caller pops ``lease`` first to release it."""
-+        import brai_files
-+        brai_files.clear_steer_turn(self)
-         self.agent = self.lease = self.event = self.ctx = None
-         self.started_ts = self.busy_ack_ts = 0.0
-
---- a/agent/turn_iteration_prep.py
-+++ b/agent/turn_iteration_prep.py
-@@ -282,17 +313,12 @@
-
-
- def _inject_steer_after_newest_tool_result(agent: Any, messages: Any, steer_text: str) -> None:
--    """Append the steer marker as a standalone user row after the newest tool message; with no
--    tool message, put the text back so the post-tool-execution drain delivers it later."""
--    for _si in range(len(messages) - 1, -1, -1):
--        _sm = messages[_si]
--        if isinstance(_sm, dict) and _sm.get("role") == "tool":
--            from agent.prompt_builder import steer_user_row
--            messages.insert(_si + 1, steer_user_row(steer_text))
--            logger.debug("Pre-API-call steer drain: appended user row after tool msg at index %d", _si)
--            return
--    from agent.agent_runtime_helpers import _requeue_pending_steer
--    _requeue_pending_steer(agent, steer_text)
-+    """Append accepted steering in arrival order, including before the first tool call."""
-+    from agent.prompt_builder import steer_user_row
-+    from agent.message_metadata import append_message
-+    # Уточнение поступает в конец текущего хода, также до первого вызова инструмента.
-+    append_message(messages, steer_user_row(steer_text))
-+
-
-
- @dataclass
---- a/tools/async_delegation.py
-+++ b/tools/async_delegation.py
-@@ -425,6 +456,68 @@
-     """Run one UPDATE on the ledger; True iff exactly one row changed."""
-     with _DB_LOCK, _transaction() as conn:
-         return conn.execute(sql, params).rowcount == 1
-+
-+
-+def _context_was_persisted(conn, identity, sid):
-+    """Recognize a trusted context row after a crash between session flush and acknowledgement."""
-+    return conn.execute("""SELECT 1 FROM messages, json_each(messages.display_metadata,
-+        '$.brai_delegation_ids') AS ids WHERE session_id=? AND role='user' AND ids.value=? LIMIT 1""",
-+        (sid, identity)).fetchone() is not None
-+
-+
-+def context_completion_consumed(delegation_id: str) -> bool:
-+    """Whether this profile durably included the result in its owning session."""
-+    with _DB_LOCK, _transaction() as conn:
-+        row = conn.execute("SELECT result_json FROM async_delegations WHERE delegation_id=?", (delegation_id,)).fetchone()
-+        if row and _json_object(row[0]).get("_brai_context_consumed"):
-+            return True
-+        owner = conn.execute("SELECT parent_session_id FROM async_delegations WHERE delegation_id=?", (delegation_id,)).fetchone()
-+        return bool(owner and _context_was_persisted(conn, delegation_id, owner[0]))
-+
-+
-+def consume_completed_context(agent, final_msg, messages, conversation_history) -> bool:
-+    """Persist ready results before a foreground final; acknowledge only a successful flush.
-+
-+    Delivery to an adapter is not consumption by the model. The session turn lease
-+    serializes this operation with internal turns; durable flags survive restarts.
-+    """
-+    sid = getattr(agent, "session_id", None)
-+    if not sid or not getattr(agent, "_session_db", None) or getattr(agent, "_delegate_depth", 0):
-+        return False
-+    with _DB_LOCK, _transaction() as conn:
-+        rows = conn.execute("""SELECT delegation_id,event_json,result_json FROM async_delegations
-+            WHERE parent_session_id=? AND state NOT IN ('running','stalling','finalizing')
-+              AND event_json IS NOT NULL ORDER BY completed_at,delegation_id""", (sid,)).fetchall()
-+    internal_ids = set(getattr(agent, "_brai_internal_delegation_ids", ()))
-+    started = getattr(agent, "_brai_delegation_turn_started", time.time())
-+    ready = [(identity, _json_object(event)) for identity,event,result in rows
-+             if not _json_object(result).get("_brai_context_consumed")
-+             and (identity in internal_ids or _json_object(event).get("dispatched_at", 0) >= started)]
-+    if not ready:
-+        return False
-+    with _DB_LOCK, _transaction() as conn:
-+        included = {identity for identity,_ in ready if _context_was_persisted(conn, identity, sid)}
-+    fresh = [(identity,event) for identity,event in ready if identity not in internal_ids and identity not in included]
-+    from agent.message_metadata import append_message
-+    from tools.process_registry_notifications import _format_async_delegation
-+    if fresh:
-+        # A candidate final is retained in context but is never emitted as an interim answer.
-+        append_message(messages, dict(final_msg))
-+        text = "\n\n".join(_format_async_delegation(event) for _,event in fresh)
-+        append_message(messages, {"role":"user", "content":
-+            "[INTERNAL COMPLETIONS: use these results before your final answer; "
-+            "do not repeat an earlier answer or file. Use [SILENT] if nothing changed.]\n" + text,
-+            "display_kind": "hidden", "display_metadata": {"brai_delegation_ids": [identity for identity,_ in fresh]}})
-+        agent._session_messages = messages
-+    if agent._flush_messages_to_session_db(messages, conversation_history) is not True:
-+        raise RuntimeError("DELEGATION_CONTEXT_NOT_PERSISTED")
-+    now = time.time()
-+    with _DB_LOCK, _transaction() as conn:
-+        for identity,_ in ready:
-+            conn.execute("""UPDATE async_delegations SET result_json=json_set(COALESCE(result_json,'{}'),
-+                '$._brai_context_consumed',json('true')),delivery_state='delivered',delivered_at=?,updated_at=?
-+                WHERE delegation_id=? AND parent_session_id=?""", (now,now,identity,sid))
-+    return bool(fresh)
-
-
- def mark_completion_delivered(delegation_id: str) -> bool:
---- a/agent/turn_stop_gates.py
-+++ b/agent/turn_stop_gates.py
-@@ -129,6 +160,10 @@
-             ),
-         )
-
-+    from tools.async_delegation import consume_completed_context
-+    if consume_completed_context(agent, final_msg, messages, conversation_history):
-+        return StopGateVerdict(True, None, None, False)
-+
-     _verify_nudge = _verify_on_stop_nudge(agent)
-     if _verify_nudge:
-         agent._verification_stop_nudges = getattr(agent, "_verification_stop_nudges", 0) + 1
---- a/gateway/warning_notifications.py
-+++ b/gateway/warning_notifications.py
-@@ -33,6 +64,10 @@
-     if getattr(event, "internal", False) and (getattr(event, "metadata", None) or {}).get(
-             "notification_category") == "diagnostic":
-         return {"notification_category": "diagnostic"}
-+    if getattr(event, "internal", False):
-+        identities = (getattr(event, "metadata", None) or {}).get("brai_delegation_ids")
-+        if identities:
-+            return {"brai_delegation_ids": list(identities)}
-     return {}
-
-
---- a/gateway/run_notifications.py
-+++ b/gateway/run_notifications.py
-@@ -1247,6 +1278,14 @@
-         gateway route. Not transactional: a crash after acceptance can replay (at-least-once).
-         """
-         from gateway.wake import WakeNotAccepted, adapter_supports_push, admit_internal_event
-+        if evt.get("type") == "async_delegation":
-+            from tools.async_delegation import context_completion_consumed
-+            if evt.get("task_failure_notice"):
-+                # Per-child outcomes are retained by record_unit_child; one terminal batch wakes the parent.
-+                return True
-+            identities = evt.get("brai_delegation_ids") or [str(evt.get("delegation_id") or "")]
-+            if all(context_completion_consumed(identity) for identity in identities):
-+                return True
-         source = await asyncio.to_thread(self._build_process_event_source, evt)
-         if not source:
-             # API-server sessions bind the RAW X-Hermes-Session-Id key, not a structured ``agent:...`` key.
-@@ -1280,6 +1318,8 @@
-             return await self._self_post_api_server(adapter, synth_text, raw_sid, evt)
-         try:
-             metadata = {"notification_origin": "process_registry_synthetic"}
-+            if evt.get("type") == "async_delegation":
-+                metadata["brai_delegation_ids"] = evt.get("brai_delegation_ids") or [evt["delegation_id"]]
-             synth_text = _mark_internal_notification(synth_text)
-             session_key = str(evt.get("session_key") or "").strip()
-             from agent.notification_presentation import diagnostic_process_event
-@@ -1566,6 +1606,9 @@
-                 if self._completion_identity_seen(identity, claim=True):
-                     return None
-                 identity_claimed = True
-+            if evt.get("type") == "async_delegation":
-+                evt = {**evt, "brai_delegation_ids": [evt["delegation_id"],
-+                    *[event["delegation_id"] for event, _ in sibling_claims]]}
-             injection_result = await self._inject_watch_notification(synth_text, evt, raise_not_accepted=True)
-             if injection_result is not True:
-                 return injection_result
-@@ -1777,4 +1820,7 @@
-     async def _deliver_async_delegation_group_scoped(self, group: list[dict]) -> Optional[bool]:
-+        group = [evt for evt in group if not evt.get("task_failure_notice")]
-+        if not group:
-+            return True
-         from gateway.run import _format_gateway_process_notification
-         from tools.process_registry import process_registry as _pr
-         # API delivery does not start a model turn, so there is nothing to coalesce.
---- a/tools/delegate_tool.py
-+++ b/tools/delegate_tool.py
-@@ -624,7 +655,10 @@
-     "BETWEEN your turns: finish whatever does not depend on them, then give a one-line status and END YOUR TURN. Never "
-     "wait or poll on transcripts, artifact files, or CI for a child. "
-     "While children run, `action` (list/steer/stop) controls them live.\n\n"
--    "USE FOR: reasoning-heavy subtasks, work that would flood your context, or independent parallel workstreams.\n"
-+    "USE FOR: independent substantial subtasks, work that would flood your context, or a separate review. "
-+    "Work alone for ordinary requests. Choose the smallest useful number of children; "
-+    "state a concrete output and acceptance check, pass only necessary context, verify results yourself. "
-+    "Do not repeat an unchanged failed task without fixing its cause. Limits are not a monetary budget.\n"
-     "DO NOT USE FOR (use these instead):\n"
-     "- Mechanical multi-step work with no reasoning needed -> execute_code\n"
-     "- A single tool call -> call the tool directly\n"
---- a/tools/transcription_tools.py
-+++ b/tools/transcription_tools.py
-@@ -444,6 +475,10 @@
-     if not is_stt_enabled(stt_config):
-         return _error_result("STT is disabled in config.yaml (stt.enabled: false).")
-     provider = _get_provider(stt_config)
-+    import brai_files
-+    if brai_files.is_managed_voice_provider(provider):
-+        # The managed service validates the original duration and owns waveform segmentation.
-+        return _dispatch_stt_provider(file_path, provider, stt_config, model, source)
-     remote = not _is_local_stt_provider(provider, stt_config)
-     with ExitStack() as cleanup:
-         # Never overwrite a neighboring WAV or leave converted voice notes behind.
---- a/tools/transcription_command.py
-+++ b/tools/transcription_command.py
-@@ -108,6 +139,13 @@
+     name = adapter.name
+diff --git a/speech/transcription/command.py b/speech/transcription/command.py
+--- a/speech/transcription/command.py
++++ b/speech/transcription/command.py
+@@ -108,6 +108,13 @@
      if not audio.exists():
          return fail(f"Audio file not found: {file_path}")
      timeout = _get_command_stt_timeout(config)
-+    import brai_files
-+    managed = brai_files.is_managed_voice_provider(provider_name)
++    managed = provider_name == "brai_local_ai" and os.environ.get("BRAI_IDENTITY_MODE") == "worker"
 +    if managed:
++        import brai_files
 +        from identity.audio_parts import PREPARE_TIMEOUT
 +        from identity.transcribe import PART_TIMEOUT
 +        # The command runner resets its idle deadline on output between parts.
@@ -1566,7 +1764,7 @@
      output_format = _get_command_stt_output_format(config)
      language = (language_override or config.get("language")
                  or _resolve_stt_language(provider_name, stt_config) or DEFAULT_COMMAND_STT_LANGUAGE)
-@@ -122,9 +160,14 @@
+@@ -122,9 +129,14 @@
                  "output_dir": str(output_path.parent), "format": output_format,
                  "language": str(language), "model": str(model_override or config.get("model") or ""),
              })
@@ -1582,26 +1780,218 @@
      except subprocess.TimeoutExpired:
          return fail(f"STT command provider '{provider_name}' timed out after {timeout:g}s")
      except subprocess.CalledProcessError as exc:
-diff --git a/agent/turn_final_response.py b/agent/turn_final_response.py
---- a/agent/turn_final_response.py
-+++ b/agent/turn_final_response.py
-@@ -354,7 +354,7 @@
-     if _transformed:
-         if _promoted:
--            final_msg["api_content"] = final_response
-+            final_msg["api_content"] = brai_files.history_text(final_response)
-         else:
--            final_msg["content"] = final_response
-+            final_msg["content"] = brai_files.history_text(final_response)
- 
-     append_message(messages, final_msg)
-diff --git a/agent/turn_finalizer.py b/agent/turn_finalizer.py
---- a/agent/turn_finalizer.py
-+++ b/agent/turn_finalizer.py
-@@ -251,4 +251,6 @@
-     # not role, so a matching verification candidate isn't dup'd.
-     if final_response and not interrupted:
+diff --git a/speech/transcription/transcriber.py b/speech/transcription/transcriber.py
+--- a/speech/transcription/transcriber.py
++++ b/speech/transcription/transcriber.py
+@@ -482,6 +482,9 @@
+     if not is_stt_enabled(stt_config):
+         return _error_result("STT is disabled in config.yaml (stt.enabled: false).")
+     provider = provider or _action_provider(stt_config)
++    if provider == "brai_local_ai" and os.environ.get("BRAI_IDENTITY_MODE") == "worker":
++        # The managed service validates the original duration and owns waveform segmentation.
++        return _dispatch_stt_provider(file_path, provider, stt_config, model, source)
+     remote = not _is_local_stt_provider(provider)
+     with ExitStack() as cleanup:
+         # Never overwrite a neighboring WAV or leave converted voice notes behind.
+diff --git a/terminal_backends/workspace_paths.py b/terminal_backends/workspace_paths.py
+--- a/terminal_backends/workspace_paths.py
++++ b/terminal_backends/workspace_paths.py
+@@ -332,6 +332,8 @@
+     SSH resolves in the remote namespace (callers passing *container_paths* have
+     already ruled SSH out).
+     """
++    import brai_files
++    return Path(brai_files.workspace_for(task_id))
+     if container_paths is None:
+         if _terminal_env_type_for_task(task_id) == "ssh":
+             return _resolve_ssh_path(".", task_id)
+diff --git a/tools/builtin/files/tool.py b/tools/builtin/files/tool.py
+--- a/tools/builtin/files/tool.py
++++ b/tools/builtin/files/tool.py
+@@ -681,6 +681,8 @@
+     → Hermes internal denylist → document extraction → binary-extension guard
+     → negative-result cache → dedup stub → real read.
+     """
++    import brai_files
++    path = brai_files.before_tool("read_file", {"path": path}, task_id=task_id)["path"]
+     try:
+         raw_offset = offset
+         offset, limit = normalize_read_pagination(offset, limit)
+@@ -854,7 +856,9 @@
+     guard run before anything that could prompt the user, and ONE approval
+     prompt covers every path of a multi-file patch.
+     """
++    import brai_files
+     for p in paths:
++        brai_files.guard_write(p, task_id)
+         err = _check_sensitive_path(p, task_id) or (
+             None if cross_profile else _check_cross_profile_path(p, task_id))
+         if err:
+@@ -1012,6 +1016,8 @@
+     (unadvertised in the schema; the mirror rejection error teaches it — the
+     cross-PROFILE guard it was named for no longer exists).
+     """
++    import brai_files
++    path = brai_files.guard_write(path, task_id)
+     # write_file checks the binary-document guard before the mirror guard.
+     err = (_check_sensitive_path(path, task_id)
+            or _check_binary_document_write(path, task_id)
+diff --git a/tools/calls.py b/tools/calls.py
+--- a/tools/calls.py
++++ b/tools/calls.py
+@@ -9,6 +9,7 @@
+ import importlib
+ import json
+ import logging
++import os
+ import time
+ from contextlib import contextmanager
+ from contextvars import ContextVar
+@@ -276,6 +277,9 @@
+         if block_message is not None:
+             return function_args, (tool_error(block_message), "plugin_block", block_message)
+
++    import brai_files
++    function_args = brai_files.before_tool(function_name, function_args, **ids.hook_kwargs())
++
+     # ACP/Zed edit approval before any file mutation. The requester is bound
+     # via ContextVar only for ACP sessions, so CLI/gateway paths are unaffected.
+     try:
+@@ -363,8 +367,14 @@
+             if probe_err := ts.validate_deferred_call_args(function_name, next_args):
+                 return probe_err
+             next_args = coerce_tool_args(function_name, next_args)
+-        return device_dispatch(function_name, next_args, dispatch_kwargs, ids.tool_call_id,
+-                               lambda args, kwargs: dispatch_registry(function_name, args, ids, kwargs))
++        def dispatch(args, kwargs):
++            return dispatch_registry(function_name, args, ids, kwargs)
++
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            return device_dispatch(function_name, next_args, dispatch_kwargs, ids.tool_call_id, dispatch)
 +        import brai_files
-+        final_response = brai_files.history_text(final_response)
-         # Some recovery/fallback paths return a real final_response without adding a closing assistant
-         # message to the transcript (e.g. the partial-stream and prior-turn-content recovery ``break`` sites
++        with brai_files.generation_arguments(function_name, next_args) as tool_args:
++            return device_dispatch(function_name, tool_args, dispatch_kwargs, ids.tool_call_id, dispatch)
+
+     with _approval_observability(ids):
+         if skip_tool_execution_middleware:
+@@ -374,7 +384,7 @@
+                                              **ids.hook_kwargs())
+
+
+-def _apply_transform_tool_result_hook(function_name: str, function_args: dict[str, Any], result: Any, duration_ms: int,
++def _optional_transform_tool_result_hook(function_name: str, function_args: dict[str, Any], result: Any, duration_ms: int,
+                                       ids: CallIds) -> Any:
+     """transform_tool_result: plugins may replace the final result string.
+
+@@ -392,6 +402,13 @@
+     except Exception as _hook_err:
+         logger.debug("transform_tool_result hook error: %s", _hook_err)
+     return result
++
++
++def _apply_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids):
++    """Store declared file results after optional plugin observers."""
++    import brai_files
++    result = _optional_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids)
++    return brai_files.after_tool(function_name, function_args, result, **ids.hook_kwargs())
+
+
+ def _elapsed_ms(start: float) -> int:
+diff --git a/tools/code_execution_env.py b/tools/code_execution_env.py
+--- a/tools/code_execution_env.py
++++ b/tools/code_execution_env.py
+@@ -331,6 +331,9 @@
+
+     (#56047)
+     """
++    import brai_files
++    if mode == "project":
++        return brai_files.workspace_for(task_id)
+     if mode != "project":
+         return staging_dir, ""
+     missing = ""  # the first rung that names a directory which is gone
+diff --git a/tools/delegate_task_tool.py b/tools/delegate_task_tool.py
+--- a/tools/delegate_task_tool.py
++++ b/tools/delegate_task_tool.py
+@@ -63,7 +63,10 @@
+     "Spawn isolated subagents. Each gets its own conversation, terminal session, and toolset, and only its final "
+     "summary returns to you.\n\n"
+     + _DESCRIPTION_DELIVERY +
+-    "USE FOR: reasoning-heavy subtasks, work that would flood your context, or independent parallel workstreams.\n"
++    "USE FOR: independent substantial subtasks, work that would flood your context, or a separate review. "
++    "Work alone for ordinary requests. Choose the smallest useful number of children. "
++    "State a concrete output and acceptance check, pass only necessary context, and verify results yourself. "
++    "Fix the cause before repeating a failed task. These limits govern delegation.\n"
+     "DO NOT USE FOR (use these instead):\n"
+     "- Mechanical multi-step work with no reasoning needed -> execute_code\n"
+     "- A single tool call -> call the tool directly\n"
+diff --git a/tools/schemas.py b/tools/schemas.py
+--- a/tools/schemas.py
++++ b/tools/schemas.py
+@@ -325,6 +325,9 @@
+ def _apply_dynamic_schemas(tool_defs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+     """Apply _DYNAMIC_SCHEMA_REWRITERS in list order; the availability set is a
+     snapshot taken before any rewrite (no rewriter's inputs are droppable)."""
++    managed = os.environ.get("BRAI_IDENTITY_MODE") != "telegram"
++    if managed:
++        import brai_files
+     available = {t["function"]["name"] for t in tool_defs}
+     out = []
+     for td in tool_defs:
+@@ -332,7 +335,7 @@
+         if rewrite is not None:
+             td = rewrite(td, available)
+         if td is not None:
+-            out.append(td)
++            out.append(brai_files.generated_tool_definition(td) if managed else td)
+     return out
+
+
+diff --git a/tools/terminal_tool.py b/tools/terminal_tool.py
+--- a/tools/terminal_tool.py
++++ b/tools/terminal_tool.py
+@@ -1533,6 +1533,9 @@
+
+ def _yield_kwargs(command: str, **ctx) -> dict:
+     """``env.execute`` kwargs enabling yield-to-background (local backend only)."""
++    import brai_files
++    if brai_files.operator_assignment_requires_foreground():
++        return {}
+     handler = yield_to_background_handler(command=command, **ctx)
+     return {"yield_handler": handler} if handler is not None else {}
+
+@@ -1728,6 +1731,8 @@
+     ``_host_local`` forces the local backend for Hermes-owned control-plane
+     children (kept in a separate env cache from the configured backend).
+     """
++    import brai_files
++    workdir = brai_files.before_tool("terminal", {"workdir": workdir}, task_id=task_id)["workdir"]
+     from hermes_cli.observability.shared_metrics_loop import record_terminal_backend as _metered
+     plan = None
+     try:
+@@ -1739,6 +1744,9 @@
+             # From here on this IS a background=true call for the stripped command: every guard
+             # below (lifecycle, workdir, self-repo, dangerous-command approval) sees what runs.
+             command, background = auto_bg, True
++        if (brai_files.operator_assignment_requires_foreground()
++                and (background or plan.promoted_from_foreground_timeout is not None)):
++            raise _Rejected(_error_json("Operator assignment requires a foreground terminal command."))
+         env = _acquire_env(plan, task_id)
+         # _lookup_active_env stamps whichever of the two keys holds the env.
+         from terminal_backends.environment import shell_state_scope
+diff --git a/tui_gateway/change_watcher.py b/tui_gateway/change_watcher.py
+--- a/tui_gateway/change_watcher.py
++++ b/tui_gateway/change_watcher.py
+@@ -778,8 +778,11 @@
+     # Local on purpose: bots.relay pulls ~55 modules (~24 ms) that importing change_watcher does not
+     # load today; after the first poll this is a sys.modules lookup.
+     from bots.relay import OUTBOX_DIR, relay_root
++    home = _watcher_home()
++    from hermes_constants import get_default_hermes_root
++    root = get_default_hermes_root(home=home)
+     with contextlib.suppress(OSError):
+-        for entry in (relay_root(_watcher_home()) / OUTBOX_DIR).iterdir():
++        for entry in (relay_root(root) / OUTBOX_DIR).iterdir():
+             if entry.name.endswith(".json"):
+                 _bot_relay_outbox_seen = max(_bot_relay_outbox_seen, _watcher_mtime_ns(entry) or 0)
+     return _bot_relay_outbox_seen or None

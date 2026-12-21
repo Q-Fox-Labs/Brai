@@ -248,7 +248,24 @@ class NativeRelease:
             raise RuntimeError('NATIVE_RELEASE_HOOK_REQUIRED')
         if getattr(runner, '_brai_release_cron_supported', None) is not True:
             raise RuntimeError('NATIVE_SCHEDULER_UNSUPPORTED')
-        for owner, name in ((runner, '_running_agents'), (runner, '_queued_events'),
+        sessions = getattr(runner, '_sessions_map', None)
+        if callable(sessions):
+            states = sessions()
+            if not isinstance(states, Mapping):
+                raise RuntimeError('NATIVE_QUEUE_UNAVAILABLE')
+            for state in states.values():
+                queue = state.conversation.queued_events
+                if not isinstance(queue, list):
+                    raise RuntimeError('NATIVE_QUEUE_UNAVAILABLE')
+                if queue:
+                    return True
+        else:
+            queues = getattr(runner, '_queued_events', None)
+            if not isinstance(queues, Mapping):
+                raise RuntimeError('NATIVE_QUEUE_UNAVAILABLE')
+            if any(queues.values()):
+                return True
+        for owner, name in ((runner, '_running_agents'),
                 (adapter, '_pending_messages'), (adapter, '_active_sessions'),
                 (adapter, '_pending_text_batches'), (adapter, '_text_debounce')):
             value = getattr(owner, name)
@@ -268,14 +285,20 @@ class NativeRelease:
                 raise RuntimeError('NATIVE_BACKGROUND_UNAVAILABLE')
             if any(not task.done() and not getattr(task, '_hermes_supervised_watcher', False) for task in tasks):
                 return True
-        deferred = getattr(runner, '_deferred_agent_workers')
+        # Hermes 1 создаёт этот словарь только при первом отложенном задании.
+        if not hasattr(runner, '_deferred_agent_workers') and callable(sessions):
+            if runner._active_deferred_agent_worker_count() != 0:
+                return True
+            deferred = {}
+        else:
+            deferred = runner._deferred_agent_workers
         if not isinstance(deferred, dict):
             raise RuntimeError('NATIVE_DEFERRED_UNAVAILABLE')
         if any(not task.done() for task in deferred):
             return True
         # Эти реальные readers бросают ошибку вместо старого best-effort нуля.
         from cron.scheduler import get_running_job_ids
-        from tools.async_delegation import active_count
+        from agent.subagents.background import active_count
         from tools.process_registry import process_registry
         if (get_running_job_ids() or active_count() or process_registry.has_any_active()
                 or process_registry.pending_watchers or not process_registry.completion_queue.empty()):

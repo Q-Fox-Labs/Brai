@@ -162,12 +162,12 @@ def install_personal_policy(home, utils):
     home = Path(home)
     personal = home / 'usercustom/userdata/skills'
     original_view, original_manage = view.skill_view, manager.skill_manage
-    original_dedup = view._check_skill_view_dedup
+    original_dedup = view.dedup_skill_view
 
     def locate(name):
-        if not isinstance(name, str) or view._skill_lookup_path_error(name):
+        if not isinstance(name, str) or view.skill_lookup_path_error(name):
             raise PermissionError('PERSONAL_SKILL_INVALID_NAME')
-        error, directory, _ = view._locate_skill(name, None, policy_roots(home))
+        error, directory, _ = view.locate_skill(name, None, policy_roots(home))
         return None if error or directory is None else Path(directory)
 
     def shared_id(directory):
@@ -314,14 +314,14 @@ def install_personal_policy(home, utils):
         else original_disabled(*names, platform=platform))
     view.skill_view = personalized_view
     # A shared file's native mtime does not reflect changes of its personal supplement.
-    def dedup(task, name, file):
+    def dedup(task, name, file, payload, result):
         try:
             if shared_id(locate(name)):
                 return None
         except (ValueError, OSError):
             return None
-        return original_dedup(task, name, file)
-    view._check_skill_view_dedup = dedup
+        return original_dedup(task, name, file, payload, result)
+    view.dedup_skill_view = dedup
     manager.skill_manage = personal_manage
     manager._skills_dir = lambda: personal  # native locks, ledger and usage stay personal
     def find_skill(name):

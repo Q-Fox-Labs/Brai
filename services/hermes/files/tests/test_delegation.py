@@ -4,7 +4,6 @@ import asyncio
 import contextlib
 import json
 from pathlib import Path
-import re
 import sqlite3
 import sys
 import tempfile
@@ -13,6 +12,9 @@ import time
 import types
 import unittest
 from unittest.mock import patch
+
+
+PATCH = Path(__file__).parents[1] / "native.patch"
 
 
 class CompletionTests(unittest.TestCase):
@@ -29,12 +31,24 @@ class CompletionTests(unittest.TestCase):
                 with db: yield db
             finally: db.close()
         self.transaction = transaction
-        source = (Path(__file__).parents[1] / 'native.patch').read_text()
+        source = PATCH.read_text()
         added = '\n'.join(line[1:] for line in source.splitlines() if line.startswith('+') and not line.startswith('+++'))
-        start = added.index('def _context_was_persisted(')
+        start = added.index('    @staticmethod\n    def _delegation_context_persisted(')
+        end = added.index('            self._ledger_write(write)', start) + len('            self._ledger_write(write)')
+        scope = dict(DelegationId=str, _json_object=lambda value: json.loads(value or '{}'),
+                     time=time, translated=contextlib.nullcontext)
+        exec(compile('class Repository:\n' + added[start:end], '<delegation-repository>', 'exec'), scope)
+        repository = scope['Repository']()
+
+        def query(operation):
+            with transaction() as conn:
+                return operation(conn)
+
+        repository._ledger_read = repository._ledger_write = query
+        store = lambda: contextlib.nullcontext(types.SimpleNamespace(coordination=repository))
+        start = added.index('def context_completion_consumed(')
         end = added.index('    return bool(fresh)', start) + len('    return bool(fresh)')
-        scope = dict(_DB_LOCK=threading.Lock(), _transaction=transaction,
-                     _json_object=lambda value: json.loads(value or '{}'), time=time)
+        scope.update(_DB_LOCK=threading.Lock(), _ledger=store, _ledger_reader=store, _ledger_exists=lambda: True)
         exec(compile(added[start:end], '<native-delegation>', 'exec'), scope)
         self.consume = scope['consume_completed_context']
         self.consumed = scope['context_completion_consumed']
@@ -43,7 +57,8 @@ class CompletionTests(unittest.TestCase):
         self.messages = []
         self.ports = patch.dict(sys.modules, {
             'agent.message_metadata': types.SimpleNamespace(append_message=lambda rows,row: rows.append(row)),
-            'tools.process_registry_notifications': types.SimpleNamespace(_format_async_delegation=lambda event: json.dumps(event))})
+            'agent.runtime_session_store': types.SimpleNamespace(is_worker_process=lambda: False),
+            'agent.completion_notices.rendering': types.SimpleNamespace(_format_async_delegation=lambda event: json.dumps(event))})
         self.ports.start()
     def tearDown(self):
         self.ports.stop()
@@ -88,7 +103,7 @@ class CompletionTests(unittest.TestCase):
         self.assertTrue(self.consumed('second'))
 
     def test_early_failure_never_acknowledges_a_terminal_sibling(self):
-        source = (Path(__file__).parents[1] / 'native.patch').read_text()
+        source = PATCH.read_text()
         fragment = source.split('     async def _deliver_async_delegation_group_scoped', 1)[1].split('         from gateway.run', 1)[0]
         added = '\n'.join(line[1:] for line in fragment.splitlines() if line.startswith('+'))
         scope = {}
@@ -99,11 +114,11 @@ class CompletionTests(unittest.TestCase):
         self.assertTrue(asyncio.run(scope['filter_group']([early])))
 
     def test_coalesced_notification_retains_new_sibling_and_suppresses_handled_batch(self):
-        source = (Path(__file__).parents[1] / 'native.patch').read_text()
-        fragment = source.split('--- a/gateway/run_notifications.py', 1)[1]
+        source = PATCH.read_text()
+        fragment = source.split('        from gateway.wake import WakeNotAccepted, adapter_supports_push, admit_internal_event', 1)[1]
         fragment = fragment.split('         source = await asyncio.to_thread', 1)[0]
         added = '\n'.join(line[1:] for line in fragment.splitlines() if line.startswith('+') and not line.startswith('+++'))
-        scope = {}
+        scope = {'asyncio': asyncio}
         exec('async def decision(evt):\n' + added + '\n        return False', scope)
         self.add('handled');self.assertTrue(self.run_gate())
         self.add('new')

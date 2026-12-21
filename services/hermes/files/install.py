@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
-PIN = '517b5e10febd619ce30bb22580e29b160266eb43'
+PIN = 'a6a705983d77be85fa50121eb5f7768f4f6c321d'
 
 
 def require(value, code):

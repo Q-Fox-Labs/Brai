@@ -109,30 +109,25 @@
 
 ## Native Hermes
 
-Ниже перечислен базовый набор Telegram платформы закреплённого движка `517b5e10febd619ce30bb22580e29b160266eb43` (`toolsets.py`, `_HERMES_CORE_TOOLS`) и owner-bound MemOS provider. Это инвентаризация исходников движка, а не подтверждение запущенного экземпляра. Platform/toolset, provider и действующая изоляция могут дополнительно сужать набор. Опциональные desktop/другие каналы и произвольные внешние плагины не являются базовой поставкой Telegram Brai.
+Ниже перечислен базовый набор Telegram платформы закреплённого движка `a6a705983d77be85fa50121eb5f7768f4f6c321d` (`tools/toolsets.py`) и owner-bound MemOS provider. Это инвентаризация исходников движка, а не подтверждение запущенного экземпляра. Platform/toolset, provider и действующая изоляция могут дополнительно сужать набор. Опциональные desktop/другие каналы и произвольные внешние плагины не являются базовой поставкой Telegram Brai.
 
 Для creator, admin и user доступен зарегистрированный native-каталог. Перед каждым вызовом проверяются роль и поколение доступа. Для guest доступны только имена из `guestNative` в `tool-policy.json`. Они разрешают операции MemOS, поиск `web_search`, ограниченные действия в публичном браузере, генерацию изображений и синтез речи. Терминал, исполнение кода, произвольные пути к файлам, расписания, навыки и помощники недоступны гостю, в том числе при прямом вызове. Приглашение, `USER.md`, `SOUL.md` и личные настройки не расширяют этот список.
 
 | Имя | creator | admin | user | guest |
 | --- | --- | --- | --- | --- |
-| `browser_back` | Да | Да | Да | Да, ограниченные аргументы |
+| `browser_back` | Через browser_exec | Через browser_exec | Через browser_exec | Да, ограниченные аргументы |
 | `browser_cdp` | Да | Да | Да | Нет |
-| `browser_click` | Да | Да | Да | Да, ограниченные аргументы |
-| `browser_console` | Да | Да | Да | Нет |
+| `browser_click` | Через browser_exec | Через browser_exec | Через browser_exec | Да, ограниченные аргументы |
 | `browser_dialog` | Да | Да | Да | Да, ограниченные аргументы |
 | `browser_exec` | Да | Да | Да | Нет |
-| `browser_get_images` | Да | Да | Да | Да, ограниченные аргументы |
-| `browser_navigate` | Да | Да | Да | Да, ограниченные аргументы |
-| `browser_press` | Да | Да | Да | Да, ограниченные аргументы |
-| `browser_scroll` | Да | Да | Да | Да, ограниченные аргументы |
-| `browser_snapshot` | Да | Да | Да | Да, ограниченные аргументы |
-| `browser_type` | Да | Да | Да | Да, ограниченные аргументы |
-| `browser_vault_enter_code` | Да | Да | Да | Нет |
-| `browser_vault_fill` | Да | Да | Да | Нет |
-| `browser_vault_list` | Да | Да | Да | Нет |
-| `browser_vault_save_login` | Да | Да | Да | Нет |
-| `browser_vault_unlock` | Да | Да | Да | Нет |
-| `browser_vision` | Да | Да | Да | Да, ограниченные аргументы |
+| `browser_get_images` | Через browser_exec | Через browser_exec | Через browser_exec | Да, ограниченные аргументы |
+| `browser_navigate` | Через browser_exec | Через browser_exec | Через browser_exec | Да, ограниченные аргументы |
+| `browser_press` | Через browser_exec | Через browser_exec | Через browser_exec | Да, ограниченные аргументы |
+| `browser_scroll` | Через browser_exec | Через browser_exec | Через browser_exec | Да, ограниченные аргументы |
+| `browser_snapshot` | Через browser_exec | Через browser_exec | Через browser_exec | Да, ограниченные аргументы |
+| `browser_type` | Через browser_exec | Через browser_exec | Через browser_exec | Да, ограниченные аргументы |
+| `browser_vault` | Да | Да | Да | Нет |
+| `browser_vision` | Через browser_exec | Через browser_exec | Через browser_exec | Да, ограниченные аргументы |
 | `clarify` | Да | Да | Да | Нет |
 | `computer_use` | Вне DEV | Вне DEV | Вне DEV | Нет |
 | `cronjob_manage` | Да | Да | Да | Нет |

@@ -5,7 +5,6 @@ import ast
 import contextlib
 import importlib.util
 import os
-import re
 from pathlib import Path
 import shlex
 import sys
@@ -174,14 +173,7 @@ class KanbanParserRussianTests(unittest.TestCase):
         self.assertNotIn('SECRET', output.getvalue())
 
     def test_user_context_is_russian_and_worker_context_remains_english(self):
-        import __future__
-        import json
-        tree = ast.parse((self.root / 'hermes_cli/kanban_db.py').read_text())
-        names = {'build_worker_context', '_ctx_cap', '_ctx_age_ru', '_ctx_stamp', '_ctx_metadata_line',
-                 '_ctx_tail', '_ctx_header', '_ctx_attachments', '_ctx_prior_attempts',
-                 '_ctx_parent_results', '_ctx_role_history', '_ctx_comments'}
-        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
-        self.assertEqual({n.name for n in nodes}, names)
+        from hermes_cli import kanban_db, kanban_db_context
         task = SimpleNamespace(id='t_12', title='Отчёт', assignee='Мария', status='running', tenant=None,
                                workspace_kind='scratch', workspace_path='/tmp/work', max_runtime_seconds=None,
                                branch_name=None, body='User content in English')
@@ -193,19 +185,16 @@ class KanbanParserRussianTests(unittest.TestCase):
             def fetchall(self): return []
         class Connection:
             def execute(self, *args): return Rows()
-        scope = {'_CTX_MAX_FIELD_BYTES': 1000, '_CTX_MAX_BODY_BYTES': 1000, '_CTX_MAX_COMMENT_BYTES': 1000,
-                 '_CTX_MAX_PRIOR_ATTEMPTS': 3, '_CTX_MAX_COMMENTS': 3, 'json': json, 'os': os,
-                 'time': SimpleNamespace(time=lambda: 120, strftime=lambda *args: 'дата', localtime=lambda ts: ts),
-                 '_relative_age': lambda ts, now: '3h ago', '_first_line': lambda text, limit: text,
-                 'get_task': lambda conn, tid: task, 'list_runs': lambda conn, tid: [run],
-                 'list_attachments': lambda conn, tid: [attachment], 'list_comments': lambda conn, tid: [comment]}
-        exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), 'kanban_db.py', 'exec',
-                     flags=__future__.annotations.compiler_flag), scope)
+        clock = SimpleNamespace(time=lambda: 120, strftime=lambda *args: 'дата', localtime=lambda ts: ts)
         i18n = SimpleNamespace(_russian_gateway_error=lambda text: 'доступ отклонён')
         kanban_output = SimpleNamespace(_status_name=lambda status: {'running': 'в работе', 'crashed': 'прервана'}.get(status, status))
-        with patch.dict(sys.modules, {'agent.i18n': i18n, 'hermes_cli.kanban_output': kanban_output}):
-            user = scope['build_worker_context'](Connection(), 't_12', human_ru=True)
-            worker = scope['build_worker_context'](Connection(), 't_12')
+        with patch.dict(sys.modules, {'agent.i18n': i18n, 'hermes_cli.kanban_output': kanban_output}), \
+                patch.multiple(kanban_db, time=clock, get_task=lambda *args: task,
+                               list_runs=lambda *args: [run], list_attachments=lambda *args: [attachment],
+                               list_comments=lambda *args: [comment]), \
+                patch.multiple(kanban_db_context, time=clock, _relative_age=lambda ts, now: '3h ago'):
+            user = kanban_db.build_worker_context(Connection(), 't_12', human_ru=True)
+            worker = kanban_db.build_worker_context(Connection(), 't_12')
         for text in ('# Задача t_12', 'Исполнитель: Мария', 'Состояние: в работе', '## Описание',
                      '## Вложения', 'Рабочая папка: временная папка', '## Предыдущие попытки', 'причина ошибки_: доступ отклонён', '## Комментарии'):
             self.assertIn(text, user)

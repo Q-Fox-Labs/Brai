@@ -100,20 +100,24 @@ class FailureNoticeTest(unittest.TestCase):
             namespace = {'Optional': Optional, 'Any': Any, **(scope or {})}
             exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), '<candidate>', 'exec'), namespace)
             return types.SimpleNamespace(**namespace)
-        delivery_ledger = extract('gateway/delivery_ledger.py', {'RECOVERED_MARKER', 'RECONNECTED_MARKER', 'FLOOD_MARKER', '_claimed_row'})
+        from agent import turn_failure_copy
+        from gateway import delivery_ledger
+        from persistence.sqlite.gateway._delivery_ledger import _claimed_row
+
         session_stall = extract('gateway/session_stall.py', {'format_session_stall_notification'})
         chat_completion_wait_notice = extract('agent/chat_completion_wait_notice.py', {'_PHASE_TEXT', 'wait_notice_text'})
-        turn_failure_copy = extract('agent/turn_failure_copy.py', {'FAILED_TURN_NOTICE', 'PARTIAL_FAILED_TURN_NOTICE',
-            'FAILED_TURN_DISPLAY_KIND', 'untyped_failed_turn_display_kind'})
         for marker in (delivery_ledger.RECOVERED_MARKER, delivery_ledger.RECONNECTED_MARKER,
                        delivery_ledger.FLOOD_MARKER):
             self.assertRegex(marker, '[А-Яа-я]')
             self.assertNotIn('Recovered reply', marker)
         self.assertIn('возможно', delivery_ledger.RECOVERED_MARKER)
         self.assertIn('часть ответа', delivery_ledger.FLOOD_MARKER)
-        row = delivery_ledger._claimed_row('id', 'session', 'telegram', 'chat', None, 'ответ', 0, None,
-                                           needs_marker=True, runtime=True)
-        self.assertEqual(row['marker'], delivery_ledger.RECONNECTED_MARKER)
+        for runtime, flood, marker in ((True, False, delivery_ledger.RECONNECTED_MARKER),
+                                       (False, True, delivery_ledger.FLOOD_MARKER)):
+            claimed = _claimed_row('id', 'session', 'telegram', 'chat', None, 'ответ', 0, 'default',
+                                   needs_marker=True, runtime=runtime, flood=flood)
+            row = delivery_ledger._claimed_dict(claimed)
+            self.assertEqual(row['marker'], marker)
         self.assertIn('нет активности 3 мин', session_stall.format_session_stall_notification(180))
         self.assertNotIn('/stop', session_stall.format_session_stall_notification(180))
         for phase in chat_completion_wait_notice._PHASE_TEXT:
@@ -307,48 +311,26 @@ class FailureNoticeTest(unittest.TestCase):
 
     def test_failure_copy_and_subagent_notices_are_russian(self):
         import os
-        import re
-        from typing import Any, Optional
         candidate = os.environ.get('HERMES_TEST_CANDIDATE')
         if not candidate:
             self.skipTest('HERMES_TEST_CANDIDATE is required for native integration')
-        root = Path(candidate)
-        source = (root / 'agent/turn_failure_copy.py').read_text()
-        tree = ast.parse(source)
-        class Reason:
-            def __getattr__(self, name):
-                return types.SimpleNamespace(value=name)
-        scope = {'Any': Any, 'Optional': Optional, 'FailoverReason': Reason(),
-                 'display_hermes_home': lambda: '/tmp/hermes'}
-        names = {'_NEXT_STEPS_RETRY', '_EXHAUSTED_LEADS', '_EXHAUSTED_DEFAULT_LEAD',
-                 '_EXHAUSTED_FIRST_ATTEMPT_LEADS', '_FAILURE_CODE_COPY', '_ONE_OFF_COPY',
-                 '_SITE_COPY', '_NEXT_STEPS_LOOP', '_Defaults', 'exhausted_copy', 'site_copy',
-                 'FAILURE_CAUSE_GLOSS', 'failure_cause_gloss'}
-        nodes = [n for n in tree.body if
-                 isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names or
-                 isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.target.id in names or
-                 isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in names for t in n.targets)]
-        exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), '<candidate>', 'exec'), scope)
-        result = scope['exhausted_copy']('rate_limit', label='example', attempts=3,
+        from agent import turn_failure_copy
+        from agent.subagents.progress import format_subagent_failure_line
+
+        result = turn_failure_copy.exhausted_copy('rate_limit', label='example', attempts=3,
                                          summary='SECRET original provider error', reset_seconds=8160)
         self.assertIn('3 попытках', result)
         self.assertIn('2 ч 16 мин.', result)
         self.assertIn('продолжай', result)
         self.assertNotIn('SECRET', result)
         self.assertNotIn('/retry', result)
-        for code in scope['_SITE_COPY']:
+        for code in turn_failure_copy._SITE_COPY:
             with self.subTest(code=code):
-                text = scope['site_copy'](code, model='model', label='service', attempts=3, limit=20, tokens=500, window=1000)
+                text = turn_failure_copy.site_copy(code, model='model', label='service', attempts=3, limit=20, tokens=500, window=1000)
                 self.assertRegex(text, '[А-Яа-я]')
                 self.assertNotRegex(text, r'/retry|/model|/new')
-        delegate = ast.parse((root / 'tools/delegate_tool_progress.py').read_text())
-        functions = [n for n in delegate.body if isinstance(n, ast.FunctionDef)
-                     and n.name in {'_format_duration', 'format_subagent_failure_line'}]
-        exec(compile(ast.fix_missing_locations(ast.Module(body=functions, type_ignores=[])), '<candidate>', 'exec'), scope)
-        module = types.SimpleNamespace(failure_cause_gloss=scope['failure_cause_gloss'])
-        with patch.dict('sys.modules', {'agent.turn_failure_copy': module}):
-            notice = scope['format_subagent_failure_line']('проверка', 'failed',
-                error='SECRET raw exception', duration_seconds=13, failure_reason='rate_limit')
+        notice = format_subagent_failure_line('проверка', 'failed',
+            error='SECRET raw exception', duration_seconds=13, failure_reason='rate_limit')
         self.assertIn('13 сек.', notice)
         self.assertIn('сервис ИИ временно ограничил доступ', notice)
         self.assertNotIn('SECRET', notice)
@@ -356,7 +338,7 @@ class FailureNoticeTest(unittest.TestCase):
 
     def test_billing_free_access_and_timeout_copy_are_localized(self):
         import os
-        from typing import Any, Optional
+        from typing import Optional
         candidate = os.environ.get('HERMES_TEST_CANDIDATE')
         if not candidate:
             self.skipTest('HERMES_TEST_CANDIDATE is required for native integration')
@@ -378,11 +360,10 @@ class FailureNoticeTest(unittest.TestCase):
         self.assertIn('фильтр безопасности', uncertain)
         self.assertNotIn('SECRET', scope['_billing_terminal_label']('SECRET error', False))
         self.assertNotIn('/model', confirmed + uncertain)
-        scope = {'Any': Any, 'GUEST_MODEL': 'free-model'}
-        functions('hermes_cli/anon_auth.py', {'welcome_refusal_copy'}, scope)
+        from hermes_cli.anon_auth import welcome_refusal_copy
         for reason in ('model_not_free', 'feature_not_free', 'at_capacity', 'admission_closed', 'rate_limited'):
             with self.subTest(reason=reason):
-                text = scope['welcome_refusal_copy']({'reason': reason, 'retry_after': 30}, model='example')
+                text = welcome_refusal_copy({'reason': reason, 'retry_after': 30}, model='example')
                 self.assertRegex(text, '[А-Яа-я]')
                 self.assertNotIn('/login', text)
         scope = {'Optional': Optional}
@@ -467,18 +448,12 @@ class FailureNoticeTest(unittest.TestCase):
         self.assertIn('model-b', text)
         self.assertIn('недоступен', text)
         self.assertIn('резервную модель', text)
-        tree = ast.parse((root / 'agent/chat_completion_helpers.py').read_text())
-        class Reason:
-            def __getattr__(self, name):
-                return name
-        nodes = [n for n in tree.body if isinstance(n, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == '_FALLBACK_REASON_LABELS' for t in n.targets)
-            or isinstance(n, ast.FunctionDef) and n.name == '_fallback_reason_text']
-        scope = {'FailoverReason': Reason()}
-        exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), '<candidate>', 'exec'), scope)
-        self.assertEqual(scope['_fallback_reason_text']('rate_limit'), 'временное ограничение запросов')
-        self.assertEqual(scope['_fallback_reason_text']('auth'), 'ошибка авторизации')
-        self.assertEqual(scope['_fallback_reason_text']('unexpected'), 'ошибка сервиса')
+        from agent.error_classifier import FailoverReason
+        from agent.fallback_notice import fallback_reason_text
+
+        self.assertEqual(fallback_reason_text(FailoverReason.rate_limit), 'временное ограничение запросов')
+        self.assertEqual(fallback_reason_text(FailoverReason.auth), 'ошибка авторизации')
+        self.assertEqual(fallback_reason_text(None), 'ошибка сервиса')
 
     def test_nous_access_messages_keep_distinct_causes(self):
         import os
@@ -536,58 +511,42 @@ class FailureNoticeTest(unittest.TestCase):
 
     def test_diagnostic_status_is_localized_without_rewriting_normal_text(self):
         import os
-        import re
-        from typing import Any, Optional
         candidate = os.environ.get('HERMES_TEST_CANDIDATE')
         if not candidate:
             self.skipTest('HERMES_TEST_CANDIDATE is required for native integration')
-        tree = ast.parse((Path(candidate) / 'gateway/run.py').read_text())
-        method = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
-                      and node.name == '_prepare_gateway_status_message')
-        class DiagnosticText(str):
-            pass
-        scope = {'Any': Any, 'Optional': Optional, 're': re, 'logger': logging.getLogger('notice-test'),
-                 '_gateway_surface_passes_raw_text': lambda platform: platform == 'api_server',
-                 '_redact_gateway_user_facing_secrets': lambda text: text.replace('SECRET', '[скрыто]'),
-                 '_TELEGRAM_NOISY_STATUS_RE': re.compile(r'never-matches'),
-                 '_COMPRESSION_PROGRESS_STATUS_RE': re.compile(r'Compacting context'),
-                 '_gateway_compression_progress_notices_enabled': lambda: True,
-                 '_looks_like_gateway_provider_error': lambda text: False}
-        exec(compile(ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[])), '<candidate>', 'exec'), scope)
-        prepare = scope['_prepare_gateway_status_message']
-        module = types.SimpleNamespace(DiagnosticText=DiagnosticText)
-        with patch.dict('sys.modules', {'gateway.warning_notifications': module}), self.assertLogs('notice-test', 'WARNING') as logs:
-            self.assertIn('Не удалось получить ответ', prepare('telegram', 'warn', DiagnosticText('Empty response from model SECRET')))
-            self.assertIn('причина неизвестна', prepare('telegram', 'warn', DiagnosticText('Billing unverified by provider')))
-            self.assertIn('причина неизвестна', prepare('telegram', 'warn', DiagnosticText('Billing unverified; possible content filter rejection')))
-            self.assertIn('$0.42', prepare('telegram', 'warn', DiagnosticText('Estimated cost of these attempts: ~$0.42')))
-            self.assertIn('Не удалось выполнить запрос', prepare('telegram', 'warn', DiagnosticText('A new unexpected diagnostic')))
-            self.assertIn('Не удалось получить ответ', prepare('telegram', 'warn', 'Empty response from model'))
-        self.assertNotIn('SECRET', ' '.join(logs.output))
-        with patch.dict('sys.modules', {'gateway.warning_notifications': module}):
+        from gateway import run
+        from gateway.warning_notifications import DiagnosticText, TerminalFailureText
+
+        prepare = run._prepare_gateway_status_message
+        with patch.object(run, '_redact_gateway_user_facing_secrets',
+                          side_effect=lambda text: text.replace('SECRET', '[скрыто]')):
+            with self.assertLogs(run.logger.name, 'WARNING') as logs:
+                self.assertIn('Не удалось получить ответ', prepare('telegram', 'warn', DiagnosticText('Empty response from model SECRET')))
+                self.assertIn('причина неизвестна', prepare('telegram', 'warn', DiagnosticText('Billing unverified by provider')))
+                self.assertIn('причина неизвестна', prepare('telegram', 'warn', DiagnosticText('Billing unverified; possible content filter rejection')))
+                self.assertIn('$0.42', prepare('telegram', 'warn', DiagnosticText('Estimated cost of these attempts: ~$0.42')))
+                self.assertIn('Не удалось выполнить запрос', prepare('telegram', 'warn', DiagnosticText('A new unexpected diagnostic')))
+                self.assertIn('Не удалось получить ответ', prepare('telegram', 'warn', 'Empty response from model'))
+            self.assertNotIn('SECRET', ' '.join(logs.output))
             self.assertEqual(prepare('telegram', 'interim', 'Hello, world'), 'Hello, world')
-            with self.assertLogs('notice-test', 'WARNING'):
+            with self.assertLogs(run.logger.name, 'WARNING'):
                 self.assertNotIn('Original diagnostic', prepare('api_server', 'warn', DiagnosticText('Original diagnostic')))
-        with patch.dict('sys.modules', {'gateway.warning_notifications': module}), self.assertLogs('notice-test', 'WARNING') as diagnostic:
-            self.assertEqual(prepare('telegram', 'warn', DiagnosticText('Ошибка сервиса OpenAI API')), '⚠️ Возникла неполадка.')
-            self.assertIsNone(prepare('telegram', 'lifecycle', DiagnosticText('Служебный запуск OpenAI API')))
-        self.assertIn('OpenAI API', ' '.join(diagnostic.output))
-        with patch.dict('sys.modules', {'gateway.warning_notifications': module}), self.assertLogs('notice-test', 'WARNING'):
+            with self.assertLogs(run.logger.name, 'WARNING') as diagnostic:
+                self.assertEqual(prepare('telegram', 'warn', DiagnosticText('Ошибка сервиса OpenAI API')), '⚠️ Возникла неполадка.')
+                self.assertIsNone(prepare('telegram', 'lifecycle', DiagnosticText('Служебный запуск OpenAI API')))
+            self.assertIn('OpenAI API', ' '.join(diagnostic.output))
             mixed = '⚠ Compression aborted: Бюджет повторов исчерпан. No messages were dropped.'
-            localized = prepare('telegram', 'warn', DiagnosticText(mixed))
-            self.assertIsNone(localized)
-        formatter = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
-                         and node.name == '_gateway_provider_error_reply')
-        exec(compile(ast.fix_missing_locations(ast.Module(body=[formatter], type_ignores=[])), '<candidate>', 'exec'), scope)
-        patterns = [n for n in tree.body if isinstance(n, ast.Assign)
-                    and getattr(n.targets[0], 'id', '') in ('_GATEWAY_AUTH_ERROR_RE', '_GATEWAY_RATE_LIMIT_RE')]
-        exec(compile(ast.Module(body=patterns, type_ignores=[]), '<candidate>', 'exec'), scope)
-        scope['_looks_like_gateway_provider_error'] = lambda text: True
-        with self.assertLogs('notice-test', 'WARNING') as diagnostic:
-            text = prepare('telegram', 'warn', DiagnosticText('Provider authentication failed: SECRET API key'))
-            quota = prepare('telegram', 'warn', DiagnosticText('Provider authentication failed: quota exhausted (429)'))
+            self.assertIsNone(prepare('telegram', 'warn', DiagnosticText(mixed)))
+
+            # The diagnostic is suppressed because the terminal reply carries the reason.
+            auth = 'Provider authentication failed: SECRET API key'
+            quota = 'Provider authentication failed: quota exhausted (429)'
+            self.assertIsNone(prepare('telegram', 'warn', TerminalFailureText(auth)))
+            with self.assertLogs(run.logger.name, 'WARNING') as diagnostic:
+                text = run._sanitize_gateway_final_response('telegram', auth)
+                quota_text = run._sanitize_gateway_final_response('telegram', quota)
         self.assertEqual(text, '⚠️ ' + self.notice.ACCESS_FAILURE)
-        self.assertNotIn('администратора', quota)
+        self.assertNotIn('администратора', quota_text)
         self.assertNotIn('SECRET', ' '.join(diagnostic.output))
         self.assertIn('Provider authentication failed', ' '.join(diagnostic.output))
 
@@ -810,94 +769,76 @@ class FailureNoticeTest(unittest.TestCase):
 
     def test_engine_marks_distinct_rejections_before_gateway(self):
         import os
-        import re
         candidate = os.environ.get('HERMES_TEST_CANDIDATE')
         if not candidate:
             self.skipTest('HERMES_TEST_CANDIDATE is required for overflow integration')
-        tree = ast.parse((Path(candidate) / 'agent/turn_overflow.py').read_text())
-        fn = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_recover_context_length')
-        fn.returns = None
-        for arg in fn.args.args + fn.args.kwonlyargs:
-            arg.annotation = None
-        scope = {'parse_available_output_tokens_from_error':lambda value:None,
-                 'is_output_cap_error':lambda value:True, 're':re}
-        exec(compile(ast.fix_missing_locations(ast.Module(body=[fn], type_ignores=[])), '<candidate>', 'exec'), scope)
-        agent = types.SimpleNamespace(context_compressor=types.SimpleNamespace(context_length=80000), log_prefix='')
-        state = types.SimpleNamespace(agent=agent, fail_turn=lambda message, **kwargs:kwargs)
-        result = scope['_recover_context_length'](state, None, 'output cap')
+        from agent import turn_overflow
+
+        agent = types.SimpleNamespace(context_compressor=types.SimpleNamespace(context_length=80000),
+                                      log_prefix='', base_url='http://127.0.0.1:1234',
+                                      provider='ollama', model='test-model', max_tokens=1000)
+        state = types.SimpleNamespace(agent=agent, fail_turn=lambda message, **kwargs: kwargs,
+                                      request_tokens=lambda: 23000)
+        with patch.object(turn_overflow, 'parse_available_output_tokens_from_error', return_value=None), \
+                patch.object(turn_overflow, 'is_output_cap_error', return_value=True):
+            result = turn_overflow._recover_context_length(state, None, 'output cap')
         self.assertEqual(result['brai_failure_kind'], 'output_cap_exceeded')
+        self.assertEqual(result['reason'], 'format_error')
+        self.assertFalse(result.get('compression_exhausted'))
         text = self.render('context_overflow', result=result)
         self.assertIn('попросить более короткий ответ', text)
         self.assertNotIn('/compress', text)
-        scope['is_output_cap_error'] = lambda value:False
-        scope['_adopt_provider_context_limit'] = lambda *args:None
-        scope['is_local_endpoint'] = lambda value:True
-        scope['_UNEXPLAINED_REJECTION_FRACTION'] = .75
-        scope['site_copy'] = lambda *args, **kwargs:'size error'
-        scope['FailoverReason'] = types.SimpleNamespace(server_error=types.SimpleNamespace(value='server_error'))
-        agent.base_url = 'http://127.0.0.1:1234'
-        agent.model = 'test-model'
-        agent.max_tokens = 1000
-        state.request_tokens = lambda:23000
-        result = scope['_recover_context_length'](state, None, 'context too large')
+        with patch.object(turn_overflow, '_adopt_provider_context_limit', return_value=None):
+            result = turn_overflow._recover_context_length(state, None, 'context too large')
         self.assertEqual(result['brai_failure_kind'], 'server_context_rejection')
         self.assertEqual(result['brai_request_tokens'], 24000)
         self.assertEqual(result['brai_context_window'], 80000)
+        self.assertTrue(result['retryable'])
 
     def test_original_error_is_separated_from_delivered_answer(self):
         import os
-        import sys
         candidate = os.environ.get('HERMES_TEST_CANDIDATE')
         if not candidate:
             self.skipTest('HERMES_TEST_CANDIDATE is required for recovery integration')
-        tree = ast.parse((Path(candidate) / 'agent/turn_recovery.py').read_text())
-        selected = [node for node in tree.body if isinstance(node, ast.FunctionDef)
-                    and node.name in {'_failed_turn_result', '_with_delivered_partial', 'nonretryable_client_error_result'}]
-        for node in selected:
-            node.returns = None
-            for arg in node.args.args + node.args.kwonlyargs:
-                arg.annotation = None
-        reasons = types.SimpleNamespace(content_policy_blocked='policy', billing='billing',
-            model_not_found='missing', upstream_blocked='blocked', ssl_cert_verification='tls')
-        scope = {'Optional':object, 'Any':object, 'FailoverReason':reasons, '_NONRETRYABLE_LABELS':{},
-                 'provider_label_for':lambda provider:'service', 'display_hermes_home':lambda:'/test',
-                 '_welcome_tier_guidance':lambda *a,**k:'',
-                 '_missing_vendor_prefix_suggestion':lambda *a:None, '_vlines':lambda *a:None,
-                 '_stamp_limit_reset':lambda *a:None, 'nonretryable_copy':lambda *a,**k:'original diagnostic',
-                 'logger':self.log}
-        exec(compile(ast.fix_missing_locations(ast.Module(body=selected, type_ignores=[])), '<candidate>', 'exec'), scope)
-        agent = types.SimpleNamespace(_flush_status_buffer=lambda:None, _summarize_api_error=lambda error:'summary',
-            _emit_diagnostic_status=lambda *args:None, verbose_logging=False, log_prefix='',
-            _persist_session=lambda *args:None)
-        from enum import Enum
-        class Reason(Enum):
-            format = 'format'
-        classified = types.SimpleNamespace(reason=Reason.format, is_auth=False, retryable=False)
-        modules = {'agent.conversation_loop':types.SimpleNamespace(_billing_failure_result=None, _content_policy_blocked_result=None)}
-        with patch.dict('sys.modules', modules):
-            result = scope['nonretryable_client_error_result'](agent, Exception('error'), classified,
+        from agent import conversation_loop, turn_recovery
+        from agent.error_classifier import FailoverReason
+
+        from hermes_cli.cli_chat_turn_mixin import _brai_unstreamed_error_response
+
+        history = [{'role': 'assistant', 'content': 'Предыдущий ответ'}]
+        agent = types.SimpleNamespace(_pre_turn_history=history, _current_turn_staged=None,
+            _flush_status_buffer=lambda: None,
+            _summarize_api_error=lambda error: 'summary', _emit_diagnostic_status=lambda *args: None,
+            verbose_logging=False, log_prefix='', _persist_session=lambda *args: None,
+            _vprint=lambda *args, **kwargs: None)
+
+        def failure(reason):
+            return turn_recovery.nonretryable_client_error_result(
+                agent, Exception('error'), types.SimpleNamespace(reason=reason, is_auth=False, retryable=False),
                 status_code=400, api_kwargs=None, api_messages=[], messages=[], conversation_history=[],
-                api_call_count=1, approx_tokens=0, provider='test', base_url='test', model='test',
-                delivered='Личная часть ответа')
+                api_call_count=1, approx_tokens=0, provider='test', base_url='https://example.invalid',
+                model='test', delivered='Личная часть ответа',
+            )
+
+        with patch.object(turn_recovery, 'nonretryable_copy', return_value='original diagnostic'), \
+                patch.object(turn_recovery, '_stamp_limit_reset'):
+            result = failure(FailoverReason.format_error)
         self.assertEqual(result['brai_original_error'], 'original diagnostic')
         self.assertEqual(result['brai_delivered_partial'], 'Личная часть ответа')
         self.assertNotIn('Личная часть ответа', result['brai_original_error'])
-        scope.update({'_print_nonretryable_auth_guidance': lambda *a, **kw: None,
-                      'CONTENT_POLICY_NEXT_STEPS': 'попробуйте изменить запрос',
-                      'content_policy_copy': lambda **kw: 'ошибка',})
-        modules['agent.conversation_loop'] = types.SimpleNamespace(
-            _billing_failure_result=lambda **kw: {'failed': True, 'final_response': 'ошибка'},
-            _content_policy_blocked_result=lambda *a, **kw: {'failed': True, 'final_response': 'ошибка'})
-        for reason in (reasons.content_policy_blocked, reasons.billing):
-            with patch.dict('sys.modules', modules):
-                blocked = scope['nonretryable_client_error_result'](agent, Exception('error'),
-                    types.SimpleNamespace(reason=reason, is_auth=False, retryable=False),
-                    status_code=400, api_kwargs=None, api_messages=[], messages=[], conversation_history=[],
-                    api_call_count=1, approx_tokens=0, provider='test', base_url='test', model='test',
-                    delivered='Личная часть ответа')
-            self.assertEqual(blocked['brai_delivered_partial'], 'Личная часть ответа')
-            self.assertTrue(blocked['final_response'].startswith('Личная часть ответа'))
-            self.assertTrue(blocked['brai_partial_in_final'])
+        cli_reply = _brai_unstreamed_error_response(result['final_response'], result, 'Личная часть ответа')
+        self.assertEqual(cli_reply, 'original diagnostic')
+        for reason in (FailoverReason.content_policy_blocked, FailoverReason.billing):
+            with self.subTest(reason=reason), \
+                    patch.object(turn_recovery, '_print_nonretryable_auth_guidance'), \
+                    patch.object(conversation_loop, '_usage_window_refusal', return_value=('', None, None)), \
+                    patch.object(conversation_loop, '_billing_failure_result', return_value={'failed': True, 'final_response': 'ошибка'}):
+                blocked = failure(reason)
+                self.assertEqual(blocked['brai_delivered_partial'], 'Личная часть ответа')
+                self.assertTrue(blocked['final_response'].startswith('Личная часть ответа'))
+                self.assertTrue(blocked['brai_partial_in_final'])
+                if reason is FailoverReason.content_policy_blocked:
+                    self.assertEqual(blocked['messages'], history)
 
     def test_tool_validation_distinguishes_incomplete_and_unknown_actions(self):
         import os
@@ -925,34 +866,30 @@ class FailureNoticeTest(unittest.TestCase):
         candidate = os.environ.get('HERMES_TEST_CANDIDATE')
         if not candidate:
             self.skipTest('HERMES_TEST_CANDIDATE is required for runner integration')
-        tree = ast.parse((Path(candidate) / 'gateway/run_turn_runner.py').read_text())
-        cls = next(node for node in tree.body if isinstance(node, ast.ClassDef)
-                   and any(isinstance(m, ast.FunctionDef) and m.name == '_run_conversation_with_approval' for m in node.body))
-        method = next(m for m in cls.body if isinstance(m, ast.FunctionDef) and m.name == '_run_conversation_with_approval')
-        scope = {'_accepts_keyword': lambda *args: False, 'suppress':contextlib.suppress}
-        exec(compile(ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[])), '<candidate>', 'exec'), scope)
-        source = types.SimpleNamespace(user_id='1', user_name='test', is_bot=False)
-        ctx = types.SimpleNamespace(session_key='s', message='hello', source=source, session_id='s',
-            title_user_message=None, persist_user_display_kind=None, persist_user_display_metadata=None,
-            moa_config=None, inbound_message_id=None, mute_notification_reply=False)
-        runner = types.SimpleNamespace(_ctx=ctx, _approval_notify_sync=lambda *args: None,
+        from gateway.config import Platform
+        from gateway.run_turn_runner import TurnRunner
+        from gateway.turn_context import TurnContext
+
+        source = types.SimpleNamespace(platform=Platform.TELEGRAM, user_id='1', user_name='test', is_bot=False)
+        ctx = TurnContext(session_key='s', message='hello', source=source, session_id='s')
+        runner = types.SimpleNamespace(_ctx=ctx, _approval_owner=None, _approval_notify_sync=lambda *args: None,
                                        _native_image_run_message=lambda: 'hello')
         agent = types.SimpleNamespace(provider='ollama', base_url='http://localhost:1234')
+
         def run(*args, **kwargs):
             agent.provider, agent.base_url = 'openai-codex', 'https://chatgpt.com/backend-api/codex'
-            return {'failed':True, 'failure_reason':'server_error'}
+            return {'failed': True, 'failure_reason': 'server_error'}
+
         agent.run_conversation = run
-        modules = {
-            'gateway.run': types.SimpleNamespace(_wrap_current_message_with_observed_context=lambda text, context: text),
-            'tools.approval': types.SimpleNamespace(register_gateway_notify=lambda *args: None, unregister_gateway_notify=lambda *args: None),
-            'tools.approval_context': types.SimpleNamespace(set_current_session_key=lambda value: None, reset_current_session_key=lambda value: None),
-            'tools.approval_conversation': types.SimpleNamespace(turn_scope=None, enabled=lambda: False, resume_note=None, gateway_generation=None),
-            'agent.notification_presentation': types.SimpleNamespace(notification_turn=lambda *args, **kwargs: contextlib.nullcontext()),
-            'brai_files': types.SimpleNamespace(inbound_handoff=lambda *args, **kwargs: contextlib.nullcontext()),
-            'gateway.russian_failure_notice': self.notice,
-        }
-        with patch.dict(sys.modules, modules):
-            result = scope['_run_conversation_with_approval'](runner, agent, [], None, None, None)
+        files = types.ModuleType('brai_files')
+        files.inbound_handoff = lambda *args, **kwargs: contextlib.nullcontext()
+        consent = types.ModuleType('tools.approval_conversation')
+        consent.enabled = lambda: False
+        consent.gateway_generation = consent.resume_note = consent.session_database = consent.turn_scope = None
+        with patch.dict(sys.modules, {'brai_files': files, 'tools.approval_conversation': consent}), \
+                patch('gateway.session_onboarding.arm_onboarding_turn', return_value=None), \
+                patch('agent.notification_presentation.notification_turn', return_value=contextlib.nullcontext()):
+            result = TurnRunner._run_conversation_with_approval(runner, agent, [], None, None, None)
         self.assertEqual(result['brai_connection_kind'], 'external')
         self.assertNotIn('Сторонний сервис ИИ', self.render('server_error', result=result))
 
@@ -974,8 +911,11 @@ class FailureNoticeTest(unittest.TestCase):
                   'brai_http_status':503, 'brai_attempts':3, 'brai_error_provider':'test',
                   'brai_error_model':'test-model', 'brai_request_tokens':24000, 'brai_context_window':80000,
                   'compaction_disabled':True, 'failure_retryable':False}
-        scope = {'result':result, 'ctx':types.SimpleNamespace(tools_holder=[[]]),
-                 'history_offset':0, 'compacted_in_place':False, 'effective_session_id':'s', 'usage':{}}
+        from gateway.run_turn_runner import _FAILURE_DESCRIPTOR_KEYS
+
+        scope = {'result':result, 'ctx':types.SimpleNamespace(tools_holder=[[]], session_id='s'),
+                 'history_offset':0, 'compacted_in_place':False, 'effective_session_id':'s', 'usage':{},
+                 'persisted_turn': None, '_FAILURE_DESCRIPTOR_KEYS': _FAILURE_DESCRIPTOR_KEYS}
         exec(compile(ast.fix_missing_locations(ast.Module(body=[common], type_ignores=[])), '<candidate>', 'exec'), scope)
         output = scope['common']
         for key in ('brai_connection_kind', 'brai_subscription_limit', 'brai_delivered_partial', 'brai_partial_already_delivered', 'brai_failure_kind',
@@ -1098,32 +1038,23 @@ class FailureNoticeTest(unittest.TestCase):
 
 class DeliveryTest(unittest.IsolatedAsyncioTestCase):
     async def test_recovered_reply_is_russian_at_delivery_boundary(self):
-        import asyncio
-        import contextlib
         import os
         from unittest.mock import AsyncMock
         candidate = os.environ.get('HERMES_TEST_CANDIDATE')
         if not candidate:
             self.skipTest('HERMES_TEST_CANDIDATE is required for delivery integration')
-        root = Path(candidate)
-        ledger = ast.parse((root / 'gateway/delivery_ledger.py').read_text())
-        marker = next(node.value.value for node in ledger.body if isinstance(node, ast.Assign)
-                      and any(isinstance(t, ast.Name) and t.id == 'RECOVERED_MARKER' for t in node.targets))
-        tree = ast.parse((root / 'gateway/run_startup.py').read_text())
-        method = next(node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)
-                      and node.name == '_redeliver_claimed_obligations')
-        scope = {'asyncio': asyncio, 'os': os, 'logging': logging, 'logger': logging.getLogger('notice-test'),
-                 '_log_suppressed': lambda *args, **kwargs: contextlib.nullcontext()}
-        exec(compile(ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[])), '<candidate>', 'exec'), scope)
+        from gateway import run_startup
+        from gateway.run_startup import GatewayStartupMixin
+
         adapter = types.SimpleNamespace(send=AsyncMock(return_value=types.SimpleNamespace(success=True)))
-        runner = types.SimpleNamespace(_obligation_adapter=AsyncMock(return_value=adapter),
-                                       _arm_flood_timers_for_waiting_rows=AsyncMock())
+        runner = types.SimpleNamespace(_arm_flood_timers_for_waiting_rows=AsyncMock())
         row = {'content': 'Ответ пользователя', 'needs_marker': True, 'chat_id': '1', 'thread_id': None,
                'obligation_id': 'id', 'platform': 'telegram', 'attempts': 1}
-        ledger_module = types.SimpleNamespace(RECOVERED_MARKER=marker, mark_delivered=lambda value: None,
-                                               mark_failed=lambda *args: None)
-        with patch.dict('sys.modules', {'gateway.delivery_ledger': ledger_module}):
-            self.assertEqual(await scope['_redeliver_claimed_obligations'](runner, [row]), 1)
+        with patch.dict(os.environ, {'BRAI_IDENTITY_MODE': 'worker'}), \
+                patch.object(run_startup, 'resolve_obligation_adapter', AsyncMock(return_value=adapter)), \
+                patch.object(run_startup, 'record_delivered', AsyncMock()) as recorded:
+            self.assertEqual(await GatewayStartupMixin._redeliver_claimed_obligations(runner, [row]), 1)
+        recorded.assert_awaited_once_with('id')
         content = adapter.send.await_args.kwargs['content']
         self.assertIn('возможно, вы уже получили этот ответ', content)
         self.assertTrue(content.endswith('Ответ пользователя'))
@@ -1181,101 +1112,96 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         candidate = os.environ.get('HERMES_TEST_CANDIDATE')
         if not candidate:
             self.skipTest('HERMES_TEST_CANDIDATE is required for background delivery')
-        tree = ast.parse((Path(candidate) / 'gateway/run_turn.py').read_text())
-        method = next(node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)
-                      and node.name == '_run_background_task_inner')
-        scope = {'logger': logging.getLogger('notice-test'),
-                 '_telegram_failure_explanation': gateway_function()}
-        exec(compile(ast.Module(body=[method], type_ignores=[]), '<candidate>', 'exec',
-                     flags=__import__('__future__').annotations.compiler_flag), scope)
-        run = Mock()
-        run._redact_gateway_user_facing_secrets.side_effect = lambda value: value
-        run._sanitize_gateway_final_response.side_effect = lambda platform, value: value
-        classifier = Mock()
-        classifier.build_error_surface_from_result.return_value = {'code': 'auth'}
-        source = types.SimpleNamespace(chat_id='42', platform='telegram')
+        from gateway.config import Platform
+        from gateway.run_background import GatewayBackgroundMixin
+
+        source = types.SimpleNamespace(chat_id='42', platform=Platform.TELEGRAM, user_id='1',
+            user_id_alt=None, user_name='test', chat_name='test', chat_type='dm', thread_id=None)
         runner, adapter = Mock(), AsyncMock()
         runner._delivery_adapter_for.return_value = adapter
         runner._resolve_session_agent_runtime.return_value = ('model', {'api_key': 'fixture'})
         runner._resolve_turn_toolsets.return_value = ([], [])
+        runner._resolve_turn_agent_config.return_value = {'model': 'model', 'runtime': {}}
+        runner._provider_routing = {}
+        fake_agent = Mock(provider='openai-codex', base_url='https://chatgpt.com/backend-api/codex')
+        run_agent = types.ModuleType('run_agent')
+        run_agent.AIAgent = Mock(return_value=fake_agent)
+
+        async def run_in_executor(callback):
+            return callback()
+
+        runner._run_in_executor_with_context = run_in_executor
         for result, expected in (
             ({'interrupted': True, 'final_response': 'Operation interrupted: retrying API call after error (retry 2/3).'}, 'прервалась'),
-            ({'failed': True, 'error': 'Unauthorized', 'final_response': 'SECRET'}, 'без доступа к модели'),
+            ({'failed': True, 'failure_reason': 'auth', 'error': 'Unauthorized', 'final_response': 'SECRET'}, 'без доступа к модели'),
         ):
             adapter.reset_mock()
-            runner._run_in_executor_with_context = AsyncMock(return_value=result)
-            with patch.dict('sys.modules', {'gateway.run': run, 'run_agent': Mock(),
-                                            'gateway.russian_failure_notice': notice_module(),
-                                            'agent.error_surface': classifier}):
-                await scope['_run_background_task_inner'](runner, 'task', source, 'task-id')
+            fake_agent.run_conversation.return_value = result
+            with patch.dict('sys.modules', {'run_agent': run_agent}), \
+                    patch('gateway.run._load_gateway_config', return_value={}), \
+                    patch('gateway.session_context.engage_session_context'), \
+                    patch('gateway.session_context.declare_stateless_channel'):
+                await GatewayBackgroundMixin._run_background_task_inner(runner, 'task', source, 'task-id')
             adapter.send.assert_awaited_once()
             text = adapter.send.await_args.kwargs['content']
             self.assertIn(expected, text)
             self.assertNotRegex(text, '✅|выполнена|[a-zA-Z]')
 
     async def test_failure_is_translated_before_voice_and_final_delivery(self):
-        import contextlib
         from unittest.mock import AsyncMock
         import os
         candidate = os.environ.get('HERMES_TEST_CANDIDATE')
         if not candidate:
             self.skipTest('HERMES_TEST_CANDIDATE is required for delivery integration')
-        tree = ast.parse((Path(candidate) / 'gateway/run_turn.py').read_text())
-        cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'GatewayTurnMixin')
-        method = next(node for node in cls.body if isinstance(node, ast.AsyncFunctionDef)
-                      and node.name == '_hmwa_deliver_turn_response')
-        module = notice_module()
-        fake_run = types.SimpleNamespace(_gateway_platform_value=lambda value: value,
-            _redact_gateway_user_facing_secrets=lambda value: value,
-            _sanitize_gateway_final_response=lambda platform, value: value)
-        classifier = types.SimpleNamespace(build_error_surface_from_result=lambda result: {'code':result['failure_reason']},
-            build_error_surface_from_exception=lambda error: None)
-        wrapper = gateway_function()
-        scope = {'diagnostic_wake_muted': lambda event: False, 'suppress':contextlib.suppress,
-                 'logger':logging.getLogger('notice-test'), '_telegram_failure_explanation':wrapper}
-        exec(compile(ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[])), '<candidate>', 'exec'), scope)
-        runner = types.SimpleNamespace(_delivery_adapter_for=lambda source: None,
-            _should_send_voice_reply=lambda *args, **kwargs: True, _send_voice_reply=AsyncMock(),
-            _hmwa_failed_turn_notice=lambda result: 'partial')
-        result = {'failed':True, 'failure_reason':'auth', 'error':'rejected', 'already_sent':False}
-        with patch.dict('sys.modules', {'gateway.run':fake_run, 'gateway.russian_failure_notice':module,
-                                        'agent.error_surface':classifier}), self.assertLogs('notice-test', 'WARNING'):
-            reply = await scope['_hmwa_deliver_turn_response'](runner, object(), types.SimpleNamespace(platform='telegram'),
-                types.SimpleNamespace(session_id='x'), 's', 1, result, [], 'ChatGPT hermes setup', '', False)
+        from gateway.config import Platform
+        from gateway.run_turn import GatewayTurnMixin
+        from gateway.run_turn_persistence import GatewayTurnPersistenceMixin
+        from gateway.russian_failure_notice import localize_interruption
+
+        class Runner(GatewayTurnPersistenceMixin):
+            _send_voice_reply = AsyncMock()
+            _run_agent_edit_streamed_message = AsyncMock()
+
+            def _delivery_adapter_for(self, source):
+                return None
+
+            def _voice_realtime_controller_for_event(self, event):
+                return None
+
+            def _should_send_voice_reply(self, *args, **kwargs):
+                return True
+
+        runner = Runner()
+        source = types.SimpleNamespace(platform=Platform.TELEGRAM)
+        entry = types.SimpleNamespace(session_id='x')
+
+        async def run_delivery(result, text):
+            return await runner._hmwa_deliver_turn_response(object(), source, entry, 's', 1, result, [], text, '', False)
+
+        result = {'failed': True, 'failure_reason': 'auth', 'error': 'rejected', 'already_sent': False}
+        with self.assertLogs('gateway.run', 'WARNING'):
+            reply = await run_delivery(result, 'ChatGPT hermes setup')
         self.assertIn('без доступа к модели', reply)
         self.assertNotIn('ChatGPT', reply)
         runner._send_voice_reply.assert_awaited_once_with(unittest.mock.ANY, reply)
         runner._send_voice_reply.reset_mock()
-        with patch.dict('sys.modules', {'gateway.run':fake_run, 'gateway.russian_failure_notice':module,
-                                        'agent.error_surface':classifier}):
-            duplicate = await scope['_hmwa_deliver_turn_response'](runner, object(), types.SimpleNamespace(platform='telegram'),
-                types.SimpleNamespace(session_id='x'), 's', 1, {**result, '_brai_failure_notice_delivered': True},
-                [], 'previously delivered', '', False)
+        duplicate = await run_delivery({**result, '_brai_failure_notice_delivered': True}, 'previously delivered')
         self.assertIsNone(duplicate)
         runner._send_voice_reply.assert_not_awaited()
 
-        mark = next(node for node in cls.body if isinstance(node, ast.AsyncFunctionDef)
-                    and node.name == '_run_agent_mark_streamed_delivery')
-        exec(compile(ast.Module(body=[mark], type_ignores=[]), '<candidate>', 'exec',
-                     flags=__import__('__future__').annotations.compiler_flag), scope)
-        runner._run_agent_edit_streamed_message = AsyncMock()
-        runner._run_agent_stream_confirmed_final_delivery = lambda *a, **kw: False
         stream = types.SimpleNamespace(final_content_delivered=True, delivered_final_matches=lambda text: False,
                                        adapter=object(), message_id='71')
-        ctx = types.SimpleNamespace(stream_consumer_holder=[stream], source=object(), session_key='s')
+        ctx = types.SimpleNamespace(stream_consumer_holder=[stream], source=source, session_key='s')
 
         async def deliver(text, **flags):
             flags['final_response'] = text
-            module.localize_interruption(flags)
+            localize_interruption(flags)
             if flags.get('brai_interruption_notice'):
-                await scope['_run_agent_mark_streamed_delivery'](runner, flags, ctx)
+                await GatewayTurnMixin._run_agent_mark_streamed_delivery(runner, flags, ctx)
                 runner._run_agent_edit_streamed_message.assert_not_awaited()
                 self.assertFalse(flags.get('already_sent'))
-            text = flags['final_response']
             runner._send_voice_reply.reset_mock()
-            answer = await scope['_hmwa_deliver_turn_response'](
-                runner, object(), types.SimpleNamespace(platform='telegram'),
-                types.SimpleNamespace(session_id='x'), 's', 1, flags, [], text, '', False)
+            answer = await run_delivery(flags, flags['final_response'])
             runner._send_voice_reply.assert_awaited_once_with(unittest.mock.ANY, answer)
             return answer
 

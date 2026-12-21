@@ -9,7 +9,6 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,6 +24,7 @@ from identity.ingress import Bridge
 from identity.ipc import RpcError
 from identity.scope import delivery_scope
 from identity import telegram_runtime as runtime
+from native_engine import native_module
 from files import native
 from files.tests.test_files import Backend
 
@@ -55,32 +55,9 @@ class LongReplyTests(unittest.TestCase):
 
 
 class PersonalRichDeliveryTests(unittest.IsolatedAsyncioTestCase):
-    @classmethod
-    def setUpClass(cls):
-        """Применить именно отправляемый patch к закреплённой fixture-копии native adapter."""
-        cls.temp = tempfile.TemporaryDirectory()
-        root = Path(cls.temp.name)
-        fixture = Path(__file__).parent / 'fixtures/ordinary_release/plugins/platforms/telegram/adapter.py'
-        target = root / 'plugins/platforms/telegram/adapter.py'
-        target.parent.mkdir(parents=True)
-        shutil.copyfile(fixture, target)
-        patch_text = (Path(__file__).resolve().parents[1] / 'native.patch').read_text()
-        marker = '\n--- a/plugins/platforms/telegram/adapter.py\n+++ b/plugins/platforms/telegram/adapter.py\n'
-        delta = marker.lstrip('\n') + patch_text.rsplit(marker, 1)[1]
-        subprocess.run(['git', 'apply', '--include=plugins/platforms/telegram/adapter.py', '-'],
-                       cwd=root, input=delta, text=True, check=True, capture_output=True)
-        tree = ast.parse(target.read_text())
-        method = next(node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)
-                      and node.name == '_send_text_locked')
-        module = ast.Module(body=[ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0), method], type_ignores=[])
-        scope = {'os': os, 'asyncio': asyncio, 'SendResult': NS,
-                 'utf16_len': lambda text: len(text.encode('utf-16-le')) // 2}
-        exec(compile(ast.fix_missing_locations(module), str(target), 'exec'), scope)
-        cls.send = staticmethod(scope['_send_text_locked'])
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.temp.cleanup()
+    @property
+    def send(self):
+        return native_module('plugins.platforms.telegram.adapter').TelegramAdapter._send_text_locked
 
     async def test_long_answer_uses_one_rich_message_and_never_chunks(self):
         rich = AsyncMock(return_value=NS(success=True, message_id='2621'))
@@ -129,20 +106,14 @@ class PersonalRichDeliveryTests(unittest.IsolatedAsyncioTestCase):
         adapter.truncate_message.assert_not_called()
 
     async def test_native_rich_api_keeps_personal_topic_and_returns_one_receipt(self):
-        try:
-            from plugins.platforms.telegram.adapter import TelegramAdapter
-        except ModuleNotFoundError as error:
-            if error.name not in ('plugins', 'plugins.platforms', 'plugins.platforms.telegram',
-                                  'plugins.platforms.telegram.adapter'):
-                raise
-            self.skipTest('Native Telegram adapter is supplied by the pinned Hermes SDK')
+        TelegramAdapter = native_module('plugins.platforms.telegram.adapter').TelegramAdapter
         adapter = object.__new__(TelegramAdapter)
-        adapter._bot = NS(do_api_request=AsyncMock(return_value={'message_id': 2621}))
+        adapter._bot = NS(do_api_request=AsyncMock(return_value={'message_id': 2621, 'chat': {'id': 42}, 'message_thread_id': 7}))
         adapter._reply_to_mode = 'first'
         adapter._send_flood_cooldown_remaining = lambda chat: None
         adapter._chat_outbound_slot_remaining = lambda chat: 0
         adapter._hold_chat_outbound_slot = lambda chat: None
-        adapter._record_rich_sent = AsyncMock()
+        adapter._record_sent_text = AsyncMock()
         metadata = {'thread_id': '7', 'direct_messages_topic_id': '7',
                     'telegram_dm_topic_reply_fallback': True}
         with patch.dict(os.environ, {'BRAI_IDENTITY_MODE': 'telegram'}):
@@ -155,31 +126,14 @@ class PersonalRichDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call.kwargs['api_kwargs']['message_thread_id'], 7)
 
     async def test_personal_final_deltas_do_not_enter_stream_split_path(self):
-        engine = os.environ.get('BRAI_RICH_TEST_ENGINE')
-        if not engine:
-            self.skipTest('BRAI_RICH_TEST_ENGINE requires the pinned composed engine')
-        root = Path(self.temp.name)
-        relative = 'gateway/run_turn_runner.py'
-        target = root / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(Path(engine) / relative, target)
-        patch_text = (Path(__file__).resolve().parents[1] / 'native.patch').read_text()
-        marker = '\n--- a/' + relative + '\n+++ b/' + relative + '\n'
-        delta = marker.lstrip('\n') + patch_text.rsplit(marker, 1)[1]
-        subprocess.run(['git', 'apply', '--include=' + relative, '-'], cwd=root,
-                       input=delta, text=True, check=True, capture_output=True)
-        tree = ast.parse(target.read_text())
-        method = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
-                      and node.name == '_setup_stream_consumer')
-        module = ast.Module(body=[ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0), method], type_ignores=[])
-        scope = {}
-        exec(compile(ast.fix_missing_locations(module), str(target), 'exec'), scope)
+        module = native_module('gateway.run_turn_runner')
         ctx = NS(mute_notification_reply=False, streaming_tts_consumer_holder=[None],
                  resolve_display_setting=lambda *args: True, user_config={}, scheduled_heartbeat=False,
-                 interim_assistant_messages_enabled=False)
-        holder = NS(_ctx=ctx, _runner=NS(config=NS(streaming=NS(enabled_for=lambda value: True))))
+                 interim_assistant_messages_enabled=False, source=NS(platform='telegram'))
+        holder = NS(_ctx=ctx, _approval_owner=None,
+                    _runner=NS(config=NS(streaming=NS(enabled_for=lambda value: True))))
         with patch.dict(os.environ, {'BRAI_IDENTITY_MODE': 'worker'}):
-            consumer, delta_callback, _, _ = scope['_setup_stream_consumer'](holder, 'telegram')
+            consumer, delta_callback, _, _ = module.TurnRunner._setup_stream_consumer(holder, 'telegram')
         self.assertIsNone(consumer)
         self.assertIsNone(delta_callback)
 
@@ -188,6 +142,11 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         scope_token = delivery_scope.set('turn')
         self.addCleanup(delivery_scope.reset, scope_token)
+        if self._testMethodName in {
+            'test_typing_reaches_native_bot_api_in_original_topic',
+            'test_native_typing_failure_never_falls_back_to_general_chat',
+        }:
+            self.native_telegram = native_module('plugins.platforms.telegram.adapter')
         self.profile = {'uid': 101, 'userId': 'owner', 'telegramId': '123',
                         'profileId': 'profile', 'workerSocket': '/unused'}
         self.temp = tempfile.TemporaryDirectory()
@@ -580,7 +539,8 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(os.environ.get('HERMES_TEST_ENGINE'), 'Pinned native engine required')
     async def test_terminal_topic_failure_cannot_trigger_a_native_resend(self):
         send = self.native_function('gateway/platforms/base.py', 'BasePlatformAdapter', '_send_with_retry',
-                                    {'logger': Mock(), 'records_delivery': lambda method: method})
+                                    {'logger': Mock(), 'records_delivery': lambda method: method,
+                                     'try_reply_file': AsyncMock(return_value=(False, None))})
         for kind in ('topic_unavailable', 'telegram_rejected', 'delivery_unknown'):
             with self.subTest(kind=kind):
                 peer = NS(call=AsyncMock(return_value={
@@ -1275,26 +1235,10 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
                     'artifact': {'artifact_id': 'owned'}, 'is_voice': flag})
         bridge.deliver.assert_not_awaited()
 
-    def patched_typing(self, adapter):
-        # Исполняется точное полное тело метода из поставляемого native delta.
-        from types import MethodType
-        import textwrap
-        lines = (Path(__file__).parents[1] / 'native.patch').read_text().splitlines()
-        start = next(i for i, line in enumerate(lines)
-                     if line[:1] in ('+', ' ') and line[1:].startswith('    async def send_typing('))
-        body = []
-        for line in lines[start:]:
-            if line.startswith(('---', '+++', '@@')):
-                break
-            if line.startswith('-'):
-                continue
-            value = line[1:] if line[:1] in ('+', ' ') else line
-            if body and value.startswith('    ') and value.lstrip().startswith(('async def ', 'def ')):
-                break
-            body.append(value)
-        scope = {'normalize_telegram_chat_id': int, 'logger': runtime._logger}
-        exec('from __future__ import annotations\n' + textwrap.dedent('\n'.join(body)), scope)
-        return MethodType(scope['send_typing'], adapter)
+    def native_typing(self, adapter):
+        adapter._send_flood_cooldown_remaining = lambda _chat: None
+        adapter._chat_outbound_slot_remaining = lambda _chat: 0
+        return self.native_telegram.TelegramAdapter.send_typing.__get__(adapter)
 
     async def test_typing_reaches_native_bot_api_in_original_topic(self):
         from unittest.mock import Mock
@@ -1304,7 +1248,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
             _metadata_thread_id=lambda metadata: metadata.get('thread_id'),
             _telegram_typing_cooldown_until={}, _is_transient_typing_error=lambda error: False,
             _record_typing_cooldown=Mock())
-        adapter.send_typing = self.patched_typing(adapter)
+        adapter.send_typing = self.native_typing(adapter)
         resolver = runtime.Resolver(adapter)
         resolver.turns[101] = {'id': 'turn', 'route': ('123', '77'),
             'metadata': {'thread_id': '77', 'telegram_dm_topic_reply_fallback': True}}
@@ -1324,8 +1268,8 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
             _metadata_thread_id=lambda metadata: metadata['thread_id'],
             _telegram_typing_cooldown_until={}, _is_transient_typing_error=lambda error: True,
             _record_typing_cooldown=Mock())
-        send_typing = self.patched_typing(adapter)
-        with self.assertLogs(runtime._logger, level='WARNING') as logs:
+        send_typing = self.native_typing(adapter)
+        with self.assertLogs(self.native_telegram.logger, level='WARNING') as logs:
             await send_typing('123', {'thread_id': '77', 'telegram_dm_topic_reply_fallback': True})
         bot.send_chat_action.assert_awaited_once_with(chat_id=123, action='typing', message_thread_id=77)
         adapter._record_typing_cooldown.assert_called_once()
