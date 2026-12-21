@@ -109,13 +109,15 @@ class LoginDeliveryState:
                 self.db.execute('ROLLBACK')
             raise
 
-    def finish(self, request_id, outcome):
+    def finish(self, request_id, outcome, *, confirmation_id=None):
         """Сохранить известный исход после квитанции отдельным FULL synchronous commit."""
         if outcome not in ('sent', 'failed', 'unknown'):
             raise ValueError('Invalid login outcome')
         self.db.execute('BEGIN IMMEDIATE')
         try:
             self.db.execute('UPDATE login_receipts SET outcome=? WHERE request_id=?', (outcome, request_id))
+            if confirmation_id is not None and outcome == 'sent':
+                self.db.execute("INSERT OR IGNORE INTO login_receipts VALUES(?,'sent')", (confirmation_id,))
             self.db.execute('COMMIT')
         except BaseException:
             if self.db.in_transaction:
@@ -132,6 +134,10 @@ def login_request_id(uid, profile, chat_id, input_id):
     binding = {'uid': uid, 'userId': profile['userId'], 'profileId': profile['profileId'],
                'telegramId': str(profile['telegramId']), 'chatId': str(chat_id), 'inputId': input_id}
     return 'telegram-login:' + hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def link_confirmation_id(uid, profile, message_id):
+    return 'telegram-link-confirmed:' + login_request_id(uid, profile, profile['telegramId'], message_id)
 
 
 class ControlPort:
@@ -591,6 +597,17 @@ class Broker:
                         return await self.resolve(str(params['telegramId']))
                     await asyncio.sleep(2)
                 raise TimeoutError('Invitation provisioning pending')
+        if method == 'ingress.link-confirmed' and ingress:
+            message_ids = params['messageIds']
+            if not isinstance(message_ids, list) or not message_ids or any(
+                    not isinstance(value, str) or not re.fullmatch(r'[1-9][0-9]{0,19}', value) for value in message_ids):
+                raise ValueError('Invalid Telegram input messages')
+            profile = await self.resolve(params['telegramId'])
+            if profile['uid'] != params['uid']:
+                raise PermissionError('Telegram account binding changed')
+            receipts = self.delivery_state()
+            return {'confirmed': any(receipts.lookup(link_confirmation_id(profile['uid'], profile, value)) == 'sent'
+                                     for value in message_ids)}
         if method in ('ingress.admit', 'ingress.status', 'ingress.close', 'ingress.prepare', 'ingress.artifact') and ingress:
             if method == 'ingress.admit':
                 profile = await self.resolve(params.get('telegramId'))
@@ -889,6 +906,7 @@ class Broker:
                     or re.search(r'(?:https?:|t\.me/|@[A-Za-z0-9_]|/start\b)', message, re.IGNORECASE)):
                 return {'status': 'needs_instruction', 'phase': 'command', 'suppressFinal': False}
             key = 'telegram-link-command:' + login_request_id(uid, profile, turn['chatId'], turn['inputId'])
+            confirmation_id = link_confirmation_id(uid, origin, str(turn['messageId']))
             claimed, outcome = self.delivery_state().claim(key)
             if claimed:
                 try:
@@ -899,7 +917,7 @@ class Broker:
                     outcome = status if status in ('sent', 'failed', 'unknown') else 'failed'
                 except Exception:
                     outcome = 'unknown'
-                self.delivery_state().finish(key, outcome)
+                self.delivery_state().finish(key, outcome, confirmation_id=confirmation_id)
             current = self.turns.get(uid) is turn
             if current and outcome == 'sent':
                 turn['suppressFinal'] = True
@@ -969,6 +987,7 @@ PARAMETERS = {
     'identity.invite-redeem': ({'telegramId', 'code'}, {'name'}),
     'ingress.admit': ({'telegramId', 'turnId', 'chatId', 'privateChat'}, {'inputId', 'threadId', 'messageId', 'accountAnswer', 'expectedUid', 'accountRefused'}),
     'ingress.status': ({'uid', 'turnId'}, {'inputId'}),
+    'ingress.link-confirmed': ({'uid', 'telegramId', 'messageIds'}, set()),
     'ingress.close': ({'uid', 'turnId'}, {'questionMessageId', 'inputId', 'accountOfferId'}),
     'ingress.prepare': ({'uid', 'turnId', 'paths'}, set()),
     'ingress.artifact': ({'uid', 'turnId', 'artifactId'}, set()),

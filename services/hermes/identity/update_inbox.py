@@ -445,12 +445,9 @@ class UpdateInbox:
                 raise PermissionError('DELIVERY_INPUT_OWNER_CHANGED')
             if len({(r['chat'], _input_topic(r['payload']), r['chat_generation']) for r in rows}) != 1:
                 raise PermissionError('DELIVERY_INPUT_ROUTE_CHANGED')
-            if reply_to:
-                for row in rows:
-                    message = json.loads(row['payload']).get('message', {})
-                    if str(message.get('message_id')) == str(reply_to):
-                        return dict(row)
-            return dict(rows[0])
+            message_ids = [str(json.loads(row['payload']).get('message', {}).get('message_id') or '') for row in rows]
+            selected = next((row for row, message_id in zip(rows, message_ids) if reply_to and message_id == str(reply_to)), rows[0])
+            return {**dict(selected), 'message_ids': [value for value in message_ids if value.isdecimal() and value != '0']}
         finally:
             db.close()
 

@@ -695,11 +695,20 @@ class Resolver:
                     and {**saved, 'profile': profile, 'sourceDeliveryId': saved.get('sourceDeliveryId', source_id)} == body)
 
         # Зафиксировать намеренное подавление до того, как очередь получит право отправлять вне хода.
+        previous = self.reply_outbox.result(ident)
+        completed = previous and previous.get('success') and (previous.get('message_id') or previous.get('retryable') is False)
         suppress = False
-        if live_input and self.turns.get(profile['uid']) is turn and (turn.get('delivery') or {}).get('delivery_id') == source_id:
-            _, _, _, _, suppress = await self.delivery_context(profile, owner, payload)
+        if not completed:
+            if live_input and self.turns.get(profile['uid']) is turn and (turn.get('delivery') or {}).get('delivery_id') == source_id:
+                _, _, _, _, suppress = await self.delivery_context(profile, owner, values)
+            elif source.get('message_ids') and request_scope.get() is not UNSCOPED:
+                confirmed = await broker_call('ingress.link-confirmed', {'uid': profile['uid'], 'telegramId': route[0],
+                                                                         'messageIds': source['message_ids']})
+                suppress = confirmed.get('confirmed') is True
         self.reply_outbox.enqueue(ident, key, body, request_digest=digest, legacy_matches=legacy_matches,
                                   suppressed=suppress)
+        if completed:
+            return previous
         previous = self.reply_outbox.result(ident)
         if previous and previous.get('success') and (previous.get('message_id') or previous.get('retryable') is False):
             return previous

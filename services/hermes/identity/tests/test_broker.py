@@ -239,7 +239,7 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first["botUrl"], "https://t.me/brai_test_bot")
         self.assertNotIn("code", first)
         await self._close_question(original)
-        await self._answer_question(original, text=answer)
+        confirmation = await self._answer_question(original, text=answer)
         args = {"message": "Перейдите во второй аккаунт.", "confirmation": answer}
         final = await self.broker.call(WORKER_UID, "telegram.link", args)
         self.assertEqual(final, {"status": "sent", "phase": "command", "suppressFinal": True})
@@ -249,6 +249,17 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._account_mutations()[0][1]["message"], args["message"])
         self.assertNotIn("confirmation", self._account_mutations()[0][1])
         self.assertFalse(self.broker.link_offers)
+        await self._close_question(confirmation, None)
+        params = {"uid": WORKER_UID, "telegramId": confirmation["telegramId"],
+                  "messageIds": ["102", confirmation["messageId"]]}
+        result = await self.broker.call(INGRESS_UID, "ingress.link-confirmed", params)
+        self.assertEqual(result, {"confirmed": True})
+        result = await self.broker.call(INGRESS_UID, "ingress.link-confirmed", {**params, "messageIds": ["104"]})
+        self.assertEqual(result, {"confirmed": False})
+        with self.assertRaises(PermissionError):
+            await self.broker.call(INGRESS_UID, "ingress.link-confirmed", {**params, "uid": WORKER_UID + 1})
+        with self.assertRaises(PermissionError):
+            await self.broker.call(WORKER_UID, "ingress.link-confirmed", params)
 
     async def test_link_confirmation_rejects_undelivered_wrong_context_refusal_and_old_messages(self):
         self.control.aliases["333444"] = "111222"

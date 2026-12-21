@@ -82,10 +82,15 @@ class ReplyOutbox:
     async def flush_owner(self, owner):
         """Отправить сохранённые ответы по порядку; один отказ не блокирует других владельцев."""
         async with self.locks.setdefault(owner, asyncio.Lock()):
-            rows = self.db.execute("SELECT id,body,state FROM reply_outbox WHERE owner=? AND state IN ('pending','sending') ORDER BY seq", (owner,)).fetchall()
-            for ident, raw, previous in rows:
+            rows = self.db.execute("SELECT id,body,state,receipt FROM reply_outbox WHERE owner=? AND state IN ('pending','sending') ORDER BY seq", (owner,)).fetchall()
+            for ident, raw, previous, receipt in rows:
                 body = json.loads(raw)
                 operator_assignment = 'operatorAssignmentId' in body
+                # Ранний ingress записывал подавление без признака завершённой попытки.
+                if not operator_assignment and previous == 'pending' and receipt == canonical({'success': True}):
+                    self.db.execute("UPDATE reply_outbox SET state='blocked',receipt=? WHERE id=? AND state='pending' AND receipt=?",
+                                    (canonical(SUPPRESSED_REPLY), ident, receipt))
+                    continue
                 retry_unknown = self.retry_unknown and not operator_assignment
                 if previous == 'sending' and not retry_unknown:
                     result = self._unknown_delivery(ident, 'restarted_while_sending')
@@ -102,7 +107,10 @@ class ReplyOutbox:
                         if operator_assignment:
                             result = await self.deliver(body, begin_attempt=begin_attempt)
                         else:
-                            self.db.execute("UPDATE reply_outbox SET state='sending' WHERE id=?", (ident,))
+                            claimed = self.db.execute("UPDATE reply_outbox SET state='sending' WHERE id=? AND state=?",
+                                                      (ident, previous))
+                            if claimed.rowcount != 1:
+                                continue
                             result = await self.deliver(body)
                     except DeliveryDeferred:
                         continue
