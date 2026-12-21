@@ -993,7 +993,8 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pending, {'success': False, 'retryable': True, 'error': 'Waiting for input acceptance'})
         deliver.assert_not_awaited()
         self.assertIsNone(resolver.reply_outbox.result(options['delivery_id']))
-        result = await bridge.send('send', payload, scope_id='active-turn', **options)
+        with patch.object(runtime, 'broker_call', AsyncMock(return_value={'suppressFinal': False})):
+            result = await bridge.send('send', payload, scope_id='active-turn', **options)
         self.assertEqual(result, {'success': True, 'message_id': '56'})
         for state, generation in (('handled', 2), ('accepted', 1)):
             with self.subTest(state=state, generation=generation):
@@ -1555,6 +1556,118 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
             result = await resolver.deliver(profile(), 'owner', 'send', {'chat_id':'123', 'content':'answer'})
         self.assertTrue(result['success'])
         adapter.send.assert_not_awaited()
+
+    async def test_confirmed_account_command_does_not_queue_warning_for_retry(self):
+        adapter = NS(send=AsyncMock(return_value={'success': True, 'message_id': '58'}))
+        resolver = runtime.Resolver(adapter)
+        self.addAsyncCleanup(resolver.close)
+        account = {**profile(), 'profileId': 'profile', 'role': 'user', 'generation': 0}
+        route = ('123', '')
+        source_id, other_id = delivery_id('confirmation'), delivery_id('other input')
+        source = {'chat': '123', 'actor_id': '123', 'chat_generation': 0,
+                  'state': 'accepted', 'auth_author': '123', 'auth_role': 'user', 'auth_generation': 0,
+                  'payload': json.dumps({'message': {'message_id': 55}})}
+        resolver.mirror = NS(restartable=True, accepted=AsyncMock(),
+                             inbox=NS(delivery_source=lambda *args: source))
+        resolver.ledger.admit(account, route, {}, '55')
+        resolver.reply_outbox = ReplyOutbox(resolver.ledger.db, resolver._deliver_saved_reply, retry_unknown=False)
+        bridge = resolver._bridge(account)
+        resolver.turns[account['uid']] = {'id': 'turn', 'route': route, 'inputId': 'input',
+                                          'delivery': {'delivery_id': source_id}}
+        payload = {'chat_id': '123', 'reply_to': '55',
+                   'content': '⚠️ Не удалось получить ответ. Попробуйте ещё раз или переформулируйте сообщение.'}
+        issued = True
+        available = True
+
+        async def broker(method, params):
+            if method == 'ingress.status':
+                self.assertEqual(params, {'uid': 101, 'turnId': 'turn', 'inputId': 'input'})
+                if not available:
+                    raise TimeoutError
+                return {'suppressFinal': issued}
+            if method == 'ingress.login-receipt':
+                if not available:
+                    raise TimeoutError
+                self.assertEqual(params['telegramId'], '123')
+                return {'sent': issued and params['deliveryId'] == source_id, 'unknown': False}
+            self.assertEqual(method, 'identity.resolve')
+            return account
+
+        async def send(input_id, reply_id, *, scope='turn'):
+            return await bridge.send('send', payload, scope_id=scope,
+                                     delivery_id=delivery_id(reply_id), input_delivery_id=input_id)
+
+        with patch.object(runtime, 'broker_call', side_effect=broker):
+            completed = await send(source_id, 'warning')
+            self.assertEqual(completed['error_kind'], 'login_reply_suppressed')
+            adapter.send.assert_not_awaited()
+            available = False
+            pending = await send(source_id, 'interrupted warning')
+            self.assertEqual(pending['error_kind'], 'login_receipt_unavailable')
+            self.assertTrue(pending['retryable'])
+
+            turn = resolver.turns.pop(account['uid'])
+            resolver.reply_outbox = ReplyOutbox(resolver.ledger.db, resolver._deliver_saved_reply, retry_unknown=False)
+            await resolver.reply_outbox.flush()
+            adapter.send.assert_not_awaited()
+            self.assertEqual(await send(source_id, 'warning', scope=None), completed)
+            available = True
+            self.assertEqual(await send(source_id, 'interrupted warning'), completed)
+            adapter.send.assert_not_awaited()
+
+            resolver.turns[account['uid']] = turn
+            self.assertEqual((await send(other_id, 'other answer'))['message_id'], '58')
+            issued = False
+            self.assertEqual((await send(source_id, 'real warning'))['message_id'], '58')
+            self.assertEqual(adapter.send.await_count, 2)
+
+    async def test_outbox_flush_cannot_reopen_a_cancelled_reply_from_its_snapshot(self):
+        resolver = runtime.Resolver(NS())
+        self.addAsyncCleanup(resolver.close)
+        owner = RouteLedger.owner(profile())
+        earlier_id, warning_id = delivery_id('earlier reply'), delivery_id('warning')
+        earlier, warning = {'action': 'send', 'payload': {'content': 'earlier reply'}}, {
+            'action': 'send', 'payload': {'content': 'Не удалось получить ответ'}}
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def send(body):
+            self.assertEqual(body, earlier)
+            started.set()
+            await release.wait()
+            return {'success': True, 'message_id': '56'}
+
+        deliver = AsyncMock(side_effect=send)
+        outbox = ReplyOutbox(resolver.ledger.db, deliver, retry_unknown=False)
+        outbox.enqueue(earlier_id, owner, earlier)
+        outbox.enqueue(warning_id, owner, warning)
+        task = asyncio.create_task(outbox.flush_owner(owner))
+        try:
+            await started.wait()
+            self.assertTrue(outbox.cancel_pending(warning_id, owner))
+        finally:
+            release.set()
+            await task
+
+        deliver.assert_awaited_once_with(earlier)
+        self.assertEqual(outbox.result(warning_id)['error_kind'], 'cancelled')
+
+    async def test_outbox_closes_legacy_suppression_without_retrying_it(self):
+        resolver = runtime.Resolver(NS())
+        self.addAsyncCleanup(resolver.close)
+        owner = RouteLedger.owner(profile())
+        warning_id, ordinary_id = delivery_id('legacy suppression'), delivery_id('ordinary reply')
+        body = {'action': 'send', 'payload': {'content': 'Ответ'}}
+        deliver = AsyncMock(return_value={'success': True, 'message_id': '56'})
+        outbox = ReplyOutbox(resolver.ledger.db, deliver, retry_unknown=False)
+        outbox.enqueue(warning_id, owner, body)
+        resolver.ledger.db.execute('UPDATE reply_outbox SET receipt=? WHERE id=?', ('{"success":true}', warning_id))
+        outbox.enqueue(ordinary_id, owner, body)
+
+        await outbox.flush()
+
+        deliver.assert_awaited_once_with(body)
+        self.assertEqual(outbox.result(warning_id), {'success': True, 'retryable': False})
+        self.assertEqual(outbox.result(ordinary_id), {'success': True, 'message_id': '56'})
 
     async def test_untrusted_url_never_reaches_native_adapter(self):
         adapter = NS(send_image=AsyncMock())

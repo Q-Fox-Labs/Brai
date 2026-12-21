@@ -724,11 +724,15 @@ class Broker:
             async with self.login_locks.setdefault(params['uid'], asyncio.Lock()):
                 state = self.delivery_state()
                 binding = login_delivery_binding(params['uid'], profile, params['chatId'], params['deliveryId'])
-                row = state.db.execute('SELECT request_id FROM login_delivery_bindings WHERE binding=?', (binding,)).fetchone()
-                request_id = row[0] if row else (login_request_id(params['uid'], profile, params['chatId'], params['inputId'])
-                                                  if 'inputId' in params else None)
-                outcome = state.lookup(request_id) if request_id else None
-            return {'sent': outcome == 'sent', 'unknown': outcome == 'unknown'}
+                link_binding = 'telegram-link-command:' + binding
+                requests = dict(state.db.execute('SELECT binding,request_id FROM login_delivery_bindings WHERE binding IN (?,?)',
+                                                 (binding, link_binding)))
+                if 'inputId' in params:
+                    previous = login_request_id(params['uid'], profile, params['chatId'], params['inputId'])
+                    requests.setdefault(binding, previous)
+                    requests.setdefault(link_binding, 'telegram-link-command:' + previous)
+                outcomes = {state.lookup(request_id) for request_id in requests.values()}
+            return {'sent': 'sent' in outcomes, 'unknown': 'unknown' in outcomes}
         if method == 'ingress.bind-delivery' and ingress:
             turn = self.turns.get(params['uid'])
             if not turn or turn['turnId'] != params['turnId'] or turn['inputId'] != params['inputId']:
@@ -1248,7 +1252,9 @@ class Broker:
                     or re.search(r'(?:https?:|t\.me/|@[A-Za-z0-9_]|/start\b)', message, re.IGNORECASE)):
                 return {'status': 'needs_instruction', 'phase': 'command', 'suppressFinal': False}
             key = 'telegram-link-command:' + login_request_id(uid, profile, turn['chatId'], turn['inputId'])
-            claimed, outcome = self.delivery_state().claim(key)
+            binding = ('telegram-link-command:' + login_delivery_binding(uid, origin, turn['chatId'], turn['deliveryId'])
+                       if turn.get('deliveryId') else None)
+            claimed, outcome = self.delivery_state().claim(key, binding)
             if claimed:
                 try:
                     result = await self.control.call('telegram.link', {'uid': uid, 'telegramId': turn['telegramId'],

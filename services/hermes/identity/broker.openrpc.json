@@ -1188,7 +1188,7 @@
     },
     {
       "name": "ingress.login-receipt",
-      "description": "Trusted ingress only: check the persisted code delivery outcome for the same private Telegram input, including after a restart. Does not reveal the code or message contents.",
+      "description": "Trusted ingress only: check persisted login code or account-link command delivery for the same private Telegram input, including after a restart. Does not reveal the code or message contents.",
       "paramStructure": "by-name",
       "params": [
         { "name": "uid", "required": true, "schema": { "type": "integer", "minimum": 1 } },

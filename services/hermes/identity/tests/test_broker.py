@@ -528,7 +528,11 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first["botUrl"], "https://t.me/brai_test_bot")
         self.assertNotIn("code", first)
         await self._close_question(original)
-        await self._answer_question(original, text=answer)
+        confirmation = await self._answer_question(original, text=answer)
+        delivery_id = 'd' * 64
+        await self.broker.call(INGRESS_UID, 'ingress.bind-delivery', {
+            'uid': WORKER_UID, 'turnId': confirmation['turnId'], 'inputId': confirmation['inputId'],
+            'deliveryId': delivery_id})
         args = {"message": "Перейдите во второй аккаунт.", "confirmation": answer}
         final = await self.broker.call(WORKER_UID, "telegram.link", args)
         self.assertEqual(final, {"status": "sent", "phase": "command", "suppressFinal": True})
@@ -538,6 +542,17 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._account_mutations()[0][1]["message"], args["message"])
         self.assertNotIn("confirmation", self._account_mutations()[0][1])
         self.assertFalse(self.broker.link_offers)
+        await self._close_question(confirmation, None)
+        params = {"uid": WORKER_UID, "telegramId": confirmation["telegramId"],
+                  "chatId": confirmation["chatId"], "deliveryId": delivery_id}
+        result = await self.broker.call(INGRESS_UID, "ingress.login-receipt", params)
+        self.assertEqual(result, {"sent": True, "unknown": False})
+        result = await self.broker.call(INGRESS_UID, "ingress.login-receipt", {**params, "deliveryId": 'e' * 64})
+        self.assertEqual(result, {"sent": False, "unknown": False})
+        with self.assertRaises(PermissionError):
+            await self.broker.call(INGRESS_UID, "ingress.login-receipt", {**params, "uid": WORKER_UID + 1})
+        with self.assertRaises(PermissionError):
+            await self.broker.call(WORKER_UID, "ingress.login-receipt", params)
 
     async def test_link_confirmation_rejects_undelivered_wrong_context_refusal_and_old_messages(self):
         self.control.aliases["333444"] = "111222"
