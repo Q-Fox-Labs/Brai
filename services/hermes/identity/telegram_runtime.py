@@ -1060,11 +1060,12 @@ class Resolver:
         auth = (str(profile['authorTelegramId']), profile.get('role'), profile.get('generation'))
         if auth != (source.get('auth_author'), source.get('auth_role'), source.get('auth_generation')):
             raise PermissionError('Reply input binding changed')
+        turn = self.turns.get(profile['uid'])
+        live_input = (turn is not None and request_scope.get() == turn['id'] and turn['route'] == route
+                      and (turn.get('delivery') or {}).get('delivery_id') == source_id)
         if source['state'] == 'handing_off':
             # AIDEV-NOTE: Native может отправить ответ внутри dispatch до входной квитанции.
-            turn = self.turns.get(profile['uid'])
-            if (turn is None or request_scope.get() != turn['id'] or turn['route'] != route
-                    or (turn.get('delivery') or {}).get('delivery_id') != source_id):
+            if not live_input:
                 return None, {'pending': {'success': False, 'retryable': True, 'error': 'Waiting for input acceptance'}}
         elif source['state'] != 'accepted':
             raise PermissionError('Reply input not accepted')
@@ -1137,6 +1138,7 @@ class Resolver:
         if ident is None:
             # Предупреждение актуально только сейчас и не должно попасть в outbox.
             return await self._deliver_saved_reply(body)
+        body['sourceDeliveryId'] = source_id
         if (action == 'send_file_set' and any(item.get('presentation') == 'video_note'
                 for item in payload.get('items', []))):
             # Older ingress treats this reserved non-UUID assignment as a terminal
@@ -1162,6 +1164,8 @@ class Resolver:
                 return False
             if 'inputMessageId' in saved and saved['inputMessageId'] != body.get('inputMessageId'):
                 return False
+            if 'sourceDeliveryId' in saved and saved['sourceDeliveryId'] != source_id:
+                return False
             old_values = dict(saved['payload'])
             old_metadata = old_values.pop('metadata')
             old_thread = str(old_metadata.get('thread_id') or old_metadata.get('message_thread_id')
@@ -1180,7 +1184,7 @@ class Resolver:
 
         self.reply_outbox.enqueue(ident, key, body, request_digest=digest, matches=matches_saved_reply)
         previous = self.reply_outbox.result(ident)
-        if previous and previous.get('success') and previous.get('message_id'):
+        if previous and (previous.get('retryable') is False or previous.get('success') and previous.get('message_id')):
             return previous
         await self.reply_outbox.flush_owner(key)
         return self.reply_outbox.result(ident) or {'success': False, 'retryable': True, 'error': 'Delivery pending'}
@@ -1290,8 +1294,10 @@ class Resolver:
                 control.deliveries.discard(ident)
         turn = self.turns.get(profile['uid'])
         original_message = body.get('inputMessageId')
+        source_id = body.get('sourceDeliveryId')
         if (not group_chat_id(route[0]) and turn is not None and turn['route'] == route
                 and request_scope.get() == turn['id']
+                and (source_id is None or source_id == (turn.get('delivery') or {}).get('delivery_id'))
                 and (not original_message or turn.get('messageId') == original_message)):
             return await self.deliver(profile, profile['userId'], body['action'], payload)
         if original_message:
@@ -1679,7 +1685,8 @@ class Resolver:
         """Доставить только проверенные сообщения и артефакты текущего владельца и маршрута."""
         route, metadata, turn, current, suppress = await self.delivery_context(profile, owner, payload)
         if suppress:
-            return {'success': True}
+            from .reply_outbox import SUPPRESSED_REPLY
+            return dict(SUPPRESSED_REPLY)
         if action == 'send_draft':
             if not re.fullmatch(r'[1-9][0-9]{0,19}', route[0]):
                 raise PermissionError('Drafts require owner private chat')

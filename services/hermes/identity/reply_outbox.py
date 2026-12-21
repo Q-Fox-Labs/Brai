@@ -5,6 +5,8 @@ import json
 import logging
 from .delivery_journal import canonical, DeliveryJournal
 
+SUPPRESSED_REPLY = {'success': True, 'retryable': False}
+
 
 class DeliveryDeferred(Exception):
     """The delivery port verified that no network call could have started."""
@@ -62,7 +64,7 @@ class ReplyOutbox:
             raise ValueError('OUTBOX_RETRY_CONFLICT')
         if row[2] in ('pending', 'sending', 'sent'):
             return False
-        if row[2] != 'blocked' or json.loads(row[3]) != receipt:
+        if row[2] != 'blocked' or json.loads(row[3]) != receipt or receipt.get('success') is not False:
             raise ValueError('OUTBOX_RETRY_CONFLICT')
         return self.db.execute("UPDATE reply_outbox SET state='pending' WHERE id=? AND state='blocked' AND receipt=?",
                                (ident, row[3])).rowcount == 1
@@ -77,10 +79,15 @@ class ReplyOutbox:
     async def flush_owner(self, owner):
         """Отправить сохранённые ответы по порядку; один отказ не блокирует других владельцев."""
         async with self.locks.setdefault(owner, asyncio.Lock()):
-            rows = self.db.execute("SELECT id,body,state FROM reply_outbox WHERE owner=? AND state IN ('pending','sending') ORDER BY seq", (owner,)).fetchall()
-            for ident, raw, previous in rows:
+            rows = self.db.execute("SELECT id,body,state,receipt FROM reply_outbox WHERE owner=? AND state IN ('pending','sending') ORDER BY seq", (owner,)).fetchall()
+            for ident, raw, previous, receipt in rows:
                 body = json.loads(raw)
                 operator_assignment = 'operatorAssignmentId' in body
+                # Ранний ingress записывал подавление без признака завершённой попытки.
+                if not operator_assignment and receipt == canonical({'success': True}):
+                    self.db.execute("UPDATE reply_outbox SET state='blocked',receipt=? WHERE id=? AND state=? AND receipt=?",
+                                    (canonical(SUPPRESSED_REPLY), ident, previous, receipt))
+                    continue
                 retry_unknown = self.retry_unknown and not operator_assignment
                 if previous == 'sending' and not retry_unknown:
                     result = self._unknown_delivery(ident, 'restarted_while_sending')
@@ -97,7 +104,10 @@ class ReplyOutbox:
                         if operator_assignment:
                             result = await self.deliver(body, begin_attempt=begin_attempt)
                         else:
-                            self.db.execute("UPDATE reply_outbox SET state='sending' WHERE id=?", (ident,))
+                            claimed = self.db.execute("UPDATE reply_outbox SET state='sending' WHERE id=? AND state=?",
+                                                      (ident, previous))
+                            if claimed.rowcount != 1:
+                                continue
                             result = await self.deliver(body)
                     except DeliveryDeferred:
                         continue
