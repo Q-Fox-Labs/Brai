@@ -43,13 +43,16 @@ diff --git a/approval/gate.py b/approval/gate.py
      if not spec.pending_keys:
          return {
              "approved": False, "pattern_key": pattern_key, "status": "approval_required",
-@@ -1118,6 +1124,15 @@
+@@ -1118,6 +1124,18 @@
      (#141346). The human answer then covers this one command; session/always are not offered.
      """
      from agent.redact import redact_approval_display
 +
 +    from tools.approval_conversation import enabled, gate
 +    if enabled():
++        from approval.notify_lease import stranded_denial
++        if (denial := stranded_denial(session_key, is_gateway, spec.noun, pattern_key, description)) is not None:
++            return denial
 +        if not SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(pattern_keys):
 +            return _denied("Нужно личное подтверждение владельца.", pattern_key=pattern_key,
 +                           description=description, outcome="blocked", noun=spec.noun)
@@ -98,7 +101,7 @@ diff --git a/tools/terminal_tool.py b/tools/terminal_tool.py
 +            from tools.approval_conversation import execution_context, enabled as conversation_enabled
 +            command_cwd = _resolve_command_cwd(
 +                workdir=workdir, default_cwd=cwd, session_key=cwd_key, env_type=env_type,
-+                mounted_host=getattr(env, "host_cwd", None) or plan.host_cwd,
++                mounted_host=getattr(env, "host_cwd", None) or plan.host_cwd, env=env,
 +            )
 +            with execution_context(command_cwd, env_type):
 +                verdict = _run_approval_guards(command, env_type, plan.config, force=force and not conversation_enabled())
@@ -310,17 +313,22 @@ diff --git a/agent/i18n.py b/agent/i18n.py
 diff --git a/gateway/platforms/base.py b/gateway/platforms/base.py
 --- a/gateway/platforms/base.py
 +++ b/gateway/platforms/base.py
-@@ -4102,6 +4102,9 @@
+@@ -4098,10 +4098,14 @@
+         self, event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any],
+         is_ephemeral_response: bool, ephemeral_ttl: int, record_delivery: Callable) -> None:
+         """Normal-lane final: the ledger bracket plus the message-id owner's ephemeral delete."""
++        from tools.approval_conversation import delivery_question
++        pending = await asyncio.to_thread(delivery_question, event, text_content)
+         result, delivery_adapter = await self.send_final_ledgered(
              event, session_key, text_content, metadata,
              reply_to=_reply_anchor_for_event(event), is_ephemeral_response=is_ephemeral_response)
          record_delivery(result)
-+        if result and result.success and result.message_id:
-+            from tools.approval_conversation import record_delivery as record_question
-+            await asyncio.to_thread(record_question, event, text_content, True, result.message_id)
++        if pending and result and result.success and result.message_id:
++            await asyncio.to_thread(pending[0].delivered, pending[1], result.message_id)
          if ephemeral_ttl and ephemeral_ttl > 0 and result.success and result.message_id:
              delivery_adapter._schedule_ephemeral_delete(event.source.chat_id, result.message_id, ephemeral_ttl)
 
-@@ -4267,6 +4270,9 @@
+@@ -4267,6 +4271,9 @@
              await self._run_processing_hook("on_processing_start", event)
              event._turn_marker_handoff = self.gateway_runner is not None  # it can release the marker
              response = await handler(event)

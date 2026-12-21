@@ -83,7 +83,10 @@ class ConsentTests(unittest.TestCase):
 
         async def answer():
             self.assertIsNone(await consent.gateway_input_prepared(runner, event, event))
-            await runner._enrich_inbound_voice(event, self.source, "", [str(path)])
+            replacement = SimpleNamespace(source=self.source, text="Служебное представление", message_id="3")
+            self.assertIsNone(await consent.gateway_input_prepared(runner, replacement, event))
+            runner._transcribe_one_clip.return_value = ("нет", "повтор")
+            await runner._enrich_inbound_voice(replacement, self.source, replacement.text, [str(path)])
 
         with patch.object(voice, "stt_enabled_for_turn", return_value=True):
             asyncio.run(answer())
@@ -91,3 +94,51 @@ class ConsentTests(unittest.TestCase):
         row = store.query(self.key)
         self.assertEqual((row["id"], row["status"], row["answer_id"]), (question["id"], "authorized", "3"))
         self.assertEqual(store.requests(self.key, "owner")[-1]["text"], "да")
+
+    def test_no_pending_question_when_the_background_channel_is_closed(self):
+        from approval import notify_lease
+        gate = self.gate
+        with patch.object(self.consent, "gate", side_effect=AssertionError("Некому доставить вопрос")):
+            result = notify_lease.run(notify_lease.acquire("session"), lambda: gate._human_decision(
+                gate._COMMAND_GATE, command="fixture", description="fixture", pattern_key="test",
+                pattern_keys=["test"], session_key="session", approval_callback=None, is_cli=False,
+                is_gateway=True, is_ask=False, smart=True))
+        self.assertEqual(result["outcome"], "notify_failed")
+        self.assertFalse(result["approved"])
+
+    def test_question_replaced_during_plain_gateway_send(self):
+        from gateway.platforms.base import BasePlatformAdapter
+        store = self.consent.Store(self.db)
+        event = SimpleNamespace(source=self.source, reply_anchor_override="input",
+                                _brai_consent_delivery=(self.db, self.key, "owner"))
+        with self.consent.turn_scope(self.db, self.source, "session", "Проверь", "1") as scope:
+            old = store.prepare(scope, {"path": "first"}, {}, "Разрешаете?")
+
+            async def send(*args, **kwargs):
+                store.invalidate(old["id"])
+                store.prepare(scope, {"path": "second"}, {}, "Разрешаете?")
+                return SimpleNamespace(success=True, message_id="answer"), None
+
+            adapter = SimpleNamespace(send_final_ledgered=send)
+            asyncio.run(BasePlatformAdapter._send_final_text(
+                adapter, event, "session", old["question"], {}, False, 0, Mock()))
+        row = store.query(self.key)
+        self.assertNotEqual(old["id"], row["id"])
+        self.assertIsNone(row["delivered_at"])
+
+    def test_terminal_guard_uses_selected_mount(self):
+        from tools import terminal_tool as terminal
+        host = "/home/fixture"
+        first = SimpleNamespace(host_cwd=host, host_cwd_mount="/first")
+        selected = SimpleNamespace(host_cwd=host, host_cwd_mount="/second")
+        plan = SimpleNamespace(env_type="docker", cwd=host, effective_task_id="fixture",
+                               effective_timeout=1, config={}, host_cwd=host)
+        with patch.dict(terminal._active_environments, {"a": first, "b": selected}, clear=True), \
+                patch.object(terminal, "_plan_execution", return_value=plan), \
+                patch.object(terminal, "_acquire_env", return_value=selected), \
+                patch.object(terminal, "_pre_exec_block", return_value=None), \
+                patch.object(terminal, "_run_approval_guards", side_effect=terminal._Rejected("blocked")), \
+                patch.object(self.consent, "execution_context") as context:
+            result = terminal.terminal_tool("fixture", task_id="fixture", workdir=host + "/reports")
+        self.assertEqual(result, "blocked")
+        context.assert_called_once_with("/second/reports", "docker")

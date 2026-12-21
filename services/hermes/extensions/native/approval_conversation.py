@@ -629,7 +629,8 @@ def record_transcripts(runner, event, transcripts):
     current = getattr(runner, "_brai_consent_route_current", None)
     if callable(current) and not current(event):
         return
-    text = "\n\n".join(part for part in [event.text or "", *transcripts] if part.strip())
+    caption = getattr(event, "_brai_consent_caption", event.text) or ""
+    text = "\n\n".join(part for part in [caption, *transcripts] if part.strip())
     db, key, owner = binding
     Store(db).record_request(key, owner, event.message_id, text, replace=True,
         generation=getattr(event,"_brai_chat_generation",None))
@@ -643,13 +644,17 @@ async def gateway_input_prepared(runner, event, original_event):
             return ""
         # AIDEV-NOTE: Native plugin может создать dataclasses.replace(event).
         # Переносим только доверенный контекст и уже выполненный STT, без нового чтения текста.
-        for name in ("_brai_consent_delivery","_brai_chat_generation",
+        if getattr(event, "message_id", original_event.message_id) != original_event.message_id:
+            return ""
+        for name in ("_brai_consent_delivery","_brai_chat_generation","_brai_consent_caption",
+                "_gateway_pending_stt_clips","_gateway_pending_stt_shown",
                 "_gateway_pending_stt_text","_gateway_pending_stt_transcripts","_gateway_pending_stt_echoed"):
             if hasattr(original_event,name):
                 setattr(event,name,getattr(original_event,name))
         event._brai_consent_prepared=True
     if getattr(event, "_brai_consent_prepared", False):
         return None
+    event._brai_consent_caption = original_event._brai_consent_caption = original_event.text or ""
     reply = gateway_input(runner, event, original_event)
     if getattr(event, "_brai_consent_delivery", None):
         event._brai_consent_prepared = original_event._brai_consent_prepared = True
@@ -669,7 +674,8 @@ async def gateway_input_prepared(runner, event, original_event):
         await runner._echo_pending_stt_transcripts_once(event, adapter, event.source, transcripts, metadata=metadata)
     if callable(current) and not current(event):
         return ""
-    text = "\n\n".join(part for part in [event.text or "", *transcripts] if part.strip())
+    caption = getattr(event, "_brai_consent_caption", event.text) or ""
+    text = "\n\n".join(part for part in [caption, *transcripts] if part.strip())
     return gateway_input(runner, event, original_event, text=text, expected_id=expected)
 
 def gateway_input(runner, event, original_event, *, text=None, expected_id=None):
@@ -739,18 +745,26 @@ def brand_response(event, response):
             return brand_text(before, language) + row["question"] + brand_text(after, language)
     return brand_text(response)
 
+def delivery_question(event, response):
+    """Запомнить ID вопроса до отправки, пока его не сменило другое действие."""
+    if os.environ.get("BRAI_IDENTITY_MODE") == "worker":
+        return None
+    binding = getattr(event, "_brai_consent_delivery", None)
+    if not binding or not isinstance(response, str):
+        return None
+    db, key, owner = binding
+    store = Store(db)
+    row = store.query(key)
+    if row and row["owner"] == owner and row["status"] == "pending" and row["question"] in response:
+        return store, row["id"]
+    return None
+
+
 def record_delivery(event, response, success, message_id=None):
     """Учесть обычную отправку вне IPC worker, где квитанцией владеет adapter."""
-    if os.environ.get("BRAI_IDENTITY_MODE")=="worker":
-        return
-    binding=getattr(event,"_brai_consent_delivery",None)
-    if not binding or not success or not isinstance(response,str):
-        return
-    db,key,owner=binding
-    store=Store(db)
-    row=store.query(key)
-    if row and row["owner"]==owner and row["status"]=="pending" and row["question"] in response:
-        store.delivered(row["id"],message_id)
+    if success and (pending := delivery_question(event, response)):
+        pending[0].delivered(pending[1], message_id)
+
 
 def pending_delivery(runner, source, response):
     """Связать текущий вопрос с отправкой до ожидания транспортной квитанции."""
