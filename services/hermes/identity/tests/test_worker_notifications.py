@@ -374,8 +374,8 @@ class NativeNotificationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(runner._deliver_platform_notice.await_args.args[0].platform, platform.DISCORD)
 
     async def test_group_reply_keeps_its_topic_and_anchor_on_telegram_rejection(self):
-        from telegram.error import BadRequest
         cls = native_module('plugins.platforms.telegram.adapter').TelegramAdapter
+        from telegram.error import BadRequest
         for error in ('Message thread not found', 'Message to be replied not found'):
             send = AsyncMock(side_effect=BadRequest(error))
             adapter = object.__new__(cls)
@@ -393,8 +393,8 @@ class NativeNotificationTest(unittest.IsolatedAsyncioTestCase):
                                                      'message_thread_id': 77})
 
     async def test_native_chunk_rejection_preserves_topic_and_never_duplicates_head(self):
-        from telegram.error import BadRequest
         cls = native_module('plugins.platforms.telegram.adapter').TelegramAdapter
+        from telegram.error import BadRequest
         ledger = RouteLedger()
         self.addCleanup(ledger.close)
         bot = NS(create_forum_topic=AsyncMock(side_effect=[NS(message_thread_id=7), NS(message_thread_id=8)]))
