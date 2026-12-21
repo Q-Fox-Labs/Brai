@@ -71,7 +71,7 @@ diff --git a/agent/brai_turn_budget.py b/agent/brai_turn_budget.py
 new file mode 100644
 --- /dev/null
 +++ b/agent/brai_turn_budget.py
-@@ -0,0 +1,406 @@
+@@ -0,0 +1,442 @@
 +# ABOUTME: Наблюдает попытки запроса и защищает видимый ответ от повтора.
 +# ABOUTME: Хранит только техническое состояние; текст запросов и ответов не журналирует.
 +"""Наблюдение попыток и защита от повтора видимого ответа."""
@@ -182,6 +182,8 @@ new file mode 100644
 +        self.terminal = False
 +        self.stage = "connect"
 +        self.message_phase = None
++        self.message_phases = {}
++        self.commentary_has_text = False
 +        self.last_event = "none"
 +
 +    def record(self, stage):
@@ -212,17 +214,31 @@ new file mode 100644
 +            if kind == "response.output_item.added":
 +                item = _field(event, "item", {})
 +                phase = _field(item, "phase") if _field(item, "type") == "message" else None
++                phase = phase.strip().lower() if isinstance(phase, str) else None
 +                self.message_phase = phase if phase in ("analysis", "commentary", "final_answer", "final") else None
++                item_id = str(_field(item, "id", ""))
++                if item_id and _field(item, "type") == "message":
++                    self.message_phases[item_id] = self.message_phase
++                if self.message_phase == "commentary":
++                    self.commentary_has_text = False
 +            visible = self.lane == "primary"
 +            if visible and kind in {"response.output_text.delta", "response.text.delta",
-+                        "response.refusal.delta"} and delta and self.message_phase not in {"analysis", "commentary"}:
-+                self.emitted = True
++                                    "response.refusal.delta"} and delta:
++                # Hermes может чередовать фрагменты разных сообщений в одном потоке.
++                phase = self.message_phases.get(str(_field(event, "item_id", "") or ""), self.message_phase)
++                if phase == "commentary":
++                    if isinstance(delta, str) and delta.strip():
++                        self.commentary_has_text = True
++                elif phase != "analysis":
++                    self.emitted = True
 +            if visible and kind == "response.output_item.done":
 +                item = _field(event, "item", {})
-+                if _field(item, "type") == "message" and _field(item, "phase") == "commentary":
-+                    if any(_field(part, "type") == "output_text" and _field(part, "text")
-+                           for part in (_field(item, "content", []) or [])):
++                if str(_field(item, "phase") or "").strip().lower() == "commentary":
++                    if self.commentary_has_text or any(
++                            _field(part, "type") == "output_text" and str(_field(part, "text") or "").strip()
++                            for part in (_field(item, "content", []) or [])):
 +                        self.emitted = True
++                    self.commentary_has_text = False
 +            choices = _field(event, "choices", []) or []
 +            if visible and any(_field(_field(choice, "delta", {}), "content") for choice in choices):
 +                self.emitted = True
@@ -251,6 +267,26 @@ new file mode 100644
 +                    reason="partial_emitted",
 +                    request_id=self.request_id, budget=self.budget,
 +                )
++
++
++def protect_delivered(error, request_id):
++    """Остановить повтор до сброса счётчика текста при новом запросе."""
++    if isinstance(error, TurnRequestBudgetExhausted):
++        return error
++    budget = _current.get()
++    if budget is None:
++        return None
++    with budget.lock:
++        attempt = budget.lanes.get("primary")
++        if attempt is None or (attempt.finished and not attempt.failed and request_id
++                               and attempt.request_id != request_id):
++            return None
++        try:
++            attempt.check_retry()
++        except TurnRequestBudgetExhausted as stop:
++            stop.__cause__ = error
++            return stop
++    return None
 +
 +
 +def _field(value, name, default=None):
@@ -676,15 +712,30 @@ diff --git a/agent/conversation_loop.py b/agent/conversation_loop.py
  from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
  from hermes_cli.plugins_dispatch import held_stream_transforms
  from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
-+from agent.brai_turn_budget import turn_budget, TurnRequestBudgetExhausted, confirmed_dialogues_final
++from agent.brai_turn_budget import turn_budget, confirmed_dialogues_final
  from agent.turn_scripted_prelude import Prelude, play_prelude
  # Phase helpers of the turn loop, bound at import so a source-tree swap cannot load a
  # skewed phase mid-turn.
-@@ -1601,6 +1602,19 @@
+@@ -1601,12 +1602,28 @@
          except InterruptedError:
              if _run_phase(handle_api_interrupt, agent, s).action == "break":
                  return None
-+        except TurnRequestBudgetExhausted as api_error:
+-        except Exception as api_error:
+-            _ae = _run_phase(handle_api_error, agent, s, api_error=api_error)
+-            if _ae.action == "return":
+-                return _ae.result
+-            if _ae.action == "break":
+-                return None
++        except Exception as error:
++            from agent.brai_turn_budget import protect_delivered
++            api_error = protect_delivered(error, getattr(s, "api_request_id", None))
++            if api_error is None:
++                _ae = _run_phase(handle_api_error, agent, s, api_error=error)
++                if _ae.action == "return":
++                    return _ae.result
++                if _ae.action == "break":
++                    return None
++                continue
 +            from agent.turn_api_call import stop_thinking_spinner
 +            from agent.turn_recovery import settle_delivered_partial, _with_delivered_partial
 +            s.thinking_spinner = stop_thinking_spinner(agent, s.thinking_spinner)
@@ -697,10 +748,10 @@ diff --git a/agent/conversation_loop.py b/agent/conversation_loop.py
 +                s._request_budget_error, s._request_budget_error, s._request_budget_delivered)
 +            s.failed, s.response, s._turn_exit_reason = True, None, "request_budget_exhausted"
 +            return None
-         except Exception as api_error:
-             _ae = _run_phase(handle_api_error, agent, s, api_error=api_error)
-             if _ae.action == "return":
-@@ -1770,6 +1784,8 @@
+     return None
+
+
+@@ -1770,6 +1787,8 @@
          early_result = _run_api_retry_loop(agent, s)
          if early_result is not None:
              return early_result
@@ -709,7 +760,7 @@ diff --git a/agent/conversation_loop.py b/agent/conversation_loop.py
 
          _rs = _run_phase(apply_retry_restarts, agent, s)
          if _rs.action == "break":
-@@ -1790,6 +1806,14 @@
+@@ -1790,6 +1809,14 @@
                  return _v.result
              if _v.action == "break":
                  break
@@ -724,7 +775,7 @@ diff --git a/agent/conversation_loop.py b/agent/conversation_loop.py
              if _v.action == "continue":
                  continue
          except Exception as e:
-@@ -1797,6 +1821,20 @@
+@@ -1797,6 +1824,20 @@
                  break
 
      result = _finalize_from_state(agent, s)
@@ -745,7 +796,7 @@ diff --git a/agent/conversation_loop.py b/agent/conversation_loop.py
      if s._compression_timeout_exhausted:
          # Reuse the gateway's context-recovery contract: transcript stays intact while
          # future input can move to a clean session (#98722).
-@@ -1804,6 +1842,7 @@
+@@ -1804,6 +1845,7 @@
      return result
 
 

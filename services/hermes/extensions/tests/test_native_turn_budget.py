@@ -461,6 +461,45 @@ class NativeTurnBudgetTests(unittest.TestCase):
             logger=logging.getLogger("native-fixture"),
         )
 
+    @unittest.skipUnless(UPGRADE, "Hermes 1 различает фазы по идентификаторам сообщений")
+    def test_interleaved_messages_preserve_retry_boundary(self):
+        for first, second, done, visible in [
+            ("final_answer", "analysis", False, True),
+            ("analysis", "final_answer", False, False),
+            ("commentary", "analysis", True, True),
+            ("commentary", "analysis", False, False),
+        ]:
+            with self.subTest(first=first, done=done):
+                state = self.budget.TurnRequestBudget()
+                token = self.budget._current.set(state)
+                delivered = []
+
+                def interrupted():
+                    for item_id, phase in (("a", first), ("b", second)):
+                        yield {"type": "response.output_item.added",
+                               "item": {"id": item_id, "type": "message", "phase": phase}}
+                    yield {"type": "response.output_text.delta", "item_id": "a", "delta": "fragment"}
+                    if done:
+                        yield {"type": "response.output_item.done", "item": {
+                            "id": "a", "type": "message", "phase": first, "content": []}}
+                    raise ConnectionError("synthetic disconnect")
+
+                try:
+                    stream = self.budget.physical_callback(lambda _: interrupted(), self.metadata(), streaming=True)
+                    expected = self.budget.TurnRequestBudgetExhausted if visible else ConnectionError
+                    with self.assertRaises(expected):
+                        self.assembler()._consume_codex_event_stream(
+                            stream({}), model="fixture", on_text_delta=delivered.append,
+                            on_commentary_message=delivered.append)
+                    self.assertEqual(delivered, ["fragment"] if visible else [])
+                    if visible:
+                        with self.assertRaises(self.budget.TurnRequestBudgetExhausted):
+                            state.start(self.metadata())
+                    else:
+                        state.start(self.metadata()).finish()
+                finally:
+                    self.budget._current.reset(token)
+
     def test_native_analysis_then_disconnect_retries_without_public_text(self):
         delivered, reasoning = [], []
         def interrupted():
@@ -523,6 +562,49 @@ class NativeTurnBudgetTests(unittest.TestCase):
         }
         with patch.dict("sys.modules", modules):
             yield
+
+    @unittest.skipUnless(UPGRADE, "Защита Hermes 1 до повтора запроса")
+    def test_timeout_does_not_reset_visible_text_before_recovery(self):
+        native = native_nodes(
+            self.engine, "agent/conversation_loop.py", {"_run_api_retry_loop"},
+            nous_rate_limit_guard="guard", build_api_request="build", perform_api_call="perform",
+            handle_api_error="recovery", handle_api_interrupt="interrupt",
+        )
+        for kind in ("timeout", "error", "interrupt", "silent"):
+            with self.subTest(kind=kind), self.termination_helpers():
+                token = self.budget._current.set(self.budget.TurnRequestBudget())
+                agent = types.SimpleNamespace(thinking_callback=Mock(), _current_streamed_assistant_text="")
+                state = types.SimpleNamespace(retry_count=0, max_retries=3, messages=[], api_call_count=1,
+                                              thinking_spinner=Mock(), current_turn_user_idx=0, api_request_id="api:1")
+                events = []
+
+                def phase(function, agent, state, **kwargs):
+                    events.append(function)
+                    if function == "perform":
+                        attempt = self.budget._current.get().start(self.metadata())
+                        if kind != "silent":
+                            agent._current_streamed_assistant_text = "shown"
+                            attempt.observe({"type": "response.output_text.delta", "delta": "shown"})
+                        if kind == "interrupt":
+                            raise InterruptedError()
+                        if kind == "error":
+                            attempt.observe({"type": "error"})
+                            raise RuntimeError("synthetic error")
+                        raise TimeoutError("synthetic timeout")
+                    return types.SimpleNamespace(action="break" if function in {"interrupt", "recovery"} else "continue")
+
+                try:
+                    native._run_api_retry_loop.__globals__["_run_phase"] = phase
+                    native._run_api_retry_loop(agent, state)
+                    if kind in {"interrupt", "silent"}:
+                        self.assertEqual(events[-1], "interrupt" if kind == "interrupt" else "recovery")
+                    else:
+                        self.assertNotIn("recovery", events)
+                        self.assertEqual(state._request_budget_delivered, "shown")
+                        self.assertEqual(state._request_budget_reason, "partial_emitted")
+                        self.assertTrue(state.final_response.startswith("shown"))
+                finally:
+                    self.budget._current.reset(token)
 
     def test_native_retry_loop_stops_and_finalizes_partial_durably(self):
         generic = Mock(side_effect=AssertionError("generic recovery must not run"))
