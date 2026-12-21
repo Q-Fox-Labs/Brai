@@ -91,6 +91,29 @@ class Scope:
     generation: int | None = None
     generation_reader: object = None
 
+def session_database(store, session_key):
+    """Получить хранилище владельца сеанса без подстановки профиля по умолчанию."""
+    resolve = getattr(store, "_persistence_for_key", None)
+    if resolve is None:
+        resolve = store._db_for_key
+    return resolve(session_key)
+
+
+def _write_transaction(db, operation):
+    # В Hermes 1 транзакции ведёт SQLiteStore. На каждый вызов заново проверяем
+    # дескриптор профиля, чтобы не использовать закрытую или заменённую БД.
+    if hasattr(db, "_execute_write"):
+        return db._execute_write(operation)
+    from persistence_assembly import Persistence
+    from persistence.sqlite._backend import SQLiteStore
+    if not isinstance(db, Persistence) or db.read_only:
+        raise RuntimeError("BRAI_CONSENT_DATABASE_UNAVAILABLE")
+    store = db._bound_store()
+    if not isinstance(store, SQLiteStore):
+        raise RuntimeError("BRAI_CONSENT_DATABASE_UNSUPPORTED")
+    return store.holder()._execute_write(operation)
+
+
 class Store:
     """Use SessionDB's transaction owner; never open a parallel state database."""
     def __init__(self, db):
@@ -120,7 +143,7 @@ class Store:
             conn.execute("""CREATE TABLE IF NOT EXISTS brai_consent_deliveries (
                 consent_id TEXT NOT NULL, message_id TEXT NOT NULL,
                 PRIMARY KEY(consent_id,message_id))""")
-        db._execute_write(initialize)
+        _write_transaction(db, initialize)
 
 
     def record_request(self, key, owner, message_id, text, *, replace=False, generation=None):
@@ -136,11 +159,11 @@ class Store:
             conn.execute("""DELETE FROM brai_consent_requests WHERE scope=? AND owner=?
                 AND message_id NOT IN (SELECT message_id FROM brai_consent_requests
                 WHERE scope=? AND owner=? ORDER BY created_at DESC LIMIT 32)""",(key,owner,key,owner))
-        self.db._execute_write(write)
+        _write_transaction(self.db, write)
 
     def requests(self, key, owner, generation=None):
         """Return bounded original user messages with trusted authorship and conversation scope."""
-        return self.db._execute_write(lambda c:[dict(row) for row in c.execute(
+        return _write_transaction(self.db, lambda c:[dict(row) for row in c.execute(
             "SELECT message_id,text FROM brai_consent_requests WHERE scope=? AND owner=?"+
             (" AND generation=?" if generation is not None else "")+" ORDER BY created_at",
             (key,owner,generation) if generation is not None else (key,owner)).fetchall()])
@@ -150,7 +173,7 @@ class Store:
         """Отозвать устаревшие допуски по существующему поколению чата."""
         if generation is None or generation < 0:
             return
-        self.db._execute_write(lambda c: c.execute("""UPDATE brai_consent
+        _write_transaction(self.db, lambda c: c.execute("""UPDATE brai_consent
             SET fingerprint=CASE WHEN status='executing' AND fingerprint LIKE 'v2:%' THEN substr(fingerprint,4) ELSE fingerprint END,
                 status=CASE WHEN status='executing' THEN 'unknown' ELSE 'invalidated' END, updated_at=? WHERE scope=? AND owner=? AND generation IS NOT ?
                 AND status IN ('pending','authorized','executing')""",
@@ -163,7 +186,7 @@ class Store:
                 AND status IN ('pending','authorized','executing','unknown','denied','completed')
                 ORDER BY CASE WHEN status IN ('pending','authorized','executing') THEN 0 ELSE 1 END, created_at DESC LIMIT 1""", (scope,)).fetchone()
             return dict(row) if row else None
-        return self.db._execute_write(read)
+        return _write_transaction(self.db, read)
 
     def operation(self, key, fingerprint):
         """Find an earlier unknown effect even after unrelated operations have finished."""
@@ -172,11 +195,11 @@ class Store:
                 AND status IN ('unknown','completed') ORDER BY
                 CASE WHEN status='unknown' THEN 0 ELSE 1 END,created_at DESC LIMIT 1""",(key,"v2:"+fingerprint.removeprefix("v2:"),fingerprint.removeprefix("v2:"))).fetchone()
             return dict(row) if row else None
-        return self.db._execute_write(read)
+        return _write_transaction(self.db, read)
 
     def review_history(self, key, owner):
         """Keep refusals and unknown effects visible across unrelated safe work."""
-        return self.db._execute_write(lambda c:[
+        return _write_transaction(self.db, lambda c:[
             {"status":row["status"],"operation":json.loads(row["descriptor"])}
             for row in c.execute("""SELECT status,descriptor FROM brai_consent WHERE scope=?
                 AND owner=? AND status IN ('denied','unknown','completed')
@@ -197,7 +220,7 @@ class Store:
                 (identity,scope.key,scope.owner,scope.session_id,operation_fingerprint(descriptor),_json(descriptor),
                  scope.instruction,_json(review),question,scope.input_id,now,now,scope.generation))
             return dict(conn.execute("SELECT * FROM brai_consent WHERE id=?", (identity,)).fetchone())
-        return self.db._execute_write(write)
+        return _write_transaction(self.db, write)
 
     def delivered(self, identity, message_id=None):
         """Arm a question only after its normal assistant response was delivered successfully."""
@@ -209,7 +232,7 @@ class Store:
             conn.execute(
                 "UPDATE brai_consent SET delivered_at=?,question_message_id=?,updated_at=? WHERE id=? AND status='pending' AND delivered_at IS NULL",
                 (time.time(),str(message_id) if message_id is not None else None,time.time(),identity))
-        self.db._execute_write(write)
+        _write_transaction(self.db, write)
 
     def answer(self, key, owner, message_id, text, received_at, reply_to=None, *, expected_id=None, generation=None):
         """Accept an unambiguous fresh answer from the same authenticated owner, once."""
@@ -242,7 +265,7 @@ class Store:
                 WHERE id=? AND status='pending' AND answer_id IS NULL""",
                 (choice,str(message_id),time.time(),row["id"])).rowcount
             return choice if count else "stale"
-        return self.db._execute_write(write)
+        return _write_transaction(self.db, write)
 
     def cancel(self, key, owner):
         """Revoke outstanding grants without disguising an executing action as cancelled."""
@@ -252,7 +275,7 @@ class Store:
                 status=CASE WHEN status='executing' THEN 'unknown' ELSE 'cancelled' END,updated_at=?
                 WHERE scope=? AND owner=? AND status IN ('pending','authorized','executing')""",(time.time(),key,owner))
             conn.execute("DELETE FROM brai_consent_requests WHERE scope=? AND owner=?",(key,owner))
-        self.db._execute_write(write)
+        _write_transaction(self.db, write)
 
     def claim(self, identity, fingerprint, execution_id, *, generation=None):
         """Consume exact consent atomically; another tool worker cannot spend it again."""
@@ -267,17 +290,17 @@ class Store:
             return conn.execute("""UPDATE brai_consent SET status='executing',execution_id=?,updated_at=?
                 WHERE id=? AND status='authorized' AND fingerprint=?""",
                 (execution_id,time.time(),identity,fingerprint)).rowcount == 1
-        return self.db._execute_write(write)
+        return _write_transaction(self.db, write)
 
     def finish(self, identity, execution_id, known):
         """Record completion, or an unknown effect that must not be retried automatically."""
-        self.db._execute_write(lambda c: c.execute("""UPDATE brai_consent SET fingerprint=CASE WHEN fingerprint LIKE 'v2:%' THEN substr(fingerprint,4) ELSE fingerprint END,
+        _write_transaction(self.db, lambda c: c.execute("""UPDATE brai_consent SET fingerprint=CASE WHEN fingerprint LIKE 'v2:%' THEN substr(fingerprint,4) ELSE fingerprint END,
             status=?,updated_at=? WHERE id=? AND status='executing' AND execution_id=?""",
             ("completed" if known else "unknown",time.time(),identity,execution_id)))
 
     def invalidate(self, identity):
         """Changed bytes or execution context invalidate an unused grant."""
-        self.db._execute_write(lambda c: c.execute("""UPDATE brai_consent SET status='invalidated',updated_at=?
+        _write_transaction(self.db, lambda c: c.execute("""UPDATE brai_consent SET status='invalidated',updated_at=?
             WHERE id=? AND status IN ('pending','authorized')""", (time.time(),identity)))
 
 def gateway_generation(runner, ctx, session_key):
@@ -659,7 +682,7 @@ def gateway_input(runner, event, original_event, *, text=None, expected_id=None)
     key=conversation_key(source)
     owner=str(source.user_id)
     session_key=runner._session_key_for_source(source)
-    db=runner.session_store._db_for_key(session_key)
+    db=session_database(runner.session_store, session_key)
     if not db:
         return None
     store=Store(db)
@@ -734,7 +757,7 @@ def pending_delivery(runner, source, response):
     if (runner is None or not enabled() or not isinstance(response,str) or not response
             or getattr(source,"is_bot",False) or not source.user_id):
         return None
-    db=runner.session_store._db_for_key(runner._session_key_for_source(source))
+    db=session_database(runner.session_store, runner._session_key_for_source(source))
     if not db:
         return None
     store=Store(db)
@@ -764,12 +787,15 @@ def pending_question(scope):
 def bind_terminal_context(arguments, task_id):
     """Resolve the same file scope/backend/cwd before any plugin approval can be requested."""
     import brai_files
+    from tools import terminal_tool
     from tools.terminal_tool import _plan_execution, _resolve_command_cwd
     from tools.approval import get_current_session_key
     plan=_plan_execution(arguments.get("command"),task_id=task_id,timeout=arguments.get("timeout"),
                          background=arguments.get("background",False),_host_local=False)
     workdir=brai_files.before_tool("terminal",{"workdir":arguments.get("workdir")},task_id=task_id)["workdir"]
-    cwd=_resolve_command_cwd(workdir=workdir,default_cwd=plan.cwd,session_key=get_current_session_key(default="") or (task_id or ""),
+    cwd_key = (terminal_tool.session_cwd_key(task_id) if hasattr(terminal_tool, "session_cwd_key")
+               else get_current_session_key(default="") or (task_id or ""))
+    cwd=_resolve_command_cwd(workdir=workdir,default_cwd=plan.cwd,session_key=cwd_key,
                              env_type=plan.env_type,mounted_host=plan.host_cwd)
     action=_action.get()
     action.update(cwd=cwd,backend=plan.env_type)

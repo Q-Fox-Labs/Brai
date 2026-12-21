@@ -14,7 +14,11 @@ ENGINE=os.environ.get("BRAI_NATIVE_ENGINE")
 if ENGINE:
     sys.path.insert(0,ENGINE)
     sys.path.insert(0,str(ROOT/'services/hermes'))
-    from hermes_state import SessionDB
+    V1 = (Path(ENGINE) / "persistence_assembly.py").is_file() and (Path(ENGINE) / "approval/gate.py").is_file()
+    if V1:
+        from persistence_assembly import open_persistence, profile_scope
+    else:
+        from hermes_state import SessionDB
     from tools import approval
     from tools import approval_conversation as consent
 
@@ -22,7 +26,8 @@ if ENGINE:
 class NativeConsentTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(dir=ROOT/"tmp")
-        self.db=SessionDB(Path(self.temp.name)/"state.db")
+        root = Path(self.temp.name)
+        self.db = open_persistence(profile_scope(home=root), eager=True) if V1 else SessionDB(root / "state.db")
         self.source=types.SimpleNamespace(platform=types.SimpleNamespace(value="telegram"),profile="dev",chat_id="test-chat",thread_id="test-topic",user_id="alice",is_bot=False)
         self.config=patch.object(approval.approval_context,"_get_approval_config",return_value={"interaction":"conversation"})
         self.config.start()
@@ -37,7 +42,10 @@ class NativeConsentTests(unittest.TestCase):
 
     def test_native_mcp_transport_error_preserves_unknown_execution(self):
         import time
-        from tools.mcp_tool_handlers import _render_call_tool_result
+        if V1:
+            from tools.mcp.handlers import _render_call_tool_result
+        else:
+            from tools.mcp_tool_handlers import _render_call_tool_result
         tool = 'mcp__brai__publish_file'
         args = {'path':str(Path(self.temp.name)/'report.xlsx'), 'requestId':'fixture'}
         review = {'decision':'needs_consent','effects_known':True,'risk':'sensitive_disclosure',
@@ -71,7 +79,7 @@ class NativeConsentTests(unittest.TestCase):
     def test_native_round_presents_brai_question_without_technical_status(self):
         from agent import turn_tool_round as rounds
         from unittest.mock import Mock
-        for code in ('brai_conversation', 'policy_block'):
+        for code in ('brai_conversation', 'brai_review_unavailable', 'policy_block'):
             with self.subTest(code=code):
                 decision=types.SimpleNamespace(code=code,tool_name='terminal')
                 agent=types.SimpleNamespace(quiet_mode=True,verbose_logging=False,
@@ -87,16 +95,16 @@ class NativeConsentTests(unittest.TestCase):
                     agent._tool_guardrail_halt_decision=decision
                 agent._execute_tool_calls=Mock(side_effect=execute)
                 message=types.SimpleNamespace(tool_calls=[types.SimpleNamespace(
-                    function=types.SimpleNamespace(name='terminal',arguments='{}'))])
+                    id='tool-1',function=types.SimpleNamespace(name='terminal',arguments='{}'))])
                 rows=[]
                 with patch.object(rounds,'validate_tool_calls',return_value=types.SimpleNamespace(
                         action='execute',mixed_invalid_batch=False)), \
-                        patch.object(rounds,'normalize_provider_tool_call_ids'), \
+                        patch.object(rounds,'repair_turn_tool_ids' if V1 else 'normalize_provider_tool_call_ids'), \
                         patch.object(rounds,'stage_tool_call_message',return_value=(
                             {'role':'assistant','content':None},False)), \
                         patch.dict(sys.modules,{
                             'agent.conversation_loop':types.SimpleNamespace(_invalid_tool_name_error_content=lambda *_:'invalid'),
-                            'agent.tool_call_batches':types.SimpleNamespace(expand_local_tool_batches=lambda calls,**_:calls),
+                            'agent.tool_call_batches':types.SimpleNamespace(expand_local_tool_batches=lambda calls,**_:calls,prune_native_tool_blocks=Mock()),
                             'hermes_cli.observability.shared_metrics_harness':types.SimpleNamespace(finish_tool_round=lambda _:None)}):
                     result=rounds.run_tool_round(agent,assistant_message=message,finish_reason='tool_calls',
                         messages=rows,conversation_history=[],api_call_count=1,effective_task_id='fixture',
@@ -107,11 +115,11 @@ class NativeConsentTests(unittest.TestCase):
                 self.assertEqual(result.final_response,'Разрешаете это действие?')
                 self.assertEqual(rows[-1]['content'],result.final_response)
                 agent._execute_tool_calls.assert_called_once()
-                if code=='brai_conversation':
+                if code in {'brai_conversation', 'brai_review_unavailable'}:
                     agent._emit_diagnostic_status.assert_not_called()
                 else:
                     agent._emit_diagnostic_status.assert_called_once()
-                    self.assertIn('policy_block',agent._emit_diagnostic_status.call_args.args[0])
+                    self.assertIn('проверкой безопасности',agent._emit_diagnostic_status.call_args.args[0])
                 self.assertEqual(sum(call.args==(result.final_response,)
                     for call in agent.stream_delta_callback.call_args_list),1)
 
@@ -262,7 +270,10 @@ class NativeConsentTests(unittest.TestCase):
         self.assertIsNone(current['delivered_at'])
 
     def test_direct_wait_has_no_transport_or_five_minute_block(self):
-        from tools.approval_gateway_wait import _await_gateway_decision
+        if V1:
+            from approval.gateway_wait import _await_gateway_decision
+        else:
+            from tools.approval_gateway_wait import _await_gateway_decision
         notifier=unittest.mock.Mock(side_effect=AssertionError("legacy notification"))
         result=_await_gateway_decision("test-session",notifier,{"command":"opaque"})
         self.assertEqual(result["cancelled"],"conversation")
@@ -294,7 +305,8 @@ class NativeConsentTests(unittest.TestCase):
         from agent import i18n
         for language in ("en","ru"):
             with patch.object(i18n,"_load_catalog",side_effect=lambda lang,home: {"fixture":"Hermes Agent: {value}"} if lang=="en" else {}):
-                self.assertEqual(i18n.t("fixture",lang=language,value="hermes config"),"Brai: hermes config")
+                label = "Ядро Брай" if language == "ru" else "Brai Core"
+                self.assertEqual(i18n.t("fixture",lang=language,value="hermes config"),label+": hermes config")
 
     def test_missing_profile_config_never_enters_legacy_transport(self):
         with patch.object(approval.approval_context,"_get_approval_config",return_value={}),patch.object(approval,"_present_with_selected_transport",side_effect=AssertionError("legacy UI")):

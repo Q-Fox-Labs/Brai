@@ -13,7 +13,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 REVISION = 'a6a705983d77be85fa50121eb5f7768f4f6c321d'
 REPOSITORY = os.environ.get('BRAI_UPGRADE_REPOSITORY')
-PATCHES = ('runtime-isolation.patch', 'memory-recall.patch', 'profile-defaults.patch')
+PATCHES = ('runtime-isolation.patch', 'memory-recall.patch', 'profile-defaults.patch', 'consent.patch')
 
 
 @unittest.skipUnless(REPOSITORY, 'Укажите BRAI_UPGRADE_REPOSITORY с объектами Hermes 1')
@@ -26,7 +26,8 @@ class UpgradeTests(unittest.TestCase):
             home.mkdir()
             env = dict(PATH='/usr/bin:/bin', HOME=str(home), HERMES_HOME=str(home),
                        PYTHONPATH=str(engine), GIT_CEILING_DIRECTORIES=str(root),
-                       BRAI_NATIVE_ENGINE=str(engine), HERMES_TEST_ENGINE=str(engine))
+                       BRAI_NATIVE_ENGINE=str(engine), HERMES_TEST_ENGINE=str(engine),
+                       HERMESCUSTOM_ROOT=str(ROOT))
             with tempfile.TemporaryFile() as archive:
                 subprocess.run(['git', '--no-replace-objects', '-C', str(Path(REPOSITORY).resolve()),
                                 'archive', REVISION], stdout=archive, env=env, check=True)
@@ -40,7 +41,8 @@ class UpgradeTests(unittest.TestCase):
             # Адаптер владельца в составе основного патча проверяется без остальных его изменений.
             shutil.copyfile(ROOT / 'tools/codex_cli_owner.py', engine / 'hermes_cli/codex_cli_owner.py')
             for test in ('tests/test_runtime_isolation.py', 'tests/test_native_memory.py',
-                         'plugins/memos-rest/tests/test_recall_delivery.py', 'tests/test_memory_scope_v1.py'):
+                         'plugins/memos-rest/tests/test_recall_delivery.py', 'tests/test_memory_scope_v1.py',
+                         'tests/test_native_conversation.py', 'tests/test_consent_v1.py'):
                 with self.subTest(test=test):
                     file = ROOT / test
                     self.assertTrue(file.is_file(), test)

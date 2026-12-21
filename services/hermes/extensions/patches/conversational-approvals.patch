@@ -415,7 +415,7 @@ diff --git a/run_agent.py b/run_agent.py
              record_guardrail_decision(self, decision.action, decision.code)
  
      def _toolguard_controlled_halt_response(self, decision: ToolGuardrailDecision) -> str:
-+        if decision.code == "brai_conversation":
++        if decision.code in {"brai_conversation", "brai_review_unavailable"}:
 +            return decision.message
          # Shown to the user as the reply, so no decision codes; the code stays in result["guardrail"].
          return (
@@ -741,7 +741,7 @@ diff --git a/agent/turn_tool_round.py b/agent/turn_tool_round.py
          _turn_exit_reason = "guardrail_halt"
          final_response = agent._toolguard_controlled_halt_response(decision)
 -        agent._emit_diagnostic_status(f"⚠️ Выполнение действия {decision.tool_name} остановлено проверкой безопасности.")
-+        if decision.code == "brai_conversation":
++        if decision.code in {"brai_conversation", "brai_review_unavailable"}:
 +            logger.info("Tool guardrail halted %s: %s", decision.tool_name, decision.code)
 +        else:
 +            agent._emit_diagnostic_status(f"⚠️ Выполнение действия {decision.tool_name} остановлено проверкой безопасности.")
