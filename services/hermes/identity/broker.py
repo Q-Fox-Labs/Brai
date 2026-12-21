@@ -731,8 +731,9 @@ class Broker:
                     previous = login_request_id(params['uid'], profile, params['chatId'], params['inputId'])
                     requests.setdefault(binding, previous)
                     requests.setdefault(link_binding, 'telegram-link-command:' + previous)
-                outcomes = {state.lookup(request_id) for request_id in requests.values()}
-            return {'sent': 'sent' in outcomes, 'unknown': 'unknown' in outcomes}
+                login_outcome = state.lookup(requests.get(binding))
+                link_outcome = state.lookup(requests.get(link_binding))
+            return {'sent': 'sent' in (login_outcome, link_outcome), 'unknown': login_outcome == 'unknown'}
         if method == 'ingress.bind-delivery' and ingress:
             turn = self.turns.get(params['uid'])
             if not turn or turn['turnId'] != params['turnId'] or turn['inputId'] != params['inputId']:

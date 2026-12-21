@@ -554,6 +554,24 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(PermissionError):
             await self.broker.call(WORKER_UID, "ingress.login-receipt", params)
 
+    async def test_unknown_account_link_is_not_reported_as_unknown_login(self):
+        self.control.link_status = 'unknown'
+        original, _ = await self._account_offer()
+        await self._close_question(original)
+        confirmation = await self._answer_question(original)
+        delivery_id = 'd' * 64
+        await self.broker.call(INGRESS_UID, 'ingress.bind-delivery', {
+            'uid': WORKER_UID, 'turnId': confirmation['turnId'], 'inputId': confirmation['inputId'],
+            'deliveryId': delivery_id})
+        result = await self.broker.call(WORKER_UID, 'telegram.link', {
+            'message': 'Перейдите во второй аккаунт.', 'confirmation': confirmation['accountAnswer']})
+        self.assertEqual(result['status'], 'unknown')
+        self.assertFalse(result['suppressFinal'])
+        receipt = await self.broker.call(INGRESS_UID, 'ingress.login-receipt', {
+            'uid': WORKER_UID, 'telegramId': confirmation['telegramId'],
+            'chatId': confirmation['chatId'], 'deliveryId': delivery_id})
+        self.assertEqual(receipt, {'sent': False, 'unknown': False})
+
     async def test_link_confirmation_rejects_undelivered_wrong_context_refusal_and_old_messages(self):
         self.control.aliases["333444"] = "111222"
         variants = ["undelivered", "account", "topic", "expired", "no-answer", "refused",
