@@ -77,13 +77,17 @@ def public_url(url):
 
 def install():
     """Закрыть fallback и подмену окружения до использования native browser tools."""
-    from tools import (browser_tool, browser_tool_cdp, browser_tool_install, browser_tool_session,
-                       browser_tool_lightpanda_fallback, browser_tool_real_profile)
+    from tools import browser_tool
     for key in list(os.environ):
         if key.startswith('AGENT_BROWSER_'):
             del os.environ[key]
     os.environ['AGENT_BROWSER_CONFIG'] = CONFIG
     os.environ['BROWSER_CDP_URL'] = CDP_URL
+    if hasattr(browser_tool, 'warm_agent_browser_npx_cache') and not hasattr(browser_tool, '_session'):
+        # В Hermes 1 осталась заглушка обновления. Действия регистрируются с брокером снимков.
+        return
+    from tools import (browser_tool_cdp, browser_tool_install, browser_tool_session,
+                       browser_tool_lightpanda_fallback, browser_tool_real_profile)
     browser_tool_cdp._get_cdp_override_raw = lambda: CDP_URL
     # Синтаксис/literal IP проверяются здесь, DNS/redirect/private network — на Root proxy.
     browser_tool._is_safe_url = public_url

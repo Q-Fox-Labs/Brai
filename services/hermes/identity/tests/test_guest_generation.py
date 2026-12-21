@@ -1,4 +1,5 @@
-# ABOUTME: Tests the installed SDK producer seams with local fake producers.
+# ABOUTME: Проверяет регистрацию гостевых медиа на двух версиях Hermes.
+# ABOUTME: Подменяет поставщиков и выдаёт билеты только на временные файлы.
 import ast
 import base64
 import hashlib
@@ -54,7 +55,8 @@ class GuestBindingsTest(unittest.TestCase):
             _error_json=lambda error: json.dumps({'success': False, 'error': error}))
         sdk_function(engine, 'tools/tts_tool.py', ['_text_to_speech_single', '_synthesize_chunks', 'text_to_speech_tool'], tts.__dict__)
         tts.__dict__.update(Path=Path, _ChunkFailed=type('_ChunkFailed', (Exception,), {}),
-            _load_tts_config=lambda: {}, _apply_call_overrides=lambda config, speed, provider: (config, 'silero'),
+            _load_tts_config=lambda: {}, _apply_call_overrides=lambda config, speed, provider=None: (config, 'silero'),
+            _apply_voice_override=lambda config, provider, voice_id: (config, None),
             _resolve_command_provider_config=lambda provider, config: self.config,
             _resolve_max_text_length=lambda *a: 900,
             _split_text_for_tts=lambda text, limit: [text[i:i+limit] for i in range(0, len(text), limit)],
@@ -74,14 +76,22 @@ class GuestBindingsTest(unittest.TestCase):
                                       _lightpanda_vision_preroute=lambda *a: ('ordinary', None, a[2]))
         browser.__dict__.update(Path=Path, _session=session, _vision=vision, _LP_VISION_FALLBACK_REASON='',
                                 _json_with_fallback=lambda x, y: x, _err=lambda x: x, _dumps=str)
-        sdk_function(engine, 'tools/browser_tool.py', ['_capture_vision_screenshot'], browser.__dict__)
+        self.modern = (engine / 'browser/supervisor_capture.py').is_file()
+        if self.modern:
+            def capture(allowed, save):
+                self.save_screenshot = save
+            adapter = patch('identity.guest_browser_cdp.install', side_effect=capture)
+            adapter.start()
+            self.addCleanup(adapter.stop)
+        else:
+            sdk_function(engine, 'tools/browser_tool.py', ['_capture_vision_screenshot'], browser.__dict__)
         toolpkg.tts_tool, toolpkg.browser_tool = tts, browser
         normalize = types.ModuleType('tools.tts_text_normalize')
         normalize.prepare_spoken_text = lambda text, max_chars=None: text.strip()
         self.provider, self.tts, self.browser = provider, tts, browser
         self.modules = patch.dict(sys.modules, {'agent': agent, 'agent.provider_media': provider,
             'tools': toolpkg, 'tools.tts_tool': tts, 'tools.browser_tool': browser,
-            'tools.tts_text_normalize': normalize})
+            'tools.tts_text_normalize': normalize, 'speech.synthesis.text_normalize': normalize})
         self.modules.start()
         self.title = None
         install(role=lambda: self.user_role, allowed=lambda name: self.name == name,
@@ -150,6 +160,10 @@ class GuestBindingsTest(unittest.TestCase):
         self.assertEqual(Path(result['file_path']).read_bytes(), b'OggS-fake')
         self.assertEqual(result['chunk_count'], 1)
         before = len(self.calls)
+        with self.assertRaises(PermissionError):
+            self.tts.text_to_speech_tool('hello', voice_id='override')
+        with self.assertRaises(PermissionError):
+            self.tts.text_to_speech_tool('hello', find_voices={})
         with self.assertRaises(PermissionError): self.tts.text_to_speech_tool('x'*901)
         self.assertEqual(len(self.calls), before)
         self.mode = 'tts_redirect'
@@ -160,6 +174,13 @@ class GuestBindingsTest(unittest.TestCase):
 
     def test_browser_actual_seam_and_receipts(self):
         self.name = 'browser_vision'
+        if self.modern:
+            self.assertEqual(self.save_screenshot(b'png screenshot').read_bytes(), b'png screenshot')
+            self.assertEqual(self.calls[0], ('generated.begin', {'kind': 'screenshot'}))
+            self.name = 'other'
+            with self.assertRaises(PermissionError):
+                self.save_screenshot(b'png screenshot')
+            return
         self.mode = 'no_receipt'
         result, path, error = self.browser._capture_vision_screenshot('t', False, self.root / 'ignored', False)
         self.assertIsNone(error)

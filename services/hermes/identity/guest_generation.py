@@ -22,6 +22,7 @@ def trusted_silero(instructions_root):
 
 
 def install(*, role, allowed, operation, broker_call, resolve_artifact, trusted_tts, title=lambda: None):
+    """Ограничить генерацию текущим инструментом и выдавать результат через брокер."""
     from agent import provider_media
     from tools import tts_tool, browser_tool
 
@@ -30,8 +31,10 @@ def install(*, role, allowed, operation, broker_call, resolve_artifact, trusted_
     original_base = tts_tool._resolve_output_base
     original_single = tts_tool._text_to_speech_single
     original_tts = tts_tool.text_to_speech_tool
-    original_capture = browser_tool._capture_vision_screenshot
-    original_preroute = browser_tool._vision._lightpanda_vision_preroute
+    legacy = hasattr(browser_tool, '_capture_vision_screenshot')
+    if legacy:
+        original_capture = browser_tool._capture_vision_screenshot
+        original_preroute = browser_tool._vision._lightpanda_vision_preroute
     tickets = {}
 
     def guest(name):
@@ -81,7 +84,15 @@ def install(*, role, allowed, operation, broker_call, resolve_artifact, trusted_
             return original_image(kind, raw, prefix=prefix, extension=extension)
         if kind != 'generated/images' or extension.lower() != 'png' or not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_FILE:
             raise PermissionError('Image generation denied')
-        ticket = begin('image')
+        return save_artifact('image', raw)
+
+    def save_screenshot(raw):
+        if not guest('browser_vision') or not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_FILE:
+            raise PermissionError('Guest screenshot denied')
+        return save_artifact('screenshot', raw)
+
+    def save_artifact(kind, raw):
+        ticket = begin(kind)
         try:
             fd = os.open(ticket['path'], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, 'wb') as target:
@@ -123,17 +134,22 @@ def install(*, role, allowed, operation, broker_call, resolve_artifact, trusted_
         finally:
             abort(ticket)
 
-    def speech(text, output_path=None, speed=None, instructions=None, provider=None):
+    def speech(text, output_path=None, speed=None, instructions=None, provider=None, *, voice_id=None, find_voices=None):
         if not guest('text_to_speech'):
-            return original_tts(text, output_path, speed, instructions, provider)
-        from tools.tts_text_normalize import prepare_spoken_text
+            if legacy:
+                return original_tts(text, output_path, speed, instructions, provider)
+            return original_tts(text, output_path, speed, instructions, voice_id, find_voices)
+        if legacy:
+            from tools.tts_text_normalize import prepare_spoken_text
+        else:
+            from speech.synthesis.text_normalize import prepare_spoken_text
         if (not isinstance(text, str) or not 0 < len(text) <= 900 or output_path is not None
-                or provider is not None):
+                or provider is not None or voice_id is not None or find_voices is not None):
             raise PermissionError('Guest TTS arguments denied')
         normalized = prepare_spoken_text(text, max_chars=None)
         if not normalized or len(normalized) > 900:
             raise PermissionError('Guest TTS text denied')
-        return original_tts(text, output_path, speed, instructions, provider)
+        return original_tts(text, output_path, speed, instructions)
 
     def capture(task_id, annotate, screenshot_path, lp_prerouted):
         if not guest('browser_vision'):
@@ -167,5 +183,9 @@ def install(*, role, allowed, operation, broker_call, resolve_artifact, trusted_
     tts_tool._resolve_output_base = resolve_base
     tts_tool._text_to_speech_single = single
     tts_tool.text_to_speech_tool = speech
-    browser_tool._capture_vision_screenshot = capture
-    browser_tool._vision._lightpanda_vision_preroute = preroute
+    if legacy:
+        browser_tool._capture_vision_screenshot = capture
+        browser_tool._vision._lightpanda_vision_preroute = preroute
+    else:
+        from .guest_browser_cdp import install as install_browser
+        install_browser(guest, save_screenshot)
