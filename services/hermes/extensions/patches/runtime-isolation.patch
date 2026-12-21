@@ -1,7 +1,14 @@
 diff --git a/pm/environments.py b/pm/environments.py
 --- a/pm/environments.py
 +++ b/pm/environments.py
-@@ -13,6 +13,7 @@
+@@ -7,12 +7,14 @@
+ from __future__ import annotations
+
+ import argparse
++from contextlib import contextmanager
+ import functools
+ import hashlib
+ import json
  import os
  import re
  import shlex
@@ -9,7 +16,7 @@ diff --git a/pm/environments.py b/pm/environments.py
  from pathlib import Path
 
  from hermes_constants import get_default_hermes_root, project_venv_dir
-@@ -23,6 +24,40 @@
+@@ -23,6 +25,40 @@
      return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
@@ -50,7 +57,7 @@ diff --git a/pm/environments.py b/pm/environments.py
  def dependency_home_root() -> Path:
      """Scope dependency state like a process launched in the active home."""
      from hermes_constants import get_default_hermes_root, get_hermes_home_override
-@@ -32,7 +67,8 @@
+@@ -32,7 +68,8 @@
 
 
  def installs_root() -> Path:
@@ -60,7 +67,7 @@ diff --git a/pm/environments.py b/pm/environments.py
 
 
  def named_install_state_dir() -> Path | None:
-@@ -48,6 +84,8 @@
+@@ -48,6 +85,8 @@
      absolute path names nothing; no ``.env`` or secret source can set it (``LAUNCH_ONLY_ENV_KEYS``).
      """
      # health: allow HX002 -- a launcher's fact about one process tree, read at start before any config loads
@@ -69,7 +76,7 @@ diff --git a/pm/environments.py b/pm/environments.py
      value = os.environ.get("HERMES_INSTALL_STATE_DIR", "").strip()
      return Path(value) if value and Path(value).is_absolute() else None
 
-@@ -308,6 +346,9 @@
+@@ -308,6 +347,9 @@
      launcher) has to bind the store of the tree it serves, never a runtime
      directory inherited through the environment.
      """
@@ -79,7 +86,7 @@ diff --git a/pm/environments.py b/pm/environments.py
      if honor_runtime_override:
          override = os.environ.get("HERMES_RUNTIME_DIR")
          if override:
-@@ -420,5 +461,7 @@
+@@ -420,6 +462,8 @@
      the daemon selects from that home's root, whatever home the client runs under. Raises
      ``RuntimeError`` like ``committed_venv``.
      """
@@ -87,3 +94,51 @@ diff --git a/pm/environments.py b/pm/environments.py
 +        return committed_venv(project_root)
      state = get_default_hermes_root(home=home) / "installs" / install_key(project_root)
      return _read_recorded_venv(state) or payload_venv(project_root)
+
+@@ -701,6 +745,32 @@
+         return True
+
+
++@contextmanager
++def _activation_lock(project_root: Path):
++    """В изолированном профиле все читатели берут один личный lock до выбора venv."""
++    from hermes_cli.runtime_state import INSTALL_LOCK_TIMEOUT_SECONDS, runtime_lock
++
++    # Изменяемые установки используют оба upstream lock в штатном порядке.
++    # В запечатанном PM нет установщика. Вторая точка записи не нужна:
++    # старый lock уже исключает одновременную активацию обеими версиями.
++    project = Path("/opt/brai-profile/engine")
++    binding = Path("/opt/brai-profile/pm")
++    if (Path(project_root).resolve() != project or bound_runtime_root(project) != binding):
++        with runtime_lock(project_root) as held:
++            yield held
++        return
++
++    from pm.filesystem import lock_path
++    lock = binding / "installs" / install_key(project) / ".install.lock"
++    fd = lock_path(lock, timeout=INSTALL_LOCK_TIMEOUT_SECONDS)
++    if fd is None:
++        raise TimeoutError("Brai dependency activation lock busy")
++    try:
++        yield True
++    finally:
++        os.close(fd)
++
++
+ def activate_dependencies(project_root: Path) -> None:
+     """Select the committed tree at process boot, before third-party imports.
+
+@@ -712,11 +782,11 @@
+     state = install_state_dir(project_root)
+     # A folder a launcher named holds no selection of this process: nothing in it is read or replayed.
+     if named_install_state_dir() is None and state.is_dir():
+-        from hermes_cli.runtime_state import runtime_lock, recover_publication, lease_generation
++        from hermes_cli.runtime_state import recover_publication, lease_generation
+         # The lock's holder may be another profile's backend running a full dependency rebuild;
+         # this process only reads the committed selection, so it proceeds without waiting rather
+         # than leaving the backend unbound (see runtime_lock).
+-        with runtime_lock(project_root) as held:
++        with _activation_lock(project_root) as held:
+             if held:
+                 try:
+                     recover_publication(project_root)

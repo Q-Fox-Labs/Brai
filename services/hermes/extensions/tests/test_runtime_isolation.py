@@ -80,6 +80,41 @@ if hasattr(pm, 'committed_venv_under'):
     assert pm.committed_venv_under(project, home) is None''')
         self.assertEqual(actual, str(runtime / 'installs'))
 
+    def test_sealed_profile_uses_personal_lock_without_install_writes(self):
+        runtime = self.root / 'runtime'
+        self.write_binding({'format': 'brai-hermes-runtime-v1', 'runtimeRoot': str(runtime)})
+        self.run_engine("""from pathlib import Path
+import os
+from unittest.mock import patch
+from pm import environments as pm
+from pm.filesystem import lock_path
+from hermes_cli import runtime_state
+project = Path.cwd()
+runtime = pm.bound_runtime_root(project)
+state = pm.install_state_dir(project)
+state.mkdir(parents=True)
+lock = state / '.install.lock'
+lock.touch(mode=0o600)
+state.chmod(0o555)
+paths = {'/opt/brai-profile/engine': project, '/opt/brai-profile/pm': runtime}
+with patch.object(pm, 'Path', lambda path, *args: paths.get(path, Path(path, *args))):
+    with pm._activation_lock(project) as held:
+        assert held and lock_path(lock, timeout=0) is None
+        with patch.object(runtime_state, 'INSTALL_LOCK_TIMEOUT_SECONDS', 0):
+            try:
+                with pm._activation_lock(project):
+                    raise AssertionError('busy lock accepted')
+            except TimeoutError:
+                pass
+    fd = lock_path(lock, timeout=0)
+    assert fd is not None
+    os.close(fd)
+    assert list(state.iterdir()) == [lock]
+state.chmod(0o755)
+with pm._activation_lock(project) as held:
+    assert held and (state / 'locks/install.lock').is_file()
+""")
+
     def test_legacy_without_binding_keeps_override_and_data_home(self):
         out = self.run_engine('''from pathlib import Path
 from hermes_constants import get_hermes_home
