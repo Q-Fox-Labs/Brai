@@ -84,9 +84,9 @@ class ReplyOutbox:
                 body = json.loads(raw)
                 operator_assignment = 'operatorAssignmentId' in body
                 # Ранний ingress записывал подавление без признака завершённой попытки.
-                if not operator_assignment and previous == 'pending' and receipt == canonical({'success': True}):
-                    self.db.execute("UPDATE reply_outbox SET state='blocked',receipt=? WHERE id=? AND state='pending' AND receipt=?",
-                                    (canonical(SUPPRESSED_REPLY), ident, receipt))
+                if not operator_assignment and receipt == canonical({'success': True}):
+                    self.db.execute("UPDATE reply_outbox SET state='blocked',receipt=? WHERE id=? AND state=? AND receipt=?",
+                                    (canonical(SUPPRESSED_REPLY), ident, previous, receipt))
                     continue
                 retry_unknown = self.retry_unknown and not operator_assignment
                 if previous == 'sending' and not retry_unknown:

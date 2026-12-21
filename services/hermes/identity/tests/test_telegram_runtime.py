@@ -1655,18 +1655,24 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
         resolver = runtime.Resolver(NS())
         self.addAsyncCleanup(resolver.close)
         owner = RouteLedger.owner(profile())
-        warning_id, ordinary_id = delivery_id('legacy suppression'), delivery_id('ordinary reply')
+        ordinary_id = delivery_id('ordinary reply')
         body = {'action': 'send', 'payload': {'content': 'Ответ'}}
         deliver = AsyncMock(return_value={'success': True, 'message_id': '56'})
-        outbox = ReplyOutbox(resolver.ledger.db, deliver, retry_unknown=False)
-        outbox.enqueue(warning_id, owner, body)
-        resolver.ledger.db.execute('UPDATE reply_outbox SET receipt=? WHERE id=?', ('{"success":true}', warning_id))
+        outbox = ReplyOutbox(resolver.ledger.db, deliver, retry_unknown=True)
+        warning_ids = []
+        for state in ('pending', 'sending'):
+            warning_id = delivery_id('legacy suppression ' + state)
+            warning_ids.append(warning_id)
+            outbox.enqueue(warning_id, owner, body)
+            resolver.ledger.db.execute('UPDATE reply_outbox SET state=?,receipt=? WHERE id=?',
+                                       (state, '{"success":true}', warning_id))
         outbox.enqueue(ordinary_id, owner, body)
 
         await outbox.flush()
 
         deliver.assert_awaited_once_with(body)
-        self.assertEqual(outbox.result(warning_id), {'success': True, 'retryable': False})
+        for warning_id in warning_ids:
+            self.assertEqual(outbox.result(warning_id), {'success': True, 'retryable': False})
         self.assertEqual(outbox.result(ordinary_id), {'success': True, 'message_id': '56'})
 
     async def test_untrusted_url_never_reaches_native_adapter(self):
