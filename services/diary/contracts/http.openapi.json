@@ -695,7 +695,8 @@
                 "enum": [
                   "diary-v1",
                   "diary-parts-v1",
-                  "timeline-editor-v1"
+                  "timeline-editor-v1",
+                  "timeline-editor-v2"
                 ]
               },
               "rawResponse": {

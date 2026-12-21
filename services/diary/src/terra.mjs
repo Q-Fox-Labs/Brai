@@ -3,7 +3,7 @@
 import {WebSocket} from 'ws';
 import {randomUUID} from 'node:crypto';
 import {DiaryFault} from './domain.mjs';
-import {model,effort,editorInstructions} from './editor.mjs';
+import {model,effort,editorInstructions,editorOutputSchema} from './editor.mjs';
 const failure=code=>new DiaryFault(code,503);
 const allowed=new Set(['agentMessage','userMessage','dynamicToolCall','reasoning','contextCompaction']);
 export async function runTerra(cfg,draft,authorized){
@@ -69,7 +69,7 @@ export async function runTerra(cfg,draft,authorized){
       if(status.data.some(server=>Object.keys(server.tools??{}).length))throw failure('TERRA_ISOLATION_VIOLATION');
       cursor=status.nextCursor;
     }while(cursor);
-    const launched=await rpc('turn/start',{threadId:thread,model,effort,environments:[],clientUserMessageId:randomUUID(),input:[{type:'text',text:JSON.stringify(draft.input)}]});
+    const launched=await rpc('turn/start',{threadId:thread,model,effort,environments:[],clientUserMessageId:randomUUID(),outputSchema:editorOutputSchema,input:[{type:'text',text:JSON.stringify(draft.input)}]});
     turn=launched.turn.id;for(const m of waiting.splice(0))enqueue(m);
     const output=await done;await authorized();
     let value;try{value=JSON.parse(output);}catch{throw failure('TERRA_INVALID_RESULT');}
