@@ -2,8 +2,11 @@
 # ABOUTME: Заглушки браузера не подключаются к Сети и не запускают внешние процессы.
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -24,6 +27,7 @@ class GuestCDPTests(unittest.TestCase):
         self.owner.cdp_url = self.handle.cdp_url
         self.frame = {'url': 'https://example.org/', 'loaderId': 'doc'}
         self.calls = []
+        self.node_id = 13
 
         def send(method, params, *, session_id):
             self.assertEqual(session_id, self.handle.page_session_id)
@@ -31,8 +35,10 @@ class GuestCDPTests(unittest.TestCase):
             if method == 'Page.getFrameTree':
                 return {'result': {'frameTree': {'frame': self.frame}}}
             if method == 'Accessibility.getFullAXTree':
-                return {'result': {'nodes': [{'role': {'value': 'textbox'}, 'backendDOMNodeId': 13,
+                return {'result': {'nodes': [{'role': {'value': 'textbox'}, 'backendDOMNodeId': self.node_id,
                                               'name': {'value': 'Поиск'}, 'value': {'value': 'private'}}]}}
+            if method == 'Page.captureScreenshot':
+                return {'result': {'data': 'cG5n'}}
             if method == 'Page.getNavigationHistory':
                 return {'result': {'currentIndex': 1, 'entries': [{'url': 'file:///etc/hosts', 'id': 2}]}}
             return {'result': {}}
@@ -85,6 +91,55 @@ class GuestCDPTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.run_action('browser_vision', question='Что видно?')
         self.assertEqual([method for method, _ in self.calls], ['Page.getNavigationHistory', 'Page.getFrameTree'])
+
+    def test_vision_never_reassigns_existing_field_references(self):
+        self.run_action('browser_snapshot')
+        self.node_id = 27
+        self.assertEqual(self.run_action('browser_vision', question='Что видно?'), b'png')
+        with patch.object(browser, '_annotate', side_effect=ValueError):
+            with self.assertRaises(ValueError):
+                self.run_action('browser_vision', question='Что видно?', annotate=True)
+        self.run_action('browser_type', ref='e1', text='Пример')
+        self.assertIn(('DOM.focus', {'backendNodeId': 13}), self.calls)
+
+    def test_vision_uses_broker_path_for_both_response_formats(self):
+        analyze = Mock()
+        modules = {'tools.vision_tools': SimpleNamespace(_handle_vision_analyze=analyze),
+                   'tools.context': SimpleNamespace(run_async=lambda result: result),
+                   'agent.redact': SimpleNamespace(redact_sensitive_text=lambda value, force: 'safe')}
+        path = '/broker/screen.png'
+        with patch.dict(sys.modules, modules):
+            analyze.return_value = {'_multimodal': True, 'meta': {}}
+            native = browser._vision(path, 'Вопрос', 't')
+            self.assertEqual(native['meta']['screenshot_path'], path)
+            self.assertIn(path, native['text_summary'])
+            analyze.return_value = json.dumps({'success': True, 'analysis': 'secret'})
+            self.assertEqual(browser._vision(path, 'Вопрос', 't'),
+                             {'success': True, 'analysis': 'safe', 'screenshot_path': path})
+            analyze.assert_called_with({'image_url': path, 'question': 'Вопрос'}, task_id='t')
+
+    @unittest.skipUnless(os.environ.get('BRAI_GUEST_CDP_ENGINE'), 'Нужен изолированный Hermes 1 с зависимостями')
+    def test_real_hermes_task_cleanup(self):
+        code = """
+import sys
+from unittest.mock import patch
+sys.path[:0] = sys.argv[1:]
+from identity import guest_browser_cdp as guest
+from browser.session_lifecycle import cleanup_browser
+from browser.supervisor import CDPSupervisor, SUPERVISOR_REGISTRY as registry
+with patch.object(CDPSupervisor, 'start'), patch.object(registry, 'capture'), \\
+        patch.object(guest, '_endpoint', return_value='ws://127.0.0.1:19364/devtools/browser/abcd'):
+    guest.install(lambda _: True, lambda _: None)
+    for key in ('taskA', 'taskB'):
+        owner, handle = guest._session(key)
+        assert registry.get(key) is owner
+        cleanup_browser(key)
+        assert registry.get(key) is None
+"""
+        with tempfile.TemporaryDirectory() as home:
+            subprocess.run([sys.executable, '-IB', '-c', code, os.environ['BRAI_GUEST_CDP_ENGINE'],
+                            str(Path(browser.__file__).parents[1])], check=True,
+                           env={'HOME': home, 'HERMES_HOME': home, 'PATH': '/usr/bin:/bin'})
 
     def test_direct_invocation_requires_tool_context_and_valid_arguments(self):
         registry = Mock()

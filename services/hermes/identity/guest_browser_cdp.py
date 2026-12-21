@@ -50,6 +50,23 @@ def _endpoint():
         conn.close()
 
 
+def _session(key):
+    """Привязать подключение к обычной очистке задачи, включая таймер бездействия."""
+    from browser import session, session_lifecycle
+    from browser.supervisor import SUPERVISOR_REGISTRY
+
+    if session.is_local_sidecar_key(key):
+        raise PermissionError
+    info = session.get_session_info(key)
+    if info.get('features') != {'cdp_override': True}:
+        raise PermissionError
+    owner = SUPERVISOR_REGISTRY.get(key)
+    if owner is None or owner.cdp_url != info['cdp_url'] or owner.cdp_url != _endpoint():
+        session_lifecycle.cleanup_single_session(key)
+        raise PermissionError
+    return owner, SUPERVISOR_REGISTRY.capture(key)
+
+
 def _public_page(call):
     frame = call('Page.getFrameTree')['frameTree']['frame']
     if not public_url(frame['url']):
@@ -132,15 +149,19 @@ def _perform(supervisor, handle, name, args):
     if pending:
         return {'pending_dialogs': [item.to_dict() for item in pending]}
     document = _public_page(call)
-    if name in ('browser_snapshot', 'browser_vision'):
+    if name == 'browser_snapshot':
         rows, refs = _snapshot(call, args.get('full', False))
         _SNAPSHOTS[supervisor] = (handle.page_session_id, document, refs)
-        if name == 'browser_snapshot':
-            return {'snapshot': rows}
+        return {'snapshot': rows}
+    if name == 'browser_vision':
         raw = base64.b64decode(call('Page.captureScreenshot', format='png')['data'], validate=True)
         if document != _public_page(call):
             raise PermissionError
-        return _annotate(raw, refs, call) if args.get('annotate') else raw
+        if args.get('annotate'):
+            session, loader, refs = _SNAPSHOTS.get(supervisor, (None, None, {}))
+            if (session, loader) == (handle.page_session_id, document):
+                return _annotate(raw, refs, call)
+        return raw
     if name in ('browser_click', 'browser_type'):
         session, loader, refs = _SNAPSHOTS[supervisor]
         if session != handle.page_session_id or loader != document:
@@ -178,21 +199,37 @@ def _perform(supervisor, handle, name, args):
     return {}
 
 
+def _vision(path, question, task_id):
+    """Сохранить путь брокера при обоих штатных способах анализа изображения."""
+    from tools.context import run_async
+    from tools.vision_tools import _handle_vision_analyze
+    from agent.redact import redact_sensitive_text
+
+    result = run_async(_handle_vision_analyze({'image_url': str(path), 'question': question}, task_id=task_id))
+    if isinstance(result, dict) and result.get('_multimodal'):
+        result.setdefault('meta', {})['screenshot_path'] = str(path)
+        result['text_summary'] = f"{result.get('text_summary', '')} Снимок экрана: {path}".strip()
+        return result
+    response = json.loads(result) if isinstance(result, str) else result
+    if response.get('success') is True and isinstance(response.get('analysis'), str):
+        return {'success': True, 'analysis': redact_sensitive_text(response['analysis'], force=True),
+                'screenshot_path': str(path)}
+    return {'success': False, 'error': 'Снимок сохранён, но анализ не завершён.', 'screenshot_path': str(path)}
+
+
 def _dispatch(name, allowed, save, args, *, task_id=None, **kwargs):
     from agent.redact import redact_sensitive_text
-    from browser.supervisor import SUPERVISOR_REGISTRY
     try:
         if name not in ACTIONS or not allowed(name) or not validate(name, args):
             raise PermissionError
         key = task_id or 'default'
         with _LOCK:
-            owner = SUPERVISOR_REGISTRY.get_or_start(key, _endpoint())
-            result = _perform(owner, SUPERVISOR_REGISTRY.capture(key), name, args)
+            owner, handle = _session(key)
+            result = _perform(owner, handle, name, args)
         if isinstance(result, bytes):
-            from tools.vision_tools import _build_native_vision_tool_result
-            path = save(result)
-            return _build_native_vision_tool_result(
-                str(path), args['question'], 'data:image/png;base64,' + base64.b64encode(result).decode(), len(result))
+            result = _vision(save(result), args['question'], key)
+            if result.get('_multimodal'):
+                return result
         return redact_sensitive_text(json.dumps({'success': True, **result}, ensure_ascii=False), force=True)
     except Exception:
         return json.dumps({'success': False, 'error': 'Не удалось выполнить действие в гостевом браузере.'},
@@ -201,8 +238,11 @@ def _dispatch(name, allowed, save, args, *, task_id=None, **kwargs):
 
 def install(allowed, save):
     """Зарегистрировать только действия гостя в отдельном процессе его профиля."""
+    from browser import session_cdp
     from tools import browser_dialog_tool  # Сначала регистрируется штатный обработчик Hermes.
     from tools.registry import registry
+    # Применяется ко всему гостевому worker. Ошибка адреса исключает запуск запасного браузера.
+    session_cdp.get_cdp_override = _endpoint
     for name, description in ACTIONS.items():
         required, optional = FIELDS[name]
         fields = {}
