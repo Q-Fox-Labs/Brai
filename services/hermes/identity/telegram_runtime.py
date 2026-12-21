@@ -656,11 +656,12 @@ class Resolver:
         auth = (str(profile['authorTelegramId']), profile.get('role'), profile.get('generation'))
         if auth != (source.get('auth_author'), source.get('auth_role'), source.get('auth_generation')):
             raise PermissionError('Reply input binding changed')
+        turn = self.turns.get(profile['uid'])
+        live_input = (turn is not None and request_scope.get() == turn['id'] and turn['route'] == route
+                      and (turn.get('delivery') or {}).get('delivery_id') == source_id)
         if source['state'] == 'handing_off':
             # AIDEV-NOTE: Native может отправить ответ внутри dispatch до входной квитанции.
-            turn = self.turns.get(profile['uid'])
-            if (turn is None or request_scope.get() != turn['id'] or turn['route'] != route
-                    or (turn.get('delivery') or {}).get('delivery_id') != source_id):
+            if not live_input:
                 return {'success': False, 'retryable': True, 'error': 'Waiting for input acceptance'}
         elif source['state'] != 'accepted':
             raise PermissionError('Reply input not accepted')
@@ -679,7 +680,8 @@ class Resolver:
             if supplied.get('_brai_progress') is True:
                 metadata['_brai_progress'] = True
         values = {**payload, 'metadata': metadata}
-        body = {'profile': profile, 'action': action, 'payload': values, 'generation': source['chat_generation']}
+        body = {'profile': profile, 'action': action, 'payload': values, 'generation': source['chat_generation'],
+                'sourceDeliveryId': source_id}
         key = self.ledger.owner(profile)
         from .delivery_journal import delivery_id
         digest = delivery_id([key, auth, source_id, action, payload])
@@ -690,11 +692,16 @@ class Resolver:
             saved_profile = saved['profile']
             return (self.ledger.owner(saved_profile) == key
                     and (saved_profile.get('role'), saved_profile.get('generation')) == auth[1:]
-                    and {**saved, 'profile': profile} == body)
+                    and {**saved, 'profile': profile, 'sourceDeliveryId': saved.get('sourceDeliveryId', source_id)} == body)
 
-        self.reply_outbox.enqueue(ident, key, body, request_digest=digest, legacy_matches=legacy_matches)
+        # Зафиксировать намеренное подавление до того, как очередь получит право отправлять вне хода.
+        suppress = False
+        if live_input and self.turns.get(profile['uid']) is turn and (turn.get('delivery') or {}).get('delivery_id') == source_id:
+            _, _, _, _, suppress = await self.delivery_context(profile, owner, payload)
+        self.reply_outbox.enqueue(ident, key, body, request_digest=digest, legacy_matches=legacy_matches,
+                                  suppressed=suppress)
         previous = self.reply_outbox.result(ident)
-        if previous and previous.get('success') and previous.get('message_id'):
+        if previous and previous.get('success') and (previous.get('message_id') or previous.get('retryable') is False):
             return previous
         await self.reply_outbox.flush_owner(key)
         return self.reply_outbox.result(ident) or {'success': False, 'retryable': True, 'error': 'Delivery pending'}
@@ -762,7 +769,9 @@ class Resolver:
                 control.deliveries.discard(ident)
         turn = self.turns.get(profile['uid'])
         if turn is not None and turn['route'] == route and request_scope.get() == turn['id']:
-            return await self.deliver(profile, profile['userId'], body['action'], payload)
+            source_id = body.get('sourceDeliveryId')
+            if source_id is None or source_id == (turn.get('delivery') or {}).get('delivery_id'):
+                return await self.deliver(profile, profile['userId'], body['action'], payload)
         return await self._deliver_route(profile, body['action'], payload, route, metadata, None, current)
 
     async def input_filtered(self, event):
@@ -999,7 +1008,8 @@ class Resolver:
         """Доставить только проверенные сообщения и артефакты текущего владельца и маршрута."""
         route, metadata, turn, current, suppress = await self.delivery_context(profile, owner, payload)
         if suppress:
-            return {'success': True}
+            from .reply_outbox import SUPPRESSED_REPLY
+            return dict(SUPPRESSED_REPLY)
         if action == 'send_draft':
             if not re.fullmatch(r'[1-9][0-9]{0,19}', route[0]):
                 raise PermissionError('Drafts require owner private chat')

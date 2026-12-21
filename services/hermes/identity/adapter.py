@@ -181,7 +181,7 @@ def make_adapter(config, platform, peer, publish_file):
                             receipt = existing['receipt'] or {}
                             if (existing['state'] == 'sent' and receipt.get('success') is True
                                     and receipt.get('message_id')) or (
-                                    existing['state'] == 'blocked' and receipt.get('success') is False):
+                                    existing['state'] == 'blocked' and receipt.get('retryable') is False):
                                 value = receipt
                             else:
                                 value = {'success': False, 'retryable': False,
