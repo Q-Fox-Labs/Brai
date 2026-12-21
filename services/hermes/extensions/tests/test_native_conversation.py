@@ -13,7 +13,7 @@ ROOT=Path(__file__).resolve().parents[4]
 ENGINE=os.environ.get("BRAI_NATIVE_ENGINE")
 if ENGINE:
     sys.path.insert(0,ENGINE)
-    sys.path.insert(0,str(ROOT/'services/hermes'))
+    sys.path.append(str(ROOT/'services/hermes'))
     V1 = (Path(ENGINE) / "persistence_assembly.py").is_file() and (Path(ENGINE) / "approval/gate.py").is_file()
     if V1:
         from persistence_assembly import open_persistence, profile_scope

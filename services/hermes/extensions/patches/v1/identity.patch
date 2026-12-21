@@ -1,0 +1,3123 @@
+diff --git a/agent/auxiliary_client.py b/agent/auxiliary_client.py
+--- a/agent/auxiliary_client.py
++++ b/agent/auxiliary_client.py
+@@ -7784,9 +7784,9 @@
+     timeout: float | None = None, extra_body: dict | None = None, reasoning_config: Optional[dict] = None,
+     extra_headers: Optional[dict[str, str]] = None, api_mode: str | None = None, stream: bool = False,
+     stream_options: dict | None = None, route_info: Optional[dict[str, str]] = None,
+-    latency_info: Optional[dict[str, int]] = None, data_use: Iterable[str] = (),
++    latency_info: Optional[dict[str, int]] = None, data_use: Iterable[str] = (), single_attempt: bool = False,
+ ) -> Any:
+-    """Run an auxiliary LLM request, applying the configured task limit.
++    """Run an auxiliary LLM request, applying the task limit and optionally disabling recovery.
+     ``data_use``: requirements of the conversation data the prompt was built from; joins the session floor."""
+     queue_started_at = time.monotonic()
+     semaphore = _acquire_sync_aux_semaphore(task)
+@@ -7815,6 +7815,7 @@
+                 max_tokens=max_tokens, tools=tools, timeout=timeout, extra_body=extra_body,
+                 reasoning_config=reasoning_config, extra_headers=extra_headers, api_mode=api_mode,
+                 stream=stream, stream_options=stream_options, route_info=route_info,
++                **({"single_attempt": True} if single_attempt else {}),
+             )
+         if stream and semaphore is not None:
+             stream_semaphore = semaphore
+@@ -7926,6 +7927,7 @@
+     timeout: float | None = None, extra_body: dict | None = None, reasoning_config: Optional[dict] = None,
+     extra_headers: Optional[dict[str, str]] = None, api_mode: str | None = None, stream: bool = False,
+     stream_options: dict | None = None, route_info: Optional[dict[str, str]] = None,
++    single_attempt: bool = False,
+ ) -> Any:
+     """Centralized synchronous LLM call: resolve provider/model, auth, kwargs, fallbacks.
+     task: aux task whose provider:model comes from config (ignored if provider set); api_mode
+@@ -7940,6 +7942,19 @@
+         extra_headers=extra_headers, api_mode=api_mode, route_info=route_info,
+     )
+     client, kwargs, request_provider = req.client, req.kwargs, req.request_provider
++    if single_attempt:
++        if stream:
++            raise ValueError("single_attempt requires a non-streaming auxiliary request")
++        if isinstance(client, OpenAI):
++            if client.max_retries != 0:
++                client = client.with_options(max_retries=0)
++        elif (
++            not isinstance(client, CodexAuxiliaryClient)
++            or not isinstance(client._real_client, OpenAI)
++            or client._real_client.max_retries != 0
++        ):
++            # Other wrappers may resend through a provider SDK or renegotiate streaming.
++            raise RuntimeError("Configured auxiliary transport cannot guarantee a single attempt")
+     # Streaming path (MoA aggregator): return the raw SDK stream, skipping validation and the fallback
+     # chain (they assume a complete response); only a credential refusal before delivery is recovered.
+     if stream:
+@@ -7948,6 +7963,14 @@
+             kwargs["stream_options"] = stream_options
+         from agent.auxiliary_stream_recovery import open_stream_with_pool_recovery
+         return open_stream_with_pool_recovery(req, retry_kwargs, task=task)
++
++    if single_attempt:
++        # The notification falls back to fixed text; one physical call must suffice.
++        response = _relay_sync_completion(
++            client, kwargs, provider=request_provider, api_mode=req.resolved_api_mode,
++            create=lambda request: client.chat.completions.create(**request),
++        )
++        return _validate_llm_response(response, task, provider=request_provider, base_url=req.base_info, client=client)
+
+     def _primary() -> Any:
+         # Retry on the same provider for a transient transport blip (connection reset / streaming-close /
+diff --git a/agent/chat_completion_helpers.py b/agent/chat_completion_helpers.py
+--- a/agent/chat_completion_helpers.py
++++ b/agent/chat_completion_helpers.py
+@@ -415,6 +415,11 @@
+
+
+ def _is_openai_codex_backend(agent) -> bool:
++    import os
++    if (os.environ.get("BRAI_IDENTITY_MODE") == "worker"
++            and str(getattr(agent, "base_url", "") or "").rstrip("/") == "http://127.0.0.1:18080/model/v1"
++            and getattr(agent, "api_mode", None) == "codex_responses"):
++        return True
+     return classify_responses_route(agent).is_codex_backend
+
+
+diff --git a/agent/codex_runtime.py b/agent/codex_runtime.py
+--- a/agent/codex_runtime.py
++++ b/agent/codex_runtime.py
+@@ -415,6 +415,10 @@
+     without display hooks. Every callback is guarded so a buggy display hook cannot tear down the turn loop."""
+     # item_id -> (tool_name, args, started_monotonic); duration even when codex omits durationMs.
+     started: dict[str, tuple[str, dict, float]] = {}
++    progress = None
++    if os.environ.get("BRAI_IDENTITY_MODE") == "worker":
++        from identity.codex_progress import CodexProgress
++        progress = agent._brai_codex_progress = CodexProgress()
+
+     def agent_cb(attr: str, fail_msg: str, *fail_args: Any, args: tuple = (), kwargs: dict | None = None) -> None:
+         _call_guarded(getattr(agent, attr, None), fail_msg, *fail_args, args=args, kwargs=kwargs)
+@@ -448,6 +452,9 @@
+                  args=(_stable_call_id(item, name), name, _codex_display_args(name, args), result))
+
+     def _fire_delta(params: dict, attr: str) -> None:
++        # AIDEV-NOTE: Фаза может стать известной только после дельт; сохраняем их до сверки.
++        if progress is not None and attr == "_fire_stream_delta":
++            return
+         text = _delta_text(params)
+         # Single-writer guard (#65991): a superseded stream must not pollute the turn's accumulated text
+         # (which also feeds the interim-visible-text de-dup comparison), even when a caller reaches this
+@@ -456,6 +463,9 @@
+             agent_cb(attr, f"{attr} raised", args=(text,))
+
+     def _fire_agent_message_completed(item: dict) -> None:
++        if progress is not None and progress.phase(item) != "commentary":
++            agent._current_streamed_assistant_text = ""
++            return
+         text = item.get("text") or ""
+         # display.show_commentary=false keeps mid-turn narration off the interim path too (codex_responses contract).
+         if isinstance(text, str) and text.strip() and getattr(agent, "show_commentary", True):
+@@ -485,6 +495,8 @@
+     def on_event(note: dict) -> None:
+         if not isinstance(note, dict):
+             return
++        if progress is not None:
++            progress.observe(note)
+         method = note.get("method") or ""
+         params = note.get("params")
+         params = params if isinstance(params, dict) else {}
+@@ -815,6 +827,9 @@
+         raise _checkpoint_blocked("codex_app_server owns the authoritative thread and compacts it "
+                                   "without a truthful pre-compaction transcript boundary")
+     _ensure_codex_session(agent, messages)
++    progress = getattr(agent, "_brai_codex_progress", None)
++    if progress is not None:
++        progress.reset()
+     try:
+         _start_codex_thread(agent)
+         wire_model = _codex_wire_model(agent, getattr(agent, "_codex_session_model_provider", None))
+@@ -822,12 +837,14 @@
+             user_input=user_message,
+             model=wire_model, reasoning_effort=_codex_turn_effort(agent, wire_model),
+             service_tier=_codex_turn_service_tier(agent))
++        progress_partial = progress.reconcile(turn) if progress is not None else ""
+     except Exception as exc:
+         logger.exception("codex app-server turn failed")
+         _close_codex_session(agent)
+         return _turn_result(
+             _consume_user_interrupt(agent), messages, api_calls=0, completed=False, error=str(exc),
+             final_response=f"Codex app-server turn failed: {exc}. Fall back to default runtime with `/model --runtime auto`.",
++            **({"brai_delivered_partial": progress.result(False)} if progress is not None and progress.result(False) else {}),
+         )
+     interrupt = _consume_user_interrupt(agent, turn.interrupted)
+     # Wedged client (turn deadline blown, OAuth refresh died, subprocess exited): retire it. Post-tool
+@@ -848,6 +865,7 @@
+         interrupt, messages, api_calls=1, completed=not turn.interrupted and turn.error is None, error=turn.error,
+         # We flushed the projected rows ourselves (agent_persisted); the gateway must skip its own DB write.
+         agent_persisted=True, codex_thread_id=turn.thread_id, codex_turn_id=turn.turn_id, **reply, **usage_result,
++        **({"brai_delivered_partial": progress_partial} if progress_partial else {}),
+     )
+
+
+diff --git a/agent/model_metadata.py b/agent/model_metadata.py
+--- a/agent/model_metadata.py
++++ b/agent/model_metadata.py
+@@ -690,6 +690,10 @@
+     """True for loopback, container-internal DNS, unqualified hosts, RFC-1918,
+     link-local and Tailscale CGNAT (so a trusted Ollama box over Tailscale gets
+     the same timeout auto-bumps as localhost)."""
++    import os
++    if (os.environ.get("BRAI_IDENTITY_MODE") == "worker" and isinstance(base_url, str)
++            and base_url.rstrip("/") == "http://127.0.0.1:18080/model/v1"):
++        return False  # Локальный relay ведёт к hosted provider, а не к локальной модели.
+     try:
+         parsed = _parse_base_url(base_url)
+         host = parsed.hostname or "" if parsed is not None else None
+@@ -2003,6 +2007,14 @@
+     The proxy's context_window is never trusted; only an opted-in ``-900k`` variant asks the route's own
+     catalog (with the route's own key), and only for its max_context_window cap. Slugs the table does
+     not know take the ordinary endpoint probes."""
++    # AIDEV-NOTE: Личный Brai relay публикует каталог своего доверенного Codex owner.
++    import os
++    if (os.environ.get("BRAI_IDENTITY_MODE") == "worker"
++            and base_url.rstrip("/") == "http://127.0.0.1:18080/model/v1"):
++        route_context = _resolve_endpoint_context_length(model, base_url, api_key=api_key)
++        if route_context is None:
++            raise RuntimeError("BRAI_MODEL_CONTEXT_UNAVAILABLE")
++        return route_context
+     ctx, _source = _resolve_codex_oauth_context_length_with_source(model)
+     if ctx and api_key and is_codex_context_variant(model):
+         # The -900k bump is an account-level assumption; a gateway whose own catalog publishes a
+diff --git a/agent/redact_vault_values.py b/agent/redact_vault_values.py
+--- a/agent/redact_vault_values.py
++++ b/agent/redact_vault_values.py
+@@ -20,7 +20,7 @@
+ _VAULT_REDACTION_MAX_PER_PROFILE = 64
+ REDACTED_VAULT_VALUE = "«redacted-vault-secret»"
+ _VAULT_REDACTION_VALUES: dict = {}  # profile home → ordered {value: None}
+-_VAULT_REDACTION_LOCK = threading.Lock()
++_VAULT_REDACTION_LOCK = threading.RLock()
+
+
+ def vault_scope() -> str:
+@@ -38,8 +38,9 @@
+     if not isinstance(value, str) or not value:
+         return
+     normalized = value.replace("\r", "").replace("\n", "")
++    scope = vault_scope()
+     with _VAULT_REDACTION_LOCK:
+-        bucket = _VAULT_REDACTION_VALUES.setdefault(vault_scope(), {})
++        bucket = _VAULT_REDACTION_VALUES.setdefault(scope, {})
+         for v in (value, normalized):
+             if v:
+                 bucket.pop(v, None)  # re-registering refreshes recency
+@@ -50,8 +51,9 @@
+
+ def clear_vault_redaction_values() -> None:
+     """Drop the current profile's registered values (profile teardown / explicit lock)."""
++    scope = vault_scope()
+     with _VAULT_REDACTION_LOCK:
+-        _VAULT_REDACTION_VALUES.pop(vault_scope(), None)
++        _VAULT_REDACTION_VALUES.pop(scope, None)
+
+
+ def vault_values(scope: str) -> tuple[str, ...]:
+diff --git a/agent/subagents/background.py b/agent/subagents/background.py
+--- a/agent/subagents/background.py
++++ b/agent/subagents/background.py
+@@ -266,7 +266,6 @@
+             delegation_id=event["delegation_id"], state=event.get("status", "completed"),
+             completed_at=event.get("completed_at", time.time()), event=event, result=result, delivery=delivery)
+
+-
+ def record_unit_child(delegation_id: str, entry: dict[str, Any]) -> Optional[str]:
+     """Durably record ONE finished child of a still-running multi-child unit on the unit's own row, so a crash before
+     the unit joins loses only the children that had not finished. Stored in ``result_json`` (overwritten by the real
+@@ -353,6 +352,17 @@
+         delegation_id, last_state = row.delegation_id, row.state
+         task = row.task if isinstance(row.task, dict) else {}
+         error = "Delegation owner exited before recording a terminal result; outcome unknown."
++        if task.get("role") == "cron_run":
++            from hermes_constants import is_brai_managed_worker
++
++            if is_brai_managed_worker():
++                # Cron owns recovery and delivery, including the quota notice.
++                recoveries.append(DelegationRecovery(
++                    delegation_id=DelegationId(delegation_id), expected_state=last_state,
++                    expected_updated_at=row.updated_at, completed_at=now, event=None,
++                    result={"error": error}, delivery="dropped", cancelled_error=error,
++                ))
++                continue
+         recovered_results = _recovered_results(task, row.result, error)
+         if recovered_results:
+             done = sum(1 for r in recovered_results if r.get("status") != "unknown")
+@@ -1220,7 +1230,15 @@
+     if lease is not None:
+         lease.release()
+     final = result(snapshot) if callable(result) else result
+-    _push_completion_event(snapshot, _keep_finished_children(snapshot, final, status), status)
++    final = _keep_finished_children(snapshot, final, status)
++    if snapshot.get("role") == "cron_run" and isinstance(final, dict) and final.get("_brai_quota_no_wake") is True:
++        event, final, _silent = completion_event(snapshot, final, status)
++        try:
++            _persist_completion(event, final, delivery="dropped")
++        except Exception:
++            logger.exception("Async delegation %s: could not record suppressed completion", delegation_id)
++    else:
++        _push_completion_event(snapshot, final, status)
+     with _records_lock:
+         if delegation_id in _records:
+             _records[delegation_id]["status"] = status
+diff --git a/agent/transports/codex_app_server_session.py b/agent/transports/codex_app_server_session.py
+--- a/agent/transports/codex_app_server_session.py
++++ b/agent/transports/codex_app_server_session.py
+@@ -436,6 +436,17 @@
+         _apply_accounting_notification(result, note)
+         self._track_pending_file_change(note)
+         projection = projector.project(note)
++        # AIDEV-NOTE: Только подтверждённый final_answer допустим до конца хода.
++        if os.environ.get("BRAI_IDENTITY_MODE") == "worker":
++            params = note.get("params") if isinstance(note.get("params"), dict) else {}
++            item = params.get("item") if isinstance(params.get("item"), dict) else {}
++            if item.get("type") == "agentMessage" and projection.final_text is not None:
++                phase = item.get("phase")
++                if ((not isinstance(phase, str) or phase.strip().lower() != "final_answer")
++                        and not _has_turn_aborted_marker(projection.final_text)):
++                    projection.final_text = None
++            elif item.get("type") and item.get("type") != "agentMessage":
++                result.final_text = ""
+         if projection.messages:
+             result.projected_messages.extend(projection.messages)
+         if projection.is_tool_iteration:
+diff --git a/agent/turn_recovery.py b/agent/turn_recovery.py
+--- a/agent/turn_recovery.py
++++ b/agent/turn_recovery.py
+@@ -989,7 +989,12 @@
+         _nonretryable_summary = f"{_nonretryable_summary} (matched patterns: {_matched})"
+     _plabel = provider_label_for(provider)
+     _label = _NONRETRYABLE_LABELS.get(classified.reason, "Сервис ИИ отклонил запрос")
+-    agent._emit_diagnostic_status(TerminalFailureText(f"❌ {_label}."))
++    # AIDEV-NOTE: Личный Telegram получает одно русское уведомление от gateway.
++    import os
++    if os.environ.get("BRAI_IDENTITY_MODE") == "worker":
++        logger.warning("Non-retryable provider failure: %s", _nonretryable_summary)
++    else:
++        agent._emit_diagnostic_status(TerminalFailureText(f"❌ {_label}."))
+     # The endpoint/status trace is developer detail: verbose only (the log has it always).
+     if getattr(agent, "verbose_logging", False):
+         _vlines(
+diff --git a/cron/executions.py b/cron/executions.py
+--- a/cron/executions.py
++++ b/cron/executions.py
+@@ -141,10 +141,10 @@
+
+
+ @contextmanager
+-def _transaction() -> Iterator[sqlite3.Connection]:
++def _transaction(*, immediate: bool = False) -> Iterator[sqlite3.Connection]:
+     from hermes_cli.sqlite_util import transaction
+
+-    with _lock, transaction(_connect()) as conn:
++    with _lock, transaction(_connect(), immediate=immediate) as conn:
+         yield conn
+
+
+diff --git a/cron/jobs.py b/cron/jobs.py
+--- a/cron/jobs.py
++++ b/cron/jobs.py
+@@ -2412,22 +2412,23 @@
+     job["last_status"] = status or (
+         "error" if not success else ("delivery_failed" if delivery_failed else "ok"))
+     cancelled = status == "cancelled"  # an operator stop is not a failure
+-    job["last_error"] = None if success or cancelled else jobs_error_text.sanitize_persisted_error(error)
+-    if success:
+-        # Healthy run: drop the alert-once dedup markers so a FUTURE break re-alerts, and clear
+-        # the forward-failure stamp so it only describes CURRENT auto-fire health.
+-        job.pop("preflight_alerted", None)
+-        job.pop("last_fire_error", None)
+-        job["failure_streak"] = 0
+-    elif not cancelled:
+-        # Consecutive agent-failure streak; delivery failures do NOT count
+-        # (scheduler._failure_streak_nudge).
+-        job["failure_streak"] = int(job.get("failure_streak") or 0) + 1
+-        # Sticky last-failure stamp (#118354): the next success resets last_status and
+-        # failure_streak, erasing the only job-level trace that a run ever failed, so a monitor
+-        # sampling jobs.json sees a permanently green job. last_failure survives success (latest
+-        # failure wins); the recency window is the consumer's call.
+-        job["last_failure"] = {"at": now, "detail": jobs_error_text.sanitize_persisted_error(error) or (status or "run failed")}
++    if status != "quota_skipped":
++        job["last_error"] = None if success or cancelled else jobs_error_text.sanitize_persisted_error(error)
++        if success:
++            # Healthy run: drop the alert-once dedup markers so a FUTURE break re-alerts, and clear
++            # the forward-failure stamp so it only describes CURRENT auto-fire health.
++            job.pop("preflight_alerted", None)
++            job.pop("last_fire_error", None)
++            job["failure_streak"] = 0
++        elif not cancelled:
++            # Consecutive agent-failure streak; delivery failures do NOT count
++            # (scheduler._failure_streak_nudge).
++            job["failure_streak"] = int(job.get("failure_streak") or 0) + 1
++            # Sticky last-failure stamp (#118354): the next success resets last_status and
++            # failure_streak, erasing the only job-level trace that a run ever failed, so a monitor
++            # sampling jobs.json sees a permanently green job. last_failure survives success (latest
++            # failure wins); the recency window is the consumer's call.
++            job["last_failure"] = {"at": now, "detail": jobs_error_text.sanitize_persisted_error(error) or (status or "run failed")}
+     if delivery_failed or not (silent or status == "delivery_queued"):  # no send finished yet
+         job["last_delivery_error"] = jobs_error_text.sanitize_persisted_error(delivery_error)
+     # Clear both claims: the run is over, so the job is claimable again.
+@@ -2504,6 +2505,7 @@
+     quota_hold_seconds: Optional[float] = None,
+     recover_consumed_fire: bool = False,
+     silent: bool = False,
++    automation_occurrence: Optional[str] = None,
+ ) -> bool:
+     """Mark a job as run: update last_run_at/last_status, bump completed, recompute next_run_at,
+     and retire the record as a terminal completion when the repeat limit is reached. A manual run
+@@ -2550,15 +2552,19 @@
+         else:
+             _advance_after_run(job, now, ladder_rung=ladder_rung)
+         from cron import quota_hold
+-        from cron.unreachable_retry import clear_state, plan_retry
++        from cron.unreachable_retry import STATE_KEY, clear_state, plan_retry
+
+         if not success and (model_unreachable or storage_busy) and not is_terminal_job(job):
+-            plan_retry(job, cause="storage_busy" if storage_busy else "model_unreachable")
++            if plan_retry(job, cause="storage_busy" if storage_busy else "model_unreachable") and automation_occurrence:
++                job[STATE_KEY]["brai_automation_occurrence"] = automation_occurrence
+         else:
+             # Any run past the transient gate (either outcome) resets the re-run ladder.
+             clear_state(job)
+         if not success and quota_hold_seconds and not is_terminal_job(job):
+-            quota_hold.plan_hold(job, quota_hold_seconds, recover_consumed_fire=recover_consumed_fire)
++            quota_hold.plan_hold(
++                job, quota_hold_seconds, recover_consumed_fire=recover_consumed_fire,
++                **({"automation_occurrence": automation_occurrence} if automation_occurrence else {}),
++            )
+         else:
+             quota_hold.clear_state(job)
+         # A run rewrites all jobs, including legacy failure stamps on idle siblings.
+@@ -2682,6 +2688,43 @@
+     return _with_job(job_id, apply, False)
+
+
++def release_unadmitted_automation(snapshot: dict, expected_owner: Optional[str]) -> bool:
++    """Вернуть допущенный планировщиком слот, если политика не разрешила его запуск."""
++    from cron.occurrences import scheduled_instant
++
++    job_id = snapshot["id"]
++
++    def apply(jobs, _index, job):
++        claim = job.get("fire_claim")
++        owner = (claim or {}).get("by") if isinstance(claim, dict) else None
++        if owner != expected_owner:
++            return False
++
++        job["fire_claim"] = None
++        job.pop("manual_run_at", None)
++        job.pop("manual_run_prompt", None)
++        if job.get("schedule") == snapshot.get("schedule"):
++            if (job.get("schedule") or {}).get("kind") == "once":
++                repeat = job.get("repeat") or {}
++                before = snapshot.get("repeat") or {}
++                if (
++                    repeat.get("times") == before.get("times")
++                    and repeat.get("times")
++                    and repeat.get("completed", 0) == before.get("completed", 0) + 1
++                ):
++                    repeat["completed"] = before.get("completed", 0)
++                claim = job.get("run_claim")
++                job["run_claim"] = {"outage": True} if isinstance(claim, dict) and claim.get("outage") else None
++            elif job.get("enabled", True) and job.get("next_run_at") == snapshot.get("next_run_at"):
++                instant = scheduled_instant(snapshot.get("_scheduled_instant"))
++                if instant:
++                    job["next_run_at"] = instant
++        save_jobs(jobs)
++        return True
++
++    return _under_fire_fence(job_id, lambda: _with_job(job_id, apply, missing=False))
++
++
+ def advance_next_runs(job_ids) -> int:
+     """Batch form of :func:`advance_next_run`: one load + at most one save for the whole due set;
+     one-shot/unknown ids are skipped. Returns the count advanced. Persisted once at the end, so a
+@@ -2735,7 +2778,7 @@
+
+ def claim_job_for_fire(
+     job_id: str, *, claim_ttl_seconds: int = FIRE_CLAIM_TTL_SECONDS, force: bool = False,
+-    manual: bool = False, return_job: bool = False, occurrence: Optional[str] = None,
++    manual: bool = False, return_job: bool = False, occurrence: Optional[str] = None, require_due: bool = False,
+ ) -> bool | dict[str, Any]:
+     """Atomically claim a job for one external 'fire' (multi-machine at-most-once); True iff THIS
+     caller won (``CronScheduler.fire_due``: exactly one of N replicas runs a job). Under the
+@@ -2774,6 +2817,8 @@
+                 and datetime.fromisoformat(instant) - now >= timedelta(seconds=FIRE_CLAIM_SKEW_SECONDS)):
+             instant = None
+         if not manual_fire and redelivered_occurrence_taken(job, occurrence, instant):
++            return False
++        if require_due and instant is None:
+             return False
+         if instant and completed_occurrence(job, instant):
+             if job.get("schedule", {}).get("kind") in {"cron", "interval"}:
+diff --git a/cron/quota_hold.py b/cron/quota_hold.py
+--- a/cron/quota_hold.py
++++ b/cron/quota_hold.py
+@@ -28,6 +28,7 @@
+ # Persisted while a hold is active: ISO instant the job was parked at.
+ STATE_KEY = "quota_hold_until"
+ SCHEDULE_EXPR_KEY = "quota_hold_cron_expr"
++AUTOMATION_OCCURRENCE_KEY = "brai_quota_hold_occurrence"
+
+ # The provider's remaining seconds were measured when the probe ran; by the time the run is
+ # recorded a little wall clock has passed, so land clearly past the boundary.
+@@ -68,6 +69,7 @@
+ def clear_state(job: dict[str, Any]) -> None:
+     job.pop(STATE_KEY, None)
+     job.pop(SCHEDULE_EXPR_KEY, None)
++    job.pop(AUTOMATION_OCCURRENCE_KEY, None)
+
+
+ def is_recovery_fire(job: dict[str, Any], next_run: str) -> bool:
+@@ -112,6 +114,7 @@
+
+ def plan_hold(
+     job: dict[str, Any], hold_seconds: float, *, recover_consumed_fire: bool = False,
++    automation_occurrence: Optional[str] = None,
+ ) -> bool:
+     """Called under the jobs lock AFTER ``_advance_after_run`` computed the schedule's natural
+     ``next_run_at`` for a failed run. A scheduled sparse cron may retry its consumed fire at the
+@@ -140,9 +143,12 @@
+         ) or window_end.isoformat()
+     else:
+         parked = window_end.isoformat()
++    job.pop(AUTOMATION_OCCURRENCE_KEY, None)
+     if recover:
+         # Only the recovery fire is off-lattice; the coalesced instant is a legal occurrence.
+         job[SCHEDULE_EXPR_KEY] = schedule.get("expr")
++        if automation_occurrence:
++            job[AUTOMATION_OCCURRENCE_KEY] = automation_occurrence
+     else:
+         job.pop(SCHEDULE_EXPR_KEY, None)
+     extra_fire.reschedule(job, parked)
+diff --git a/cron/scheduler.py b/cron/scheduler.py
+--- a/cron/scheduler.py
++++ b/cron/scheduler.py
+@@ -260,7 +260,10 @@
+         classify_cron_failure_reason, generic_failure_notice, inactivity_notice,
+         provider_failure_notice, source_failure_notice)
+
+-    job_name = job.get("name") or job.get("id") or "cron job"
++    from agent.i18n import t
++    from cron.scheduler_delivery import _scheduled_task_name
++
++    job_name = _scheduled_task_name(job) or t("scheduled_task.untitled")
+     job_id = job.get("id") or job_name
+     text = (error or "unknown error").strip()
+     lower = text.lower()
+@@ -2747,7 +2750,9 @@
+         # Bypass the generic failure summarizer (its auth/timeout heuristics would mislabel this).
+         _pf_text = re.sub(r"\[blocked_config[^\]]*\]\s*", "", err).strip()
+         from cron.scheduler_failure_copy import blocked_config_notice
+-        deliver_content = blocked_config_notice(job.get("name") or job["id"], _pf_text)
++        from agent.i18n import t
++        from cron.scheduler_delivery import _scheduled_task_name
++        deliver_content = blocked_config_notice(_scheduled_task_name(job) or t("scheduled_task.untitled"), _pf_text)
+     elif success:
+         deliver_content = final_response
+         _resolve_incidents_for_recovered_job(job)
+@@ -2763,9 +2768,11 @@
+             # The agent already diagnosed the failure in prose; the summarizer's substring
+             # heuristics would re-diagnose it ("timed out" -> blame the model service, "401" ->
+             # "sign in again") and attach the wrong remediation. Deliver the evidence as-is.
++            from agent.i18n import t
++            from cron.scheduler_delivery import _scheduled_task_name
+             from cron.scheduler_failure_copy import generic_failure_notice
+             deliver_content = generic_failure_notice(
+-                job.get("name") or job["id"], job["id"], err.strip().rstrip("."),
++                _scheduled_task_name(job) or t("scheduled_task.untitled"), job["id"], err.strip().rstrip("."),
+             ) + _failure_streak_nudge(job)
+         else:
+             from cron.quota_hold import hold_notice
+@@ -3068,6 +3075,41 @@
+     return success, error, False
+
+
++def _complete_quota_skip(job, quota, execution_id, fence, *, adapters=None, loop=None) -> bool:
++    """Доставить пропуск и закрыть текущее срабатывание обычным забором владения."""
++    from cron.unreachable_retry import is_retry_run
++    from identity.automation_quota import notice
++
++    if fence.lost():
++        _record_fire_ownership_lost(job, fence.owner, execution_id)
++        return True
++
++    text = notice(job, quota)
++    with fence.side_effect_fence() as owns_delivery:
++        if owns_delivery:
++            delivery_job = {**job, "execution_id": execution_id, "_brai_quota_notice": True}
++            try:
++                delivery_error = _deliver_result(delivery_job, text, adapters=adapters, loop=loop)
++            except Exception as error:
++                logger.warning("Automation quota delivery failed: %s", type(error).__name__)
++                delivery_error = "Automation quota notification delivery failed"
++    if not owns_delivery:
++        _record_fire_ownership_lost(job, fence.owner, execution_id)
++        return True
++
++    recorded = mark_job_run(
++        job["id"], True, delivery_error=delivery_error, status="quota_skipped",
++        expected_fire_owner=fence.owner, ladder_rung=is_retry_run(job),
++    )
++    finish_execution(
++        execution_id, success=recorded,
++        error=None if recorded else "Fire claim ownership lost while recording quota skip.",
++        delivery_outcome="quota_skipped_delivery_failed" if delivery_error else "quota_skipped",
++    )
++    return True
++
++
++
+ def _run_one_job_body(
+     job: dict, *, adapters=None, loop=None, verbose: bool = False,
+     extra_prompt: Optional[str] = None, claim_lost: Optional[_CancelEventLike] = None,
+@@ -3119,6 +3161,38 @@
+         if _identity_token is None:
+             logger.warning("Cron job %s lost execution ownership before start; skipping", job["id"])
+             return True
++
++        # The managed worker owns a read-only bind. Personal dotenv cannot turn off quota
++        # by replacing a mode variable before the ticker or a child CLI loads the profile.
++        from hermes_constants import is_brai_managed_worker
++
++        if is_brai_managed_worker():
++            from cron.jobs import release_unadmitted_automation
++            from identity.automation_quota import reserve
++
++            try:
++                quota = reserve(job, execution_id)
++            except Exception as error:
++                job["_brai_automation_admission"] = "quota_unavailable"
++                logger.warning("Automation admission unavailable: %s", type(error).__name__)
++                try:
++                    release_unadmitted_automation(job, fire_owner)
++                except Exception as release_error:
++                    logger.warning("Cannot restore unstarted automation: %s", type(release_error).__name__)
++                finish_execution(
++                    execution_id, success=False,
++                    error="Automation access or quota could not be verified.",
++                    delivery_outcome="quota_unavailable",
++                )
++                return True
++            if quota is not None:
++                if quota.exceeded:
++                    job["_brai_automation_admission"] = "quota_skipped"
++                    delivery_attempted = True
++                    return _complete_quota_skip(
++                        job, quota, execution_id, fence, adapters=adapters, loop=loop,
++                    )
++                job["_brai_quota_occurrence"] = quota.occurrence
+
+         # Bind the firing profile's COMPLETE terminal policy for this fire — agent build, run, delivery
+         # and bookkeeping (gateway/run.py _profile_runtime_scope does the same per turn) — else the
+@@ -3242,12 +3316,13 @@
+             job["id"],
+             _err_text,
+             exc_info=(type(e), e, e.__traceback__))
+-        delivery_outcome = "suppressed"
++        delivery_outcome = job.get("_brai_automation_admission") or "suppressed"
+         # Owner fencing: a stale worker whose claim was taken over (or transport-cancelled) must not
+         # send a failure alert on top of the replacement run's; fall through to fenced bookkeeping.
+         if (
+             contained
+             and not delivery_attempted
++            and not job.get("_brai_automation_admission")
+             and not isinstance(e, _FireClaimLostDuringSideEffect)
+             and not _fire_claim_ownership_lost()
+         ):
+diff --git a/cron/scheduler_authority.py b/cron/scheduler_authority.py
+--- a/cron/scheduler_authority.py
++++ b/cron/scheduler_authority.py
+@@ -96,6 +96,9 @@
+     root = get_hermes_home() / 'cron' / 'admissions'
+     journal = journal_path(params['job_id'], params['request_id'])
+     record: dict[str, Any] = {'params': params, 'receipt': None}
++    if occurrence := job.get('_brai_quota_occurrence'):
++        # A recovered receipt must park an unreachable retry against the reservation already spent.
++        record['_brai_quota_occurrence'] = occurrence
+     if journal.exists():
+         record = json.loads(journal.read_text(encoding='utf-8-sig'))
+         if record['params'] != params:
+@@ -303,6 +306,8 @@
+                 continue
+             success, output, answer, error = state['result']
+             job = dict(state['job'], **(state.get('job_flags') or {}))
++            if occurrence := record.get('_brai_quota_occurrence'):
++                job['_brai_quota_occurrence'] = occurrence
+             job['execution_id'] = params['request_id']
+             job['_run_session_id'] = state.get('session_id')
+             # The same result verdicts as the ordinary tail: an agent-declared [CRON_FAILURE] and a
+diff --git a/cron/scheduler_bookkeeping.py b/cron/scheduler_bookkeeping.py
+--- a/cron/scheduler_bookkeeping.py
++++ b/cron/scheduler_bookkeeping.py
+@@ -65,6 +65,8 @@
+         update_job(job["id"], {"last_delivery_queued": None})
+         job["last_delivery_queued"] = None
+     mark_kwargs: dict = {"delivery_error": d.delivery_error}
++    if job.get("_brai_quota_occurrence"):
++        mark_kwargs["automation_occurrence"] = job["_brai_quota_occurrence"]
+     from cron.scheduler_authority import journal_path
+     journal = journal_path(job['id'], execution_id)
+     if not job.get('no_agent'):
+diff --git a/cron/scheduler_delivery.py b/cron/scheduler_delivery.py
+--- a/cron/scheduler_delivery.py
++++ b/cron/scheduler_delivery.py
+@@ -516,6 +516,11 @@
+ def _get_home_target_chat_id(platform_name: str) -> str:
+     """Home target chat id: env var (first, so operator overrides win) → legacy env var →
+     config.yaml ``home_channel``."""
++    from hermes_constants import is_brai_managed_worker
++
++    if platform_name.lower() == "telegram" and is_brai_managed_worker():
++        home = _get_config_home_channel(platform_name)
++        return str(home.chat_id) if home is not None else ""
+     value = _env_home_target_chat_id(platform_name)
+     if value:
+         return value
+@@ -536,6 +541,10 @@
+     as expected without changing the lobby invariant.
+     """
+     if platform_name.lower() == "telegram":
++        from hermes_constants import is_brai_managed_worker
++
++        if is_brai_managed_worker():
++            return None  # Automatic topic is resolved by the trusted Brai ingress.
+         cron_thread = _home_env_lookup("TELEGRAM_CRON_THREAD_ID", strip=True)
+         if cron_thread:
+             return cron_thread
+@@ -1551,13 +1560,15 @@
+ @mask_session_context()
+ def _deliver_via_live_adapter(
+     t: _TargetDelivery, cleaned_text: str, media_files: list, *, target_errors: list,
+-    delivery_errors: list, unverified_targets: list,
++    delivery_errors: list, unverified_targets: list, cancel_hint: str = "",
+ ) -> bool:
+     """Deliver one target via the live gateway adapter; True once delivered. ``target_errors`` =
+     this lane's soft failures (surfaced only if standalone also fails); ``delivery_errors`` =
+     partial failures (media, thread fallback) that surface even on success."""
+     job = t.job
+     route_thread_id, route_metadata, media_metadata = _live_route_metadata(t)
++    if cancel_hint and t.platform_name == "telegram" and os.environ.get("BRAI_IDENTITY_MODE") == "worker":
++        route_metadata["_brai_scheduled_cancel_hint"] = cancel_hint
+     delivered = False
+     try:
+         # Send cleaned text (MEDIA tags stripped) through the gateway's DeliveryRouter so it gets
+@@ -1813,6 +1824,45 @@
+     return bool(cron_cfg.get("wrap_response", True))
+
+
++def _scheduled_task_name(job: dict) -> str:
++    """Вернуть название задания для чата, не подставляя служебный ID."""
++    name = str(job.get("name") or "").strip()
++    return name if name != job.get("id") else ""
++
++
++def _scheduled_delivery_text(job: dict, content: str, *, for_failure: bool) -> tuple[str, str]:
++    """Вернуть текст результата и отдельную подсказку, пока задание можно отменить."""
++    from agent.i18n import t
++    from cron.constants import is_recurring
++    from cron.jobs import get_job
++    from cron.unreachable_retry import is_retry_run
++
++    current = get_job(job["id"]) if job.get("id") else None
++    name = _scheduled_task_name(current if current is not None else job)
++    title = name or t("scheduled_task.untitled")
++    # Сообщение об ошибке уже содержит имя задания.
++    first_line = content.lstrip().partition("\n")[0]
++    existing_title = first_line.lstrip("# ").strip().strip("*")
++    text = content
++    if not for_failure and existing_title != title:
++        text = f"{title}\n\n{content}"
++
++    if (
++        current is None or not name or not is_recurring(current)
++        or not current.get("enabled", True) or current.get("state") in {"paused", "completed"}
++    ):
++        return text, ""
++
++    repeat = current.get("repeat") or {}
++    times = repeat.get("times")
++    counted = current.get("last_run_at") != job.get("last_run_at") or is_retry_run(job)
++    completed = repeat.get("completed", 0) + (0 if counted else 1)
++    if times is not None and times > 0 and completed >= times:
++        return text, ""
++
++    return text, t("scheduled_task.cancel", name=name)
++
++
+ def _deliver_result(
+     job: dict, content: str, adapters=None, loop=None, *, for_failure: bool = False
+ ) -> Optional[str]:
+@@ -1824,6 +1874,18 @@
+     job.pop("_notification_all_targets_suppressed", None)
+     skipped: list = []
+     targets = _resolve_delivery_targets(job, for_failure=for_failure, skipped=skipped)
++    quota_notice = job.get("_brai_quota_notice") is True
++    if quota_notice:
++        # Bot Chat injects its payload into an agent, which would start another model turn.
++        targets = [target for target in targets if target["platform"] != BOT_CHAT_PLATFORM]
++        if not targets:
++            origin_job = {**job, "deliver": "origin"}
++            targets = [target for target in _resolve_delivery_targets(origin_job)
++                       if target["platform"] != BOT_CHAT_PLATFORM]
++        if not targets:
++            chat_id = _get_home_target_chat_id("telegram")
++            if chat_id:
++                targets = [_home_target("telegram", chat_id, "origin_fallback")]
+     if not targets:
+         job["_delivery_reached_none"] = (
+             outcome := _unresolved_delivery_outcome(job, for_failure, skipped)) is not None
+@@ -1863,18 +1925,11 @@
+     # Targets acked with NO evidence (bare SendResult(success=True) — Slack/Matrix/Mattermost);
+     # persisted as ``last_delivery_unverified`` so `hermes cron list` shows it.
+     unverified_targets: list = []
+-    if wrap_response:
+-        task_name = job.get("name", job["id"])
+-        delivery_content = (
+-            f"Cronjob Response: {task_name}\n"
+-            f"(job_id: {job.get('id', '')})\n"
+-            f"-------------\n\n"
+-            f"{content}\n\n"
+-            "To stop or manage this job, send me a new message "
+-            f"(e.g. \"stop reminder {task_name}\")."
+-        )
+-    else:
+-        delivery_content = content
++    delivery_content, cancel_hint = content, ""
++    if wrap_response and not quota_notice:
++        delivery_content, cancel_hint = _scheduled_delivery_text(job, content, for_failure=for_failure)
++        if cancel_hint:
++            delivery_content = f"{delivery_content}\n\n{cancel_hint}"
+
+     from gateway.platforms.base import BasePlatformAdapter
+     # Bridge media-policy config into the env vars the path validator reads. The gateway does this
+@@ -1887,6 +1942,10 @@
+     # response text reaches delivery unscanned — so a job that surfaced a credential (echoed a
+     # failing curl with an API key, summarised a config file) sent it verbatim to the chat.
+     cleaned_delivery_content = _redact_cron_payload(cleaned_delivery_content, "delivery content")
++    if cancel_hint:
++        # Только уже очищенный текст может попасть в отдельное поле подписи.
++        _, separator, sanitized_hint = cleaned_delivery_content.strip().rpartition("\n\n")
++        cancel_hint = sanitized_hint if separator else ""
+     requested_media = len(media_files)
+     media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
+     # Policy-dropped attachments will never be sent on ANY lane — record them in run status.
+@@ -1972,7 +2031,7 @@
+         target_errors: list = []
+         delivered = t.live_adapter_ready and _deliver_via_live_adapter(
+             t, cleaned_delivery_content, media_files, target_errors=target_errors,
+-            delivery_errors=delivery_errors, unverified_targets=unverified_targets)
++            delivery_errors=delivery_errors, unverified_targets=unverified_targets, cancel_hint=cancel_hint)
+         reached += bool(delivered or _deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors))
+
+     # Filter-time drops apply to every target; report them once. A run whose every target was
+diff --git a/cron/scheduler_failure_copy.py b/cron/scheduler_failure_copy.py
+--- a/cron/scheduler_failure_copy.py
++++ b/cron/scheduler_failure_copy.py
+@@ -123,7 +123,7 @@
+     if cause is None:
+         return None
+     if reason in _TRANSIENT_REASONS:
+-        action = f"{backup_provider_phrase} Задача запустится снова по расписанию."
++        action = backup_provider_phrase
+     else:
+         template = _PROVIDER_FAILURE_ACTION.get(reason, _DEFAULT_FAILURE_ACTION)
+         relogin = remedy = ""
+@@ -273,4 +273,4 @@
+         detail = "недоступно действие, необходимое для выполнения задачи"
+     else:
+         detail = "обнаружена ошибка настроек"
+-    return f"⛔ Задача «{job_name}» не запущена: {detail}. Оплата не взималась. Повторю запуск по расписанию."
++    return f"⛔ Задача «{job_name}» не запущена: {detail}. Оплата не взималась."
+diff --git a/cron/scheduler_provider.py b/cron/scheduler_provider.py
+--- a/cron/scheduler_provider.py
++++ b/cron/scheduler_provider.py
+@@ -225,6 +225,10 @@
+
+         execution = create_execution(job_id, source=self.name)
+         claim_kwargs = {"return_job": True}
++        if self.name == "chronos" and not (force or manual):
++            # NAS callbacks own due occurrences only. A duplicate arriving before the next
++            # slot must not be reinterpreted as an unscheduled manual launch.
++            claim_kwargs["require_due"] = True
+         if force:
+             claim_kwargs["force"] = True
+         if manual:
+diff --git a/cron/scheduler_tick.py b/cron/scheduler_tick.py
+--- a/cron/scheduler_tick.py
++++ b/cron/scheduler_tick.py
+@@ -32,6 +32,12 @@
+
+ def tick(verbose=True, adapters=None, loop=None, sync=True, *, can_dispatch=None,
+          headless: bool = False):
++    import os
++    if os.environ.get("BRAI_IDENTITY_MODE") == "worker":
++        from identity.native_policy import scheduler_permitted
++        if not scheduler_permitted():
++            return 0
++
+     from hermes_cli.backend_retirement import retirement
+     from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
+     from hermes_constants import get_hermes_home
+diff --git a/cron/scheduler_worker_failure.py b/cron/scheduler_worker_failure.py
+--- a/cron/scheduler_worker_failure.py
++++ b/cron/scheduler_worker_failure.py
+@@ -1,4 +1,31 @@
+ """Job-level visibility for a recovered, acknowledged worker death."""
++
++
++def _recover_quota_skip(job, owner, *, adapters=None, loop=None):
++    """Finish a known skipped fire without starting a model or repeating a queued delivery."""
++    from cron import scheduler
++    from cron.delivery_queue import get_status
++    from cron.unreachable_retry import is_retry_run
++    from identity.automation_quota import notice, saved_skip
++
++    execution_id = str(job["execution_id"])
++    delivery_error = None
++    try:
++        if get_status(execution_id) is None:
++            quota = saved_skip(job, execution_id)
++            if quota is not None and quota.exceeded:
++                text = notice(job, quota)
++                delivery_job = {**job, "_brai_quota_notice": True}
++                delivery_error = scheduler._deliver_result(
++                    delivery_job, text, adapters=adapters, loop=loop,
++                )
++    except Exception as error:
++        scheduler.logger.warning("Automation skip recovery delivery failed: %s", type(error).__name__)
++        delivery_error = "Automation quota notification delivery failed"
++    scheduler.mark_job_run(
++        job["id"], True, delivery_error=delivery_error, status="quota_skipped",
++        expected_fire_owner=owner, ladder_rung=is_retry_run(job),
++    )
+
+
+ def record_unknown_worker_outcome(
+@@ -22,6 +49,10 @@
+         return False
+     with scheduler.fire_claim_fence(job["id"], expected_owner=owner) as owns_claim:
+         if not owns_claim:
++            return True
++        if execution.get("delivery_outcome") == "quota_pending":
++            with scheduler._fire_secret_scope():
++                _recover_quota_skip(job, owner, adapters=adapters, loop=loop)
+             return True
+         error = error or execution["error"]
+         scheduler.logger.error("Job '%s': %s", job["id"], error)
+diff --git a/gateway/config.py b/gateway/config.py
+--- a/gateway/config.py
++++ b/gateway/config.py
+@@ -796,6 +796,15 @@
+             return False
+
+     def get_home_channel(self, platform: Platform) -> Optional[HomeChannel]:
++        from hermes_constants import is_brai_managed_worker
++
++        if platform == Platform.TELEGRAM and is_brai_managed_worker():
++            configured = self.platforms.get(platform)
++            home = configured.home_channel if configured else None
++            chat = str(home.chat_id) if home else os.environ.get("BRAI_IDENTITY_TELEGRAM_ID", "")
++            if chat:
++                # Brai ingress resolves the automatic topic at delivery time, never a stale topic ID.
++                return HomeChannel(platform=platform, chat_id=chat, name="Уведомления")
+         return self.platforms[platform].home_channel if self.platforms.get(platform) else None
+
+     def to_dict(self) -> dict[str, Any]:
+diff --git a/gateway/kanban_watchers.py b/gateway/kanban_watchers.py
+--- a/gateway/kanban_watchers.py
++++ b/gateway/kanban_watchers.py
+@@ -101,23 +101,24 @@
+         _gc_next_at = 0.0
+
+         while self._running:
+-            try:
+-                _gc_due = time.monotonic() >= _gc_next_at
+-                _retention = 30
+-                if _gc_due:
+-                    _gc_next_at = time.monotonic() + _GC_INTERVAL_SECONDS
+-                    _retention = _gc_retention_days()
+-
+-                deliveries = await asyncio.to_thread(
+-                    _notifier_collect, self, _kb,
+-                    notifier_profile=notifier_profile, gc_due=_gc_due, gc_retention_days=_retention,
+-                )
+-                for d in deliveries:
+-                    await _KanbanNotification(
+-                        self, d, platform_cls=_Platform, sub_fail_counts=sub_fail_counts,
+-                    ).deliver()
+-            except Exception as exc:
+-                logger.warning("kanban notifier tick failed: %s", exc)
++            async with self._brai_release_source():
++                try:
++                    _gc_due = time.monotonic() >= _gc_next_at
++                    _retention = 30
++                    if _gc_due:
++                        _gc_next_at = time.monotonic() + _GC_INTERVAL_SECONDS
++                        _retention = _gc_retention_days()
++
++                    deliveries = await asyncio.to_thread(
++                        _notifier_collect, self, _kb,
++                        notifier_profile=notifier_profile, gc_due=_gc_due, gc_retention_days=_retention,
++                    )
++                    for d in deliveries:
++                        await _KanbanNotification(
++                            self, d, platform_cls=_Platform, sub_fail_counts=sub_fail_counts,
++                        ).deliver()
++                except Exception as exc:
++                    logger.warning("kanban notifier tick failed: %s", exc)
+             await self._sleep_between_ticks(interval)
+
+     def _kanban_sub_op(self, board: Optional[str], op: str, sub: dict, **extra: Any) -> None:
+@@ -283,53 +284,54 @@
+
+         logger.info("kanban dispatcher: embedded in gateway (interval=%.1fs)", interval)
+         while self._running:
+-            try:
+-                # Reap zombies before per-board work so a board DB failure
+-                # cannot block cleanup of unrelated workers.
+-                from hermes_cli import kanban_db_dispatch as _kbd
+-                pids = await _to_thread_process_service(_kbd.reap_worker_zombies)
+-                if pids:
+-                    logger.info("kanban dispatcher: reaped %d zombie worker(s), pids=%s", len(pids), pids)
+-            except Exception:
+-                logger.exception("kanban dispatcher: zombie reaper failed")
+-
+-            try:
+-                # Emergency stop (`hermes pause`): no auto-decompose or
+-                # dispatch while paused; running workers finish naturally.
+-                if not _kanban_dispatch_allowed():
+-                    bad_ticks = 0
+-                else:
+-                    # Re-read the auto-decompose toggle live so disabling it
+-                    # takes effect on the next tick, not on restart.
+-                    _ad_enabled, _ad_per_tick = _resolve_auto_decompose_settings(_load_config)
+-                    # Same agreement for the concurrency caps — an edit to
+-                    # kanban.max_in_progress must apply without a restart, which
+-                    # is what strands in-flight workers.
+-                    await _to_thread_process_service(dispatcher.refresh_caps, _load_config)
+-                    # See #49638.
+-                    if _ad_enabled:
+-                        await _to_thread_process_service(dispatcher.auto_decompose_tick, _ad_per_tick)
+-                    results = await _to_thread_process_service(dispatcher.tick_once)
+-                    any_spawned = _log_spawn_results(results)
+-                    ready_pending = await _to_thread_process_service(dispatcher.ready_nonempty)
+-                    bad_ticks = bad_ticks + 1 if ready_pending and not any_spawned else 0
+-                now = int(time.time())
+-                if bad_ticks >= _HEALTH_WINDOW and now - last_warn_at >= 300:
+-                    held = _kbd.describe_suppression(res for _slug, res in (results or []))
+-                    logger.warning(
+-                        "kanban dispatcher stuck: ready queue non-empty for "
+-                        "%d consecutive ticks but 0 workers spawned.%s Check "
+-                        "profile health (venv, PATH, credentials) and "
+-                        "`hermes kanban list --status ready`.",
+-                        bad_ticks, f" Last tick held back: {held}." if held else "",
+-                    )
+-                    last_warn_at = now
+-            except asyncio.CancelledError:
+-                logger.debug("kanban dispatcher: cancelled")
+-                self._release_kanban_dispatcher_lock()
+-                raise
+-            except Exception:
+-                logger.exception("kanban dispatcher: unexpected watcher error")
++            async with self._brai_release_source():
++                try:
++                    # Reap zombies before per-board work so a board DB failure
++                    # cannot block cleanup of unrelated workers.
++                    from hermes_cli import kanban_db_dispatch as _kbd
++                    pids = await _to_thread_process_service(_kbd.reap_worker_zombies)
++                    if pids:
++                        logger.info("kanban dispatcher: reaped %d zombie worker(s), pids=%s", len(pids), pids)
++                except Exception:
++                    logger.exception("kanban dispatcher: zombie reaper failed")
++
++                try:
++                    # Emergency stop (`hermes pause`): no auto-decompose or
++                    # dispatch while paused; running workers finish naturally.
++                    if not _kanban_dispatch_allowed():
++                        bad_ticks = 0
++                    else:
++                        # Re-read the auto-decompose toggle live so disabling it
++                        # takes effect on the next tick, not on restart.
++                        _ad_enabled, _ad_per_tick = _resolve_auto_decompose_settings(_load_config)
++                        # Same agreement for the concurrency caps — an edit to
++                        # kanban.max_in_progress must apply without a restart, which
++                        # is what strands in-flight workers.
++                        await _to_thread_process_service(dispatcher.refresh_caps, _load_config)
++                        # See #49638.
++                        if _ad_enabled:
++                            await _to_thread_process_service(dispatcher.auto_decompose_tick, _ad_per_tick)
++                        results = await _to_thread_process_service(dispatcher.tick_once)
++                        any_spawned = _log_spawn_results(results)
++                        ready_pending = await _to_thread_process_service(dispatcher.ready_nonempty)
++                        bad_ticks = bad_ticks + 1 if ready_pending and not any_spawned else 0
++                    now = int(time.time())
++                    if bad_ticks >= _HEALTH_WINDOW and now - last_warn_at >= 300:
++                        held = _kbd.describe_suppression(res for _slug, res in (results or []))
++                        logger.warning(
++                            "kanban dispatcher stuck: ready queue non-empty for "
++                            "%d consecutive ticks but 0 workers spawned.%s Check "
++                            "profile health (venv, PATH, credentials) and "
++                            "`hermes kanban list --status ready`.",
++                            bad_ticks, f" Last tick held back: {held}." if held else "",
++                        )
++                        last_warn_at = now
++                except asyncio.CancelledError:
++                    logger.debug("kanban dispatcher: cancelled")
++                    self._release_kanban_dispatcher_lock()
++                    raise
++                except Exception:
++                    logger.exception("kanban dispatcher: unexpected watcher error")
+
+             await self._sleep_between_ticks(interval)
+
+diff --git a/gateway/return_notices.py b/gateway/return_notices.py
+--- a/gateway/return_notices.py
++++ b/gateway/return_notices.py
+@@ -163,8 +163,15 @@
+         from gateway.run import _planned_restart_notification_path
+
+         while self._running:
+-            if _planned_restart_notification_path().exists():
+-                await self._replay_pending_planned_restart_notification()
++            async with self._brai_release_source():
++                try:
++                    if _planned_restart_notification_path().exists():
++                        await self._replay_pending_planned_restart_notification()
++                except Exception as error:
++                    logger.warning("Return notice remains pending error=%s", type(error).__name__)
++                retry = getattr(self, "_brai_retry_failed_sessions", None)
++                if callable(retry):
++                    await retry()
+             await asyncio.sleep(interval)
+
+     async def _replay_pending_planned_restart_notification(self) -> None:
+diff --git a/gateway/run.py b/gateway/run.py
+--- a/gateway/run.py
++++ b/gateway/run.py
+@@ -1580,6 +1580,10 @@
+     already skips ``active``."""
+     from hermes_cli.profiles import get_active_profile_name, get_profile_dir
+
++    if os.environ.get("BRAI_IDENTITY_MODE") == "worker":
++        # Личный UID исполняет расписание только своего HOME.
++        from hermes_constants import get_process_hermes_home
++        return [(get_active_profile_name() or "default", Path(get_process_hermes_home()))]
+     homes = _multiplex_profile_homes(config)
+     active = get_active_profile_name() or "default"  # launch profile, pre-identity (ticker boot)
+     if any(name == active for name, _home in homes):
+@@ -1785,6 +1789,8 @@
+     complete browser OAuth). Single-profile gateways keep the unscoped call; under multiplex, run
+     once per served profile in its ``_profile_runtime_scope`` (#95518), renewing a startup-watchdog
+     progress lease and logging start/end per profile (#160479)."""
++    if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++        return  # Пользовательские MCP доступны только из изолированного worker.
+     from hermes_startup_watchdog import report_startup_progress
+     from tools.mcp.auth import suppress_interactive_oauth
+     from tools.mcp.manager import discover_mcp_tools
+@@ -3434,6 +3440,19 @@
+             return self._session_key_for_source(source)
+         except Exception:
+             return None
++
++    _brai_release_protocol = 1
++
++    def _brai_release_source(self):
++        from contextlib import nullcontext
++        return nullcontext()
++
++    def _brai_release_completion(self):
++        from contextlib import nullcontext
++        return nullcontext()
++
++    def _brai_release_track(self, task):
++        return task
+
+     def _running_agent_count(self) -> int:
+         return len(self._running_agents)
+@@ -4165,6 +4184,14 @@
+ def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
+     """Drain each profile's worker queue through its own bots or, on platforms it doesn't own,
+     through the primary's routed native bots or the shared Relay."""
++    from hermes_cli.backend_retirement import retirement
++    with retirement.work() as admitted:
++        if not admitted:
++            return
++        return _brai_admitted_cron_deliveries(adapters, loop, runner)
++
++
++def _brai_admitted_cron_deliveries(adapters, loop, runner=None):
+     from cron import scheduler as cron_scheduler
+     from cron import scheduler_preflight as sched_preflight
+
+@@ -4258,7 +4285,10 @@
+         tick_count += 1
+         for every, label, fn in chores:
+             if tick_count % every == 0:
+-                _housekeeping_chore(label, fn)
++                from hermes_cli.backend_retirement import retirement
++                with retirement.work() as admitted:
++                    if admitted:
++                        _housekeeping_chore(label, fn)
+         wait_for_next_tick(stop_event, interval, queue_watch, _housekeeping_chore)
+     logger.info("Gateway housekeeping stopped (idle-task runs settled: %s)", idle_fence.close())
+
+@@ -4783,10 +4813,15 @@
+
+
+ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = False, verbosity: Optional[int] = 0,
+-                        force: bool = False, idle_exit: bool = False, sessions_only: bool = False) -> bool:
++                        force: bool = False, idle_exit: bool = False, sessions_only: bool = False, *,
++                        runner_factory=None, startup_gate=None, operational_ready=None) -> bool:
+     """Run the process lifecycle; the runner facade remains the public entrypoint."""
+     from gateway.run_bootstrap import start_gateway as bootstrap
+-    return await bootstrap(config, replace, verbosity, force, idle_exit, sessions_only)
++    if runner_factory is startup_gate is operational_ready is None:
++        return await bootstrap(config, replace, verbosity, force, idle_exit, sessions_only)
++    return await bootstrap(config, replace, verbosity, force, idle_exit, sessions_only,
++                           runner_factory=runner_factory, startup_gate=startup_gate,
++                           operational_ready=operational_ready)
+
+
+ def _guard_corrupt_user_config() -> None:
+diff --git a/gateway/run_adapters.py b/gateway/run_adapters.py
+--- a/gateway/run_adapters.py
++++ b/gateway/run_adapters.py
+@@ -612,6 +612,7 @@
+                 inflight[session_id] = asyncio.ensure_future(
+                     _dispatch(row, session_id, store, profile_name)
+                 )
++                self._brai_release_track(inflight[session_id])
+
+         # A row still 'running' at startup died mid-dispatch and blocks request_handoff until reclaimed.
+         def _scope(profile_home):  # local: tests bind this watcher onto bare SimpleNamespace runners
+@@ -625,19 +626,20 @@
+                     await _reclaim_stale(self)
+         try:
+             while self._running:
+-                try:
+-                    for profile_name, profile_home in await _resolve_handoff_watch_scopes(self):
+-                        # Idle gate (run_idle_gates): skip the scope entry when the profile's store
+-                        # holds no pending handoff. The root poll (None) is unscoped and stays cheap.
+-                        if profile_home is not None and not await off_loop_gate(
+-                                self, lambda home=profile_home: profile_has_pending_handoff(home)):
+-                            continue
+-                        async with _scope(profile_home):
+-                            await _tick(profile_name)
+-                except asyncio.CancelledError:
+-                    raise
+-                except Exception as exc:
+-                    logger.debug("Handoff watcher tick error: %s", exc, exc_info=True)
++                async with self._brai_release_source():
++                    try:
++                        for profile_name, profile_home in await _resolve_handoff_watch_scopes(self):
++                            # Idle gate (run_idle_gates): skip the scope entry when the profile's store
++                            # holds no pending handoff. The root poll (None) is unscoped and stays cheap.
++                            if profile_home is not None and not await off_loop_gate(
++                                    self, lambda home=profile_home: profile_has_pending_handoff(home)):
++                                continue
++                            async with _scope(profile_home):
++                                await _tick(profile_name)
++                    except asyncio.CancelledError:
++                        raise
++                    except Exception as exc:
++                        logger.debug("Handoff watcher tick error: %s", exc, exc_info=True)
+                 await asyncio.sleep(interval)
+         finally:
+             # Bounded drain: cancelling would strand in-flight rows in 'running'.
+@@ -837,7 +839,9 @@
+         # Empty-token primary configs can never reconnect; drop them so multiplex setups
+         # where a secondary profile owns the bot do not spin forever.
+         # See #64674.
+-        if not _platform_has_bot_credential(platform, platform_config):
++        ipc_worker = (os.environ.get("BRAI_IDENTITY_MODE") == "worker"
++                      and platform == Platform.TELEGRAM)
++        if not ipc_worker and not _platform_has_bot_credential(platform, platform_config):
+             self._drop_from_reconnect_queue(platform, "no bot credential on queued config")
+             return
+         logger.info("Reconnecting %s (attempt %d)...", platform.value, attempt)
+diff --git a/gateway/run_bootstrap.py b/gateway/run_bootstrap.py
+--- a/gateway/run_bootstrap.py
++++ b/gateway/run_bootstrap.py
+@@ -309,7 +309,8 @@
+     atexit.register(release_gateway_runtime_lock)
+     from hermes_cli.gateway_multiplex_mode import publish_pending_multiplex_decision
+     publish_pending_multiplex_decision()
+-    _claim_host_gateway_role(force=force)
++    if os.environ.get("BRAI_IDENTITY_MODE") not in {"telegram", "worker"}:
++        _claim_host_gateway_role(force=force)
+     bind_restart_record()
+     return True
+
+@@ -521,9 +522,28 @@
+ def _start_gateway_start_cron_and_housekeeping(runner):
+     """Start the cron scheduler thread + gateway housekeeping thread; returns
+     ``(cron_stop, cron_provider, cron_thread, housekeeping_thread)``."""
+-    from gateway.run import (Platform, _cron_tick_profile_homes, _start_gateway_housekeeping, asyncio, logger, threading)
++    from gateway.run import (Platform, _cron_tick_profile_homes, _start_gateway_housekeeping, asyncio, logger, os, threading)
++    mode = os.environ.get("BRAI_IDENTITY_MODE")
++    if mode == "worker":
++        from identity.native_policy import guest_mode
++    if mode == "telegram" or (mode == "worker" and guest_mode()):
++        # Ingress and guest workers do not execute personal automations or housekeeping.
++        runner._brai_release_cron_supported = True
++        stop = threading.Event()
++
++        class _DisabledCron:
++            def stop(self):
++                pass
++
++        cron_thread = threading.Thread(target=stop.wait, daemon=True, name="brai-cron-disabled")
++        housekeeping_thread = threading.Thread(target=stop.wait, daemon=True, name="brai-housekeeping-disabled")
++        cron_thread.start()
++        housekeeping_thread.start()
++        return stop, _DisabledCron(), cron_thread, housekeeping_thread
+     # The event loop is passed so cron delivery can use live adapters (E2EE support).
+-    from cron.scheduler_provider import disarm_external_schedules, effective_cron_scheduler, resolve_cron_scheduler
++    from cron.scheduler_provider import (
++        InProcessCronScheduler, disarm_external_schedules, effective_cron_scheduler, resolve_cron_scheduler,
++    )
+     cron_stop = threading.Event()
+     # Both a warm claim and a profile rescan can retire the scheduler without stopping housekeeping.
+     runner._cron_ticker_stop = ticker_stop = threading.Event()
+@@ -541,6 +561,7 @@
+     cron_provider = effective_cron_scheduler(configured, ticked=cron_profile_homes)
+     # The control socket's ``cron-fire`` verb admits fires for THIS scheduler, never a re-resolved one.
+     runner._cron_provider = cron_provider
++    runner._brai_release_cron_supported = isinstance(cron_provider, InProcessCronScheduler)
+     from gateway.run_sessions_only import runner_sessions_only
+     # Sessions only: manual Run now (``cron-run-now``) admits through the provider above; nothing ticks,
+     # catches up misfires or respawns a ticker in a gateway the dashboard started for its sessions.
+@@ -987,7 +1008,8 @@
+
+ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = False,
+                         verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False,
+-                        sessions_only: bool = False) -> bool:
++                        sessions_only: bool = False, *, runner_factory=None, startup_gate=None,
++                        operational_ready=None) -> bool:
+     """Run the gateway without ever turning an inherited daemon TTY (tmux respawn loop, hidden
+     Windows console) into a lazy-install ``input()`` prompt that blocks the event loop (#125607)."""
+     from pm.extras import suppress_interactive_install_prompts
+@@ -997,7 +1019,12 @@
+         logger.error("Incomplete pool claim; retire this slot")
+         raise SystemExit(GATEWAY_FATAL_CONFIG_EXIT_CODE)
+     with suppress_interactive_install_prompts():
+-        return await _start_gateway_runtime(config, replace, verbosity, force, idle_exit, sessions_only)
++        if runner_factory is startup_gate is operational_ready is None:
++            return await _start_gateway_runtime(config, replace, verbosity, force, idle_exit, sessions_only)
++        return await _start_gateway_runtime(
++            config, replace, verbosity, force, idle_exit, sessions_only,
++            runner_factory=runner_factory, startup_gate=startup_gate, operational_ready=operational_ready,
++        )
+
+
+ async def _boot_platform_baseline(config: Optional[GatewayConfig]):
+@@ -1017,7 +1044,8 @@
+
+ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace: bool = False,
+                                  verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False,
+-                                 sessions_only: bool = False) -> bool:
++                                 sessions_only: bool = False, *, runner_factory=None, startup_gate=None,
++                                 operational_ready=None) -> bool:
+     """Start the gateway and run until interrupted; False if it failed to start (non-zero exit so
+     systemd can auto-restart). ``replace`` kills any existing instance first (avoids restart-loop
+     deadlocks); ``force`` starts without consulting the host owner at all; ``idle_exit`` arms the
+@@ -1059,6 +1087,9 @@
+     # The first turn's prompt needs the host toolchain probe (five subprocess calls); start it now
+     # so it runs beside the boot imports instead of serially inside the pre-READY warm-up.
+     _start_gateway_early_environment_probe()
++    identity_runtime = os.environ.get("BRAI_IDENTITY_MODE") in {"telegram", "worker"}
++    if identity_runtime:
++        resolved_config.multiplex_profiles = False
+     profile_homes = (_multiplex_profile_homes(resolved_config)
+                      if getattr(resolved_config, 'multiplex_profiles', False) else [])
+     if profile_homes and not _launch_home_may_multiplex(resolved_config):
+@@ -1070,7 +1101,8 @@
+
+     # Multiplex-only: the ONE host gateway decides first. Attach to it, make it serve this profile,
+     # replace it (--replace) or refuse — before anything below binds a port or claims a PID file.
+-    _host_decision = await _host_attach_or_none(replace, force)
++    # Each Brai process owns only its assigned HOME and must not attach to a different gateway.
++    _host_decision = None if identity_runtime else await _host_attach_or_none(replace, force)
+     if _host_decision is not None:
+         return _host_decision
+
+@@ -1105,18 +1137,20 @@
+         # long ahead of it: one landing within the head start is in the runner's config; a slower one
+         # (a clone, another installer's lock) leaves the ready platforms serving and starts when it lands.
+         from gateway.run_platform_reconcile import recover_plugins_for_start, start_recovered_platforms
+-        _recovered, _plugin_recovery = await recover_plugins_for_start(skip=sessions_only)
++        _recovered, _plugin_recovery = await recover_plugins_for_start(skip=sessions_only or os.environ.get("BRAI_IDENTITY_MODE") == "telegram")
+         if _recovered and config is None:
+             resolved_config = _reload_config_keeping_multiplex_verdict(resolved_config)
+
+         from gateway.run_runtime import initialize_gateway_runtime, pin_launch_store, unpin_launch_store
+         _launch_store_pin = await asyncio.to_thread(pin_launch_store)
+         try:
+-            runner = GatewayRunner(resolved_config)
++            runner = (runner_factory or GatewayRunner)(resolved_config)
+         finally:
+             unpin_launch_store(_launch_store_pin)
+         from gateway.run_sessions_only import apply_sessions_only
+         apply_sessions_only(runner, sessions_only)
++        if startup_gate is not None:
++            await startup_gate(runner)
+         await initialize_gateway_runtime(runner)
+         # Multiplex: swap the launch-home file handlers for per-profile routers so each profile's records
+         # land in its own logs/. Must run after the runner resolved (possibly None) config and setup_logging.
+@@ -1171,7 +1205,8 @@
+         if _control_server is None:
+             raise RuntimeError("gateway session bootstrap control listener unavailable")
+         # Now the attach channel answers: republish the host record with the settled served set.
+-        _refresh_host_gateway_record(runner)
++        if not identity_runtime:
++            _refresh_host_gateway_record(runner)
+         _log_standalone_profiles_at_boot(runner)
+         from gateway.run_api import await_session_socket_preload
+         _early_verdict, ws_preload, _unclean_exit = await _start_gateway_listener_and_runner(
+@@ -1193,6 +1228,8 @@
+             # READY only once adapters, cron and housekeeping run; missing systemd state just disables watchdog.
+             publish_gateway_runtime_ready(runner)
+             runner._start_systemd_watchdog()
++            if operational_ready is not None:
++                await operational_ready(runner)
+             if idle_exit:
+                 from gateway.run_idle_exit import arm_unmanaged_idle_exit
+                 arm_unmanaged_idle_exit(runner)
+diff --git a/gateway/run_goals.py b/gateway/run_goals.py
+--- a/gateway/run_goals.py
++++ b/gateway/run_goals.py
+@@ -874,17 +874,18 @@
+                 await self._loop_wakeup_fire_one(sid, state, now, warned_no_route, profile_name)
+
+         while self._running:
+-            try:
+-                # Multiplex resolution walks the filesystem off-loop; a stalled walk on the loop
+-                # trips the loop-liveness watchdog (exit 75).
+-                for profile_name, profile_home in await _resolve_handoff_watch_scopes(self):
+-                    # Idle gate (run_idle_gates): skip the scope entry when the profile's store holds
+-                    # no active loop. The root scan (None) is unscoped and stays cheap.
+-                    if profile_home is not None and not await self._run_in_executor_with_context(
+-                            profile_has_active_loop, profile_home):
+-                        continue
+-                    async with _scope(profile_home):
+-                        await _scan_one_store(profile_name)
+-            except Exception as exc:
+-                logger.debug("loop wakeup watcher error: %s", exc)
++            async with self._brai_release_source():
++                try:
++                    # Multiplex resolution walks the filesystem off-loop; a stalled walk on the loop
++                    # trips the loop-liveness watchdog (exit 75).
++                    for profile_name, profile_home in await _resolve_handoff_watch_scopes(self):
++                        # Idle gate (run_idle_gates): skip the scope entry when the profile's store holds
++                        # no active loop. The root scan (None) is unscoped and stays cheap.
++                        if profile_home is not None and not await self._run_in_executor_with_context(
++                                profile_has_active_loop, profile_home):
++                            continue
++                        async with _scope(profile_home):
++                            await _scan_one_store(profile_name)
++                except Exception as exc:
++                    logger.debug("loop wakeup watcher error: %s", exc)
+             await asyncio.sleep(interval)
+diff --git a/gateway/run_inbound_transcription.py b/gateway/run_inbound_transcription.py
+--- a/gateway/run_inbound_transcription.py
++++ b/gateway/run_inbound_transcription.py
+@@ -154,7 +154,7 @@
+     """STT enrichment and the once-only echo of pending voice transcripts."""
+
+     async def _enrich_message_with_transcription(
+-        self, user_text: str, audio_paths: list[str], clip_memo: Optional[dict] = None, *, event=None
++        self, user_text: str, audio_paths: list[str], clip_memo: Optional[dict] = None, *, event=None,
+     ) -> tuple[str, list[str]]:
+         """Transcribe voice clips with the configured STT provider and prepend the transcripts →
+         ``(enriched_text, successful_transcripts)``; the transcripts (input order; empty if every clip
+@@ -197,10 +197,15 @@
+                         clip_memo[path] = (transcript, note)
+                 else:
+                     logger.info("Transcribing user voice: %s", path)
+-                    import brai_files
+-                    transcript, note = await brai_files.transcribe_voice_once(
+-                        event, path, self._transcribe_one_clip, transcribe_audio, transcribe_audio_local_fallback,
+-                    )
++                    if event is None:
++                        transcript, note = await self._transcribe_one_clip(
++                            path, transcribe_audio, transcribe_audio_local_fallback,
++                        )
++                    else:
++                        import brai_files
++                        transcript, note = await brai_files.transcribe_voice_once(
++                            event, path, self._transcribe_one_clip, transcribe_audio, transcribe_audio_local_fallback,
++                        )
+                     if clip_memo is not None:
+                         clip_memo[path] = (transcript, note)
+                 if transcript is not None:
+@@ -231,7 +236,8 @@
+         # Echo each successful transcript back immediately when configured so users can verify STT
+         # quality in real time. On transcription failure do NOT send a hardcoded notice: that
+         # bypassed the LLM and produced two replies; enrichment leaves one neutral marker instead.
+-        if _successful_transcripts and self._should_echo_stt_transcripts():
++        if (_successful_transcripts and self._should_echo_stt_transcripts()
++                and not (getattr(event, "metadata", None) or {}).get("recovered")):
+             _echo_adapter = self._delivery_adapter_for(source)
+             if _echo_adapter:
+                 _echo_meta = self._thread_metadata_for_source(source, self._reply_anchor_for_event(event))
+@@ -267,33 +273,30 @@
+         """Transcribe a pending audio event once and cache the result on the event: the interrupt
+         monitor and the pending-drain path both need it — one STT call and one echo per message.
+         ``user_text`` is a deliberate override of the caption; ``None`` reads ``event.text`` live."""
+-        if hasattr(event, "_gateway_pending_stt_text"):
+-            return event._gateway_pending_stt_text, list(getattr(event, "_gateway_pending_stt_transcripts", []) or [])
+-        audio_paths = self._pending_event_audio_paths(event)
+-        if not audio_paths:
+-            return user_text if user_text is not None else (getattr(event, "text", None) or None), []
+-        text = user_text if user_text is not None else (getattr(event, "text", "") or "")
+-        # Per-clip results outlive the merged-event cache below (a merge drops only that), so every
+-        # re-run — this loop's or the drain path's — transcribes just the newly merged clips.
+-        clip_memo = getattr(event, "_gateway_pending_stt_clips", None)
+-        if clip_memo is None:  # a restored turn that lands on a busy session again reuses its hand-off
+-            handed = await asyncio.to_thread(take_handed_off_clips, event, audio_paths)
+-            clip_memo = {path: (tx, transcript_note(tx, path)) for path, (tx, _shown) in handed.items()}
+-            event._gateway_pending_stt_clips = clip_memo
+-        enriched_text, successful_transcripts = await self._enrich_message_with_transcription(text, audio_paths, clip_memo, event=event)
+-        # A voice note merged in during the await dropped a cache that did not exist yet; re-run on
+-        # the merged media rather than publish a transcript that silently omits the new note.
+-        while self._pending_event_audio_paths(event) != audio_paths:
++        while not hasattr(event, "_gateway_pending_stt_text"):
++            version = getattr(event, "_brai_voice_media_version", 0)
+             audio_paths = self._pending_event_audio_paths(event)
++            if not audio_paths:
++                return user_text if user_text is not None else (getattr(event, "text", None) or None), []
+             text = user_text if user_text is not None else (getattr(event, "text", "") or "")
+-            enriched_text, successful_transcripts = await self._enrich_message_with_transcription(
++            # Hermes' hand-off holds clips already parsed by the busy or admission paths.
++            clip_memo = getattr(event, "_gateway_pending_stt_clips", None)
++            if clip_memo is None:
++                handed = await asyncio.to_thread(take_handed_off_clips, event, audio_paths)
++                clip_memo = {path: (tx, transcript_note(tx, path)) for path, (tx, _shown) in handed.items()}
++                event._gateway_pending_stt_clips = clip_memo
++            enriched_text, transcripts = await self._enrich_message_with_transcription(
+                 text, audio_paths, clip_memo, event=event,
+             )
+-        from tools.approval_conversation import record_transcripts
+-        record_transcripts(self, event, successful_transcripts)
+-        event._gateway_pending_stt_text = enriched_text
+-        event._gateway_pending_stt_transcripts = list(successful_transcripts)
+-        return enriched_text, successful_transcripts
++            if getattr(event, "_brai_voice_media_version", 0) != version or self._pending_event_audio_paths(event) != audio_paths:
++                user_text = None
++                continue
++            if not hasattr(event, "_gateway_pending_stt_text"):
++                from tools.approval_conversation import record_transcripts
++                record_transcripts(self, event, transcripts)
++                event._gateway_pending_stt_text = enriched_text
++                event._gateway_pending_stt_transcripts = list(transcripts)
++        return event._gateway_pending_stt_text, list(getattr(event, "_gateway_pending_stt_transcripts", []) or [])
+
+     async def _echo_pending_stt_transcripts_once(
+         self, event, adapter, source, transcripts: list[str], *, metadata=None,
+@@ -303,6 +306,8 @@
+         set — identical transcripts are distinct deliveries): ``merge_pending_message_event`` can
+         append a second voice note and invalidate the cache; the re-run returns earlier transcripts
+         as a prefix, so only the unsent tail is echoed."""
++        if (getattr(event, "metadata", None) or {}).get("recovered"):
++            return  # A restored file may already have echoed before the worker stopped.
+         if not transcripts or not self._should_echo_stt_transcripts() or adapter is None:
+             return
+         already_echoed = int(getattr(event, "_gateway_pending_stt_echoed", 0) or 0)
+diff --git a/gateway/run_notifications.py b/gateway/run_notifications.py
+--- a/gateway/run_notifications.py
++++ b/gateway/run_notifications.py
+@@ -1604,39 +1604,40 @@
+                 done, _ = await asyncio.wait({sweep}, timeout=_ledger.WATCHER_WAIT_S)
+                 if not done:
+                     logger.debug("Orphaned async completion sweep still running; continuing queue drain")
+-            with _log_suppressed(logging.DEBUG, "Async delegation watcher error: %s"):
+-                # Pattern events also need an idle consumer; foreground turns are optional.
+-                await self._drain_watch_notifications(_pr.completion_queue)
+-                # Process completions remain owned by their per-process watchers.
+-                # Every drained completion stays held until it is back on the queue or its batch's
+-                # delivery ends, so neither a stop gate, the orphan sweep nor an owner reaper sees it gone.
+-                ready = take_ready(_pr.completion_queue, 0)
+-                async_events = [evt for evt in ready if evt.get("type") == "async_delegation"]
+-                requeue = [evt for evt in ready if evt.get("type") != "async_delegation"]
+-                for evt in requeue:
+-                    _pr.completion_queue.put(evt)
+-                release(requeue)
+-                # A fan-out finishing together yields N completions for one session; group by full route +
+-                # parent session so each group becomes ONE consolidated turn.
+-                # A same-tick drain often carries several completions for the SAME originating session (a
+-                # fan-out of background subagents finishing together). Events for different sessions never
+-                # coalesce. See #70300.
+-                # Delivery runs as one retained task so a ledger claim stuck behind a held SQLite lock
+-                # (#160366) holds only its own batch: later ticks keep draining pattern notices, and
+-                # completions that arrive meanwhile wait on the queue for the next batch.
+-                delivery = getattr(self, "_async_delivery_task", None)
+-                if delivery is not None and not delivery.done():
+-                    for evt in async_events:
++            async with self._brai_release_completion():
++                with _log_suppressed(logging.DEBUG, "Async delegation watcher error: %s"):
++                    # Pattern events also need an idle consumer; foreground turns are optional.
++                    await self._drain_watch_notifications(_pr.completion_queue)
++                    # Process completions remain owned by their per-process watchers.
++                    # Every drained completion stays held until it is back on the queue or its batch's
++                    # delivery ends, so neither a stop gate, the orphan sweep nor an owner reaper sees it gone.
++                    ready = take_ready(_pr.completion_queue, 0)
++                    async_events = [evt for evt in ready if evt.get("type") == "async_delegation"]
++                    requeue = [evt for evt in ready if evt.get("type") != "async_delegation"]
++                    for evt in requeue:
+                         _pr.completion_queue.put(evt)
+-                    release(async_events)
+-                    # Give the batch still in delivery up to WATCHER_WAIT_S of this tick.
+-                    await asyncio.wait({delivery}, timeout=_ledger.WATCHER_WAIT_S)
+-                elif async_events:
+-                    delivery = _ledger.start_async_delivery(self, async_events, _pr, time.monotonic)
+-                    # Not a supervised watcher: a batch in delivery is live work, so it keeps a scale-to-zero
+-                    # gateway awake until the result is delivered.
+-                    self._async_delivery_task = self._retain_background_task(delivery)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+-                    await asyncio.wait({delivery}, timeout=_ledger.WATCHER_WAIT_S)
++                    release(requeue)
++                    # A fan-out finishing together yields N completions for one session; group by full route +
++                    # parent session so each group becomes ONE consolidated turn.
++                    # A same-tick drain often carries several completions for the SAME originating session (a
++                    # fan-out of background subagents finishing together). Events for different sessions never
++                    # coalesce. See #70300.
++                    # Delivery runs as one retained task so a ledger claim stuck behind a held SQLite lock
++                    # (#160366) holds only its own batch: later ticks keep draining pattern notices, and
++                    # completions that arrive meanwhile wait on the queue for the next batch.
++                    delivery = getattr(self, "_async_delivery_task", None)
++                    if delivery is not None and not delivery.done():
++                        for evt in async_events:
++                            _pr.completion_queue.put(evt)
++                        release(async_events)
++                        # Give the batch still in delivery up to WATCHER_WAIT_S of this tick.
++                        await asyncio.wait({delivery}, timeout=_ledger.WATCHER_WAIT_S)
++                    elif async_events:
++                        delivery = _ledger.start_async_delivery(self, async_events, _pr, time.monotonic)
++                        # Not a supervised watcher: a batch in delivery is live work, so it keeps a scale-to-zero
++                        # gateway awake until the result is delivered.
++                        self._async_delivery_task = self._retain_background_task(delivery)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
++                        await asyncio.wait({delivery}, timeout=_ledger.WATCHER_WAIT_S)
+             await asyncio.sleep(interval)
+         # A stop lets the batch already in delivery finish, for up to 5 s.
+         delivery = getattr(self, "_async_delivery_task", None)
+diff --git a/gateway/run_notifications_restart.py b/gateway/run_notifications_restart.py
+--- a/gateway/run_notifications_restart.py
++++ b/gateway/run_notifications_restart.py
+@@ -123,6 +123,9 @@
+         the boot pass's context (``_restart_notice_context``, captured when the boot pass reaches a notice):
+         both markers are host-wide (they span every served profile and pick each target's own bot), and
+         the trigger may fire inside a secondary profile's adapter task, whose scope must not leak in."""
++        import os
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            return  # Старый notice не относится к проверенному личному ходу.
+         from gateway.run import _planned_restart_notification_pending, _restart_notification_pending
+         context = self._restart_notice_context
+         # Before the boot pass the markers are its to send: it reads ``_booted_from_restart`` from them, and
+diff --git a/gateway/run_runtime.py b/gateway/run_runtime.py
+--- a/gateway/run_runtime.py
++++ b/gateway/run_runtime.py
+@@ -782,14 +782,26 @@
+ async def recover_profile_native_sessions(runner, authority):
+     """Bind one authority's queued native rows to the adapters connected now."""
+     from gateway.session_authorities import owner_scope
++    import os
++
++    mode = os.environ.get("BRAI_IDENTITY_MODE")
++    if mode == "telegram":
++        return {}
+     pending, bindings = await asyncio.to_thread(_native_recovery_bindings, runner, authority)
++    if mode == "worker":
++        allowed = getattr(runner, "_brai_identity_recovery_allowed", None)
++        bindings = [
++            (session_id, source, adapter) for session_id, source, adapter in bindings
++            if source is not None and callable(allowed) and allowed(source) is True
++        ]
+     from gateway.session_detached import recover_detached_sessions
+     # Recovery still performs per-session validation reads; egress priming, live-session
+     # publication and task creation stay on the owner loop, under the same scope as the scan.
+     with owner_scope(authority):
+         _prime_recovered_egress(bindings)
+         outcome = await authority.recover_native_sessions(bindings)
+-        outcome.update(dict.fromkeys(recover_detached_sessions(authority, pending - set(outcome)), 'detached'))
++        if mode != "worker":
++            outcome.update(dict.fromkeys(recover_detached_sessions(authority, pending - set(outcome)), 'detached'))
+     for sid, verdict in outcome.items():
+         logger.info('Native session startup recovery %s (%s): %s', sid, authority.profile_id, verdict)
+     return outcome
+diff --git a/gateway/run_startup.py b/gateway/run_startup.py
+--- a/gateway/run_startup.py
++++ b/gateway/run_startup.py
+@@ -71,6 +71,8 @@
+     secondary). Every secondary runs :func:`recover_left_core_in` before its plugins are discovered,
+     so a platform plugin it gets starts its adapter in the same gateway start. True when a plugin
+     that ships a gateway platform was installed: platform config loaded before it lacks the platform."""
++    if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++        return False  # Ingress does not install or migrate profile plugins.
+     from hermes_cli.left_core_migration import LEFT_CORE, gateway_start_lock_budget
+     from hermes_constants import get_default_hermes_root, get_hermes_home
+     # The launch home too runs in its own scope: a multiplexing config load already armed fail-closed
+@@ -156,6 +158,10 @@
+         until it finishes, else a user message can race it)."""
+         from gateway.run import _AGENT_PENDING_SENTINEL
+         try:
++            if os.environ.get("BRAI_IDENTITY_MODE") == "worker":
++                allowed = getattr(self, "_brai_identity_recovery_allowed", None)
++                if not callable(allowed) or allowed(event.source) is not True:
++                    return
+             from gateway.run_restored_delivery import startup_resume_superseded
+             if startup_resume_superseded(self, event, session_key):  # the finally releases our slot
+                 return
+@@ -356,6 +362,8 @@
+         ``_send_restart_notification`` and ``_redeliver_pending_obligations`` used to be awaited inline
+         *before* ``_finish_startup_restore`` released the gate. See #91969.
+         """
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            return
+         from gateway.run import _startup_restore_drain_timeout_secs
+         claimed = await self._claim_pending_obligations()
+
+@@ -411,6 +419,8 @@
+         take (#91969). Flood-refused rows adopted inside their wait come back flagged ``adopted``: their
+         flags are cleared here too, and ``_redeliver_claimed_obligations`` leaves them to the timer.
+         """
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            return []
+         try:
+             from gateway.delivery_ledger import ledger_enabled, sweep_recoverable
+             if not await asyncio.to_thread(ledger_enabled):
+@@ -516,6 +526,8 @@
+         """Redeliver final responses for claimed rows (network half of the split): runs inside the
+         bounded boot-send task, so a flood-limited send can be abandoned by the restore gate without
+         reopening the turn-replay window. Returns the redelivered count."""
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            return 0
+         # No early return on an empty claim: the boot sweep may have ADOPTED flood-refused rows that are
+         # not due yet, and those still need their timer armed below.
+         try:
+@@ -579,6 +591,8 @@
+         """Replay one adapter identity's transient failures after reconnect: the startup sweep cannot
+         claim live-owner rows, so ``send_path_degraded`` responses would otherwise stay failed until
+         the next restart. Best-effort; reuses the startup redelivery contract."""
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            return 0
+         claim, owned = None, []
+         try:
+             try:
+@@ -643,6 +657,8 @@
+         ``resume_pending`` for the reconnect watcher, which re-calls this scoped to that ``platform``;
+         sessions with a running agent are skipped so none is resumed twice. *candidates* / *started*: the
+         deferred pass over an already-selected list, collecting the resume tasks it starts."""
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            return 0
+         if candidates is None and (candidates := self._resume_pending_candidates(platform)) is None:
+             return 0
+         from gateway.run import _AGENT_PENDING_SENTINEL, _auto_continue_freshness_window
+@@ -665,6 +681,10 @@
+                 self._startup_restore_tasks = [*(getattr(self, "_startup_restore_tasks", None) or []), task]
+         scheduled = 0
+         for entry, (source, adapter) in ready:
++            if os.environ.get("BRAI_IDENTITY_MODE") == "worker":
++                allowed = getattr(self, "_brai_identity_recovery_allowed", None)
++                if not callable(allowed) or allowed(source) is not True:
++                    continue
+             if not self._resume_owner_authorized(entry.session_key, source):
+                 continue
+             # Claim the slot *before* spawning so an inbound message arriving before the task's first
+@@ -1201,6 +1221,8 @@
+
+     async def _start_recover_previous_run(self) -> None:
+         """Plugins, relay, hooks, then crash/clean-exit recovery of processes and sessions."""
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            return  # Не запускать прежние hooks, плагины и восстановление.
+         from gateway.run import _hermes_home
+         self._start_register_plugins_relay_hooks()
+         self._start_relay_provision_retry()
+@@ -1418,6 +1440,9 @@
+         self, connected_count: int, _multiplex_skipped_platforms: list
+     ) -> tuple[bool, int]:
+         """Bring up multiplexed secondary-profile adapters. Returns (aborted, connected_count)."""
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            self._platform_lock_takeover_on_start = False
++            return False, connected_count
+         from gateway.run import MultiplexConfigError
+         from terminal_backends.process_registry import process_registry as _pr
+         # The launch profile's durable completions replay here, not at import (#123265); the
+@@ -1574,6 +1599,9 @@
+
+     async def _start_finish_wiring(self, connected_count: int) -> None:
+         """Post-connect wiring: services, boot notifications, startup restore, recovered watchers."""
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            self._startup_restore_in_progress = False
++            return
+         from gateway.run import _planned_restart_notification_pending, _restart_notification_pending
+         from gateway.shutdown_flush import recover_gateway_pending
+         await self._start_post_connect_services(connected_count)
+@@ -1640,6 +1668,9 @@
+
+     def _start_spawn_background_watchers(self) -> None:
+         """Spawn the long-lived supervised background watchers."""
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            self._spawn_reconnect_watcher()
++            return
+         for method in self._PRE_RECONNECT_WATCHERS:
+             self._spawn_supervised(getattr(self, method), method[1:])
+         if self._failed_platforms:
+@@ -1732,12 +1763,13 @@
+         await self._start_recover_previous_run()
+         # Serialize startup restore against inbound: adapters receive as soon as they connect, so inbound
+         # queues until every synthetic resume turn has finished.
+-        self._startup_restore_in_progress = True
++        self._startup_restore_in_progress = os.environ.get("BRAI_IDENTITY_MODE") != "telegram"
+         self._startup_restore_queue = []
+         self._startup_restore_tasks = []
+         # Fresh boot: the gate opens while the turn machinery is still cold (skeleton prompts). Warm NOW
+         # to overlap the connects; _finish_startup_restore awaits it (bounded).
+-        self._start_startup_warmup()
++        if os.environ.get("BRAI_IDENTITY_MODE") != "telegram":
++            self._start_startup_warmup()
+         startup_nonretryable_errors: list[str] = []
+         startup_retryable_errors: list[str] = []
+         self._startup_parked_platforms = False  # fresh boot: no platform has failed yet
+diff --git a/gateway/run_turn.py b/gateway/run_turn.py
+--- a/gateway/run_turn.py
++++ b/gateway/run_turn.py
+@@ -617,6 +617,8 @@
+
+     def _proxy_stream_consumer(self, source: SessionSource, event_message_id, _thread_metadata, _run_still_current):
+         """Platform stream consumer for the proxy path when streaming is enabled, else ``None``."""
++        if os.environ.get("BRAI_IDENTITY_MODE") == "worker" and source.platform == Platform.TELEGRAM:
++            return None
+         from gateway.run import _load_gateway_config, _platform_config_key
+         from gateway.run_config_loaders import streaming_config_for_source
+         _scfg = streaming_config_for_source(self, source)
+@@ -1570,8 +1572,27 @@
+         await self._record_room_silence_decision(
+             session_key, _delivery_result, _silent,
+             display_kind=turn_ctx.persist_user_display_kind, reply_expected=turn_ctx.reply_expected)
++        # AIDEV-NOTE: Очередь тоже должна показывать незавершённый ответ с ошибкой.
++        _first_failed = (_delivery_result.get("failed") or
++                         (_delivery_result.get("partial") and _delivery_result.get("error")))
++        if _first_failed:
++            _failure_result = dict(_delivery_result)
++            _partial = _failure_result.get("brai_delivered_partial")
++            _partial_delivered = _already_streamed
++            _has_delivered = getattr(_sc, "has_durably_delivered_text", None)
++            if _partial and callable(_has_delivered):
++                with suppress(Exception):
++                    _partial_delivered = _partial_delivered or bool(_has_delivered(_partial))
++            if _partial_delivered:
++                # Текст уже доставлен, осталось показать только предупреждение.
++                _failure_result.pop("brai_delivered_partial", None)
++            first_response = _telegram_failure_explanation(
++                first_response, turn_ctx.source, result=_failure_result,
++                failure_notice=self._hmwa_failed_turn_notice,
++            )
++            _already_streamed = False
+         # Failed turns deliver their text but never their attachments (completed-turn parity).
+-        _deliver_media = not _delivery_result.get("failed")
++        _deliver_media = not _first_failed
+         if first_response:
+             logger.info(
+                 "Queued follow-up for session %s: final text delivery confirmed; delivering explicit media before continuing."
+@@ -1594,6 +1615,8 @@
+             else:
+                 # Successful sends prevent duplicate completion (#81052); refusals keep its fallback.
+                 if _text_delivered and isinstance(result, dict):
++                    if _first_failed:
++                        result["_brai_failure_notice_delivered"] = True
+                     result["already_sent"] = True
+                     # The queued lane already uploaded this response's MEDIA: attachments; without
+                     # this the completion path's already_sent rescan uploads every file twice.
+diff --git a/gateway/run_turn_prepare.py b/gateway/run_turn_prepare.py
+--- a/gateway/run_turn_prepare.py
++++ b/gateway/run_turn_prepare.py
+@@ -796,7 +796,7 @@
+                 turn_sidecar_notes.append(note)
+
+         # One-time prompt if no home channel is set (webhooks deliver to configured targets instead).
+-        if not human_platform:
++        if not human_platform or source.platform == Platform.TELEGRAM:
+             return
+         # Under allow_admin_from gating a non-admin can't run /sethome; on a customer-facing bot
+         # the nudge would only leak operator setup to the customer.
+diff --git a/gateway/run_turn_runner.py b/gateway/run_turn_runner.py
+--- a/gateway/run_turn_runner.py
++++ b/gateway/run_turn_runner.py
+@@ -417,6 +417,10 @@
+         _reasoning_leads = bool(_resolve_reasoning(ctx.source)) if callable(_resolve_reasoning) else False
+         want_stream_deltas = (not held and not ctx.scheduled_heartbeat and not _reasoning_leads
+                               and scfg.enabled_for(plat_streaming))
++        # Personal Telegram finals must reach the one-message delivery boundary intact.
++        import os
++        if os.environ.get("BRAI_IDENTITY_MODE") == "worker" and platform_key == "telegram":
++            want_stream_deltas = False
+         # A finite (`-z`, `chat -q`) viewer prints only the terminal reply, like the classic quiet
+         # CLI that never wired commentary. Commentary it cannot see must not be recorded as a
+         # delivery, or a final that arrives as commentary (codex app-server) suppresses the reply.
+@@ -539,7 +543,10 @@
+                 else:
+                     stream_consumer.on_commentary(text)
+             elif not already_streamed and ctx._status_adapter and str(text or "").strip():
+-                self._send_status_text(text, ctx._status_thread_metadata, "interim_assistant_callback scheduling error")
++                # AIDEV-NOTE: Запасной путь тоже не должен считаться готовым ответом.
++                metadata = {**(ctx._status_thread_metadata or {}),
++                            "_interim_send": True, "_brai_progress": True}
++                self._send_status_text(text, metadata, "interim_assistant_callback scheduling error")
+
+         return stream_consumer, stream_delta_cb, interim_assistant_cb, want_interim_messages
+
+diff --git a/gateway/run_voice.py b/gateway/run_voice.py
+--- a/gateway/run_voice.py
++++ b/gateway/run_voice.py
+@@ -536,6 +536,9 @@
+         # This avoids a cross-scope NameError: the outer interrupt / finalisation paths reference the
+         # consumer via ``streaming_tts_consumer_holder[0]``. Gates: voice input, auto-TTS enabled for this
+         # chat, adapter supports streaming, and a usable streaming TTS provider configured. See #60671.
++        # Telegram озвучивает только принятый итог.
++        if str(getattr(source.platform, "value", source.platform)) == "telegram":
++            return
+         _stts_adapter = self._delivery_adapter_for(source)
+         _is_voice_input = (
+             message_type is not None
+diff --git a/gateway/run_watchers.py b/gateway/run_watchers.py
+--- a/gateway/run_watchers.py
++++ b/gateway/run_watchers.py
+@@ -57,10 +57,11 @@
+         """Reclaim resources without ending durable conversations."""
+         await asyncio.sleep(60)
+         while self._running:
+-            try:
+-                await self._session_housekeeping()
+-            except Exception as e:
+-                logger.debug("Session housekeeping error: %s", e)
++            async with self._brai_release_source():
++                try:
++                    await self._session_housekeeping()
++                except Exception as e:
++                    logger.debug("Session housekeeping error: %s", e)
+             await _interruptible_sleep(self, interval)
+
+     async def _cache_edge_watcher(self):
+diff --git a/gateway/slash_commands.py b/gateway/slash_commands.py
+--- a/gateway/slash_commands.py
++++ b/gateway/slash_commands.py
+@@ -1058,7 +1058,15 @@
+
+     def _track_background_task(self, coro) -> None:
+         """Fire-and-forget *coro*, keeping a strong ref in ``_background_tasks`` until it finishes."""
+-        task = asyncio.create_task(coro)
++        if os.environ.get("BRAI_IDENTITY_MODE") == "worker":
++            from identity.scope import delivery_scope
++            token = delivery_scope.set(None)
++            try:
++                task = asyncio.create_task(coro)
++            finally:
++                delivery_scope.reset(token)
++        else:
++            task = asyncio.create_task(coro)
+         self._background_tasks.add(task)
+         task.add_done_callback(self._background_tasks.discard)
+
+diff --git a/gateway/stream_consumer_fallback.py b/gateway/stream_consumer_fallback.py
+--- a/gateway/stream_consumer_fallback.py
++++ b/gateway/stream_consumer_fallback.py
+@@ -469,6 +469,8 @@
+     def _send_failure_may_have_delivered(result_or_exc: Any) -> bool:
+         """Return True for timeout failures where retrying may duplicate, or a result the adapter
+         marked ``raw_response["delivery_uncertain"]`` (e.g. a connection reset after the write)."""
++        if getattr(result_or_exc, "error_kind", None) in ("delivery_unknown", "delivery_pending"):
++            return True
+         if getattr(result_or_exc, "retryable", None) is True:
+             return False
+         raw = getattr(result_or_exc, "raw_response", None)
+@@ -549,6 +551,8 @@
+             # with interim text and orphan the true final.
+             _md = self._metadata_for_send(final=False) or {}
+             _md["_interim_send"] = True
++            # AIDEV-NOTE: Отдельный признак отличает текст модели от предупреждений.
++            _md["_brai_progress"] = True
+             # reply_to only for reply-anchored threading; Discord/Telegram use
+             # thread_id metadata and reply_to on every commentary is spam.
+             _plat = getattr(getattr(self.adapter, "platform", None), "value", None)
+@@ -566,11 +570,9 @@
+             # suppress the real final after multiple tool calls.
+             if result.success:
+                 self._notify_new_message()
+-                # Lets run.py confirm whether an interim send carried the final.
+-                # Record the exact delivered text so run.py can confirm whether an interim "preview"
+-                # actually carried the final response, vs. unrelated commentary delivered during a session
+-                # split (#14238).
+-                self._delivered_commentary_texts.append(text)
++                # AIDEV-NOTE: Помеченный прогресс Telegram не подтверждает готовый ответ.
++                if _platform_name != "telegram":
++                    self._delivered_commentary_texts.append(text)
+             return result.success
+         except Exception as e:
+             logger.error("Commentary send error: %s", e)
+diff --git a/hermes_cli/backend_retirement.py b/hermes_cli/backend_retirement.py
+--- a/hermes_cli/backend_retirement.py
++++ b/hermes_cli/backend_retirement.py
+@@ -21,6 +21,7 @@
+     def __init__(self):
+         self._lock = threading.Lock()
+         self._active = 0
++        self._brai_release_owner = None
+         self._preparing = False
+         self._token = None
+         self._committed = False
+@@ -34,7 +35,7 @@
+     def acquire(self):
+         with self._lock:
+             self._expire()
+-            if self._preparing or self._token is not None:
++            if self._preparing or self._token is not None or self._brai_release_owner is not None:
+                 return False
+             self._active += 1
+             return True
+@@ -42,6 +43,23 @@
+     def release(self):
+         with self._lock:
+             self._active -= 1
++
++    def brai_hold(self, owner):
++        """Freeze new source reservations once already admitted scans have ended."""
++        with self._lock:
++            if self._brai_release_owner not in (None, owner):
++                raise ValueError("BRAI_RELEASE_OWNER_CHANGED")
++            if self._active:
++                return False
++            self._brai_release_owner = owner
++            return True
++
++    def brai_resume(self, owner):
++        """Release only the matching operation, without changing Desktop permits."""
++        with self._lock:
++            if self._brai_release_owner not in (None, owner):
++                raise ValueError("BRAI_RELEASE_OWNER_CHANGED")
++            self._brai_release_owner = None
+
+     def active_count(self):
+         with self._lock:
+diff --git a/hermes_cli/env_loader.py b/hermes_cli/env_loader.py
+--- a/hermes_cli/env_loader.py
++++ b/hermes_cli/env_loader.py
+@@ -1089,6 +1089,9 @@
+     if worker_config_snapshot() is not None:
+         return []
+     _capture_launch_environ()
++    if os.environ.get("BRAI_IDENTITY_MODE") == "telegram" or (os.environ.get("BRAI_IDENTITY_MODE") == "worker" and __import__("identity.native_policy", fromlist=["staging_mode"]).staging_mode()):
++        # Parent получает только root-owned systemd EnvironmentFile, без HOME override.
++        return []
+     # Process home on purpose (never the per-turn override): a startup .env load must not follow a routed
+     # profile — see the multiplex guard below.
+     from hermes_constants import get_process_hermes_home
+diff --git a/hermes_constants.py b/hermes_constants.py
+--- a/hermes_constants.py
++++ b/hermes_constants.py
+@@ -28,6 +28,14 @@
+ # and read-back boundaries identical so a successful picker/drop can always be
+ # attached afterward.
+ WEBAPP_ATTACHMENT_MAX_BYTES: int = 16 * 1024 * 1024
++
++BRAI_WORKER_CONFIG_PATH = Path("/opt/brai-profile/profile-config.json")
++
++
++def is_brai_managed_worker() -> bool:
++    """Recognize a personal Brai runtime even when profile dotenv overrides its mode."""
++    return os.environ.get("BRAI_IDENTITY_MODE") == "worker" or BRAI_WORKER_CONFIG_PATH.is_file()
++
+
+
+ def set_hermes_home_override(path: str | Path | None):
+@@ -933,6 +941,10 @@
+             "normally stored under the hermes home directory instead.", parent, _INSTALL_ROOT,
+         )
+         return
++    if os.environ.get("BRAI_IDENTITY_MODE") == "worker":
++        from identity.permissions import secure_profile_parent
++        if secure_profile_parent(parent):
++            return
+     with contextlib.suppress(OSError):
+         os.chmod(parent, 0o700)
+
+@@ -1236,6 +1248,10 @@
+     Import-safe twin of ``hermes_cli.config._secure_dir`` (which delegates here), so callers
+     outside the CLI package — like :func:`get_scratch_dir` — share one policy implementation.
+     """
++    if os.environ.get("BRAI_IDENTITY_MODE") == "worker" and isinstance(path, (str, os.PathLike)):
++        from identity.permissions import secure_profile_parent
++        if secure_profile_parent(Path(path)):
++            return
+     if get_managed_system(home) is not None:
+         return
+     explicit_mode = os.environ.get("HERMES_HOME_MODE", "").strip()
+diff --git a/locales/af.yaml b/locales/af.yaml
+--- a/locales/af.yaml
++++ b/locales/af.yaml
+@@ -41,6 +41,13 @@
+     minute_other: "{count} minute"
+     second_one: "{count} sekonde"
+     second_other: "{count} sekondes"
++scheduled_task:
++  untitled: "Geskeduleerde taak"
++  cancel: "Skryf “Kanselleer die taak ‘{name}’” in die klets om dit te stop."
++
++  quota_first: "“{name}” is oorgeslaan. Die daaglikse perk is {limit} outomatiese lopies. Vir meer lopies het jy administrateurtoegang nodig."
++  quota_skipped: "“{name}” is oorgeslaan. Die daaglikse perk is {limit} lopies. Dit was sneller nommer {number} vandag."
++
+ gateway:
+   approval_expired: "⚠️ Goedkeuring het verval (die agent wag nie meer nie). Vra die agent om weer te probeer."
+   draining: "⏳ Wag vir {count} aktiewe agent(e) voor herbegin..."
+diff --git a/locales/ar.yaml b/locales/ar.yaml
+--- a/locales/ar.yaml
++++ b/locales/ar.yaml
+@@ -41,6 +41,13 @@
+     minute_other: "{count} دقائق"
+     second_one: "{count} ثانية"
+     second_other: "{count} ثوانٍ"
++scheduled_task:
++  untitled: "مهمة مجدولة"
++  cancel: "لإيقاف مرات التشغيل القادمة، اكتب «ألغِ مهمة {name}» في المحادثة."
++
++  quota_first: "تم تخطي «{name}». الحد اليومي هو {limit} عمليات تشغيل تلقائية. تحتاج إلى صلاحيات المسؤول للمزيد."
++  quota_skipped: "تم تخطي «{name}». الحد اليومي {limit} عمليات تشغيل. هذا هو التشغيل رقم {number} اليوم."
++
+ gateway:
+   approval_expired: "⚠️ انتهت صلاحية الموافقة (لم يعد الوكيل ينتظر). اطلب من الوكيل المحاولة مرة أخرى."
+   draining: "⏳ جارٍ إنهاء {count} وكيل نشط قبل إعادة التشغيل..."
+diff --git a/locales/de.yaml b/locales/de.yaml
+--- a/locales/de.yaml
++++ b/locales/de.yaml
+@@ -41,6 +41,13 @@
+     minute_other: "{count} Minuten"
+     second_one: "{count} Sekunde"
+     second_other: "{count} Sekunden"
++scheduled_task:
++  untitled: "Geplante Aufgabe"
++  cancel: "Schreibe „Brich die Aufgabe ‚{name}‘ ab“ in den Chat, um sie zu stoppen."
++
++  quota_first: "„{name}“ wurde übersprungen. Das Tageslimit liegt bei {limit} Automatisierungsläufen. Für weitere Läufe brauchst du Administratorzugriff."
++  quota_skipped: "„{name}“ wurde übersprungen. Das Tageslimit liegt bei {limit} Läufen. Das war heute Auslösung Nummer {number}."
++
+ gateway:
+   approval_expired: "⚠️ Genehmigung abgelaufen (Agent wartet nicht mehr). Bitten Sie den Agenten, es erneut zu versuchen."
+   draining: "⏳ Warte auf {count} aktive(n) Agent(en) vor dem Neustart..."
+diff --git a/locales/en.yaml b/locales/en.yaml
+--- a/locales/en.yaml
++++ b/locales/en.yaml
+@@ -43,6 +43,13 @@
+     minute_other: "{count} minutes"
+     second_one: "{count} second"
+     second_other: "{count} seconds"
++
++scheduled_task:
++  untitled: "Scheduled task"
++  cancel: "To cancel future runs, write “Cancel the task ‘{name}’” in chat."
++
++  quota_first: "“{name}” was skipped. The daily limit is {limit} automation runs. To run more, you need administrator access."
++  quota_skipped: "“{name}” was skipped. The daily limit is {limit} runs. This was trigger number {number} today."
+
+ gateway:
+   approval_expired: "⚠️ Approval expired (agent is no longer waiting). Ask the agent to try again."
+diff --git a/locales/es.yaml b/locales/es.yaml
+--- a/locales/es.yaml
++++ b/locales/es.yaml
+@@ -41,6 +41,13 @@
+     minute_other: "{count} minutos"
+     second_one: "{count} segundo"
+     second_other: "{count} segundos"
++scheduled_task:
++  untitled: "Tarea programada"
++  cancel: "Para detener la tarea, escribe «Cancela la tarea “{name}”» en el chat."
++
++  quota_first: "Se omitió «{name}». El límite diario es de {limit} ejecuciones automáticas. Para ejecutar más, necesitas acceso de administrador."
++  quota_skipped: "Se omitió «{name}». El límite diario es de {limit} ejecuciones. Esta fue la activación número {number} de hoy."
++
+ gateway:
+   approval_expired: "⚠️ La aprobación ha caducado (el agente ya no está esperando). Pida al agente que lo intente de nuevo."
+   draining: "⏳ Esperando a que terminen {count} agente(s) activo(s) antes de reiniciar..."
+diff --git a/locales/fr.yaml b/locales/fr.yaml
+--- a/locales/fr.yaml
++++ b/locales/fr.yaml
+@@ -41,6 +41,13 @@
+     minute_other: "{count} minutes"
+     second_one: "{count} seconde"
+     second_other: "{count} secondes"
++scheduled_task:
++  untitled: "Tâche planifiée"
++  cancel: "Pour arrêter la tâche, écrivez « Annule la tâche “{name}” » dans le chat."
++
++  quota_first: "« {name} » a été ignorée. La limite quotidienne est de {limit} exécutions automatiques. Pour aller au-delà, il faut un accès administrateur."
++  quota_skipped: "« {name} » a été ignorée. La limite est de {limit} exécutions par jour. C’était le déclenchement numéro {number} aujourd’hui."
++
+ gateway:
+   approval_expired: "⚠️ Approbation expirée (l'agent n'attend plus). Demandez à l'agent de réessayer."
+   draining: "⏳ Vidage de {count} agent(s) actif(s) avant redémarrage..."
+diff --git a/locales/ga.yaml b/locales/ga.yaml
+--- a/locales/ga.yaml
++++ b/locales/ga.yaml
+@@ -41,6 +41,13 @@
+     minute_other: "{count} nóiméad"
+     second_one: "{count} soicind"
+     second_other: "{count} soicind"
++scheduled_task:
++  untitled: "Tasc sceidealaithe"
++  cancel: "Chun an tasc a stopadh, scríobh “Cealaigh an tasc ‘{name}’” sa chomhrá."
++
++  quota_first: "Scipeáladh “{name}”. Is é {limit} rith uathoibrithe an teorainn laethúil. Teastaíonn rochtain riarthóra chun níos mó a rith."
++  quota_skipped: "Scipeáladh “{name}”. Is é {limit} rith an teorainn laethúil. Ba é seo truicear uimhir {number} inniu."
++
+ gateway:
+   approval_expired: "⚠️ Tá an cead imithe in éag (níl an gníomhaire ag fanacht níos mó). Iarr ar an ngníomhaire iarracht eile a dhéanamh."
+   draining: "⏳ Ag fanacht le {count} gníomhaire(í) gníomhach roimh atosú..."
+diff --git a/locales/hu.yaml b/locales/hu.yaml
+--- a/locales/hu.yaml
++++ b/locales/hu.yaml
+@@ -41,6 +41,13 @@
+     minute_other: "{count} perc"
+     second_one: "{count} másodperc"
+     second_other: "{count} másodperc"
++scheduled_task:
++  untitled: "Ütemezett feladat"
++  cancel: "A feladat leállításához írd a csevegésbe: „Töröld a(z) »{name}« feladatot”."
++
++  quota_first: "A(z) „{name}” kimaradt. A napi korlát {limit} automatizált futtatás. Több futtatáshoz rendszergazdai hozzáférés kell."
++  quota_skipped: "A(z) „{name}” kimaradt. A napi korlát {limit} futtatás. Ez volt ma a(z) {number}. indítás."
++
+ gateway:
+   approval_expired: "⚠️ A jóváhagyás lejárt (az ügynök már nem vár). Kérd meg az ügynököt, hogy próbálja újra."
+   draining: "⏳ {count} aktív ügynök befejezésére várunk az újraindítás előtt..."
+diff --git a/locales/it.yaml b/locales/it.yaml
+--- a/locales/it.yaml
++++ b/locales/it.yaml
+@@ -41,6 +41,13 @@
+     minute_other: "{count} minuti"
+     second_one: "{count} secondo"
+     second_other: "{count} secondi"
++scheduled_task:
++  untitled: "Attività pianificata"
++  cancel: "Per interrompere l’attività, scrivi in chat «Annulla l’attività “{name}”»."
++
++  quota_first: "«{name}» è stata saltata. Il limite giornaliero è di {limit} esecuzioni automatiche. Per eseguirne altre serve l’accesso amministratore."
++  quota_skipped: "«{name}» è stata saltata. Il limite è di {limit} esecuzioni al giorno. Questa era l’attivazione numero {number} di oggi."
++
+ gateway:
+   approval_expired: "⚠️ Approvazione scaduta (l'agente non è più in attesa). Chiedi all'agente di riprovare."
+   draining: "⏳ Attendo il completamento di {count} agente/i attivo/i prima di riavviare..."
+diff --git a/locales/ja.yaml b/locales/ja.yaml
+--- a/locales/ja.yaml
++++ b/locales/ja.yaml
+@@ -41,6 +41,13 @@
+     minute_other: "{count} 分"
+     second_one: "{count} 秒"
+     second_other: "{count} 秒"
++scheduled_task:
++  untitled: "予定されたタスク"
++  cancel: "今後の実行を止めるには、チャットに「タスク『{name}』をキャンセルして」と入力してください。"
++
++  quota_first: "「{name}」はスキップされました。1 日に実行できる自動化は {limit} 回までです。これを超えるには管理者権限が必要です。"
++  quota_skipped: "「{name}」はスキップされました。1 日の実行上限は {limit} 回です。今回の起動は本日 {number} 回目です。"
++
+ gateway:
+   approval_expired: "⚠️ 承認の有効期限が切れました（エージェントはもう待機していません）。エージェントに再試行を依頼してください。"
+   draining: "⏳ 再起動前に {count} 個のアクティブエージェントの終了を待っています..."
+diff --git a/locales/ko.yaml b/locales/ko.yaml
+--- a/locales/ko.yaml
++++ b/locales/ko.yaml
+@@ -41,6 +41,13 @@
+     minute_other: "{count}분"
+     second_one: "{count}초"
+     second_other: "{count}초"
++scheduled_task:
++  untitled: "예약된 작업"
++  cancel: "앞으로 실행하지 않으려면 채팅에 ‘{name} 작업을 취소해 줘’라고 입력하세요."
++
++  quota_first: "‘{name}’ 작업을 건너뛰었습니다. 하루 자동 실행 한도는 {limit}회입니다. 더 실행하려면 관리자 권한이 필요합니다."
++  quota_skipped: "‘{name}’ 작업을 건너뛰었습니다. 하루 실행 한도는 {limit}회입니다. 이번은 오늘 {number}번째 실행 시도입니다."
++
+ gateway:
+   approval_expired: "⚠️ 승인이 만료되었습니다 (에이전트가 더 이상 대기하지 않습니다). 에이전트에게 다시 시도하도록 요청하세요."
+   draining: "⏳ 재시작 전에 활성 에이전트 {count}명을 정리하는 중..."
+diff --git a/locales/pt.yaml b/locales/pt.yaml
+--- a/locales/pt.yaml
++++ b/locales/pt.yaml
+@@ -41,6 +41,13 @@
+     minute_other: "{count} minutos"
+     second_one: "{count} segundo"
+     second_other: "{count} segundos"
++scheduled_task:
++  untitled: "Tarefa agendada"
++  cancel: "Para interromper a tarefa, escreva «Cancela a tarefa “{name}”» no chat."
++
++  quota_first: "«{name}» foi ignorada. O limite diário é de {limit} execuções automáticas. Para executar mais, é preciso acesso de administrador."
++  quota_skipped: "«{name}» foi ignorada. O limite é de {limit} execuções por dia. Este foi o acionamento número {number} de hoje."
++
+ gateway:
+   approval_expired: "⚠️ A aprovação expirou (o agente já não está à espera). Peça ao agente para tentar novamente."
+   draining: "⏳ A aguardar que {count} agente(s) ativo(s) terminem antes de reiniciar..."
+diff --git a/locales/ru.yaml b/locales/ru.yaml
+--- a/locales/ru.yaml
++++ b/locales/ru.yaml
+@@ -43,6 +43,13 @@
+     minute_other: "{count} мин"
+     second_one: "{count} секунда"
+     second_other: "{count} сек"
++scheduled_task:
++  untitled: "Задание по расписанию"
++  cancel: "Чтобы больше не получать такие сообщения, напишите в чат «Отмени задание „{name}“»."
++
++  quota_first: "«{name}» пропущено. Сработал лимит на количество автоматизаций — не более {limit} запусков в сутки. Если требуется больше, нужен админский доступ."
++  quota_skipped: "«{name}» пропущено. Лимит — {limit} запусков в сутки. Это {number}-е срабатывание за сегодня."
++
+ gateway:
+   approval_expired: "⚠️ Срок одобрения истёк (агент больше не ожидает). Попросите агента повторить попытку."
+   draining: "⏳ Ожидание завершения {count} активных агент(ов) перед перезапуском..."
+diff --git a/locales/tr.yaml b/locales/tr.yaml
+--- a/locales/tr.yaml
++++ b/locales/tr.yaml
+@@ -41,6 +41,13 @@
+     minute_other: "{count} dakika"
+     second_one: "{count} saniye"
+     second_other: "{count} saniye"
++scheduled_task:
++  untitled: "Zamanlanmış görev"
++  cancel: "Görevi durdurmak için sohbete “{name} görevini iptal et” yazın."
++
++  quota_first: "“{name}” atlandı. Günlük sınır {limit} otomatik çalıştırmadır. Daha fazlası için yönetici erişimi gerekir."
++  quota_skipped: "“{name}” atlandı. Günlük sınır {limit} çalıştırmadır. Bu, bugünün {number}. tetiklemesiydi."
++
+ gateway:
+   approval_expired: "⚠️ Onay süresi doldu (ajan artık beklemiyor). Ajanın tekrar denemesini isteyin."
+   draining: "⏳ Yeniden başlatmadan önce {count} aktif ajan bekleniyor..."
+diff --git a/locales/uk.yaml b/locales/uk.yaml
+--- a/locales/uk.yaml
++++ b/locales/uk.yaml
+@@ -41,6 +41,13 @@
+     minute_other: "{count} хвилин"
+     second_one: "{count} секунда"
+     second_other: "{count} секунд"
++scheduled_task:
++  untitled: "Заплановане завдання"
++  cancel: "Щоб більше не отримувати такі повідомлення, напишіть у чаті «Скасуй завдання “{name}”»."
++
++  quota_first: "«{name}» пропущено. Добовий ліміт — {limit} запусків автоматизацій. Для більшої кількості потрібен доступ адміністратора."
++  quota_skipped: "«{name}» пропущено. Ліміт — {limit} запусків на добу. Це {number}-те спрацювання за сьогодні."
++
+ gateway:
+   approval_expired: "⚠️ Час схвалення минув (агент більше не очікує). Попросіть агента спробувати ще раз."
+   draining: "⏳ Очікування завершення {count} активних агент(ів) перед перезапуском..."
+diff --git a/locales/zh-hant.yaml b/locales/zh-hant.yaml
+--- a/locales/zh-hant.yaml
++++ b/locales/zh-hant.yaml
+@@ -41,6 +41,13 @@
+     minute_other: "{count} 分鐘"
+     second_one: "{count} 秒"
+     second_other: "{count} 秒"
++scheduled_task:
++  untitled: "定期工作"
++  cancel: "如要停止後續執行，請在聊天中傳送「取消工作『{name}』」。"
++
++  quota_first: "已略過「{name}」。每天最多可執行 {limit} 次自動化工作。若需要更多次數，須具備管理員權限。"
++  quota_skipped: "已略過「{name}」。每天最多可執行 {limit} 次，這是今日第 {number} 次觸發。"
++
+ gateway:
+   approval_expired: "⚠️ 批准已逾期（代理不再等待）。請讓代理重試。"
+   draining: "⏳ 正在等待 {count} 個活躍代理結束後重新啟動..."
+diff --git a/locales/zh.yaml b/locales/zh.yaml
+--- a/locales/zh.yaml
++++ b/locales/zh.yaml
+@@ -41,6 +41,13 @@
+     minute_other: "{count} 分钟"
+     second_one: "{count} 秒"
+     second_other: "{count} 秒"
++scheduled_task:
++  untitled: "定时任务"
++  cancel: "如需停止后续执行，请在聊天中发送“取消任务‘{name}’”。"
++
++  quota_first: "已跳过“{name}”。每天最多运行 {limit} 次自动化任务。若需要更多次数，则需要管理员权限。"
++  quota_skipped: "已跳过“{name}”。每天最多运行 {limit} 次，这是今天第 {number} 次触发。"
++
+ gateway:
+   approval_expired: "⚠️ 批准已过期（代理不再等待）。请让代理重试。"
+   draining: "⏳ 正在等待 {count} 个活跃代理结束后重启..."
+diff --git a/persistence/authority/coordination.py b/persistence/authority/coordination.py
+--- a/persistence/authority/coordination.py
++++ b/persistence/authority/coordination.py
+@@ -100,7 +100,7 @@
+ #: The terminal statuses a completion may carry; the stored state becomes this value.
+ DELEGATION_COMPLETION_STATUSES = ("completed", "error", "interrupted", "stalled", "unknown")
+ #: The delivery a completion is recorded with: ``pending`` is offered to the parent; ``delivered`` is never offered (every child of the unit waits on a promised automatic resume, which reports on its own).
+-COMPLETION_DELIVERIES = ("pending", "delivered")
++COMPLETION_DELIVERIES = ("pending", "delivered", "dropped")
+ #: The task fields a dispatch records, also the worker dispatch allowlist.
+ DELEGATION_TASK_FIELDS = ("goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes")
+ DELEGATION_TASK_KEYS = frozenset(DELEGATION_TASK_FIELDS)
+@@ -411,7 +411,7 @@
+     completed_at: float
+     event: JsonValue
+     result: JsonValue
+-    delivery: Literal["pending", "delivered"] = "pending"
++    delivery: Literal["pending", "delivered", "dropped"] = "pending"
+     cancelled_error: Optional[str] = None  # caller-redacted outcome without a resume notice if the session stops
+
+     def __post_init__(self) -> None:
+@@ -564,7 +564,7 @@
+         """Delete delivered rows not updated for :data:`DELEGATION_RETENTION_SECONDS`, then cap settled rows (not running, delivery ``delivered`` or ``dropped``) at :data:`DELEGATION_MAX_RETAINED_TERMINAL` (delivered, then oldest first), in one write. A ``pending`` row is an outstanding report promise, bounded at dispatch, and is never counted or deleted. A claimed child, or a resumable or expired child owed a report, protects its ``unit_id`` from the retention and from being counted or deleted by the cap, because the child's give-up is routed through it and a refused continue can restore that promise."""
+         ...
+
+-    def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending") -> Optional[DeliveryState]:
++    def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered", "dropped"] = "pending") -> Optional[DeliveryState]:
+         """Store the state, completion time, ``updated_at`` now, the caller-redacted event and result, and return the effective delivery. A missing row writes nothing and returns None. A delivery outside :data:`COMPLETION_DELIVERIES` is refused ``invalid_params``. A session stop wins over a later offer: retain the outcome without retry promises and return ``dropped`` so the caller also withholds its in-memory notice."""
+         ...
+
+diff --git a/persistence/sqlite/authority/coordination.py b/persistence/sqlite/authority/coordination.py
+--- a/persistence/sqlite/authority/coordination.py
++++ b/persistence/sqlite/authority/coordination.py
+@@ -108,6 +108,8 @@
+
+ def _completion_payload(conn, delegation_id, event, result, delivery, cancelled_error=None):
+     """Resolve delivery under the same write lock as the outcome, including for a stale boot plan."""
++    if delivery == DeliveryState.DROPPED:
++        return None, json.dumps(result), delivery
+     row = conn.execute("SELECT delivery_state FROM async_delegations WHERE delegation_id=?", (delegation_id,)).fetchone()
+     if row and row[0] == DeliveryState.DROPPED:
+         delivery = DeliveryState.DROPPED
+@@ -567,7 +569,7 @@
+     # (every child of the unit waits on a promised automatic resume) is recorded but never offered.
+     def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float,
+                                      event: JsonValue, result: JsonValue,
+-                                     delivery: Literal["pending", "delivered"] = "pending") -> Optional[DeliveryState]:
++                                     delivery: Literal["pending", "delivered", "dropped"] = "pending") -> Optional[DeliveryState]:
+         if delivery not in COMPLETION_DELIVERIES:
+             raise AuthorityRefusal("invalid_params", field="delivery")
+         now = time.time()
+diff --git a/persistence/sqlite/workers/_gateway.py b/persistence/sqlite/workers/_gateway.py
+--- a/persistence/sqlite/workers/_gateway.py
++++ b/persistence/sqlite/workers/_gateway.py
+@@ -267,12 +267,18 @@
+     row = _owned(conn, session_id, execution_id, event.get('delegation_id'))
+     if any(event.get(key, '') != (row[column] or '') for key, column in _ROUTE.items()):
+         raise AuthorityRefusal('permission_denied')
++    if delivery == 'dropped' and (
++        (json.loads(row['task_json'] or '{}').get('role') != 'cron_run')
++        or (payload['result'].get('_brai_quota_no_wake') is not True)
++    ):
++        raise AuthorityRefusal('invalid_params')
+     _number(event.get('completed_at'))
+     if row['state'] != 'running':
+         raise AuthorityRefusal('admission_conflict')
+     conn.execute('''UPDATE async_delegations SET state=?,completed_at=?,updated_at=?,event_json=?,result_json=?,
+         delivery_state=? WHERE delegation_id=?''', (event['status'], event['completed_at'], time.time(),
+-        json.dumps(event), json.dumps(payload['result']), delivery, event['delegation_id']))
++        None if delivery == 'dropped' else json.dumps(event),
++        json.dumps(payload['result']), delivery, event['delegation_id']))
+     return {'value': None}
+
+
+diff --git a/plugins/image_gen/openai-codex/__init__.py b/plugins/image_gen/openai-codex/__init__.py
+--- a/plugins/image_gen/openai-codex/__init__.py
++++ b/plugins/image_gen/openai-codex/__init__.py
+@@ -69,6 +69,9 @@
+     the image request goes to the host the token's credential routes to (pool row /
+     ``model.base_url`` / profile override), never a default it does not belong to (#121486).
+     ``(None, None)`` without a usable token."""
++    if os.environ.get("BRAI_IDENTITY_MODE") == "worker":
++        from identity.images import shared_provider_credentials
++        return shared_provider_credentials()
+     try:
+         from agent.auxiliary_client import _resolve_codex_credential_and_base
+
+diff --git a/plugins/platforms/telegram/adapter.py b/plugins/platforms/telegram/adapter.py
+--- a/plugins/platforms/telegram/adapter.py
++++ b/plugins/platforms/telegram/adapter.py
+@@ -430,6 +430,7 @@
+
+ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramReplacementMixin, TelegramTopicRoutingMixin, TelegramPendingProbeMixin, TelegramMediaFloodMixin, TelegramSendPathRecoveryMixin, TelegramVaultCodeMixin, TelegramFloodCooldownMixin, BasePlatformAdapter):
+     """Telegram bot adapter: users/groups, MarkdownV2 replies, forum topics, media."""
++    _brai_identity_batch_protocol = 1
+
+     # Bound for the per-(chat_id, status_key) status-message cache; FIFO half-trim on overflow.
+     _STATUS_MESSAGE_IDS_MAX = 2000
+@@ -692,6 +693,8 @@
+
+     def _notification_kwargs(self, metadata: Optional[dict[str, Any]]) -> dict[str, Any]:
+         """In "important" mode return disable_notification=True unless ``notify`` or ``is_approval_prompt`` (#132516)."""
++        if (metadata or {}).get("_brai_progress") is True and not (metadata or {}).get("is_approval_prompt"):
++            return {"disable_notification": True}
+         if getattr(self, "_notifications_mode", "important") != "important" or (metadata or {}).get("notify") \
+                 or (metadata or {}).get("is_approval_prompt"):
+             return {}
+@@ -848,6 +851,9 @@
+         Only rejects when it can make the same context-aware decision the runner would; unknown DMs pass through when
+         there is no allowlist or pairing is the unauthorized-DM behavior."""
+         refresh_telegram_gates(self)
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            from identity.native_ingress import message_admitted
++            return message_admitted(message)
+         source = self._source_from_message_for_auth(message)
+         user_id = source.user_id
+         # No identity → service message or channel post without sender_chat; defer to message gating.
+@@ -1326,6 +1332,8 @@
+         reply_to_source = next((str(i) for i in (parse_telegram_message_id(reply_to), metadata_reply_to if private_dm_topic_send else None) if i is not None), None)
+         if private_dm_topic_send:
+             should_thread = reply_to_source is not None and self._reply_to_mode != "off"
++        elif os.environ.get("BRAI_IDENTITY_MODE") == "telegram" and str(chat_id).startswith("-") and index == 0:
++            should_thread = reply_to_source is not None
+         else:
+             should_thread = self._should_thread_reply(reply_to_source, index)
+         reply_to_id = int(reply_to_source) if should_thread and reply_to_source else None
+@@ -2822,6 +2830,13 @@
+
+     async def handle_message(self, event: MessageEvent) -> None:
+         self._accept_update()
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            dispatch = getattr(self, "_brai_identity_dispatch", None)
++            if getattr(self, "_brai_identity_ingress_ready", False) is not True or not callable(dispatch):
++                self._fail_update_preparation()
++                raise RuntimeError("BRAI_IDENTITY_INGRESS_UNAVAILABLE")
++            await dispatch(event)
++            return
+         await apply_root_dm_topic_transfer(self, event)  # opt-in dm_topic_auto_transfer (#139136)
+         await super().handle_message(event)
+
+@@ -2968,7 +2983,13 @@
+                     self._bot = self._app.bot
+                     # Same order as connect(): plugin handlers first (the wired-set is keyed per app, so
+                     # the rebuilt app gets them again), then core and the observer in lockstep.
++                    if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++                        self._brai_identity_ingress_ready = False
+                     self._wire_plugin_handlers(self._app)
++                    if (os.environ.get("BRAI_IDENTITY_MODE") == "telegram"
++                            and (getattr(self, "_brai_identity_ingress_ready", False) is not True
++                                 or not callable(getattr(self, "_brai_identity_dispatch", None)))):
++                        raise RuntimeError("BRAI_IDENTITY_INGRESS_UNAVAILABLE")
+                     self._register_handlers(self._app)
+                     with contextlib.suppress(Exception):
+                         await _shutdown_abandoned_app(old_app)
+@@ -3090,7 +3111,13 @@
+             self._app = builder.build()
+             self._bot = self._app.bot
+             # Plugin PTB handlers go BEFORE core: PTB dispatches the first matching handler per group.
++            if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++                self._brai_identity_ingress_ready = False
+             self._wire_plugin_handlers(self._app)
++            if (os.environ.get("BRAI_IDENTITY_MODE") == "telegram"
++                    and (getattr(self, "_brai_identity_ingress_ready", False) is not True
++                         or not callable(getattr(self, "_brai_identity_dispatch", None)))):
++                raise RuntimeError("BRAI_IDENTITY_INGRESS_UNAVAILABLE")
+             self._register_handlers(self._app)
+             await self._initialize_app_with_retries(builder)
+             await self._app.start()
+@@ -3351,6 +3378,8 @@
+         Returns ``(msg, used_thread_fallback)`` on success or a ``SendResult`` to return verbatim (fail-loud DM-topic
+         cases, flood cap); raises anything the caller's classifier should see."""
+         _NetErr, _BadReq, _TimedOut = error_types
++        # AIDEV-NOTE: Ответ личного профиля не должен менять группу, тему или адресата.
++        identity_group = os.environ.get("BRAI_IDENTITY_MODE") == "telegram" and str(chat_id).startswith("-")
+         retried_thread_not_found = False
+         private_dm_topic_send, dm_topic_reply_to_off, reply_to_id = self._chunk_reply_routing(chat_id, reply_to, metadata, thread_id, index)
+         if private_dm_topic_send and reply_to_id is None and not dm_topic_reply_to_off:
+@@ -3379,6 +3408,9 @@
+                         return SendResult(success=False, error="Message thread not found", retryable=False,
+                                           error_kind="topic_unavailable")
+                     if topic_gone(chat_id, send_err) and (effective_thread_id or (private_chat(chat_id) and thread_kwargs.get("direct_messages_topic_id"))):
++                        if identity_group or private_dm_topic_send:
++                            return SendResult(success=False, error=_redact_telegram_error_text(send_err), retryable=False,
++                                              error_kind="topic_unavailable")
+                         if metadata and metadata.get("telegram_dm_topic_created_for_send"):
+                             return SendResult(success=False, error=str(send_err), retryable=False)
+                         # A one-off "thread not found" flake retries the same thread_id before any route change.
+@@ -3399,6 +3431,8 @@
+                         continue
+                     if self._is_reply_anchor_missing_error(send_err) and reply_to_id is not None:
+                         safe_send_error = _redact_telegram_error_text(send_err)
++                        if identity_group or private_dm_topic_send:
++                            return SendResult(success=False, error=safe_send_error, retryable=False)
+                         # Reply target deleted: drop only the anchor; the topic route stays (#136808).
+                         logger.warning("[%s] Reply target deleted, retrying without reply_to: %s", self.name, safe_send_error)
+                         reply_to_id = None
+@@ -3513,6 +3547,15 @@
+         # Skip blank or invisible-only text (Telegram 400 empty-text, or a visually empty bubble).
+         if is_visually_empty(content):
+             return SendResult(success=True, message_id=None)
++        # AIDEV-NOTE: Только промежуточные сообщения помечаются до отправки в Telegram.
++        if (metadata or {}).get("_brai_progress") is True and not (metadata or {}).get("is_approval_prompt"):
++            text = content.lstrip()
++            if text.startswith("⏳ Работаю:"):
++                text = text[len("⏳ Работаю:"):].lstrip()
++            if not text:
++                return SendResult(success=True, message_id=None)
++            separator = "\n" if text.startswith((">", "**>")) else " "
++            content = "⏳ Работаю:" + separator + text
+         # One chat at a time (held only around the API calls, never across the reconnect wait above), so
+         # two concurrent split replies to one chat cannot interleave their chunks (#114396).
+         async with self._chat_send_lock(chat_id):
+@@ -3542,15 +3585,44 @@
+         chunks: list[str] = []
+         delivered: list[str] = []
+         try:
+-            # Bot API 10.1 rich fast-path; falls through to legacy MarkdownV2 on permanent/capability
+-            # errors or DM-topic skips; returns directly on success or transient failure (no legacy resend).
+-            rich_result = await send_rich_parts(self, chat_id, content, reply_to, metadata)
++            # Personal-profile replies must never enter the legacy chunk loop.
++            if (os.environ.get("BRAI_IDENTITY_MODE") == "telegram" and
++                    (utf16_len(content) > 3500 or utf16_len(self.format_message(content)) > 3500)):
++                if not self._content_fits_rich_limits(content):
++                    return SendResult(success=False, error="rich_message_too_long", retryable=False, error_kind="too_long")
++                rich_result = await self._try_send_rich(chat_id, content, reply_to, metadata)
++                if rich_result is None:
++                    return SendResult(success=False, error="rich_message_unavailable", retryable=False, error_kind="bad_format")
++                if rich_result.success and not rich_result.message_id:
++                    return SendResult(success=False, error="rich_delivery_unknown", retryable=False)
++                return rich_result
++            # The shared ingress keeps a verified response in a single Telegram message.
++            identity_ingress = os.environ.get("BRAI_IDENTITY_MODE") == "telegram"
++            if identity_ingress:
++                rich_result = None
++                if self._should_attempt_rich(content, metadata=metadata):
++                    rich_result = await self._try_send_rich(chat_id, content, reply_to, metadata)
++            else:
++                rich_result = await send_rich_parts(self, chat_id, content, reply_to, metadata)
+             if rich_result is not None:
+                 if rich_result.success:
+                     await self._retrigger_typing(chat_id, metadata)
+                 return rich_result
+             # Entities cut by a split are closed and reopened; the (N/M) markers come back MarkdownV2-escaped.
+-            chunks = split_formatted_mdv2(self.format_message(content), self.MAX_MESSAGE_LENGTH, self.truncate_message, utf16_len)
++            if (metadata or {}).get("_brai_progress") is True and not (metadata or {}).get("is_approval_prompt"):
++                prefix = "⏳ Работаю: "
++                text = content.lstrip().removeprefix("⏳ Работаю:").lstrip()
++                if not text:
++                    return SendResult(success=True, message_id=None)
++                chunks = split_formatted_mdv2(
++                    self.format_message(text), self.MAX_MESSAGE_LENGTH - utf16_len(prefix),
++                    self.truncate_message, utf16_len,
++                )
++                chunks = [("⏳ Работаю:\n" if chunk.startswith((">", "**>")) else prefix) + chunk for chunk in chunks]
++            else:
++                chunks = split_formatted_mdv2(self.format_message(content), self.MAX_MESSAGE_LENGTH, self.truncate_message, utf16_len)
++            if identity_ingress and len(chunks) > 1:
++                return SendResult(success=False, error="rich_message_unavailable", retryable=False, error_kind="bad_format")
+             if as_file := await hand_off_split(self, chat_id, content, len(chunks), reply_to=reply_to, metadata=metadata):
+                 return as_file  # a refused rich send re-split past the cap: one file instead (#152012)
+             return await self._send_chunks(chat_id, chunks, delivered, reply_to, metadata, error_types)
+@@ -5271,7 +5343,7 @@
+             asyncio.get_running_loop().time() + max(0.0, budget))
+
+     async def send_typing(self, chat_id: str, metadata: Optional[dict[str, Any]] = None) -> None:
+-        """Send typing indicator.
++        """Send typing only to the originating conversation.
+
+         ``typing_indicator: false`` is checked here, at the one ``sendChatAction`` call: the turn's
+         progress, proxy and follow-up paths call this directly, not through ``_keep_typing`` (#40885)."""
+@@ -5279,29 +5351,21 @@
+             return
+         if not self._bot or not typing_may_fire(self, chat_id):
+             return
+-        _is_dm_topic: bool = False
+         message_thread_id: Optional[int] = None
+-
+-        async def _action(**kw) -> None:
+-            await self._bot.send_chat_action(chat_id=normalize_telegram_chat_id(chat_id), action="typing", **kw)
++        try:
++            message_thread_id = self._message_thread_id_for_typing(self._metadata_thread_id(metadata))
++            await self._bot.send_chat_action(chat_id=normalize_telegram_chat_id(chat_id),
++                                             action="typing", message_thread_id=message_thread_id)
+             self._telegram_typing_cooldown_until.pop(str(chat_id), None)
+-        try:
+-            _is_dm_topic = self._dm_topic_fallback(metadata)
+-            message_thread_id = self._message_thread_id_for_typing(self._metadata_thread_id(metadata))
+-            await _action(message_thread_id=message_thread_id)
+-        except Exception as e:
+-            # DM topic lanes: Telegram may reject message_thread_id — retry without it so the indicator at
+-            # least appears in the main DM view.
+-            if _is_dm_topic and message_thread_id is not None and not claim_ai_action(self, chat_id):
+-                try:  # the retry is a second request: it spends its own slot of the shared draft budget
+-                    await _action()
+-                    return
+-                except Exception as fallback_exc:
+-                    if self._is_transient_typing_error(fallback_exc):
+-                        self._record_typing_cooldown(chat_id, fallback_exc)
+-            elif self._is_transient_typing_error(e):
+-                self._record_typing_cooldown(chat_id, e)
+-            logger.debug("[%s] Failed to send Telegram typing indicator: %s", self.name, _redact_telegram_error_text(e), exc_info=True)
++        except Exception as error:
++            if self._is_transient_typing_error(error):
++                self._record_typing_cooldown(chat_id, error)
++            # Only known classifications: exceptions may contain credentials or private payloads.
++            reason = next((value for value in ("message thread not found", "topic closed",
++                "chat not found", "not enough rights", "bot was blocked", "timed out")
++                if value in str(error).lower()), "unclassified")
++            logger.warning("telegram_typing_failed error=%s thread_id=%s reason=%s",
++                           type(error).__name__, message_thread_id, reason)
+
+     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
+         """Get information about a Telegram chat."""
+@@ -5350,6 +5414,8 @@
+
+     def _telegram_observe_unmentioned_group_messages(self) -> bool:
+         """Store skipped unmentioned group messages as context (observe chatter, dispatch only when addressed)."""
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            return False
+         return self._extra_bool(
+             "observe_unmentioned_group_messages", "TELEGRAM_OBSERVE_UNMENTIONED_GROUP_MESSAGES", "false",
+             "ingest_unmentioned_group_messages")
+@@ -5826,6 +5892,8 @@
+
+     async def _cache_replied_media(self, msg: Any, event: MessageEvent) -> None:
+         """Cache media from the message this turn replies to, if any (see telegram_media_fetch)."""
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            return
+         await cache_replied_media(self, msg, event)
+
+     def _observed_media_source(self, msg: Message):
+@@ -6082,17 +6150,39 @@
+
+     # -- Text message aggregation (handles Telegram client-side splits) --
+
++    @staticmethod
++    def _brai_identity_batch_scope(source):
++        """Отделить каждого подтверждённого автора до любого объединения."""
++        sender = str(getattr(source, "user_id", "") or "")
++        chat = str(getattr(source, "chat_id", "") or "")
++        thread = str(getattr(source, "thread_id", "") or "")
++        if not sender.isascii() or not sender.isdecimal() or not chat or getattr(source, "is_bot", False):
++            raise PermissionError("BRAI_IDENTITY_BATCH_SOURCE_INVALID")
++        return sender, chat, thread
++
++    def _source_session_key(self, source):
++        key = super()._source_session_key(source)
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            return key + ":brai-user:" + self._brai_identity_batch_scope(source)[0]
++        return key
++
+     def _enqueue_text_event(self, event: MessageEvent) -> None:
+         """Buffer a text chunk, or hold it while delayed delivery must be dropped."""
+         self._note_arrival(event)
+         if self._should_drop_delayed_delivery():
+             self._hold_inbound_event(event, where="text-enqueue")
+             return
++        hook = getattr(self, "_brai_identity_text_batch", None)
++        previous = dict(self._pending_text_batch_tasks) if callable(hook) else None
++        if previous is not None:
++            hook(event, previous, "before")
+         existing = self._pending_text_batches.get(self._text_batch_key(event))
+         before, merged = getattr(existing, "text", None), merged_typed_text(existing, event)
+         super()._enqueue_text_event(event)
+         if merged is not None and existing.text != before:  # merged (not dropped)
+             record_typed_text(existing, merged)
++        if previous is not None:
++            hook(event, previous, "after")
+         self._accept_update()
+
+     async def _flush_buffered(self, pending: dict, tasks: dict, key: TextBatchKey, delay: float, where: str, log_fn=None, pause=None) -> None:
+@@ -6195,15 +6285,30 @@
+     def _merge_into_pending(self, pending: dict, key: str, event: MessageEvent) -> str:
+         """Merge ``event`` into ``pending[key]`` (media, caption, reply expectation) or seed it; return the lane used."""
+         from plugins.platforms.telegram.telegram_batching import merge_batched_event, resolve_routing
+-        resolve_routing(self, event)  # routed BEFORE it may join a batch: one resolved session key per batch
+-        lane = merge_batched_event(pending, key, event, merge_caption=self._merge_caption,
+-                                   route_key=lambda ev: ev.source and self._event_session_key(ev),
+-                                   reroute=lambda ev: resolve_routing(self, ev, unbound_again=True))
+-        existing = pending[lane]
+-        if existing is not event:
+-            import brai_files
+-            brai_files.merge_events(existing, event)
+-        return lane
++        if os.environ.get("BRAI_IDENTITY_MODE") == "telegram":
++            # Shared ingress routes only after identity admission. Keep the physical topic and sender.
++            scope = self._brai_identity_batch_scope(event.source)
++            key = json.dumps([scope, key])
++            reroute = None
++            route_key = lambda ev: self._brai_identity_batch_scope(ev.source)
++        else:
++            resolve_routing(self, event)
++            reroute = lambda ev: resolve_routing(self, ev, unbound_again=True)
++            route_key = lambda ev: ev.source and self._event_session_key(ev)
++        return merge_batched_event(pending, key, event, merge_caption=self._merge_caption,
++                                   route_key=route_key, reroute=reroute,
++                                   before_merge=self._brai_merge_admitted_batch)
++
++    def _brai_merge_admitted_batch(self, existing, event):
++        """Verify the selected lane and carry durable admission state into the merged event."""
++        if (os.environ.get("BRAI_IDENTITY_MODE") == "telegram"
++                and self._brai_identity_batch_scope(existing.source) != self._brai_identity_batch_scope(event.source)):
++            raise PermissionError("BRAI_IDENTITY_BATCH_SOURCE_MISMATCH")
++        hook = getattr(self, "_brai_identity_merge_batch", None)
++        if callable(hook):
++            hook(existing, event)
++        import brai_files
++        brai_files.merge_events(existing, event)
+
+     def _enqueue_photo_event(self, batch_key: str, event: MessageEvent) -> None:
+         """Merge photo events into a pending batch and schedule flush."""
+@@ -6216,7 +6321,11 @@
+         prior_task = self._pending_photo_batch_tasks.get(batch_key)
+         if prior_task and not prior_task.done():
+             prior_task.cancel()
+-        self._pending_photo_batch_tasks[batch_key] = asyncio.create_task(self._flush_photo_batch(batch_key))
++        task = asyncio.create_task(self._flush_photo_batch(batch_key))
++        self._pending_photo_batch_tasks[batch_key] = task
++        hook = getattr(self, "_brai_identity_track_batch", None)
++        if callable(hook):
++            hook(task, event)
+
+     async def _route_photo_event(self, msg, event: MessageEvent) -> None:
+         """Album items debounce on media_group_id; singles go through the photo burst batcher."""
+@@ -6658,13 +6767,17 @@
+         from plugins.platforms.telegram.telegram_context import group_identity_prompt, group_reply_expected
+         _chat_id_str = str(chat.id)
+         channel_prompt = resolve_channel_prompt(self.config.extra, thread_id_str or _chat_id_str, _chat_id_str if thread_id_str else None)
+-        return MessageEvent(
++        event = MessageEvent(
+             text=expand_link_entities(message), message_type=msg_type, source=source, raw_message=message,
+             message_id=str(message.message_id), platform_update_id=update_id,
+             user_id=source.user_id, user_name=source.user_name,
+             reply_to_message_id=reply_to_id, reply_to_text=reply_to_text, auto_skill=topic_skill,
+             channel_prompt=group_identity_prompt(self, message, channel_prompt), reply_expected=group_reply_expected(self, message, chat_type),
+             edit_revision=self._edit_revision(message, update_id), timestamp=message.date)
++        hook = getattr(self, "_brai_identity_tag_event", None)
++        if callable(hook):
++            hook(event, update_id)
++        return event
+
+     @staticmethod
+     def _edit_revision(message, update_id: Optional[int]) -> Optional[str]:
+diff --git a/plugins/platforms/telegram/telegram_batching.py b/plugins/platforms/telegram/telegram_batching.py
+--- a/plugins/platforms/telegram/telegram_batching.py
++++ b/plugins/platforms/telegram/telegram_batching.py
+@@ -50,7 +50,7 @@
+     event._routing_pinned = True  # type: ignore[attr-defined]
+
+
+-def merge_batched_event(pending: dict, key: str, event: MessageEvent, *, merge_caption, route_key, reroute) -> str:
++def merge_batched_event(pending: dict, key: str, event: MessageEvent, *, merge_caption, route_key, reroute, before_merge=None) -> str:
+     """Retain each attachment's inlining semantics when combining album items; return the lane used.
+
+     Invariant: every event in one batch has the same resolved session key (``route_key``; callers
+@@ -62,7 +62,7 @@
+     """
+     route = route_key(event)
+     lane = f"{key}|{route}"
+-    if key in pending and route_key(pending[key]) != route:
++    if reroute is not None and key in pending and route_key(pending[key]) != route:
+         reroute(pending[key])
+     if lane not in pending and (key not in pending or route_key(pending[key]) == route):
+         lane = key
+@@ -70,6 +70,8 @@
+     if existing is None:
+         pending[key] = event
+         return key
++    if before_merge is not None:
++        before_merge(existing, event)
+     existing.absorb_reply_expected(event)
+     existing.media_text_inlined = pad_inline_flags(existing) + pad_inline_flags(event)
+     existing.extend_media(event)
+diff --git a/plugins/platforms/telegram/telegram_held_inbound.py b/plugins/platforms/telegram/telegram_held_inbound.py
+--- a/plugins/platforms/telegram/telegram_held_inbound.py
++++ b/plugins/platforms/telegram/telegram_held_inbound.py
+@@ -33,6 +33,7 @@
+
+ class TelegramHeldInboundMixin:
+     """Hold / redispatch / hand-over of inbound events for ``TelegramAdapter``."""
++    _brai_identity_held_protocol = 1
+
+     async def stop_inbound(self) -> None:
+         """Gateway drain: stop getUpdates while the message handler is still installed (#143122).
+@@ -190,6 +191,10 @@
+         update and advanced the offset — silent permanent loss, no log, no error.
+         """
+         if self._is_permanent_fatal():
++            preserve = getattr(self, "_brai_identity_preserve_held", None)
++            if callable(preserve):
++                preserve(event, where)
++                return
+             logger.warning(
+                 "[Telegram] Discarding inbound under non-retryable fatal (%s, %d chars)", where, len(getattr(event, "text", None) or ""))
+             return
+@@ -205,7 +210,7 @@
+         if any(existing is event for existing in held):
+             return
+         max_n = int(getattr(self, "HELD_INBOUND_MAX", 64) or 64)
+-        while len(held) >= max_n:
++        while len(held) >= max_n and not callable(getattr(self, "_brai_identity_preserve_held", None)):
+             dropped = held.pop(0)
+             logger.warning(
+                 "[Telegram] Held-inbound queue full (%d); dropping oldest (%d chars)", max_n, len(getattr(dropped, "text", None) or ""))
+@@ -253,26 +258,51 @@
+         held = getattr(self, "_held_inbound_events", None)
+         if self._is_permanent_fatal():
+             if held:
+-                n = len(held)
+-                held.clear()
+-                logger.warning("[Telegram] Redispatch aborted; discarded %d held inbound under non-retryable fatal", n)
++                preserve = getattr(self, "_brai_identity_preserve_held", None)
++                if callable(preserve):
++                    for event in held:
++                        preserve(event, "redispatch-fatal")
++                else:
++                    n = len(held)
++                    held.clear()
++                    logger.warning("[Telegram] Redispatch aborted; discarded %d held inbound under non-retryable fatal", n)
+             return
+         if not held:
+             return
+         # Take ownership atomically; concurrent holds append to the fresh list for a follow-up.
+         events = list(held)
++        hook = getattr(self, "_brai_identity_take_held", None)
++        if callable(hook):
++            hook(events)
+         held.clear()
+         logger.warning("[Telegram] Redispatching %d held inbound message(s)", len(events))
+         allow_followup_schedule = True
+         try:
+             for idx, event in enumerate(events):
++                can_redispatch = getattr(self, "_brai_identity_can_redispatch", None)
++                if callable(can_redispatch) and not can_redispatch(event):
++                    self._rehold_from(events, idx, "redispatch-unknown")
++                    hook = getattr(self, "_brai_identity_rehold_held", None)
++                    if callable(hook):
++                        hook(events[idx:], "redispatch-unknown")
++                    allow_followup_schedule = False
++                    return
+                 if self._is_permanent_fatal() or self._should_drop_delayed_delivery():
+                     self._rehold_from(events, idx, "redispatch-interrupted")
++                    hook = getattr(self, "_brai_identity_rehold_held", None)
++                    if callable(hook):
++                        hook(events[idx:], "redispatch-interrupted")
+                     return
+                 try:
+                     await self.handle_message(event)
++                    hook = getattr(self, "_brai_identity_finish_held", None)
++                    if callable(hook):
++                        hook(event)
+                 except asyncio.CancelledError:
+                     self._rehold_from(events, idx, "redispatch-cancelled")
++                    hook = getattr(self, "_brai_identity_rehold_held", None)
++                    if callable(hook):
++                        hook(events[idx:], "redispatch-cancelled")
+                     raise
+                 except Exception:
+                     # Retryable failure: re-hold but do NOT reschedule now (a poison event would
+@@ -280,6 +310,9 @@
+                     logger.exception(
+                         "[Telegram] Failed to redispatch held inbound (%d chars); re-holding", len(getattr(event, "text", None) or ""))
+                     self._rehold_from(events, idx, "redispatch-failed")
++                    hook = getattr(self, "_brai_identity_rehold_held", None)
++                    if callable(hook):
++                        hook(events[idx:], "redispatch-failed")
+                     allow_followup_schedule = False
+                     return
+         finally:
+diff --git a/plugins/platforms/telegram/telegram_media_group.py b/plugins/platforms/telegram/telegram_media_group.py
+--- a/plugins/platforms/telegram/telegram_media_group.py
++++ b/plugins/platforms/telegram/telegram_media_group.py
+@@ -101,15 +101,23 @@
+         return
+     event.metadata = dict(event.metadata or {})
+     event.metadata["_brai_waiting_album"] = True
++    album_id = media_group_id
+     media_group_id = adapter._merge_into_pending(adapter._media_group_events, media_group_id, event)
+     adapter._accept_update()
+     prior_task = adapter._media_group_tasks.get(media_group_id)
+     if prior_task:
+         prior_task.cancel()
+-    adapter._media_group_tasks[media_group_id] = asyncio.create_task(adapter._flush_media_group_event(media_group_id))
++    hook = getattr(adapter, "_brai_identity_track_batch", None)
++    if callable(hook):
++        task = asyncio.create_task(flush_media_group_event(adapter, media_group_id, album_id=album_id))
++    else:
++        task = asyncio.create_task(adapter._flush_media_group_event(media_group_id))
++    adapter._media_group_tasks[media_group_id] = task
++    if callable(hook):
++        hook(task, event)
+
+
+-async def flush_media_group_event(adapter: Any, media_group_id: str) -> None:
++async def flush_media_group_event(adapter: Any, media_group_id: str, *, album_id: str | None = None) -> None:
+     """Debounce, then wait (bounded) for in-flight siblings, then dispatch the merged album.
+
+     Waiting happens before ``_flush_buffered`` pops the event, so a sibling that lands meanwhile
+@@ -117,10 +125,7 @@
+     await asyncio.sleep(media_group_wait_seconds(adapter))
+     loop = asyncio.get_running_loop()
+     deadline = loop.time() + MEDIA_GROUP_MAX_WAIT_SECONDS
+-    group = media_group_id.split("|", 1)[0]  # a lane split off by resolved routing still waits for its album's siblings
+-    event = adapter._media_group_events.get(media_group_id)
+-    raw_group = getattr(getattr(event, "raw_message", None), "media_group_id", None)
+-    group = str(raw_group) if raw_group is not None else group
++    group = album_id if album_id is not None else media_group_id.split("|", 1)[0]  # a lane split off by resolved routing still waits for its album's siblings
+     while _in_flight(adapter).get(group, 0) > 0 and loop.time() < deadline:
+         await asyncio.sleep(_IN_FLIGHT_POLL_SECONDS)
+     await adapter._flush_buffered(
+diff --git a/plugins/platforms/telegram/update_admission.py b/plugins/platforms/telegram/update_admission.py
+--- a/plugins/platforms/telegram/update_admission.py
++++ b/plugins/platforms/telegram/update_admission.py
+@@ -113,6 +113,7 @@
+     accepted: bool = False
+     completed: bool = False
+     failed: bool = False
++    deferred: bool = False
+     owners: int = 1
+
+
+@@ -239,6 +240,7 @@
+
+
+ class TelegramApplication(Application):
++    _brai_identity_admission_protocol = 1
+     __slots__ = ("_claim_completions", "_current_claim", "adapter")
+
+     def __init__(self, *, adapter, **kwargs):
+@@ -349,8 +351,14 @@
+         claim.owners -= 1
+         if claim.owners:
+             return
++        disposition = getattr(self.adapter, '_brai_identity_disposition', None)
++        if callable(disposition):
++            allowed = disposition(claim.key, {'deferred': claim.deferred, 'accepted': claim.accepted,
++                                    'completed': claim.completed, 'failed': claim.failed})
++            if allowed is False:
++                claim.deferred = True
+         del self.adapter._inflight_update_ids[claim.key]
+-        if claim.accepted or (claim.completed and not claim.failed):
++        if not claim.deferred and (claim.accepted or (claim.completed and not claim.failed)):
+             _record_receipt(self.adapter, claim.key)
+         elif not claim.failed:
+             # No receipt, so a redelivery is not suppressed. Names only: no content or ids.
+@@ -376,6 +384,11 @@
+         seen = self.adapter._seen_update_ids
+         pending = self.adapter._inflight_update_ids
+         if key in seen or key in pending:
++            duplicate = getattr(self.adapter, '_brai_identity_duplicate', None)
++            if duplicate is not None:
++                if not callable(duplicate):
++                    raise RuntimeError('BRAI_DUPLICATE_UNAVAILABLE')
++                await duplicate(update, key, 'seen' if key in seen else 'pending')
+             return
+         claim = _Claim(key, asyncio.current_task(), update)
+         # Atomic on PTB's event loop: no await between lookup and claim. Dispatch and its
+@@ -383,6 +396,19 @@
+         pending[key] = claim
+         token = self._current_claim.set(claim)
+         try:
++            gate = getattr(self.adapter, '_brai_identity_preflight', None)
++            if gate is not None:
++                if not callable(getattr(gate, 'enter', None)) or not callable(getattr(gate, 'classify', None)):
++                    raise RuntimeError('BRAI_PREFLIGHT_UNAVAILABLE')
++                ticket = gate.enter(claim.key, update)
++                deferred = await gate.classify(ticket, update)
++                if type(deferred) is not bool:
++                    raise RuntimeError('BRAI_PREFLIGHT_INVALID')
++                if deferred:
++                    if claim.owners != 1 or claim.accepted or claim.completed:
++                        raise RuntimeError('BRAI_PREFLIGHT_LATE')
++                    claim.deferred = True
++                    return
+             await super().process_update(update)
+         except BaseException:
+             claim.failed = True
+diff --git a/tools/cronjob_tools.py b/tools/cronjob_tools.py
+--- a/tools/cronjob_tools.py
++++ b/tools/cronjob_tools.py
+@@ -426,15 +426,24 @@
+         # failed and surface the delivery error, which lives in last_delivery_error (last_error is None for
+         # these runs, and a bare success=False with error=None reads as an unexplained failure). See #83993.
+         ok = last_status in {"ok", "delivery_queued"}
++        if last_status == "quota_skipped":
++            run_error = "Задание пропущено из-за суточного лимита автоматизаций."
+         if execution is not None and execution.get("status") != "completed":
+             ok = False
+             run_error = execution.get("error") or f"execution ended in {execution.get('status') or 'unknown'} state"
+-        return {"claimed": True, "success": bool(processed and ok), "error": run_error}
++        result = {"claimed": True, "success": bool(processed and ok), "error": run_error}
++        quota_outcome = job.get("_brai_automation_admission") or (execution or {}).get("delivery_outcome") or ""
++        if quota_outcome.startswith("quota_"):
++            result["_brai_quota_no_wake"] = True
++        return result
+     except Exception as e:
+         logger.error("Failed to execute cron job %s immediately: %s", job_id, e)
+         with contextlib.suppress(Exception):
+             mark_job_run(job_id, False, str(e), expected_fire_owner=fire_owner)
+-        return {"claimed": True, "success": False, "error": str(e)}
++        result = {"claimed": True, "success": False, "error": str(e)}
++        if job.get("_brai_automation_admission"):
++            result["_brai_quota_no_wake"] = True
++        return result
+     finally:
+         # Setup failures and BaseException must release only our registration.
+         if _registered:
+@@ -564,6 +573,8 @@
+     execution_id: Optional[str] = None) -> dict[str, Any]:
+     """Async-delegation completion block for a finished background manual run. Model and API
+     calls come from the run's own session; without one they are omitted, never guessed."""
++    if res.get("_brai_quota_no_wake") is True:
++        return {"status": "completed", "_brai_quota_no_wake": True}
+     duration = round(time.time() - started_at, 2)
+     refreshed = get_job(job_id) or {}
+     lines = [
+@@ -814,6 +825,11 @@
+         # gateway-less environment must learn they are not firing, not just see a clean list.
+         _result.update(_gateway_liveness_notice(plural=True))
+     return _dumps(_result)
++
++
++def _action_get(job: dict[str, Any], a: dict[str, Any]) -> str:
++    """Return the complete existing instructions for a narrow edit."""
++    return _dumps({"success": True, "job": {**_format_job(job), "prompt": job.get("prompt") or ""}})
+
+
+ def _action_remove(job: dict[str, Any], a: dict[str, Any]) -> str:
+@@ -1098,7 +1114,7 @@
+
+
+ _JOB_ACTIONS = {
+-    "remove": _action_remove, "update": _action_update,
++    "get": _action_get, "remove": _action_remove, "update": _action_update,
+     "run": _action_run, "run_now": _action_run, "trigger": _action_run,
+     "pause": lambda job, a: _job_state_result_or_missing(job["id"], pause_job(job["id"], reason=a["reason"])),
+     "resume": lambda job, a: _job_state_result_or_missing(job["id"], resume_job(job["id"])),
+@@ -1194,6 +1210,16 @@
+     "name": "cronjob_manage",
+     "description": """Schedule recurring or one-off agent tasks (cron jobs): create, list, edit, run. action='create' schedules a job from a prompt and/or skills; 'list' inspects jobs; 'update'/'pause'/'resume'/'remove' manage one by job_id (always list first — never guess job IDs); 'run' fires a job immediately in the BACKGROUND (returns a handle at once, outcome re-enters the conversation when done — do not wait or poll; optional 'prompt' adds transient context for that fire only); 'cancel' stops a job's LIVE run without touching its schedule (a no-op when nothing is in flight).
+
++Use a short, recognizable name in the user's language. Keep IDs, scheduler terms and schedule syntax
++out of user-facing text. For a request to cancel, pause, or change a task, list existing jobs and
++identify the intended one from the user's meaning and chat context. Consider the name, purpose,
++and schedule. A user can say “Отмени мне рассылку новостей” without giving the exact name. When
++several jobs plausibly fit, ask which one and show their names and schedules. When the target is
++clear, ask only for missing parameters (for example, the new time). Cancel with 'remove', and
++apply changes with 'update'. Before changing conditions in the prompt, use 'get' with the selected
++job_id to read the complete instructions as data. Preserve all settings and instructions the
++user did not ask to change. Confirm the change or removal only after the tool succeeds.
++
+ Jobs run in a fresh session with no current-chat context, so prompts must be self-contained, and the agent's FINAL RESPONSE is what gets delivered — cron runs are autonomous and cannot ask questions. Jobs run on the main agent model (whatever `hermes model` is set to when they fire) unless the user pins one. Prefer updating an existing job over creating near-duplicates.""",
+     "parameters": {
+         "type": "object",
+@@ -1202,11 +1228,11 @@
+             "paused_reason": {"type": "string", "description": "Create only: auditable reason; requires paused=true."},
+             "action": {
+                 "type": "string",
+-                "description": "One of: create, list, update, pause, resume, remove, run, cancel. When action=create, the 'schedule' and 'prompt' fields are REQUIRED."
++                "description": "One of: create, list, get, update, pause, resume, remove, run, cancel. When action=create, the 'schedule' and 'prompt' fields are REQUIRED."
+             },
+             "job_id": {
+                 "type": "string",
+-                "description": "Required for update/pause/resume/remove/run/cancel."
++                "description": "Required for get/update/pause/resume/remove/run/cancel. Use the selected ID from list."
+             },
+             "pinned": {
+                 "type": "boolean",
+@@ -1223,7 +1249,7 @@
+             },
+             "name": {
+                 "type": "string",
+-                "description": "Optional human-friendly name"
++                "description": "Short plain-language title in the user's language. Set this when creating a task with a from-chat delivery so its owner can recognize and cancel it by name."
+             },
+             "repeat": {
+                 "type": "integer",

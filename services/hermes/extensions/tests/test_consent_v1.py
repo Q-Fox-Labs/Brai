@@ -128,6 +128,8 @@ class ConsentTests(unittest.TestCase):
 
     def test_terminal_guard_uses_selected_mount(self):
         from tools import terminal_tool as terminal
+        import brai_files
+        self.enterContext(patch.object(brai_files, 'before_tool', side_effect=lambda _name, args, **_: args))
         host = "/home/fixture"
         first = SimpleNamespace(host_cwd=host, host_cwd_mount="/first")
         selected = SimpleNamespace(host_cwd=host, host_cwd_mount="/second")
