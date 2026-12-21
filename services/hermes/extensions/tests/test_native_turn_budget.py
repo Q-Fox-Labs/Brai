@@ -28,6 +28,7 @@ EXTENSIONS = Path(__file__).resolve().parents[1]
 SOURCE = os.environ.get("BRAI_NATIVE_SOURCE", "/opt/brai-identity/dev/software/release-fb5e7fb91bee427182e4da0f56466b3a/engine")
 SOURCE = SOURCE if Path(SOURCE).is_dir() else None
 INSTALLED_SOURCE = os.environ.get("BRAI_NATIVE_INSTALLED_ENGINE")
+UPGRADE = os.environ.get("BRAI_UPGRADE_ENGINE")
 HASHES = {
     "agent/auxiliary_client.py": "a91d1922271172fb884d3f3c27f927c27f49c6e924d9f0e1d5049bcd866cbc16",
     "agent/turn_api_call.py": "2897575995d8dcbe94bba666ef66043a64c52a6c99e72c45e7da64a5fbdf576b",
@@ -62,7 +63,10 @@ class PortableTurnBudgetTests(unittest.TestCase):
     """Проверить shipped новый модуль без установленного Hermes или сети."""
 
     def setUp(self):
-        section = (EXTENSIONS / "patches/turn-request-budget.patch").read_text().split(
+        patch_root = EXTENSIONS / "patches"
+        if UPGRADE:
+            patch_root /= "v1"
+        section = (patch_root / "turn-request-budget.patch").read_text().split(
             "diff --git a/agent/brai_turn_budget.py b/agent/brai_turn_budget.py", 1)[1].split("diff --git ", 1)[0]
         source = "\n".join(line[1:] for line in section.splitlines()
                            if line.startswith("+") and not line.startswith("+++")) + "\n"
@@ -263,11 +267,16 @@ class PortableTurnBudgetTests(unittest.TestCase):
                     self.budget.transport_timeout_policy()
 
 
-@unittest.skipUnless(SOURCE or INSTALLED_SOURCE, "Provide the pinned source or installed composed engine")
+@unittest.skipUnless(UPGRADE or SOURCE or INSTALLED_SOURCE, "Provide the pinned source or installed composed engine")
 class NativeTurnBudgetTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         """Проверить bytes источника и применить shipped patch в изолированной копии."""
+        if UPGRADE:
+            # test_upgrade уже сверил коммит и применил патчи к одноразовой копии.
+            cls.engine = Path(UPGRADE)
+            cls._load_budget()
+            return
         cls.temp = tempfile.TemporaryDirectory(prefix="brai-native-budget-")
         cls.engine = Path(cls.temp.name)
         for path in [*HASHES, *([] if SOURCE else ["agent/brai_turn_budget.py"])]:
@@ -292,13 +301,18 @@ class NativeTurnBudgetTests(unittest.TestCase):
                        cwd=cls.engine, check=True, capture_output=True, text=True)
         for source in (cls.engine / "agent").glob("*.py"):
             compile(source.read_text(), str(source), "exec")
+        cls._load_budget()
+
+    @classmethod
+    def _load_budget(cls):
         spec = importlib.util.spec_from_file_location("brai_budget_fixture", cls.engine / "agent/brai_turn_budget.py")
         cls.budget = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.budget)
 
     @classmethod
     def tearDownClass(cls):
-        cls.temp.cleanup()
+        if not UPGRADE:
+            cls.temp.cleanup()
 
     def setUp(self):
         self.state = self.budget.TurnRequestBudget()
@@ -564,12 +578,18 @@ class NativeTurnBudgetTests(unittest.TestCase):
                 "hermes_cli.observability.shared_metrics_harness", finish_turn=Mock()),
             "agent.conversation_loop": module("agent.conversation_loop", logger=logging.getLogger("fixture"),
                                               _notify_context_engine_turn_complete=Mock()),
-            "agent.turn_context": module("agent.turn_context", start_deferred_title_upgrade=Mock()),
-            "agent.voice_turn_route": module("agent.voice_turn_route", end_voice_turn_route=Mock()),
+            "agent.turn_context": module("agent.turn_context", start_deferred_title_upgrade=Mock(), PRE_LLM_BLOCK_EXIT_REASON="pre_llm_block"),
+            "agent.voice_turn_route": module("agent.voice_turn_route", end_voice_turn_route=Mock(), note_leftover_aside=Mock()),
+            "agent.turn_interrupt_exit": module("agent.turn_interrupt_exit",
+                  settle_turn_end=lambda agent: (agent._drain_pending_steer(), False)),
+            "agent.prepared_compaction": module("agent.prepared_compaction", maybe_prepare=Mock()),
+            "agent.turn_observer_lifecycle": module("agent.turn_observer_lifecycle", mark_turn_finished=Mock(),
+                                                    turn_failure_fields=Mock(return_value={})),
         }
         finalizer = native_nodes(
             self.engine, "agent/turn_finalizer.py",
-            {"finalize_turn", "_close_transcript_tail", "_recover_final_from_stream", "_guarded_cleanup"},
+            {"finalize_turn", "_close_transcript_tail", "_recover_final_from_stream", "_guarded_cleanup"}
+            | ({"_settle_leftover_steer"} if UPGRADE else set()),
             suppress=contextlib.suppress, append_message=lambda rows, row: rows.append(row),
             flatten_message_text=lambda text: text or "",
             _resolve_budget_fallback=lambda agent, **kw: (
@@ -582,7 +602,9 @@ class NativeTurnBudgetTests(unittest.TestCase):
             _apply_output_hooks=lambda agent, text, *a, **kw: (text, False, None),
             _sanitize_surrogates=lambda text: text, _last_turn_reasoning=lambda rows: None,
             result_model_fields=lambda agent: {}, _SESSION_TOKEN_KEYS=(), _SESSION_COST_KEYS=(),
-            _invoke_hook_safely=Mock(),
+            skill_review_due=Mock(return_value=False), public_pre_transform=lambda agent, value: value,
+            _stamp_unsaved=Mock(), _mirror_turn_to_memory=Mock(),
+            _invoke_hook_safely=Mock(), _store_rewrite_on_tail=Mock(), _micro_compact_after_turn=Mock(),
         )
         with patch.dict("sys.modules", modules):
             result = finalizer.finalize_turn(
@@ -620,13 +642,14 @@ class NativeTurnBudgetTests(unittest.TestCase):
         module = types.ModuleType('agent.brai_turn_budget')
         module.TurnRequestBudgetExhausted = self.budget.TurnRequestBudgetExhausted
         native = native_nodes(self.engine, 'agent/auxiliary_client.py',
-                              {'_aux_recovery_ladder', '_drive_ladder', '_drive_ladder_async'})
+                              {'_aux_recovery_ladder', '_drive_ladder', '_drive_ladder_async'}
+                              | ({'_outcome', '_aoutcome'} if UPGRADE else set()), time=__import__("time"))
         failure = self.budget.TurnRequestBudgetExhausted('stop')
         def swallowing_ladder():
             try:
-                yield object()
+                yield types.SimpleNamespace(kind="call")
             except Exception:
-                yield object()
+                yield types.SimpleNamespace(kind="call")
         with patch.dict('sys.modules', {'agent.brai_turn_budget': module}):
             ladder = native._aux_recovery_ladder(failure, client=None, kwargs={}, task='compression',
                 async_mode=False, base_info='', resolved_provider='', resolved_model=None,
@@ -696,7 +719,7 @@ class NativeTurnBudgetTests(unittest.TestCase):
         native = native_nodes(
             self.engine, "agent/conversation_loop.py", {"run_conversation"},
             turn_budget=self.budget.turn_budget, _run_conversation_turn=run_model,
-            _close_durable_failed_turn=Mock(),
+            _close_durable_failed_turn=Mock(), preload_turn_completion_modules=Mock(),
         )
         files = types.SimpleNamespace(conversation=lambda agent, message, task: contextlib.nullcontext(message),
                                       result_envelope=lambda result, agent: result)
@@ -796,6 +819,8 @@ class NativeTurnBudgetTests(unittest.TestCase):
             clock.monotonic.return_value = fence.deadline_monotonic
             return True, (original, "prompt")
 
+        if UPGRADE:
+            from agent.conversation_compression_deadline import CompressionClock
         modules = {"agent": types.ModuleType("agent"), "agent.brai_turn_budget": budget_module,
                    "agent.context_compressor": types.SimpleNamespace(pin_summary_route=pin_route),
                    "tools.thread_context": types.SimpleNamespace(propagate_context_to_thread=lambda worker: worker)}
@@ -805,6 +830,7 @@ class NativeTurnBudgetTests(unittest.TestCase):
                 {"CompressionCommitFence", "run_compress_context_with_progress_timeout",
                  "_retry_compression_on_fallback_chain", "_run_pinned_compression_retry"},
                 threading=threading, time=clock, logger=logging.getLogger("compression-fixture"),
+                CompressionClock=CompressionClock if UPGRADE else None,
                 _get_compress_timeout_executor=lambda: Mock(), _try_admit_compression_job=lambda: True,
                 _release_compression_admission=Mock(), _await_worker_within_budget=settle,
                 _stall_retry_routes=lambda escalate: [deterministic] if escalate else [],
@@ -867,11 +893,14 @@ class NativeTurnBudgetTests(unittest.TestCase):
             _summary_text=lambda agent, response: response, _EMPTY_SUMMARY_RESPONSE="empty",
             _SUMMARY_ATTEMPT_BUILDERS=builders,
             _chat_summary_attempt=Mock(side_effect=AssertionError("wrong route")),
+            _planned_summary_attempt=Mock(side_effect=AssertionError("wrong route")),
+            downgrade_persistent_reasoning_for_toolless_request=Mock(),
             append_message=lambda messages, row: messages.append(row) or row,
         )
         builders["codex_responses"] = native._codex_summary_attempt
         relay = types.SimpleNamespace(complete_logical_call=Mock())
         modules = {"agent": types.SimpleNamespace(relay_llm=relay),
+                   "agent.transports.video_read": types.SimpleNamespace(frames_only=contextlib.nullcontext),
                    "agent.context_compressor": types.SimpleNamespace(MAX_ITERATIONS_SUMMARY_REQUEST="summarize")}
         with patch.dict("sys.modules", modules):
             self.assertEqual(native.handle_max_iterations(agent, [], 19), "summary")
@@ -892,10 +921,11 @@ class NativeTurnBudgetTests(unittest.TestCase):
             _exc_status_code=lambda error: None, CODEX_STREAM_STALL_MARKER="fixture-stall",
             _SummaryFailureKind=kind_type, _is_connection_error=lambda error: False,
             classify_api_error=lambda error: types.SimpleNamespace(reason=None),
-            FailoverReason=types.SimpleNamespace(overloaded=object()),
+            FailoverReason=types.SimpleNamespace(overloaded=object(), server_error=object(), ssl_cert_verification=object()),
             json=__import__("json"), _TRUNCATED_SUMMARY_MARKER="fixture-truncated",
         )
-        kind = native._classify_summary_failure(TimeoutError("synthetic timeout"))
+        verdict = [types.SimpleNamespace(reason=None, error_context={})] if UPGRADE else []
+        kind = native._classify_summary_failure(TimeoutError("synthetic timeout"), *verdict)
         self.assertTrue(kind.streaming_closed)
 
     def test_primary_codex_execute_counts_only_actual_inner_stream(self):
@@ -959,6 +989,13 @@ class NativeTurnBudgetTests(unittest.TestCase):
                 [{"type": "response.output_text.delta", "delta": "partial"}],
                 model="fixture", interrupt_check=lambda: True)
 
+    def _bind_loop_helpers(self, namespace):
+        namespace.update(allows_another_model_call=lambda agent, count: count < agent.max_iterations,
+                         route_change_offload="route_change_offload")
+        helper = native_nodes(self.engine, "agent/conversation_loop.py", {"_finalize_from_state"},
+                              finalize_turn=namespace["finalize_turn"], inspect=inspect)
+        namespace["_finalize_from_state"] = helper._finalize_from_state
+
     def test_native_outer_loop_reaches_finalize_after_budget_stop(self):
         tree = ast.parse((self.engine / "agent/conversation_loop.py").read_text())
         owner = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
@@ -992,6 +1029,8 @@ class NativeTurnBudgetTests(unittest.TestCase):
             "run_preflight_gate": "preflight", "announce_api_call": "announce",
             "apply_retry_restarts": downstream,
         }
+        if UPGRADE:
+            self._bind_loop_helpers(namespace)
         exec(compile(ast.fix_missing_locations(ast.Module(body=[wrapper], type_ignores=[])),
                      "agent/conversation_loop.py", "exec"), namespace)
         agent = types.SimpleNamespace(max_iterations=10, iteration_budget=types.SimpleNamespace(remaining=10),
@@ -1036,6 +1075,8 @@ class NativeTurnBudgetTests(unittest.TestCase):
             "_prelude_action": "fallthrough", "_run_phase": phase, "_run_api_retry_loop": api,
             "finalize_turn": finalize, "TurnRetryState": types.SimpleNamespace,
             "run_tool_round": "tool_round", "confirmed_dialogues_final": self.budget.confirmed_dialogues_final}
+        if UPGRADE:
+            self._bind_loop_helpers(namespace)
         exec(compile(ast.fix_missing_locations(ast.Module(body=[wrapper], type_ignores=[])),
                      "agent/conversation_loop.py", "exec"), namespace)
         agent = types.SimpleNamespace(max_iterations=10, iteration_budget=types.SimpleNamespace(remaining=10),
