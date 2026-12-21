@@ -325,7 +325,7 @@ diff --git a/hermes_cli/cli_commands_mixin.py b/hermes_cli/cli_commands_mixin.py
 -        """Persist <subsystem>.write_approval to config (for /memory|/skills approval)."""
 -        return _save(f"{subsystem}.write_approval", bool(enabled))
 +        """Persist <subsystem>.write_approval to config (for /skills approval)."""
-+        _save(f"{subsystem}.write_approval", bool(enabled))
++        return _save(f"{subsystem}.write_approval", bool(enabled))
 
      # ---- prompt-queueing handlers: /learn, /plan, /init -----------------------------------
      def _queue_prompt_turn(self, msg: str, command: str, ack: str = "") -> None:

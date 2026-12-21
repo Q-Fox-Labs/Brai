@@ -38,3 +38,15 @@ class MemoryScopeTests(unittest.TestCase):
         self.assertEqual(kwargs['previous_message'], 'masked')
         self.assertEqual(kwargs['memory_dialogue'][0]['content'], 'synthetic masked value')
         self.assertEqual(history[0]['content'], 'synthetic private value')
+
+    def test_failed_skill_setting_does_not_claim_success(self):
+        from hermes_cli import cli_commands_mixin as cli
+        from hermes_cli.write_approval_commands import _set_approval
+
+        def save(enabled):
+            return cli.CLICommandsMixin._save_write_approval(None, 'skills', enabled)
+
+        with patch.object(cli, '_save', return_value=False) as writer:
+            result = _set_approval('skills', ['on'], save)
+        writer.assert_called_once_with('skills.write_approval', True)
+        self.assertIn('was not changed', result)
