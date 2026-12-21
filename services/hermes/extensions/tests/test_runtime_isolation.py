@@ -22,6 +22,7 @@ class RuntimeIsolationTest(unittest.TestCase):
 
     def run_engine(self, code, expected=0):
         env = dict(os.environ, HERMES_HOME=str(self.root / 'data'),
+                   HERMES_INSTALL_STATE_DIR=str(self.root / 'untrusted-state'),
                    HERMES_RUNTIME_DIR=str(self.root / 'untrusted'))
         result = subprocess.run([sys.executable, '-c', code], cwd=ENGINE, env=env,
                                 capture_output=True, text=True)
@@ -60,6 +61,24 @@ print(_launcher_python(launcher))''').splitlines()
         out = self.run_engine("from hermes_cli.codex_cli_owner import HOME, CODEX_HOME; print(HOME); print(CODEX_HOME)").splitlines()
         self.assertEqual(out, [str(runtime/'owner'), str(runtime/'owner'/'.codex')])
         self.run_engine("from hermes_cli.codex_cli_owner import roots; roots()", 1)
+
+    def test_bound_installation_ignores_launcher_state_and_borrowed_home(self):
+        runtime = self.root / 'runtime'
+        self.write_binding({'format': 'brai-hermes-runtime-v1', 'runtimeRoot': str(runtime)})
+        actual = self.run_engine('''from pathlib import Path
+import os
+from pm import environments as pm
+project = Path.cwd()
+key = pm.install_key(project)
+print(pm.install_state_dir(project).parent)
+if hasattr(pm, 'committed_venv_under'):
+    home = Path(os.environ['HERMES_HOME'])
+    state = home / 'installs' / key
+    state.mkdir(parents=True)
+    (state / 'facts.json').write_text('invalid')
+    assert pm.named_install_state_dir() is None
+    assert pm.committed_venv_under(project, home) is None''')
+        self.assertEqual(actual, str(runtime / 'installs'))
 
     def test_legacy_without_binding_keeps_override_and_data_home(self):
         out = self.run_engine('''from pathlib import Path

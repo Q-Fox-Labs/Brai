@@ -1,0 +1,395 @@
+diff --git a/agent/memory_manager.py b/agent/memory_manager.py
+--- a/agent/memory_manager.py
++++ b/agent/memory_manager.py
+@@ -1,3 +1,5 @@
++# ABOUTME: Передаёт запросы памяти зарегистрированным provider и ограничивает ожидание.
++# ABOUTME: Сбой чтения явно показывается пользователю и модели вместо молчаливого пропуска.
+ """MemoryManager — fans the agent's memory hooks out to registered providers.
+
+ The builtin provider is always allowed; only ONE external plugin provider may be
+@@ -222,6 +224,9 @@
+         if timeout <= 0:
+             raise ValueError("external_prefetch_timeout must be positive")
+         self._external_prefetch_timeout = timeout
++        self._external_prefetch_threads: dict[str, threading.Thread] = {}
++        self._external_prefetch_lock = threading.Lock()
++        self._external_prefetch_failures: dict[str, str] = {}
+         # Captured at build time, inside the profile scope the agent is built for.
+         self._home_key = hermes_home_key()
+         # Single-worker background executor for end-of-turn sync/prefetch, created lazily so
+@@ -369,18 +374,42 @@
+         clean_query = self._strip_skill_scaffolding(query)
+         if not clean_query or not self._owner_allows("prefetch"):
+             return ""
++        self._external_prefetch_failures.clear()
+         clean_query = _redact_for_provider(clean_query)
+-        parts = self._each_provider(
+-            "prefetch failed (non-fatal)", lambda p: self._prefetch_provider(p, clean_query, session_id=session_id),
+-        )
++
++        def recall(provider):
++            try:
++                return self._prefetch_provider(provider, clean_query, session_id=session_id)
++            except Exception:
++                return self._prefetch_unavailable(provider, "error")
++
++        parts = [recall(provider) for provider in self._providers]
+         return "\n\n".join(p for p in parts if p and p.strip())
+
++    def _prefetch_unavailable(self, provider: MemoryProvider, reason: str) -> str:
++        """Сообщить пользователю и модели об ошибке чтения, не раскрывая исключение."""
++        detail = {"timeout": "истекло время ожидания поиска",
++                  "running": "предыдущий поиск ещё выполняется",
++                  "error": "произошла ошибка получения воспоминаний"}[reason]
++        notice = f"⚠️ Память не прочитана: {detail}."
++        self._external_prefetch_failures[provider.name] = notice
++        logger.warning("Memory recall unavailable: provider=%s reason=%s", provider.name, reason)
++        return (notice + "\n[Operational memory status, not recalled content: retrieval failed for this turn. "
++                "When relevant, explain that prior memory was not verified. Do not claim to remember earlier details "
++                "or infer them from an empty recall. Use the memory search/read tools if needed.]")
++
+     def _prefetch_provider(self, provider: MemoryProvider, query: str, *, session_id: str = "") -> str:
+-        """Run one provider's prefetch; external providers are bounded by a timeout. A stuck external
+-        call keeps running on its daemon thread; _PREFETCH_GATE decides whether later turns call again."""
++        """Дождаться ответа в пределах срока поиска и сообщить об ошибке.
++
++        Запоздалый ответ не отменяет уведомление об ошибке этого хода.
++        """
+         if provider.name == "builtin":
+             return provider.prefetch(query, session_id=session_id)
+
++        # AIDEV-NOTE: Медленный внешний поиск получает бюджет своего provider, а не скрытые 8 секунд.
++        timeout = float(getattr(provider, "prefetch_timeout_seconds", self._external_prefetch_timeout))
++        if not 0 < timeout < float("inf"):
++            raise ValueError("Invalid provider prefetch timeout")
+         result_box: dict[str, Any] = {}
+
+         key = self._registry_key(provider)
+@@ -394,31 +423,31 @@
+                 self._PREFETCH_GATE.leave(key, thread, ok="error" not in result_box)
+
+         thread = spawn_context_thread(_run, name=f"memory-prefetch-{provider.name}")
+-        skipped = self._PREFETCH_GATE.enter(key, thread, self._external_prefetch_timeout)
+-        if skipped:
+-            logger.debug("Memory provider '%s' prefetch skipped (%d stuck, %d in flight)",
+-                         provider.name, *skipped[:2])
+-            return ""
+-        try:
+-            thread.start()
+-        except RuntimeError:
+-            # Never started, so its finally never runs: drop the entry or it would count forever.
+-            self._PREFETCH_GATE.leave(key, thread, ok=False)
+-            raise
+-
+-        thread.join(self._external_prefetch_timeout)
++        with self._external_prefetch_lock:
++            previous = self._external_prefetch_threads.get(provider.name)
++            if previous is not None and previous.is_alive():
++                return self._prefetch_unavailable(provider, "running")
++            skipped = self._PREFETCH_GATE.enter(key, thread, timeout)
++            if skipped:
++                logger.debug("Memory provider '%s' prefetch skipped (%d stuck, %d in flight)",
++                             provider.name, *skipped[:2])
++                return self._prefetch_unavailable(provider, "running")
++            try:
++                thread.start()
++            except RuntimeError:
++                # Never started, so its finally never runs: drop the entry or it would count forever.
++                self._PREFETCH_GATE.leave(key, thread, ok=False)
++                raise
++            self._external_prefetch_threads[provider.name] = thread
++
++        thread.join(timeout)
+         if thread.is_alive():
+-            logger.warning(
+-                "Memory provider '%s' prefetch timed out after %.1fs; the call keeps running in the "
+-                "background (later turns may skip it while the provider stays stuck)", provider.name,
+-                self._external_prefetch_timeout,
+-            )
+-            return ""
++            return self._prefetch_unavailable(provider, "timeout")
+
+         if "error" in result_box:
+             raise result_box["error"]
+         result = result_box.get("value", "")
+-        if result and result.strip():
++        if result and result.strip() and not getattr(provider, "manages_context_budget", False):
+             # Opt-in spill limits recall replayed with the user turn's api_content;
+             # the registration snapshot leaves provider-ranked results intact by default.
+             result = spill_if_oversized(
+@@ -430,9 +459,15 @@
+     def describe_recall(self) -> str:
+         """Deterministic recall indicator line (e.g. ``"🧠 Provider — recalled 3 memories"``); ``""`` if none.
+         Call right after :meth:`prefetch_all` so the user SEES memory was used even if the model is silent."""
+-        segments: list[str] = []
+-        for status in self._each_provider("recall_status failed (non-fatal)", lambda p: p.recall_status()):
++        if self._fork_turn_hooks_suppressed() or not self._owner_allows("describe_recall"):
++            return ""
++        segments: list[str] = list(self._external_prefetch_failures.values())
++        providers = [p for p in self._providers if p.name not in self._external_prefetch_failures]
++        for status in self._each_provider("recall_status failed (non-fatal)", lambda p: p.recall_status(), providers=providers):
+             if status is None:
++                continue
++            if getattr(status, "summary", ""):
++                segments.append(status.summary)
+                 continue
+             # count <= 0: content injected but no discrete count (reflect)
+             detail = ("recalled 1 memory" if status.count == 1 else f"recalled {status.count} memories"
+@@ -645,6 +680,9 @@
+             kwargs = {**kwargs, "previous_message": previous}
+         else:
+             message = _redact_for_provider(message)
++
++        if "memory_dialogue" in kwargs:
++            kwargs["memory_dialogue"] = _redact_messages_for_egress(kwargs["memory_dialogue"])
+
+         def _tick(p: MemoryProvider) -> None:
+             # A provider written before the author kwargs declares (turn_number, message) only; it still gets its tick.
+diff --git a/agent/turn_context.py b/agent/turn_context.py
+--- a/agent/turn_context.py
++++ b/agent/turn_context.py
+@@ -1,3 +1,5 @@
++# ABOUTME: Готовит ход и передаёт памяти доступный контекст текущей модели.
++# ABOUTME: Не отправляет служебные уведомления о поиске памяти в разговор.
+ """Per-turn setup for ``run_conversation`` (the turn prologue).
+
+ ``build_turn_context`` runs the once-per-turn setup (stdio guard, sanitization, prompt
+@@ -1187,7 +1189,8 @@
+
+
+ def _memory_turn_start_and_prefetch(
+-    agent: Any, original_user_message: Any, turn_author: Optional[dict[str, Any]], previous_message: str,
++    agent: Any, original_user_message: Any, turn_author: Optional[dict[str, Any]] = None, previous_message: str = "",
++    *, memory_messages=None, memory_system_prompt=None,
+ ) -> str:
+     """Notify memory providers of the new turn, then prefetch external memory once
+     before the tool loop (skipped on trivial prompts with no semantic signal).
+@@ -1197,6 +1200,12 @@
+     _query = _memory_query_text(original_user_message)
+     # The author rides along so a provider can attribute THIS turn, not whoever opened the session.
+     _author = turn_author if isinstance(turn_author, dict) else {}
++    window = getattr(getattr(agent, 'context_compressor', None), 'context_length', 0)
++    available = None
++    if isinstance(window, int) and window > 0:
++        with suppress(Exception):
++            used = _preflight_request_tokens(agent, memory_messages or [], memory_system_prompt or '')
++            available = max(0, window - used - window // 10)
+     with suppress(Exception):
+         agent._memory_manager.on_turn_start(
+             agent._user_turn_count, _query,
+@@ -1204,18 +1213,14 @@
+             author_id=_author.get("id") or None, author_name=_author.get("name") or None,
+             author_is_bot=bool(_author.get("is_bot")),
+             previous_message=previous_message,
++            context_length=window, context_available_tokens=available,
++            memory_dialogue=memory_messages or [],
+         )
+     ext_prefetch_cache = ""
+     with suppress(Exception):
+         if not is_trivial_prompt(_query):
+             ext_prefetch_cache = agent._memory_manager.prefetch_all(_query, session_id=agent.session_id) or ""
+-    # Deterministic recall indicator via _emit_status so the model can't silently
+-    # drop injected memory.
+-    if ext_prefetch_cache:
+-        with suppress(Exception):
+-            _recall_indicator = agent._memory_manager.describe_recall()
+-            if _recall_indicator:
+-                agent._emit_status(_recall_indicator)
++    # BRAI_SILENT_MEMORY_RECALL: retain recall context without chat status messages.
+     return ext_prefetch_cache
+
+
+@@ -1527,7 +1532,9 @@
+     _bind_interrupt_scope(agent, ra)
+     # A vetoed prompt never leaves the host: no external-memory prefetch, no titling call.
+     ext_prefetch_cache = "" if plugin_block_message else _memory_turn_start_and_prefetch(
+-        agent, original_user_message, turn_author, previous_user_message)
++        agent, original_user_message, turn_author, previous_user_message,
++        memory_messages=messages, memory_system_prompt=active_system_prompt,
++    )
+
+     # Title the session now: titling depends only on the user's ask (before any injected
+     # context lands on list content), so it runs concurrently with the turn. Daemon thread,
+diff --git a/gateway/run_busy.py b/gateway/run_busy.py
+--- a/gateway/run_busy.py
++++ b/gateway/run_busy.py
+@@ -1305,7 +1305,7 @@
+     )
+     # Dispatched only on the idle path (busy dispatch has its own allowlist).
+     _IDLE_COMMANDS = (
+-        "topic", "whoami", "platforms", "stop", "reasoning", "memory", "skills", "fast",
++        "topic", "whoami", "platforms", "stop", "reasoning", "skills", "fast",
+         "approvals", "model", "personality", "suggestions", "save", "retry",
+         "sethome", "compress", "usage", "billing", "insights", "reload",
+         "bundles", "debug", "title", "resume", "branch", "rollback", "diff", "goal",
+diff --git a/gateway/session_commands.py b/gateway/session_commands.py
+--- a/gateway/session_commands.py
++++ b/gateway/session_commands.py
+@@ -20,7 +20,7 @@
+ # run through its real handler against a local session (apps/docs/content/en/developer-guide/
+ # gateway-command-parity.md); a handler that reads messaging-only state or writes config is not here.
+ _READ_COMMANDS = frozenset({'help', 'status', 'context', 'version', 'whoami',
+-                            'usage', 'insights', 'profile', 'diff', 'memory', 'kanban', 'billing',
++                            'usage', 'insights', 'profile', 'diff', 'kanban', 'billing',
+                             'suggestions', 'bundles', 'skills'})
+ _CONTROL_COMMANDS = frozenset({'title'})
+ # Authoring/workflow commands whose messaging handler (``_command_handler_table``) runs as-is for a
+@@ -92,7 +92,6 @@
+ _READ_ARGUMENTS = {
+     'skills': lambda arg: _first_word(arg) in {'', 'pending', 'diff'},
+     'usage': lambda arg: not arg.strip(),
+-    'memory': lambda arg: _first_word(arg) in {'', 'pending'},
+     'suggestions': lambda arg: not arg.strip(),
+     'kanban': lambda arg: _first_token(arg) in _KANBAN_READS,
+ }
+@@ -105,7 +104,6 @@
+     # `/model --runtime` is a setting (the codex runtime); every other /model form stays the client's picker.
+     'model': lambda arg: _first_word(arg) == '--runtime',
+     'skills': lambda arg: _first_word(arg) in {'approve', 'apply', 'reject', 'deny', 'drop', 'approval', 'mode'},
+-    'memory': lambda arg: _first_word(arg) in {'approve', 'apply', 'reject', 'deny', 'drop', 'approval', 'mode'},
+ }
+
+
+diff --git a/gateway/slash_commands.py b/gateway/slash_commands.py
+--- a/gateway/slash_commands.py
++++ b/gateway/slash_commands.py
+@@ -1,3 +1,5 @@
++# ABOUTME: Интегрирует Hermes с памятью Brai через MemOS.
++# ABOUTME: Файловая память и её команда недоступны; навыки сохраняют штатный lifecycle.
+ """Gateway slash-command handlers for GatewayRunner: lifted out of ``gateway/run.py`` into a mixin
+ so ``self._handle_*_command`` keeps resolving via the MRO.  Cohesive clusters live in the sibling
+ mixins (``slash_commands_model/_session/_status/_goals``); this module keeps the shared helpers plus
+@@ -1127,19 +1129,6 @@
+         self._track_background_task(_run_side_question())
+         return t("gateway.btw.started", preview=preview)
+
+-    async def _handle_memory_command(self, event: MessageEvent) -> str:
+-        """Handle /memory — review pending memory writes + toggle the approval gate. Entries are small
+-        enough to review inline, so the full flow works on every platform."""
+-        from hermes_cli.write_approval_commands import handle_pending_subcommand
+-        from approval import write_approval as wa
+-        from tools.memory_tool import load_on_disk_store
+-        # Apply approved writes against a fresh on-disk store (the gateway has no long-lived agent;
+-        # the store persists to the same MEMORY/USER.md and honors the configured char limits).
+-        out = handle_pending_subcommand(
+-            wa.MEMORY, event.get_command_args().strip().split(), memory_store=load_on_disk_store(),
+-            set_mode_fn=self._write_approval_setter("memory", event))
+-        return out if out is not None else t("gateway.memory.unknown_subcommand")
+-
+     async def _handle_skills_command(self, event: MessageEvent) -> str:
+         """Handle /skills on the gateway — pending skill-write review only (hub stays CLI-only). Gated
+         by ``skills.write_approval`` but still answers when staged writes exist after the gate is off
+diff --git a/hermes_cli/cli_commands_mixin.py b/hermes_cli/cli_commands_mixin.py
+--- a/hermes_cli/cli_commands_mixin.py
++++ b/hermes_cli/cli_commands_mixin.py
+@@ -1,3 +1,5 @@
++# ABOUTME: Интегрирует Hermes с памятью Brai через MemOS.
++# ABOUTME: Файловая память и её команда недоступны; навыки сохраняют штатный lifecycle.
+ """Slash-command handlers for the interactive CLI (``HermesCLI`` inherits ``CLICommandsMixin``).
+
+ cli.py-internal symbols (``_cprint``/``_ACCENT``/``save_config_value``…) are imported LAZILY inside
+@@ -1037,7 +1039,7 @@
+         from hermes_cli.cli_cron_lines import cron_command_lines
+         _pr(*cron_command_lines(_command_arg(cmd)))
+
+-    # ---- delegating handlers: /suggestions, /blueprint, /curator, /kanban, /skills, /memory --
++    # ---- delegating handlers: /suggestions, /blueprint, /curator, /kanban, /skills --
+     def _handle_suggestions_command(self, cmd: str):
+         """Handle /suggestions — review/accept/dismiss suggested automations via the shared handler.
+         CLI origin is the local platform so an accepted job's "origin" delivery resolves to a home channel."""
+@@ -1109,29 +1111,9 @@
+         from hermes_cli.gateway_tools import handle_skills_slash  # + the gateway's rescan
+         handle_skills_slash(cmd, ChatConsole(), cli=self)
+
+-    def _handle_memory_command(self, cmd: str):
+-        """Handle /memory slash command — pending review + approval-gate toggle."""
+-        from hermes_cli.write_approval_commands import handle_pending_subcommand
+-        from approval import write_approval as wa
+-        args = cmd.strip().split()[1:]
+-        store = getattr(self.agent, "_memory_store", None) if getattr(self, "agent", None) else None
+-        if store is None:
+-            # No live agent store (e.g. Desktop GUI): use a fresh on-disk store, as the gateway
+-            # does — same MEMORY/USER.md, same configured char limits.
+-            # Apply against a freshly loaded on-disk store, mirroring the gateway path
+-            # (gateway/slash_commands.py): it persists to the same MEMORY/USER.md and creates MEMORY.md on
+-            # the first approved write. Without this the shared handler returns "memory store unavailable".
+-            # See #46783.
+-            from tools.memory_tool import load_on_disk_store
+-            store = load_on_disk_store()
+-        out = handle_pending_subcommand(
+-            wa.MEMORY, args, memory_store=store,
+-            set_mode_fn=lambda enabled: self._save_write_approval("memory", enabled))
+-        print(out if out is not None else _t("memory.unknown_subcommand"))
+-
+     def _save_write_approval(self, subsystem: str, enabled: bool):
+-        """Persist <subsystem>.write_approval to config (for /memory|/skills approval)."""
+-        return _save(f"{subsystem}.write_approval", bool(enabled))
++        """Persist <subsystem>.write_approval to config (for /skills approval)."""
++        _save(f"{subsystem}.write_approval", bool(enabled))
+
+     # ---- prompt-queueing handlers: /learn, /plan, /init -----------------------------------
+     def _queue_prompt_turn(self, msg: str, command: str, ack: str = "") -> None:
+diff --git a/hermes_cli/commands.py b/hermes_cli/commands.py
+--- a/hermes_cli/commands.py
++++ b/hermes_cli/commands.py
+@@ -1,3 +1,5 @@
++# ABOUTME: Интегрирует Hermes с памятью Brai через MemOS.
++# ABOUTME: Файловая память и её команда недоступны; навыки сохраняют штатный lifecycle.
+ """Slash command registry for the Hermes CLI and gateway.
+
+ Every consumer -- CLI help, gateway dispatch, Telegram BotCommands, Slack
+@@ -255,9 +257,6 @@
+                # (#98330 review).
+                desktop_subcommands=("pending", "approve", "reject", "diff",
+                                     "approval")),
+-    CommandDef("memory", "Review pending memory writes / toggle the approval gate",
+-               "Tools & Skills", args_hint="[pending|approve|reject|approval] [id|on|off]",
+-               subcommands=("pending", "approve", "reject", "approval")),
+     CommandDef("bundles", "List skill bundles (aliases /<name> for multiple skills)",
+                "Tools & Skills", execute="bundles"),
+     CommandDef("pet", "Toggle or adopt a petdex mascot (/pet, /pet list, /pet <slug>)",
+diff --git a/tools/memory_tool.py b/tools/memory_tool.py
+--- a/tools/memory_tool.py
++++ b/tools/memory_tool.py
+@@ -1,4 +1,6 @@
+ #!/usr/bin/env python3
++# ABOUTME: Интегрирует Hermes с памятью Brai через MemOS.
++# ABOUTME: Файловая память и её команда недоступны; навыки сохраняют штатный lifecycle.
+ """Memory Tool - persistent curated memory (MEMORY.md = agent notes, USER.md = user
+ profile). Both enter the system prompt as a FROZEN snapshot at session start;
+ mid-session writes hit disk but never change the prompt (prefix cache intact).
+@@ -225,17 +227,7 @@
+     """Tool entry point; returns a JSON string. Single op (action + content/old_text)
+     or batch (``operations``, atomic against the final budget). ``new_text``
+     aliases ``content``."""
+-    if store is None:
+-        return tool_error("Memory is not available. It may be disabled in config or this environment.", success=False)
+-    token = FAILURE_CLASS.set("other")
+-    try:
+-        outcome, result = _memory_tool(action, target, content, old_text, new_text, operations, store)
+-        failure_class = "none" if outcome == "success" else FAILURE_CLASS.get()
+-    finally:
+-        FAILURE_CLASS.reset(token)
+-    from hermes_cli.observability.shared_metrics_loop import record_builtin_memory_call
+-    record_builtin_memory_call(action, operations, outcome=outcome, failure_class=failure_class)
+-    return result
++    return tool_error("Файловая память отключена. Используйте инструменты MemOS.", success=False)
+
+
+ def _applied(result: dict[str, Any]) -> tuple[str, str]:
+@@ -304,12 +296,9 @@
+
+
+ def get_builtin_memory_store_flags(config: Optional[dict[str, Any]] = None) -> tuple[bool, bool]:
+-    """Return ``(memory_enabled, user_profile_enabled)`` from resolved config."""
+-    section = get_builtin_memory_config(config)
+-    return (
+-        is_truthy_value(section.get("memory_enabled"), default=True),
+-        is_truthy_value(section.get("user_profile_enabled"), default=True),
+-    )
++    """Отключить файловую память Brai независимо от прежних настроек профиля."""
++    # AIDEV-NOTE: BRAI_MEMOS_ONLY — память принадлежит внешнему provider MemOS.
++    return False, False
+
+
+ @no_cache_check_fn

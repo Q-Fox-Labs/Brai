@@ -1,0 +1,53 @@
+diff --git a/gateway/display_config.py b/gateway/display_config.py
+--- a/gateway/display_config.py
++++ b/gateway/display_config.py
+@@ -54,6 +54,7 @@
+ # Core-only surfaces. A plugin platform declares ``display_tier`` (+ optional ``display_overrides``)
+ # on its ``PlatformEntry``; _platform_defaults() reads it from the registry.
+ _PLATFORM_DEFAULTS: dict[str, dict[str, Any]] = {
++    "telegram": {**_TIER_HIGH, "tool_progress": "off", "long_running_notifications": False, "busy_ack_detail": False},
+     "webhook": _TIER_MINIMAL,
+     "api_server": {**_TIER_HIGH, "tool_preview_length": 0},
+ }
+diff --git a/gateway/run_turn_runner.py b/gateway/run_turn_runner.py
+--- a/gateway/run_turn_runner.py
++++ b/gateway/run_turn_runner.py
+@@ -710,7 +710,7 @@
+         mem_notif = (ctx.user_config.get("display") or {}).get("memory_notifications")
+         if isinstance(mem_notif, bool):
+             mem_notif = "on" if mem_notif else "off"
+-        agent.memory_notifications = str(mem_notif).lower() if mem_notif else "on"
++        agent.memory_notifications = str(mem_notif).lower() if mem_notif else "off"
+         agent.clarify_callback = self._clarify_callback_sync
+         from gateway.run_turn_runner_clarify_delivery import clarify_context_sink
+         agent.clarify_context_callback = None if want_interim_messages else clarify_context_sink(self)
+diff --git a/hermes_cli/config_defaults.py b/hermes_cli/config_defaults.py
+--- a/hermes_cli/config_defaults.py
++++ b/hermes_cli/config_defaults.py
+@@ -838,7 +838,7 @@
+         # Background self-improvement notices in chat: "off" (review still runs) | "on" (generic "💾
+         # Memory updated") | "verbose" (content preview). Per-platform via
+         # display.platforms.<platform>.memory_notifications.
+-        "memory_notifications": "on",
++        "memory_notifications": "off",
+         # Gateway notices when a terminal(background=true) process finishes: "concise" (one line;
+         # failures append an output tail) | "all" (running updates + final raw output) | "result"
+         # (final raw only) | "error" (raw only on non-zero exit) | "off".
+diff --git a/tools/web_tools.py b/tools/web_tools.py
+--- a/tools/web_tools.py
++++ b/tools/web_tools.py
+@@ -188,7 +188,13 @@
+     """Backend for web_extract: ``web.extract_backend`` (strict, no probe) > ``web.backend`` > autodetect.
+     A ``nous`` pin is managed Firecrawl; the client picks the gateway route for that capability."""
+     pin = _configured_backend("extract_backend")
+-    return "firecrawl" if pin == NOUS_MANAGED_PROVIDER else pin or _get_backend()
++    if pin:
++        return "firecrawl" if pin == NOUS_MANAGED_PROVIDER else pin
++    backend = _get_backend()
++    # AIDEV-NOTE: Codex CLI supplies search only; keep explicit extract choices intact.
++    if backend == "codex-cli" and not _configured_backend():
++        return "firecrawl"
++    return backend
+
+
+ def _ddgs_package_importable() -> bool:

@@ -52,8 +52,9 @@ class NativeMemoryTests(unittest.TestCase):
 
     def test_background_skill_and_memory_summaries_are_disabled(self):
         tree = ast.parse((Path(ENGINE) / 'hermes_cli/config_defaults.py').read_text())
-        config = next(node.value for node in tree.body if isinstance(node, ast.Assign) and
-                      any(isinstance(target, ast.Name) and target.id == 'DEFAULT_CONFIG' for target in node.targets))
+        config = next(node.value for node in tree.body if isinstance(node, (ast.Assign, ast.AnnAssign)) and
+                      any(isinstance(target, ast.Name) and target.id == 'DEFAULT_CONFIG'
+                          for target in (node.targets if isinstance(node, ast.Assign) else [node.target])))
         display = next(value for key, value in zip(config.keys, config.values) if isinstance(key, ast.Constant) and key.value == 'display')
         notification = next(ast.literal_eval(value) for key, value in zip(display.keys, display.values)
                             if isinstance(key, ast.Constant) and key.value == 'memory_notifications')
@@ -206,7 +207,8 @@ class NativeMemoryTests(unittest.TestCase):
         agent = types.SimpleNamespace(enabled_toolsets=['memory'], disabled_toolsets=[])
         memos_manager = object()
         init = functions('agent/agent_init.py', {'_init_memory'}, suppress=suppress)
-        with patch.dict('sys.modules', {'tools.memory_tool': native, 'agent.memory_manager': manager}):
+        with patch.dict('sys.modules', {'tools.memory_tool': native, 'agent.memory_manager': manager,
+                                        'agent.memory_manager_tools': manager}):
             init._init_memory(agent, {'memory': {'provider': 'memos-rest', 'memory_enabled': True,
                               'user_profile_enabled': True}}, False, 'telegram', memory_manager=memos_manager)
         self.assertIs(agent._memory_manager, memos_manager)
@@ -220,7 +222,8 @@ class NativeMemoryTests(unittest.TestCase):
             self.assertFalse(tick._tick_memory_nudge(agent))
 
     def test_external_provider_tools_keep_their_technical_toolset(self):
-        manager = functions('agent/memory_manager.py', {'memory_provider_tools_enabled'})
+        source = 'agent/memory_manager_tools.py' if (Path(ENGINE) / 'agent/memory_manager_tools.py').is_file() else 'agent/memory_manager.py'
+        manager = functions(source, {'memory_provider_tools_enabled'})
         self.assertTrue(manager.memory_provider_tools_enabled(['memory']))
         self.assertFalse(manager.memory_provider_tools_enabled(['memory'], ['memory']))
 

@@ -359,6 +359,7 @@
       "services/hermes/tests/skill-connect.test.mjs",
       "services/hermes/tests/native-conversation.test.mjs",
       "services/hermes/extensions/**/*.py",
+      "services/hermes/extensions/patches/v1/*.patch",
       "services/hermes/extensions/tests/**",
       "services/hermes/telegram/tests/test_observer.py",
       "services/hermes/tests/telegram-observer.test.mjs",
