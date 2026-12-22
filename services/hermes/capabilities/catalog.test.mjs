@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { buildCatalog } from './build.mjs';
-import { audienceFor, compileCatalog, createCatalog, publicCatalog, welcomeCatalog, validateCatalog } from './catalog.mjs';
+import { audienceFor, catalogText, compileCatalog, createCatalog, publicCatalog, welcomeCatalog, validateCatalog } from './catalog.mjs';
 import { exportActions, exportCatalog, notionClient } from './notion.mjs';
 import { activatePublished, publishOCI } from './publisher.mjs';
 import { callCapability } from './tooling.mjs';
@@ -372,5 +372,22 @@ test('channel, role, status and expiry affect use but never prevent reading', as
     assert.equal(card.available,ok);
     assert.equal(lookup.read({id:'sale'}).active,false);
     assert.equal((await lookup.search({query:'Условия'})).entries[0].active,false);
+  }
+});
+
+test('legacy signed URLs never reach any reader, even across paragraphs or inside Markdown', async () => {
+  const url='https://files.invalid/report(1).pdf?X-Amz-Signature=fake'+'x'.repeat(2000);
+  assert.equal(catalogText('[документ]('+url+')'), '[документ]([временная ссылка])');
+  const legacy = article('notice','article','Образец', {roles:['creator'],
+    text:{brief:'Сведения '+url,detail:'Подробности '+url,technical:''}});
+  const pack=await compileCatalog([legacy],{model,embed,actions:[{id:1,title:'Получить',section:'Файлы',detail:url}]});
+  assert.throws(()=> publicCatalog(pack),/CATALOG_REBUILD_REQUIRED/);
+  const call=(name,args)=>callCapability({name,args,access:{...personal,role:'guest'},read:()=>pack});
+  const result=await call('capabilities_read',{id:'notice',depth:'detail'});
+  assert.match(result.entry.text,/Подробности/);
+  const search=await call('capabilities_search',{query:'Подробности'});
+  assert.equal(search.entries.length,1);
+  for (const data of [result,search,await call('capabilities_read',{id:'1'}),welcomeCatalog(pack)]) {
+    assert.doesNotMatch(JSON.stringify(data),/Signature|fake|xxxx/);
   }
 });

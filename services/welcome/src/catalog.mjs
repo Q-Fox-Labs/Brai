@@ -23,7 +23,9 @@ export function selectWelcomeFacts(articles, query, context=[]) {
   if(input)query=input;
  }
  const tokens=[...terms(query)].filter(word=>!prompts.has(word)&&!filler.has(word));
- const ids=new Set(query.toLowerCase().match(/[a-z][a-z0-9._-]*[a-z0-9]|[0-9]+/gu)??[]);
+ const ids=new Set(query.toLowerCase().match(/[a-z][a-z0-9._-]*[a-z0-9]/gu)??[]);
+ for(const [,id] of query.matchAll(/(?:действи[еяюй]|номер|id|№|#)\s*[:№#]?\s*(\d+)\b/giu))ids.add(id);
+ if(/^\d+$/u.test(query.trim()))ids.add(query.trim());
  const matches=articles.flatMap(article=>{
   const exact=ids.has(String(article.id))||query.trim().toLowerCase()===article.title.toLowerCase();
   if(exact)return [{article,paragraph:article.detail||article.brief,score:Infinity}];
@@ -61,7 +63,12 @@ function description(row){
 
 /** Все заголовки доступны без совпадений. Полные тексты подбираются отдельно. */
 export function welcomeContext(articles, query, context, actions=[]) {
- const records=articles.map(description);
+ // В снимках прежней версии могли сохраниться временные подписи вложений Notion.
+ const records=articles.map(row=>{
+  if(row.kind)return description(row);
+  const clean=value=>value?.replace(/https?:\/\/[^\s<>"]*[?&](?:x-amz-|x-goog-|signature=|access_token=)[^\s<>"]*/giu,'[временная ссылка]');
+  return description({id:row.id,title:clean(row.title),brief:clean(row.brief),detail:clean(row.detail)});
+ });
  const overview=records.map(({id,kind,title,brief,status,minimumAccess,requires,start,end})=>({
   ...(kind?{id,kind,status,minimumAccess,requires,start,end}:{}),
   title,summary:brief.trim().split(/\r?\n/,1)[0].slice(0,450)

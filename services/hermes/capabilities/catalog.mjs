@@ -173,11 +173,11 @@ export async function compileCatalog(records, { model, embed, previous, actions 
 }
 
 // Ссылка на файл из Notion может включать временную подпись и сеансовый токен.
-const signedUrl = /https?:\/\/[^\s)<>]*[?&](?:x-amz-|x-goog-|signature=|access_token=)[^\s)<>]*/giu;
+const signedUrl = /https?:\/\/[^\s<>"\\]*[?&](?:x-amz-|x-goog-|signature=|access_token=)[^\s<>"\\]*/giu;
 
 /** Удаляет временные учётные данные до индексации, включая повторную сборку из кеша. */
 export function catalogText(value) {
-  return value.replace(signedUrl, '[временная ссылка]');
+  return value.replace(signedUrl, url => '[временная ссылка]' + (url.endsWith(')') ? ')' : ''));
 }
 
 /** Общая копия содержит всю опубликованную справку. Старые подписанные ссылки требуют пересборки. */
@@ -201,6 +201,14 @@ export function publicCatalog(catalog) {
   return catalog;
 }
 
+// Старые пакеты содержат временные ссылки. Чистим до разбиения, иначе конец
+// длинной подписи может остаться в отдельном фрагменте без начала URL.
+function safeRows(rows) {
+  const raw = JSON.stringify(rows);
+  const safe = catalogText(raw);
+  return safe === raw ? rows : JSON.parse(safe);
+}
+
 const executable = entry => ['capability', 'scenario'].includes(entry.kind);
 
 function executionLevel(entry) {
@@ -211,7 +219,7 @@ function executionLevel(entry) {
 
 /** Отдаёт Welcome справочные поля без векторов и конфигурации установки. */
 export function welcomeCatalog(catalog) {
-  const articles = catalog.records.map(entry => ({
+  const articles = safeRows(catalog.records).map(entry => ({
     id: entry.id, kind: entry.kind, status: entry.status, title: entry.title,
     brief: entry.text.brief || entry.title,
     detail: [entry.text.detail, entry.text.technical].filter(Boolean).join('\n\n'),
@@ -220,7 +228,7 @@ export function welcomeCatalog(catalog) {
     related: entry.related,
     ...(entry.kind === 'offer' ? { condition: entry.condition, start: entry.start, end: entry.end } : {}),
   }));
-  const actions = (catalog.actions ?? []).map(({id, section, title, detail}) => ({id, section, title, detail}));
+  const actions = safeRows(catalog.actions ?? []).map(({id, section, title, detail}) => ({id, section, title, detail}));
   return {revision: catalog.revision, articles, actions};
 }
 
@@ -254,8 +262,11 @@ function similarity(left, right) {
 
 /** Создаёт читателя пакета. Контекст доступа передаёт сервер, параметры поиска задаёт агент. */
 export function createCatalog(catalog, access, embed) {
-  const entries = validateCatalog(catalog);
-  const actions = catalog.actions ?? [];
+  const verified = validateCatalog(catalog);
+  const records = safeRows(catalog.records);
+  const entries = records === catalog.records ? verified : recordMap(records);
+  const searchable = records === catalog.records ? catalog.index : fragments(records);
+  const actions = safeRows(catalog.actions ?? []);
   // Уровень ограничивает только выполнение. Справочник не выдаёт полномочий.
   const available = entry => entry.status === 'current' && (entry.kind === 'component'
     ? access.components.has(entry.id)
@@ -301,9 +312,9 @@ export function createCatalog(catalog, access, embed) {
       if (!nonempty(query) || !Number.isSafeInteger(limit) || limit < 1) throw new Error('CATALOG_QUERY_INVALID');
       const tokens = words(query);
       if (!tokens.size) return { mode: 'text', entries: [] };
-      const index = catalog.index.filter(item => entries.get(item.id).status === status);
+      const index = searchable.filter(item => entries.get(item.id).status === status);
       let vector;
-      if (index.length && embed) {
+      if (index.length && embed && searchable === catalog.index) {
         try { vector = await embed(query, 'query'); }
         catch { /* Полнотекстовая выдача сохраняется при отказе Local AI. */ }
       }

@@ -73,3 +73,10 @@ test('all cards and planning actions are readable without credentials, including
  assert.equal(facts.actionDetails[0].excerpt,'Получить протокол');
  assert.equal(welcomeContext(cards,'Объясни давай',[{input:'действие 7'}],actions).actionDetails[0].id,7);
 });
+
+test('old Welcome snapshots omit temporary signatures in both overview and details',()=>{
+ const url='https://files.invalid/report(1).pdf?X-Amz-Signature=fixture';
+ const facts=welcomeContext([{id:'old',title:'Документ',brief:url,detail:'Документ '+url}],'Документ');
+ assert.equal(facts.details[0].id,'old');
+ assert.doesNotMatch(JSON.stringify(facts),/Signature|fixture/);
+});
