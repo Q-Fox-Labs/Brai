@@ -9739,6 +9739,22 @@ diff --git a/plugins/platforms/telegram/adapter.py b/plugins/platforms/telegram/
              switch_failed = True
          await self._edit_result_text(query, result_text)
          await answer_callback(query, _toast("platform.telegram.picker.switch_failed" if switch_failed else "platform.telegram.picker.switched"))
+@@ -4710,13 +4710,13 @@
+             return
+         entry = self._GT_VERB_DISPATCH.get(verb)
+         if not entry:
+-            await answer_callback(query, _toast("platform.telegram.gmail_triage.unknown_verb", verb=verb))
++            await answer_callback(query, "Это действие с письмом недоступно.")
+             return
+         script_name, extra_args, success_key, is_state_verb = entry
+         from hermes_constants import get_hermes_home
+         script_path = get_hermes_home() / "scripts" / "gmail-triage" / script_name
+         if not script_path.exists():
+-            await answer_callback(query, _toast("platform.telegram.gmail_triage.script_missing", script=script_name))
++            await answer_callback(query, "Обработка почты недоступна. Обратитесь к администратору.")
+             logger.error("[%s] gmail-triage script missing: %s", self.name, script_path)
+             return
+         success = False
 @@ -4733,15 +4733,14 @@
                  logger.info("[%s] gmail-triage callback ok: verb=%s arg=%s", self.name, verb, arg)
              else:

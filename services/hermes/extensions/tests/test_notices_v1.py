@@ -181,3 +181,16 @@ class AdmissionNoticeTests(unittest.IsolatedAsyncioTestCase):
         event = SimpleNamespace(source=None, text='')
         await adapter._surface_media_cache_failure(message, event, 'photo', TimeoutError('gateway.log'))
         self.assert_user_notice(message.reply_text.call_args.args[0])
+
+    async def test_mail_callback_does_not_reveal_missing_script_or_verb(self):
+        from unittest.mock import AsyncMock, Mock, patch
+        from plugins.platforms.telegram import adapter as telegram
+        adapter = object.__new__(telegram.TelegramAdapter)
+        adapter.platform = telegram.Platform.TELEGRAM
+        adapter._callback_authorized = AsyncMock(return_value=True)
+        with patch.object(telegram, 'answer_callback', AsyncMock()) as answer, \
+                patch('hermes_constants.get_hermes_home', return_value=Path(self.enterContext(tempfile.TemporaryDirectory()))), \
+                self.assertLogs(telegram.logger, 'ERROR'):
+            for verb in ('vip', 'unknown'):
+                await adapter._handle_gmail_triage_callback(Mock(), f'gt:{verb}:test', {})
+                self.assert_user_notice(answer.call_args.args[1])
