@@ -138,3 +138,46 @@ class AdmissionNoticeTests(unittest.IsolatedAsyncioTestCase):
         reply = adapter.send.call_args.args[1]
         self.assertIn('запись', reply)
         self.assert_user_notice(reply)
+
+    async def test_reference_refusal_keeps_telegram_topic_and_anchor(self):
+        from unittest.mock import AsyncMock, Mock, patch
+        from gateway.config import Platform
+        from gateway.run_inbound import GatewayInboundMixin
+        from gateway.session_context_refs import authored_reference_context
+        runner = Mock()
+        runner._expand_inbound_context_references = GatewayInboundMixin._expand_inbound_context_references.__get__(runner)
+        adapter = runner._delivery_adapter_for.return_value
+        adapter.send = AsyncMock()
+        source = SimpleNamespace(platform=Platform.TELEGRAM, chat_id='42', thread_id='7', chat_type='dm')
+        event = SimpleNamespace(message_id='71', text='@file:пример')
+        with patch('gateway.session_context_refs.inbound_references', return_value=('', 'raw refusal')), \
+                patch('gateway.bot_peer_notices.automatic_notices_allowed', return_value=True):
+            self.assertIsNone(await authored_reference_context(runner, event, source, 'session', event.text))
+        adapter.send.assert_awaited_once()
+        self.assert_user_notice(adapter.send.call_args.args[1])
+        self.assertEqual(adapter.send.call_args.kwargs['reply_to'], '71')
+        self.assertEqual(adapter.send.call_args.kwargs['metadata']['thread_id'], '7')
+
+    async def test_picker_and_download_errors_hide_exceptions(self):
+        from contextlib import nullcontext
+        from unittest.mock import AsyncMock, Mock, patch
+        from plugins.platforms.telegram import adapter as telegram
+        adapter = object.__new__(telegram.TelegramAdapter)
+        callback = AsyncMock(side_effect=TimeoutError('gateway.log'))
+        adapter._choice_picker_state = {'42': {'choices': [{'value': 'value'}], 'on_choice_selected': callback}}
+        adapter._model_picker_state = {}
+        adapter._edit_result_text = AsyncMock()
+        query = Mock()
+        with patch.object(telegram, 'answer_callback', AsyncMock()), self.assertLogs(telegram.logger, 'ERROR'):
+            await adapter._handle_choice_picker_callback(query, 'cp:0', '42')
+            await adapter._picker_switch(query, '42', 'model', 'provider', callback)
+        self.assertEqual(adapter._edit_result_text.await_count, 2)
+        for call in adapter._edit_result_text.await_args_list:
+            self.assert_user_notice(call.args[1])
+        adapter._media_delivery_scope = lambda source: nullcontext()
+        adapter.warning_text = lambda text: text
+        adapter._accept_update = Mock()
+        message = AsyncMock()
+        event = SimpleNamespace(source=None, text='')
+        await adapter._surface_media_cache_failure(message, event, 'photo', TimeoutError('gateway.log'))
+        self.assert_user_notice(message.reply_text.call_args.args[0])
