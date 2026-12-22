@@ -107,6 +107,13 @@ def make_adapter(config, platform, peer, publish_file):
                 event.source._brai_replied_artifacts = getattr(source, '_brai_replied_artifacts', None)
             return result
 
+        def _shared_runtime_owns_input(self, event):
+            # У принятого Brai сообщения и в занятой теме должен остаться исходный event.
+            if (getattr(self, '_brai_delivery_journal', None) is not None
+                    and getattr(event, '_brai_identity_input_id', None) is not None):
+                return False
+            return super()._shared_runtime_owns_input(event)
+
         async def _process_message_background(self, event, session_key):
             """Следующий queued input несёт собственную квитанцию, а не контекст старой task."""
             external = not getattr(event, 'internal', False)
