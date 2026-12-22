@@ -1,5 +1,5 @@
-// ABOUTME: Читает статьи, опубликованные для Welcome, из принятого локального каталога.
-// ABOUTME: Модель получает подходящие отрывки без закрытых карточек и данных установки.
+// ABOUTME: Даёт Welcome обзор опубликованной справки и перечень действий.
+// ABOUTME: Подбирает подробности к вопросу, не предоставляя инструментов исполнения.
 import {constants} from 'node:fs';
 import {lstat,open} from 'node:fs/promises';
 import {dirname,isAbsolute,join,normalize} from 'node:path';
@@ -23,17 +23,22 @@ export function selectWelcomeFacts(articles, query, context=[]) {
   if(input)query=input;
  }
  const tokens=[...terms(query)].filter(word=>!prompts.has(word)&&!filler.has(word));
+ const ids=new Set(query.toLowerCase().match(/[a-z][a-z0-9._-]*[a-z0-9]|[0-9]+/gu)??[]);
  const matches=articles.flatMap(article=>{
+  const exact=ids.has(String(article.id))||query.trim().toLowerCase()===article.title.toLowerCase();
+  if(exact)return [{article,paragraph:article.detail||article.brief,score:Infinity}];
   const label=terms(article.title+' '+article.brief);
   return (article.detail||article.brief).split(/\n\s*\n/u).filter(Boolean).map(paragraph=>{
    const words=terms(paragraph);
    const score=tokens.reduce((total,word)=>total+2*Number(label.has(word))+Number(words.has(word)),0);
-   return {id:article.id,title:article.title,summary:article.brief,paragraph,score};
+   return {article,paragraph,score};
   });
  }).filter(match=>match.score>0).sort((a,b)=>b.score-a.score);
  const selected=new Map();
- for(const {id,title,summary,paragraph} of matches){
-  if(!selected.has(id))selected.set(id,{title,summary:summary.slice(0,450),excerpt:paragraph.slice(0,950)});
+ for(const {article,paragraph} of matches){
+  const {id,title,brief,detail,...facts}=article;
+  if(!selected.has(id))selected.set(id,{...facts,id,title,summary:brief.slice(0,450),
+   excerpt:article.kind ? detail||brief : paragraph.slice(0,950)});
   if(selected.size===2)break;
  }
  return [...selected.values()];
@@ -48,10 +53,29 @@ async function readPublic(path) {
  }finally{await file.close();}
 }
 
-/** Даёт модели обзор всей открытой справки даже при отсутствии точных совпадений. */
-export function welcomeContext(articles, query, context) {
- const overview=articles.map(({title,brief})=>({title,summary:brief.trim().split(/\r?\n/,1)[0].slice(0,450)}));
- return {overview,details:selectWelcomeFacts(articles,query,context)};
+// Передаём только поля контракта. Команды и права задаёт сам Welcome.
+function description(row){
+ const {id,kind,title,status,minimumAccess,brief,detail,requires,optional,channels,tools,related,condition,start,end}=row;
+ return {id,kind,title,status,minimumAccess,brief,detail,requires,optional,channels,tools,related,condition,start,end};
+}
+
+/** Все заголовки доступны без совпадений. Полные тексты подбираются отдельно. */
+export function welcomeContext(articles, query, context, actions=[]) {
+ const records=articles.map(description);
+ const overview=records.map(({id,kind,title,brief,status,minimumAccess,requires,start,end})=>({
+  ...(kind?{id,kind,status,minimumAccess,requires,start,end}:{}),
+  title,summary:brief.trim().split(/\r?\n/,1)[0].slice(0,450)
+ }));
+ const sections=new Map();
+ const steps=actions.map(({id,title,section,detail})=>{
+  if(!sections.has(section))sections.set(section,[]);
+  sections.get(section).push(id+' '+title);
+  return {id,kind:'action',title,brief:section,detail};
+ });
+ const details=selectWelcomeFacts(records,query,context);
+ if(!steps.length)return {overview,details};
+ const actionIndex=[...sections].map(([name,lines])=>'['+name+']\n'+lines.join('\n')).join('\n\n');
+ return {overview,details,actionIndex,actionDetails:selectWelcomeFacts(steps,query,context)};
 }
 
 /** Загружает единую версию публичных статей. При ошибке остаётся встроенная справка. */
@@ -66,9 +90,9 @@ export async function welcomeKnowledge(root, query, context=[]) {
   }
   const pointer=await readPublic(join(root,'current.json'));
   if(!/^welcome-[0-9a-f]{64}\.json$/.test(pointer.welcomeFile))return empty;
-  const {articles}=await readPublic(join(root,pointer.welcomeFile));
+  const {articles,actions}=await readPublic(join(root,pointer.welcomeFile));
   if(!Array.isArray(articles))return empty;
-  return welcomeContext(articles,query,context);
+  return welcomeContext(articles,query,context,actions);
  }catch{return empty;}
 }
 

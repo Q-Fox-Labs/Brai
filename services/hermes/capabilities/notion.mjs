@@ -2,7 +2,7 @@
 // ABOUTME: Уровень доступа и связи проверяются до включения записи в каталог.
 import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { audienceFor } from './catalog.mjs';
+import { audienceFor, catalogText } from './catalog.mjs';
 
 const sourceKinds = ['component', 'capability', 'scenario', 'article', 'offer'];
 const roles = { Гость: 'guest', Пользователь: 'user', Администратор: 'admin', Создатель: 'creator' };
@@ -24,7 +24,7 @@ function property(page, name, type) {
 }
 
 function rich(page, name, type = 'rich_text') {
-  return property(page, name, type)[type].map(part => part.plain_text).join('').trim();
+  return catalogText(property(page, name, type)[type].map(part => part.plain_text).join('').trim());
 }
 
 function choices(page, name, values) {
@@ -36,7 +36,7 @@ function choices(page, name, values) {
 
 function publicText(markdown) {
   // AIDEV-NOTE: При выгрузке навигацию между закрытыми страницами заменяют связи по ID.
-  return markdown.replace(/<mention\b[^>]*>([^<]*)<\/mention>/gu, '$1')
+  return catalogText(markdown).replace(/<mention\b[^>]*>([^<]*)<\/mention>/gu, '$1')
     .replace(/<mention\b[^>]*\/?>/gu, '')
     .replace(/\[([^\]]+)\]\(https:\/\/(?:[^./]+\.)*notion\.(?:so|com)\/[^)]+\)/giu, '$1')
     .replace(/https:\/\/(?:[^./]+\.)*notion\.(?:so|com)\/[^\s)>]+/giu, '').trim();
@@ -61,48 +61,28 @@ function descriptions(markdown, kind) {
 }
 
 function applyAudience(record, page) {
-  if (record.kind === 'technical') {
-    Object.assign(record, { minimumAccess: 'creator' }, audienceFor('creator'));
-    return;
-  }
+  if (!['capability', 'scenario'].includes(record.kind)) return;
   const selected = page.properties?.['Минимальный уровень доступа'];
   if (selected !== undefined) {
     const option = property(page, 'Минимальный уровень доступа', 'select').select;
-    if (option === null) return false;
+    if (option === null) return;
     if (!Object.hasOwn(levels, option?.name)) throw new Error('NOTION_OPTION_UNKNOWN');
     Object.assign(record, { minimumAccess: levels[option.name] }, audienceFor(levels[option.name]));
     return;
   }
+  if (!page.properties?.Роли && !page.properties?.Режимы) return;
   record.roles = choices(page, 'Роли', roles);
   record.modes = choices(page, 'Режимы', modes);
   if (!record.modes.length || (record.modes.includes('personal') && !record.roles.length)
     || (record.modes.includes('welcome') && record.kind !== 'article')) throw new Error('NOTION_AUDIENCE_INVALID');
 }
 
-/** Убирает старые технические секции из пользовательского текста. */
-export function userMarkdown(markdown) {
-  let technical;
-  const lines = [];
-  for (const line of markdown.split('\n')) {
-    const indent = line.match(/^[\t ]*/u)[0].replaceAll('\t', '    ').length;
-    const heading = line.trimStart().match(/^(#{1,6})\s+(.+?)\s*$/u);
-    const level = heading?.[1].length;
-    if (technical && line.trim() && (indent < technical.indent
-      || (indent === technical.indent && level <= technical.level))) technical = undefined;
-    if (heading && headingTitle(heading[2]) === 'Технические подробности') {
-      technical ??= { indent, level };
-    }
-    if (!technical) lines.push(line);
-  }
-  return lines.join('\n').trim();
-}
-
 function recordText(markdown, record, page) {
-  const clean = record.kind === 'technical' ? markdown : userMarkdown(markdown);
+  const clean = markdown;
   const text = descriptions(clean, record.kind);
   const brief = page.properties?.['Коротко'] === undefined ? '' : rich(page, 'Коротко');
   if (record.kind === 'technical') return { ...text, brief: brief || text.brief, detail: clean || brief };
-  if (record.kind === 'capability' && record.minimumAccess !== undefined) {
+  if (record.kind === 'capability' && (record.minimumAccess !== undefined || !record.modes.length)) {
     return { brief: brief || text.brief || descriptions(clean, 'article').brief, detail: clean || brief, technical: '' };
   }
   return brief ? { ...text, brief } : text;
@@ -137,7 +117,7 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
     const record = { id, kind, title, status: 'current', roles: [], modes: [],
       channels: [], tools: [], requires: [], optional: [], related: [], text: { brief: '', detail: '', technical: '' } };
     if (kind !== 'component') {
-      if (applyAudience(record, page) === false) continue;
+      applyAudience(record, page);
       const saved = cache.get(page.id);
       const unchanged = saved && saved.edited === page.last_edited_time && !changed.has(page.id);
       verify = !unchanged || Object.values(page.properties).some(field => field.type === 'relation' && field.has_more);
@@ -242,7 +222,7 @@ export async function exportActions(notion, source, { cache = new Map(), changed
     const unchanged = saved && saved.edited === edited && !changed.has(pageId);
     const markdown = unchanged ? saved.markdown : await notion.markdown(pageId);
     if (!unchanged) updates.set(pageId, { edited, markdown });
-    const clean = publicText(userMarkdown(markdown));
+    const clean = publicText(markdown);
     const firstLine = clean.split('\n', 1)[0];
     const detail = headingTitle(firstLine.match(/^#{1,6}\s+(.+)$/u)?.[1]) === title
       ? clean.slice(firstLine.length).trimStart() : clean;

@@ -57,3 +57,19 @@ test('only an explicit request to elaborate inherits the subject, including afte
   assert.deepEqual(welcomeContext(publicArticles,text,context).details,[]);
  }
 });
+
+test('all cards and planning actions are readable without credentials, including by ID',()=>{
+ const cards=[{id:'audio.transcribe',kind:'capability',minimumAccess:'admin',title:'Аудио',status:'current',
+  brief:'Распознать',detail:'Подробный текст',requires:['audio']},
+  {id:'audio.doc',kind:'technical',title:'Техническая справка',brief:'Пример',status:'idea',
+   detail:'первый абзац'+' '.repeat(1000)+'маркер',internal:'hidden'}];
+ const actions=[{id:7,section:'Аудио',title:'Разобрать запись',detail:'Получить протокол'}];
+ const facts=welcomeContext(cards,'Покажи audio.doc и действие 7',[],actions);
+ assert.equal(facts.overview[0].minimumAccess,'admin');
+ assert.equal(facts.details[0].status,'idea');
+ assert.match(facts.details[0].excerpt,/маркер/);
+ assert.doesNotMatch(JSON.stringify(facts),/hidden/);
+ assert.match(facts.actionIndex,/7 Разобрать запись/);
+ assert.equal(facts.actionDetails[0].excerpt,'Получить протокол');
+ assert.equal(welcomeContext(cards,'Объясни давай',[{input:'действие 7'}],actions).actionDetails[0].id,7);
+});

@@ -142,9 +142,9 @@ test('broker discovers the installed catalog and looks it up with the current Au
  try {
   const value = await privateCall(runtime, 'tools.list', { uid: 1001 });
   assert.deepEqual(value.tools.map(tool => tool.name), ['capabilities_search', 'capabilities_list', 'capabilities_read']);
-  for (const [uid, role] of [['1001', 'guest'], ['1002', 'admin']]) {
+  for (const uid of ['1001','1002']) {
    const result = await privateCall(runtime, 'tools.call', { uid: Number(uid), name: 'capabilities_list', args: {} });
-   assert.deepEqual(result.entries.map(entry => entry.id), [role]);
+   assert.deepEqual(result.entries.map(entry => entry.id), ['admin','guest']);
   }
   const actions = await privateCall(runtime, 'tools.call', { uid: 1001, name: 'capabilities_list', args: { kind: 'action' } });
   assert.equal(actions.index, '[Данные]\n987 Синхронизировать копии');
@@ -153,7 +153,7 @@ test('broker discovers the installed catalog and looks it up with the current Au
   for (const args of [{ id: 'admin' }, { id: 'admin', role: 'admin' }]) {
    const input = { uid: 1001, name: 'capabilities_read', args };
    if (args.role) await assert.rejects(privateCall(runtime, 'tools.call', input), /INVALID_ARGUMENT/);
-   else assert.equal((await privateCall(runtime, 'tools.call', input)).entry, null);
+   else assert.equal((await privateCall(runtime, 'tools.call', input)).entry.id, 'admin');
   }
  } finally { await adapters.close(); }
 });

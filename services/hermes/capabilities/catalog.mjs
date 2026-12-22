@@ -71,7 +71,6 @@ export function audienceFor(minimumAccess) {
 }
 
 function audienceMatches(entry) {
-  if (entry.kind === 'technical' && entry.minimumAccess !== 'creator') return false;
   if (entry.minimumAccess === undefined) return true;
   if (entry.kind === 'component' || !accessLevels.includes(entry.minimumAccess)) return false;
   const audience = audienceFor(entry.minimumAccess);
@@ -174,25 +173,43 @@ export async function compileCatalog(records, { model, embed, previous, actions 
     revision: catalogRevision(model, records, index, actions) };
 }
 
-/** Ограничивает физическую копию для общего процесса Hermes публично доступными сведениями. */
+// Ссылка на файл из Notion может включать временную подпись и сеансовый токен.
+const signedUrl = /https?:\/\/[^\s)<>]*[?&](?:x-amz-|x-goog-|signature=|access_token=)[^\s)<>]*/giu;
+
+/** Удаляет временные учётные данные до индексации, включая повторную сборку из кеша. */
+export function catalogText(value) {
+  return value.replace(signedUrl, '[временная ссылка]');
+}
+
+/** Общая копия содержит всю опубликованную справку. Старые подписанные ссылки требуют пересборки. */
 export function publicCatalog(catalog) {
-  const entries = validateCatalog(catalog);
-  function visible(entry) {
-    return entry.kind === 'component' || (entry.kind !== 'technical' && entry.roles.includes('guest') && entry.modes.includes('personal')
-      && entry.requires.every(id => visible(entries.get(id))));
-  }
-  const selected = catalog.records.filter(entry => entry.kind !== 'component' && visible(entry));
-  const ids = new Set(selected.flatMap(entry => [entry.id, ...(entry.kind === 'capability' ? [...entry.requires, ...entry.optional] : [])]));
-  const records = catalog.records.filter(entry => ids.has(entry.id)).map(entry => ({ ...entry,
-    text: { ...entry.text, technical: '' },
-    optional: entry.optional.filter(id => ids.has(id)), related: entry.related.filter(id => ids.has(id)) }))
-    .filter(entry => entry.kind !== 'offer' || entry.related.length);
-  const found = new Set(records.map(entry => entry.id));
-  const index = catalog.index.filter(fragment => found.has(fragment.id) && fragment.depth !== 'technical');
-  const scoped = { ...catalog, records, index, revision: catalogRevision(catalog.model, records, index) };
-  delete scoped.actions;
-  validateCatalog(scoped);
-  return scoped;
+  validateCatalog(catalog);
+  const serialized = JSON.stringify(catalog);
+  if (catalogText(serialized) !== serialized) throw new Error('CATALOG_REBUILD_REQUIRED');
+  return catalog;
+}
+
+const executable = entry => ['capability', 'scenario'].includes(entry.kind);
+
+function executionLevel(entry) {
+  if (entry.minimumAccess) return entry.minimumAccess;
+  if (entry.modes.includes('welcome')) return 'welcome';
+  return accessLevels.find(role => entry.roles.includes(role)) ?? null;
+}
+
+/** Отдаёт Welcome справочные поля без векторов и конфигурации установки. */
+export function welcomeCatalog(catalog) {
+  const articles = catalog.records.map(entry => ({
+    id: entry.id, kind: entry.kind, status: entry.status, title: entry.title,
+    brief: entry.text.brief || entry.title,
+    detail: [entry.text.detail, entry.text.technical].filter(Boolean).join('\n\n'),
+    ...(executable(entry) ? { minimumAccess: executionLevel(entry), requires: entry.requires,
+      optional: entry.optional, channels: entry.channels, tools: entry.tools } : {}),
+    related: entry.related,
+    ...(entry.kind === 'offer' ? { condition: entry.condition, start: entry.start, end: entry.end } : {}),
+  }));
+  const actions = (catalog.actions ?? []).map(({id, section, title, detail}) => ({id, section, title, detail}));
+  return {revision: catalog.revision, articles, actions};
 }
 
 const commonWords = new Set(('а без в во да для до за и из или их к ко как кто ли на над не но о об от по под при с со у через что ' +
@@ -226,26 +243,21 @@ function similarity(left, right) {
 /** Создаёт читателя пакета. Контекст доступа передаёт сервер, параметры поиска задаёт агент. */
 export function createCatalog(catalog, access, embed) {
   const entries = validateCatalog(catalog);
-  const technicalAccess = access.mode === 'personal' && access.role === 'creator';
-  const actions = access.mode === 'personal' && roles.has(access.role) ? catalog.actions ?? [] : [];
-  const visibility = entry => modes.has(access.mode) && entry.modes.includes(access.mode)
-    && (entry.kind !== 'technical' || technicalAccess)
-    && (access.mode === 'welcome' ? (entry.kind === 'article' || entry.minimumAccess === 'welcome')
-      && (!entry.roles.length || entry.roles.includes('guest'))
-      : roles.has(access.role) && entry.roles.includes(access.role))
-    && (!entry.channels.length || entry.channels.includes(access.channel));
+  const actions = catalog.actions ?? [];
+  // Уровень ограничивает только выполнение. Справочник не выдаёт полномочий.
   const available = entry => entry.status === 'current' && (entry.kind === 'component'
     ? access.components.has(entry.id)
-    : visibility(entry) && entry.tools.every(name => access.tools.has(name))
+    : executable(entry) && entry.modes.includes(access.mode)
+      && (access.mode === 'welcome' || entry.roles.includes(access.role))
+      && (!entry.channels.length || entry.channels.includes(access.channel))
+      && entry.tools.every(name => access.tools.has(name))
       && entry.requires.every(id => available(entries.get(id))));
-  const permitted = (entry, status) => entry && entry.status === status && visibility(entry)
-    && (status !== 'current' || available(entry)) && (entry.kind !== 'offer' || offerActive(entry, access.now));
   const describe = entry => ({ id: entry.id, kind: entry.kind, title: entry.title, status: entry.status,
     summary: entry.text.brief, ...(entry.section ? { section: entry.section } : {}),
-    ...(entry.kind === 'offer' ? { condition: entry.condition } : {}),
-    ...((entry.kind === 'capability' || entry.kind === 'scenario') ? {
-      options: entry.optional.filter(id => available(entries.get(id))),
-    } : {}) });
+    ...(entry.kind === 'offer' ? { condition: entry.condition, active: offerActive(entry, access.now),
+      start: entry.start, end: entry.end } : {}),
+    ...(executable(entry) ? { minimumAccess: executionLevel(entry), available: available(entry),
+      channels: entry.channels, tools: entry.tools, options: entry.optional } : {}) });
   return {
     actionIndex(section) {
       const groups = new Map();
@@ -262,24 +274,22 @@ export function createCatalog(catalog, access, embed) {
       return action ? { ...action, detail: depth === 'brief' ? '' : action.detail } : null;
     },
     list({ status = 'current', kind, section } = {}) {
-      return [...entries.values()].filter(entry => permitted(entry, status) && (!kind || entry.kind === kind)
+      return [...entries.values()].filter(entry => entry.status === status && (!kind || entry.kind === kind)
         && (!section || entry.section === section)).map(describe);
     },
-    read({ id, depth, status = 'current' }) {
+    read({ id, depth, status }) {
       const entry = entries.get(id);
       const requested = entry?.kind === 'technical' && (depth === undefined || depth === 'technical') ? 'detail' : depth ?? 'brief';
-      if (!depths.includes(requested) || (requested === 'technical' && !technicalAccess) || !permitted(entry, status)) return null;
+      if (!entry || !depths.includes(requested) || (status && entry.status !== status)) return null;
       return { ...describe(entry), text: entry.text[requested],
-        requires: entry.requires.filter(id => available(entries.get(id))),
-        related: entry.related.filter(id => permitted(entries.get(id), entries.get(id).status)),
+        requires: entry.requires, related: entry.related,
       };
     },
     async search({ query, status = 'current', limit = 4 }) {
       if (!nonempty(query) || !Number.isSafeInteger(limit) || limit < 1) throw new Error('CATALOG_QUERY_INVALID');
       const tokens = words(query);
       if (!tokens.size) return { mode: 'text', entries: [] };
-      const index = catalog.index.filter(item => (item.depth !== 'technical' || technicalAccess)
-        && permitted(entries.get(item.id), status));
+      const index = catalog.index.filter(item => entries.get(item.id).status === status);
       let vector;
       if (index.length && embed) {
         try { vector = await embed(query, 'query'); }
@@ -313,6 +323,10 @@ function offerActive(entry, now) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]) && process.argv[2] === '--public') {
-  try { process.stdout.write(JSON.stringify(publicCatalog(JSON.parse(await readFile(process.argv[3], 'utf8'))))); }
+  try {
+    const catalog = publicCatalog(JSON.parse(await readFile(process.argv[3], 'utf8')));
+    process.stdout.write(JSON.stringify(process.argv[4] === '--with-welcome'
+      ? {catalog, welcome: welcomeCatalog(catalog)} : catalog));
+  }
   catch { process.stderr.write('CATALOG_INDEX_INVALID\n'); process.exitCode = 1; }
 }

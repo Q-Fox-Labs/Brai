@@ -13,8 +13,8 @@ const invalid = () => Object.assign(new Error('INVALID_ARGUMENT'), { code: 'INVA
 const names = {
   capabilities_search: ['Найди возможности Brai по смыслу задачи и по словам. Для новой задачи передай цель с нужными уточнениями.', { query: text, status }, ['query']],
   capabilities_list: ['Для новой задачи получи компактный список удалённых действий с kind=action. Он подсказывает способы и не подтверждает их наличие в Brai. Для текущих возможностей используй kind=capability.',
-    { kind: { type: 'string', enum: ['action', 'capability', 'scenario', 'article', 'offer', 'technical'] }, section: text, status }, []],
-  capabilities_read: ['Прочти подробности удалённого действия по числовому ID или карточку возможности по её ID. Для полной инструкции возможности выбери detail. Технические документы доступны только создателю.', { id: text, depth, status }, ['id']],
+    { kind: { type: 'string', enum: ['component', 'action', 'capability', 'scenario', 'article', 'offer', 'technical'] }, section: text, status }, []],
+  capabilities_read: ['Прочти подробности удалённого действия по числовому ID или карточку возможности по её ID. Для полной инструкции возможности выбери detail. Технические документы открыты всем. minimumAccess и available относятся к выполнению.', { id: text, depth, status }, ['id']],
 };
 
 /** Возвращает контракт каталога для штатного MCP discovery. */
@@ -71,6 +71,7 @@ export async function callCapability({ name, args, access, read, request, ownerI
   }
   if (name === 'capabilities_search') return { revision: pack.revision, ...await catalog.search(args) };
   if (name === 'capabilities_read') return { revision: pack.revision, entry: catalog.read(args) };
-  const entries = catalog.list(args).map(({ id, kind, title, status, section }) => ({ id, kind, title, status, section }));
+  const entries = catalog.list(args).map(({ id, kind, title, status, section, minimumAccess, available, active }) =>
+    ({ id, kind, title, status, section, minimumAccess, available, active }));
   return { revision: pack.revision, entries };
 }

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { buildCatalog } from './build.mjs';
-import { audienceFor, compileCatalog, createCatalog, publicCatalog, validateCatalog } from './catalog.mjs';
+import { audienceFor, compileCatalog, createCatalog, publicCatalog, welcomeCatalog, validateCatalog } from './catalog.mjs';
 import { exportActions, exportCatalog, notionClient } from './notion.mjs';
 import { activatePublished, publishOCI } from './publisher.mjs';
 import { callCapability } from './tooling.mjs';
@@ -52,10 +52,11 @@ test('planning actions are compact and stay separate from verified capabilities'
   const call = (name, args, access = personal, data = pack) => callCapability({ name, args, access, read: () => data });
   assert.equal((await call('capabilities_list', { kind: 'action' })).index, '[Данные]\n987 Синхронизировать копии');
   assert.equal((await call('capabilities_list', { kind: 'action' }, personal, previous)).index, '');
-  assert.equal((await call('capabilities_list', { kind: 'action' }, { ...personal, mode: 'welcome' })).index, '');
+  assert.equal((await call('capabilities_list', { kind: 'action' }, { ...personal, mode: 'welcome' })).index, '[Данные]\n987 Синхронизировать копии');
   assert.deepEqual((await call('capabilities_read', { id: '987' })).entry, actions[0]);
-  assert.equal((await call('capabilities_read', { id: '987' }, { ...personal, role: undefined })).entry, null);
-  assert.equal((await call('capabilities_read', { id: '987' }, personal, publicCatalog(pack))).entry, null);
+  assert.deepEqual((await call('capabilities_read', { id: '987' }, { ...personal, role: undefined })).entry, actions[0]);
+  assert.deepEqual((await call('capabilities_read', { id: '987' }, personal, publicCatalog(pack))).entry, actions[0]);
+  assert.deepEqual(welcomeCatalog(pack).actions, actions);
   assert.deepEqual((await call('capabilities_search', { query: 'Синхронизировать' })).entries, []);
 });
 
@@ -78,33 +79,34 @@ test('Notion action export keeps titles with empty bodies and verifies edited de
   assert.deepEqual(await exportActions(notion, source, { cache }), first);
   assert.equal(reads, 1);
   latest = { ...page, last_edited_time: 'new' };
-  body = 'Результат и исключения.';
+  body = 'Результат и исключения. https://files.invalid/x?X-Amz-Signature=test';
   duringRead = () => { latest = { ...page, last_edited_time: 'conflicting update' }; };
   await assert.rejects(exportActions(notion, source, { cache }), /NOTION_PAGE_CHANGED/);
   assert.equal(cache.get(page.id).edited, 'initial');
   duringRead = undefined;
-  assert.equal((await exportActions(notion, source, { cache })).entries[0].detail, body);
+  assert.equal((await exportActions(notion, source, { cache })).entries[0].detail, 'Результат и исключения. [временная ссылка]');
 });
 
-test('permissions are enforced for search, listing, reading and scenario dependencies', async () => {
+test('all profiles can read descriptions even when they cannot run the scenario', async () => {
   const pack = await compileCatalog(records, { model, embed });
-  const unavailable = createCatalog(pack, { ...personal, tools: new Set() });
-  assert.equal(unavailable.read({ id: 'audio.transcribe' }), null);
-  assert.equal(unavailable.read({ id: 'meeting' }), null);
-  assert.equal(unavailable.read({ id: 'admin' }), null);
-  assert.equal(unavailable.read({ id: 'future' }), null);
-  assert.equal(unavailable.read({ id: 'future', status: 'idea' }).status, 'idea');
-  const welcome = createCatalog(pack, { ...personal, role: undefined, mode: 'welcome' });
-  assert.deepEqual(welcome.list().map(entry => entry.id), ['about']);
-  const standalone = publicCatalog(pack);
-  assert.deepEqual(standalone.records.map(entry => entry.id), ['about']);
-  assert.deepEqual(standalone.index.map(entry => entry.id), ['about']);
+  const complete = createCatalog(pack, personal);
+  assert.equal(complete.read({ id: 'meeting' }).available, true);
+  for (const change of [{ tools: new Set() }, { components: new Set() }, { role: 'guest' }, { mode: 'welcome', role: undefined }]) {
+    const reader = createCatalog(pack, { ...personal, ...change });
+    assert.equal(reader.read({ id: 'audio.transcribe' }).available, false);
+    assert.equal(reader.read({ id: 'meeting' }).available, false);
+    assert.deepEqual(reader.read({ id: 'meeting' }).requires, ['audio.transcribe']);
+    assert.equal(reader.read({ id: 'admin' }).title, 'Администрирование');
+    assert.equal(reader.read({ id: 'future' }).status, 'idea');
+    assert.equal(reader.read({ id: 'future' }).available, false);
+    assert.deepEqual(reader.list().map(row => row.id), complete.list().map(row => row.id));
+    assert.equal((await reader.search({ query: 'M4A' })).entries[0].available, false);
+  }
   const options = { name: 'capabilities_read', read: () => pack, access: personal };
   await assert.rejects(callCapability({ ...options, args: { id: 'admin', role: 'admin' } }), /INVALID_ARGUMENT/);
-  assert.equal((await callCapability({ ...options, args: { id: 'admin' } })).entry, null);
 });
 
-test('minimum access and creator-only technical documents are checked in every catalog operation', async () => {
+test('minimum access affects execution only, including for technical references', async () => {
   const make = (id, kind, title, minimumAccess, facts = {}) => article(id, kind, title, {
     minimumAccess, ...audienceFor(minimumAccess), ...facts,
   });
@@ -125,19 +127,20 @@ test('minimum access and creator-only technical documents are checked in every c
   ];
   const pack = await compileCatalog(entries, { model, embed });
   const access = (role, mode = 'personal') => createCatalog(pack, { ...personal, mode, role }, async () => [0, 1]);
-  assert.deepEqual(access(undefined, 'welcome').list().map(row => row.id), ['public']);
-  assert.equal(access('guest').read({ id: 'user' }), null);
-  assert.equal(access('user').read({ id: 'admin.note' }), null);
-  assert.equal(access('admin').read({ id: 'admin.note' }).id, 'admin.note');
-  assert.equal(access('creator').read({ id: 'admin.note' }).id, 'admin.note');
-  assert.equal(access('admin').read({ id: 'owner.note' }), null);
-  for (const role of ['guest', 'user', 'admin']) {
-    const reader = access(role);
-    assert.equal(reader.read({ id: 'audio.private' }), null);
-    assert.deepEqual(reader.list({ kind: 'technical' }), []);
-    assert.deepEqual(reader.read({ id: 'audio.transcribe' }).related, []);
-    assert.ok(!(await reader.search({ query: 'M4A-marker' })).entries.some(row => row.id === 'audio.private'));
+  const all = access('creator').list().map(row => row.id);
+  for (const role of [undefined, 'guest', 'user', 'admin','creator']) {
+    const reader = access(role, role ? 'personal' : 'welcome');
+    assert.deepEqual(reader.list().map(row => row.id), all);
+    assert.equal(reader.read({ id: 'audio.private' }).minimumAccess, undefined);
+    assert.equal(reader.read({ id: 'audio.transcribe' }).minimumAccess, 'guest');
+    assert.equal(reader.read({ id: 'audio.transcribe' }).available, Boolean(role));
+    assert.deepEqual(reader.read({ id: 'audio.transcribe' }).related, ['audio.private']);
+    assert.ok((await reader.search({ query: 'M4A-marker' })).entries.some(row => row.id === 'audio.private'));
   }
+  const list = await callCapability({name:'capabilities_list',args:{kind:'capability'},read:()=>pack,
+    access:{...personal,mode:'welcome',role:undefined}});
+  assert.equal(list.entries[0].minimumAccess, 'guest');
+  assert.equal(list.entries[0].available, false);
   const creator = access('creator');
   const result = await creator.search({ query: 'Поддерживаемые контейнеры' });
   assert.equal(result.entries[0].id, 'audio.private');
@@ -145,7 +148,8 @@ test('minimum access and creator-only technical documents are checked in every c
   assert.deepEqual(creator.read({ id: 'audio.transcribe' }).related, ['audio.private']);
   assert.equal(creator.read({ id: 'audio.private' }).text, 'Схема.\n\nM4A-marker только здесь.');
   assert.equal(creator.read({ id: 'audio.private', depth: 'technical' }).text, 'Схема.\n\nM4A-marker только здесь.');
-  assert.doesNotMatch(JSON.stringify(publicCatalog(pack)), /audio\.private|M4A-marker/);
+  assert.match(JSON.stringify(publicCatalog(pack)), /M4A-marker/);
+  assert.match(JSON.stringify(welcomeCatalog(pack)), /M4A-marker/);
   const invalid = entries.map(row => row.kind === 'technical' ? { ...row, roles: ['admin', 'creator'] } : row);
   await assert.rejects(compileCatalog(invalid, { model, embed }), /CATALOG_RECORD_INVALID/);
 });
@@ -277,19 +281,23 @@ test('Notion exports complete records without publication flags and rereads chan
   assert.match(migrated[1].text.detail, /^Перед началом/);
   assert.match(migrated[1].text.detail, /Проверь итог/);
   assert.match(migrated[1].text.detail, /Повторите при необходимости/);
-  assert.doesNotMatch(JSON.stringify(migrated[1].text), /Закрыт/);
+  assert.match(migrated[1].text.detail, /Закрытый блок/);
   assert.deepEqual(migrated[1].related, ['audio.private']);
-  assert.deepEqual(migrated[2].roles, ['creator']);
+  assert.deepEqual(migrated[2].roles, []);
   assert.deepEqual(migrated[2].related, ['audio.transcribe']);
   assert.deepEqual(migrated[1].channels, []);
   assert.deepEqual(migrated[1].tools, []);
   capability.properties.Статус = property('select', { name: 'Идея' });
   const idea = await compileCatalog(await exportCatalog(upgraded, sources), { model, embed });
   const creator = createCatalog(idea, { ...personal, role: 'creator' });
-  assert.equal(creator.read({ id: 'audio.private' }), null);
+  assert.equal(creator.read({ id: 'audio.private' }).status, 'idea');
   assert.equal(creator.read({ id: 'audio.private', status: 'idea' }).text, 'Проверка закрытого вызова.');
   capability.properties['Минимальный уровень доступа'] = property('select', null);
-  assert.deepEqual(await exportCatalog(upgraded, sources), []);
+  const unmarked = await exportCatalog(upgraded, sources);
+  assert.equal(unmarked.length, 3);
+  const reader = createCatalog(await compileCatalog(unmarked, {model,embed}), personal);
+  assert.equal(reader.read({id:'audio.transcribe'}).minimumAccess, null);
+  assert.equal(reader.read({id:'audio.transcribe'}).available, false);
 });
 
 test('Notion reads an unfiltered source and tolerates a missing indexing date', async () => {
