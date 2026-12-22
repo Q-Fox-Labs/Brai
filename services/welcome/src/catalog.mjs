@@ -7,20 +7,22 @@ import {dirname,isAbsolute,join,normalize} from 'node:path';
 const terms = text => new Set(text.toLowerCase().replaceAll('ё','е').replace(/(?<![а-я])бра(?:й|и|я|е|ю|ем)(?![а-я])/gu,'brai').match(/[\p{L}\p{N}]{4,}/gu) ?? []);
 
 // Слова просьбы о пояснении часто совпадают с примерами реплик в самих статьях.
-const clarification=terms('ну давай давайте объясни объясните поясни поясните расскажи расскажите рассказать можешь можете подробнее пожалуйста пример примеры например дальше продолжай продолжи тогда ещё именно такое значит просто');
+const prompts=new Set('давай давайте объясни объясните поясни поясните расскажи расскажите рассказать подробнее пример примеры например дальше продолжай продолжи'.split(' '));
+const filler=new Set('а ну так пожалуйста тогда еще именно просто можно можешь можете не что ли ты вы мне это с на и'.split(' '));
 
-function topic(text){
- return [...terms(text)].filter(word=>!clarification.has(word));
+function clarification(text){
+ const words=text.toLowerCase().replaceAll('ё','е').match(/[\p{L}\p{N}]+/gu)??[];
+ return words.some(word=>prompts.has(word))&&words.every(word=>prompts.has(word)||filler.has(word));
 }
 
-/** Подбирает подробности к текущей теме. Для короткого уточнения берёт предыдущий вопрос посетителя. */
+/** Подбирает подробности к теме последнего содержательного вопроса посетителя. */
 export function selectWelcomeFacts(articles, query, context=[]) {
- let tokens=topic(query);
- for(let i=context.length-1;!tokens.length&&i>=0;i--){
+ for(let i=context.length-1;i>=0&&clarification(query);i--){
   const input=context[i].input;
-  if(input?.startsWith('/start'))break;
-  if(input)tokens=topic(input);
+  if(input?.trimStart().startsWith('/start'))break;
+  if(input)query=input;
  }
+ const tokens=[...terms(query)].filter(word=>!prompts.has(word)&&!filler.has(word));
  const matches=articles.flatMap(article=>{
   const label=terms(article.title+' '+article.brief);
   return (article.detail||article.brief).split(/\n\s*\n/u).filter(Boolean).map(paragraph=>{
@@ -53,7 +55,7 @@ export function welcomeContext(articles, query, context) {
 }
 
 /** Загружает единую версию публичных статей. При ошибке остаётся встроенная справка. */
-export async function welcomeFacts(root, query, context=[]) {
+export async function welcomeKnowledge(root, query, context=[]) {
  const empty={overview:[],details:[]};
  if(typeof root!=='string'||!isAbsolute(root)||normalize(root)!==root)return empty;
  try{
@@ -68,4 +70,9 @@ export async function welcomeFacts(root, query, context=[]) {
   if(!Array.isArray(articles))return empty;
   return welcomeContext(articles,query,context);
  }catch{return empty;}
+}
+
+/** Совместимый интерфейс проверки чтения статей от имени службы модели. */
+export async function welcomeFacts(root, query) {
+ return (await welcomeKnowledge(root, query)).details;
 }

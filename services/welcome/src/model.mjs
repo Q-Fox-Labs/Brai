@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {createSubscriptionLuna} from '../../dialogues/dist/subscription-luna.js';
 import {prepareSubscriptionCatalog} from '../../dialogues/dist/subscription-catalog.js';
 import {suggestTopic} from '../../dialogues/dist/topic-socket.js';
-import {welcomeFacts} from './catalog.mjs';
+import {welcomeKnowledge} from './catalog.mjs';
 import {modelPort} from './model-port.mjs';
 import {GREETING, OUTPUT_SCHEMA} from './domain.mjs';
 import {speechInstructions} from './speech.mjs';
@@ -25,7 +25,7 @@ export async function welcomeModel(config) {
     reasoning:(item.supported_reasoning_levels??[]).map(level=>level.effort).filter(Boolean)}));
   },
   async respond({text,context,question,settings,hasIntroducedItself=false}){
-   const capabilities=await welcomeFacts(config.capabilitiesRoot??process.env.WELCOME_CAPABILITIES_ROOT,text,context);
+   const capabilities=await welcomeKnowledge(config.capabilitiesRoot??process.env.WELCOME_CAPABILITIES_ROOT,text,context);
    const generator=createSubscriptionLuna(config,{model:settings.model,reasoning:settings.reasoning});
    try {
     return JSON.parse(await generator.structured(JSON.stringify({text,context,question,capabilities,hasIntroducedItself}),{instructions,schema:OUTPUT_SCHEMA}));

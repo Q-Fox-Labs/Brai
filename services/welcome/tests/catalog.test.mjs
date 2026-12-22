@@ -2,7 +2,7 @@
 // ABOUTME: Поиск может найти нужный ответ в подробном абзаце гостевой статьи.
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {selectWelcomeFacts,welcomeContext,welcomeFacts} from '../src/catalog.mjs';
+import {selectWelcomeFacts,welcomeContext,welcomeFacts,welcomeKnowledge} from '../src/catalog.mjs';
 
 test('selects the matching paragraph and keeps the article excerpt bounded',()=>{
  const articles=[{id:'about',title:'Что такое Brai',brief:'Описание продукта',
@@ -17,8 +17,8 @@ test('selects the matching paragraph and keeps the article excerpt bounded',()=>
 });
 
 test('missing and relative catalog roots leave the standard Welcome help available',async()=>{
- assert.deepEqual(await welcomeFacts(undefined,'Brai'),{overview:[],details:[]});
- assert.deepEqual(await welcomeFacts('relative','Brai'),{overview:[],details:[]});
+ assert.deepEqual(await welcomeKnowledge(undefined,'Brai'),{overview:[],details:[]});
+ assert.deepEqual(await welcomeFacts('relative','Brai'),[]);
 });
 
 const publicArticles=[
@@ -46,4 +46,14 @@ test('clarification follows the visitor across short turns, not an example or a 
  assert.equal(welcomeContext(publicArticles,'А рисунок?',context).details[0].title,'Рисунок');
  assert.deepEqual(welcomeContext(publicArticles,'Подробнее',[...context,{input:'/start'}]).details,[]);
  assert.deepEqual(welcomeContext(publicArticles,'Ипотека',context).details,[]);
+});
+
+test('only an explicit request to elaborate inherits the subject, including after another follow-up',()=>{
+ const context=[{input:'Озвучка'}];
+ assert.equal(welcomeContext(publicArticles,'Можно пример?',context).details[0].title,'Озвучка');
+ context.push({input:'Можно пример?'});
+ assert.equal(welcomeContext(publicArticles,'Ну объясни давай',context).details[0].title,'Озвучка');
+ for(const text of ['А PDF?', 'А про код?', 'Что ты можешь?', 'Расскажи про PDF']){
+  assert.deepEqual(welcomeContext(publicArticles,text,context).details,[]);
+ }
 });
