@@ -173,7 +173,7 @@ export async function compileCatalog(records, { model, embed, previous, actions 
 }
 
 // Ссылка на файл из Notion может включать временную подпись и сеансовый токен.
-const signedUrl = /https?:\/\/[^\s<>"\\]*[?&](?:x-amz-|x-goog-|signature=|access_token=)[^\s<>"\\]*/giu;
+const signedUrl = /https?:\/\/[^\s<>"]*[?&](?:x-amz-|x-goog-|signature=|access_token=)[^\s<>"]*/giu;
 
 /** Удаляет временные учётные данные до индексации, включая повторную сборку из кеша. */
 export function catalogText(value) {
@@ -206,7 +206,8 @@ export function publicCatalog(catalog) {
 function safeRows(rows) {
   const raw = JSON.stringify(rows);
   const safe = catalogText(raw);
-  return safe === raw ? rows : JSON.parse(safe);
+  if (safe === raw) return rows;
+  return JSON.parse(raw, (_, value) => typeof value === 'string' ? catalogText(value) : value);
 }
 
 const executable = entry => ['capability', 'scenario'].includes(entry.kind);

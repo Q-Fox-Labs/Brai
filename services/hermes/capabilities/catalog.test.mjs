@@ -378,11 +378,15 @@ test('channel, role, status and expiry affect use but never prevent reading', as
 test('legacy signed URLs never reach any reader, even across paragraphs or inside Markdown', async () => {
   const url='https://files.invalid/report(1).pdf?X-Amz-Signature=fake'+'x'.repeat(2000);
   assert.equal(catalogText('[документ]('+url+')'), '[документ]([временная ссылка])');
+  const markdownUrl = String.raw`https://files.invalid/report\(1\).pdf?X-Amz-Signature=fake`;
+  assert.equal(catalogText('[документ]('+markdownUrl+')'), '[документ]([временная ссылка])');
   const legacy = article('notice','article','Образец', {roles:['creator'],
-    text:{brief:'Сведения '+url,detail:'Подробности '+url,technical:''}});
+    text:{brief:'Сведения '+markdownUrl,detail:'Подробности '+url,technical:''}});
   const pack=await compileCatalog([legacy],{model,embed,actions:[{id:1,title:'Получить',section:'Файлы',detail:url}]});
   assert.throws(()=> publicCatalog(pack),/CATALOG_REBUILD_REQUIRED/);
   const call=(name,args)=>callCapability({name,args,access:{...personal,role:'guest'},read:()=>pack});
+  const single = await compileCatalog([{...legacy,text:{brief:markdownUrl,detail:'Описание',technical:''}}],{model,embed});
+  assert.throws(()=>publicCatalog(single),/CATALOG_REBUILD_REQUIRED/);
   const result=await call('capabilities_read',{id:'notice',depth:'detail'});
   assert.match(result.entry.text,/Подробности/);
   const search=await call('capabilities_search',{query:'Подробности'});
