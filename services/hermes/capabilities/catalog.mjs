@@ -90,7 +90,6 @@ function recordMap(records) {
       || ![entry.requires, entry.optional, entry.related].every(value => list(value, id => typeof id === 'string'))
       || !entry.text || depths.some(depth => typeof entry.text[depth] !== 'string')
       || (['capability', 'technical'].includes(entry.kind) && !nonempty(entry.text.detail))
-      || (entry.minimumAccess !== undefined && nonempty(entry.text.technical))
       || (entry.kind !== 'component' && !nonempty(entry.text.brief))) {
       throw new Error('CATALOG_RECORD_INVALID');
     }
