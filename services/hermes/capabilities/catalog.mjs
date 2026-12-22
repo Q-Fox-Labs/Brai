@@ -184,6 +184,19 @@ export function catalogText(value) {
 /** Общая копия содержит всю опубликованную справку. Старые подписанные ссылки требуют пересборки. */
 export function publicCatalog(catalog) {
   validateCatalog(catalog);
+  // Хеш формата 1 не охватывает дополнительные поля корневого объекта.
+  const checkFields = (row, allowed) => {
+    if (Object.keys(row).some(key => !allowed.includes(key))) throw new Error('CATALOG_UNEXPECTED_FIELD');
+  };
+  checkFields(catalog, ['format', 'model', 'records', 'actions', 'revision', 'index']);
+  checkFields(catalog.model, ['modelId', 'revision', 'profileId', 'dimensions']);
+  for (const row of catalog.records) {
+    checkFields(row, ['id', 'kind', 'title', 'status', 'roles', 'modes', 'channels', 'tools', 'requires',
+      'optional', 'related', 'text', 'minimumAccess', 'section', 'condition', 'start', 'end']);
+    checkFields(row.text, depths);
+  }
+  for (const action of catalog.actions ?? []) checkFields(action, ['id', 'section', 'title', 'detail']);
+  for (const item of catalog.index) checkFields(item, ['id', 'depth', 'text', 'key', 'vector']);
   const serialized = JSON.stringify(catalog);
   if (catalogText(serialized) !== serialized) throw new Error('CATALOG_REBUILD_REQUIRED');
   return catalog;
@@ -315,6 +328,7 @@ export function createCatalog(catalog, access, embed) {
 }
 
 function offerActive(entry, now) {
+  now ??= new Date().toISOString();
   const date = now.slice(0, 10);
   const time = Date.parse(now);
   const afterStart = !entry.start || (entry.start.length === 10 ? entry.start <= date : Date.parse(entry.start) <= time);

@@ -351,3 +351,26 @@ test('candidate is activated only after a registry receipt and the same version 
       /CATALOG_PRIVATE_PUBLICATION_UNAVAILABLE/);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+test('full publication rejects extra credentials or temporary signed links in old packages', async () => {
+  const pack = await compileCatalog(records, { model, embed });
+  assert.throws(() => publicCatalog({...pack, credential:'fixture'}), /CATALOG_UNEXPECTED_FIELD/);
+  const prior = await compileCatalog(records, {model, embed, actions:[
+    {id:1, title:'Таблица',section:'Файлы',detail:'https://files.invalid/table?X-Amz-Signature=fixture'}]});
+  assert.throws(() => publicCatalog(prior), /CATALOG_REBUILD_REQUIRED/);
+});
+
+test('channel, role, status and expiry affect use but never prevent reading', async () => {
+  const rows = records.map(row=>row.id==='audio.transcribe'
+    ? {...row,minimumAccess:'admin',...audienceFor('admin'),channels:['web']} : row);
+  const offer = article('sale','offer','Условия', {condition:'Архив', end:'2026-11-01'});
+  const pack = await compileCatalog([...rows,offer],{model,embed});
+  for(const [role,channel,ok] of [['user','web',false],['admin','telegram',false],['admin','web',true],['creator','web',true]]){
+    const lookup=createCatalog(pack,{...personal,role,channel});
+    const card=lookup.read({id:'audio.transcribe'});
+    assert.equal(card.minimumAccess,'admin');
+    assert.equal(card.available,ok);
+    assert.equal(lookup.read({id:'sale'}).active,false);
+    assert.equal((await lookup.search({query:'Условия'})).entries[0].active,false);
+  }
+});

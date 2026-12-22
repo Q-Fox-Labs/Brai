@@ -60,7 +60,7 @@ function descriptions(markdown, kind) {
   return text;
 }
 
-function applyAudience(record, page) {
+function applyExecutionLevel(record, page) {
   if (!['capability', 'scenario'].includes(record.kind)) return;
   const selected = page.properties?.['Минимальный уровень доступа'];
   if (selected !== undefined) {
@@ -77,8 +77,7 @@ function applyAudience(record, page) {
     || (record.modes.includes('welcome') && record.kind !== 'article')) throw new Error('NOTION_AUDIENCE_INVALID');
 }
 
-function recordText(markdown, record, page) {
-  const clean = markdown;
+function recordText(clean, record, page) {
   const text = descriptions(clean, record.kind);
   const brief = page.properties?.['Коротко'] === undefined ? '' : rich(page, 'Коротко');
   if (record.kind === 'technical') return { ...text, brief: brief || text.brief, detail: clean || brief };
@@ -117,7 +116,7 @@ export async function exportCatalog(notion, sources, { cache = new Map(), change
     const record = { id, kind, title, status: 'current', roles: [], modes: [],
       channels: [], tools: [], requires: [], optional: [], related: [], text: { brief: '', detail: '', technical: '' } };
     if (kind !== 'component') {
-      applyAudience(record, page);
+      applyExecutionLevel(record, page);
       const saved = cache.get(page.id);
       const unchanged = saved && saved.edited === page.last_edited_time && !changed.has(page.id);
       verify = !unchanged || Object.values(page.properties).some(field => field.type === 'relation' && field.has_more);
