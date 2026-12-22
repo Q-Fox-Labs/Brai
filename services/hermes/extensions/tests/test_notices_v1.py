@@ -71,3 +71,70 @@ class NoticeTests(unittest.TestCase):
             worker = kanban_db.build_worker_context(db, task_id)
             assert "Текст примера" in human and "Текст примера" in worker
             assert "Задача" in human and "Kanban task" in worker
+
+
+class AdmissionNoticeTests(unittest.IsolatedAsyncioTestCase):
+    def assert_user_notice(self, message):
+        """Служебные ответы не раскрывают технические имена и коды."""
+        self.assertRegex(message, '[А-Яа-яЁё]')
+        self.assertNotRegex(message, '[A-Za-z_/]')
+
+    async def test_refusal_before_commit(self):
+        from unittest.mock import AsyncMock
+        from gateway.session_ingress import AuthorityRefusal, admit_message, ADMITTED_REQUEST_CONFLICT
+        for reason, field in [('invalid_params', 'metadata'), ('invalid_params', 'text'),
+                              ('runtime_draining', None), ('queue_full', None),
+                              ('admission_conflict', ADMITTED_REQUEST_CONFLICT['field'])]:
+            with self.subTest(reason=reason, field=field):
+                authority = SimpleNamespace(runner=SimpleNamespace(_draining=True),
+                    admit_native=AsyncMock(side_effect=AuthorityRefusal(reason, field=field)))
+                notice = await admit_message(authority, SimpleNamespace(message_id='1'))
+                self.assert_user_notice(notice)
+                if reason == 'invalid_params':
+                    self.assertIn('Не удалось принять', notice)
+
+    async def test_failure_after_commit(self):
+        import threading
+        from unittest.mock import patch
+        from gateway.session_authority import SessionAuthority
+        authority = SimpleNamespace(executing={'topic': True})
+        live = SimpleNamespace(review=None, event_stream=SimpleNamespace(lock=threading.Lock()))
+        with patch('gateway.session_open.settled', side_effect=ValueError('gateway.log')), self.assertLogs('gateway.session_authority', 'ERROR'):
+            reply, status = await SessionAuthority._execute_claimed(authority, SimpleNamespace(session_id='topic'),
+                                                                   live, {'admission_id': 'synthetic'})
+        self.assertEqual(status, 'failed')
+        self.assertFalse(authority.executing)
+        self.assert_user_notice(reply)
+        self.assertIn('проверьте результат', reply)
+
+    async def test_pause_retains_message_and_hides_reason(self):
+        from gateway.session_ingress import pause_notice
+        for reason in ['runtime_draining', 'session_busy', 'unknown_execution', 'permission_denied']:
+            with self.subTest(reason=reason):
+                live = SimpleNamespace(pause_notified=False)
+                reply = pause_notice(SimpleNamespace(sessions={'topic': live}), SimpleNamespace(session_id='topic'), reason)
+                self.assert_user_notice(reply)
+                self.assertIn('сохранено', reply.lower())
+
+    async def test_telegram_resolution_hides_raw_failure(self):
+        from gateway.config import Platform
+        from gateway.run_turn_runner import _resolution_failure_reply
+        from persistence.core.errors import AuthorityRefusal
+        for error in [AuthorityRefusal('invalid_params', field='metadata'),
+                      AuthorityRefusal('launch_credentials_unavailable', field='secret')]:
+            reply, reason, retryable = _resolution_failure_reply(error, Platform.TELEGRAM)
+            self.assert_user_notice(reply)
+            self.assertTrue(reason)
+            self.assertFalse(retryable)
+            self.assertIn('администратору', reply)
+
+    async def test_telegram_media_notice_keeps_filename_without_reason(self):
+        from unittest.mock import Mock, patch
+        from gateway.run_inbound_native_media import _notify_skipped
+        turn = Mock()
+        adapter = turn._runner._delivery_adapter_for.return_value
+        with patch('gateway.bot_peer_notices.automatic_notices_allowed', return_value=True):
+            _notify_skipped(turn, [('/tmp/запись', 'internal diagnostic')])
+        reply = adapter.send.call_args.args[1]
+        self.assertIn('запись', reply)
+        self.assert_user_notice(reply)

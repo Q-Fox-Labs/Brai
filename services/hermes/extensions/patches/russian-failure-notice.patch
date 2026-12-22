@@ -4186,7 +4186,23 @@ diff --git a/gateway/run_turn_runner.py b/gateway/run_turn_runner.py
 
 
  def _finite_viewer_turn() -> bool:
-@@ -562,6 +568,12 @@
+@@ -226,6 +232,15 @@
+
+ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, str, bool]:
+     """``(chat text, failure_reason, retryable)`` for a model/credential resolution failure before the turn."""
++    text, reason, retryable = _classify_resolution_failure(exc, platform)
++    if platform == Platform.TELEGRAM:
++        # AIDEV-NOTE: Исключение и код нужны диагностике. В чате нельзя показывать их или команды оператора.
++        text = ("⚠️ Модель временно недоступна. Попробуйте ещё раз позже." if retryable else
++                "⚠️ Не удалось подключиться к модели. Обратитесь к администратору.")
++    return text, reason, retryable
++
++
++def _classify_resolution_failure(exc: Exception, platform: Platform) -> tuple[str, str, bool]:
+     from agent.error_classifier import FailoverReason
+     from hermes_cli.auth import AuthError, is_rate_limited_auth_error
+     from hermes_cli.auth_constants import CLI_LOGIN_REFUSAL_CODES
+@@ -562,6 +577,12 @@
                      # Window plans (e.g. a paused plan's line): a chat's /topup has no credits settings.
                      from agent.plan_limits import portal_wording
                      line = portal_wording(line)
@@ -4199,7 +4215,7 @@ diff --git a/gateway/run_turn_runner.py b/gateway/run_turn_runner.py
              except Exception:
                  logger.debug("render_notice_line failed", exc_info=True)
                  return
-@@ -1315,6 +1327,8 @@
+@@ -1315,6 +1336,8 @@
                      result = agent.run_conversation(api_message, **kwargs)
                  finally:
                      agent._silence_marker_needs_reply = False
@@ -4208,7 +4224,7 @@ diff --git a/gateway/run_turn_runner.py b/gateway/run_turn_runner.py
              if captured is not None:
                  incoming = max(0, (getattr(agent, 'session_prompt_tokens', 0) or 0) - before[0])
                  outgoing = max(0, (getattr(agent, 'session_completion_tokens', 0) or 0) - before[1])
-@@ -1468,7 +1482,7 @@
+@@ -1468,7 +1491,7 @@
          a stale MEDIA: path from an earlier turn never rides a later reply; the history-path dedup is
          the secondary guard — and the sole one when mid-run compression shrank the list."""
          from gateway.run_media_append import _collect_auto_append_media_tags
@@ -9506,3 +9522,159 @@ diff --git a/tools/memory_tool.py b/tools/memory_tool.py
 
 
  def _apply_write_gate(store: MemoryStore, action: str, target: str, content: Optional[str],
+diff --git a/gateway/platforms/api_server_openai_routes.py b/gateway/platforms/api_server_openai_routes.py
+--- a/gateway/platforms/api_server_openai_routes.py
++++ b/gateway/platforms/api_server_openai_routes.py
+@@ -668,7 +668,7 @@
+             output = self.adapter._extract_output_items(result, start_index=start, response_id=self.response_id)
+             output = await self.response_store.off_loop(self.response_store.order_output, self.durable_key[0], output)
+         env = self.terminal_envelope(status, output,
+-            error=self._api._redact_api_error_text(result.get('error') or 'The admitted turn failed.')
++            error=self._api._redact_api_error_text(result.get('error') or 'Не удалось завершить обработку сообщения. Если вы просили выполнить действие, проверьте результат перед повтором.')
+             if status == 'failed' else None)
+         full_history = self.adapter._build_response_conversation_history(
+             self.conversation_history, self.user_message, result, self.final_response_text,
+@@ -1508,7 +1508,7 @@
+                 response_store.order_output, durable_key[0], response_data['output'])
+         if response_data['status'] == 'failed':
+             response_data['error'] = {'code': 'agent_error', 'message': _redact_api_error_text(
+-                result.get('error') or 'The admitted turn failed.')}
++                result.get('error') or 'Не удалось завершить обработку сообщения. Если вы просили выполнить действие, проверьте результат перед повтором.')}
+         snapshot = (response_id, {"response": response_data, "conversation_history": full_history,
+                     "instructions": instructions, "session_id": _effective_session_id}) if store else None
+         response_headers = {"X-Hermes-Session-Id": _effective_session_id}
+diff --git a/gateway/run_inbound_native_media.py b/gateway/run_inbound_native_media.py
+--- a/gateway/run_inbound_native_media.py
++++ b/gateway/run_inbound_native_media.py
+@@ -133,8 +133,8 @@
+         adapter = turn._runner._delivery_adapter_for(ctx.source) if automatic_notices_allowed(ctx.source) else None
+         if adapter is None:
+             return
+-        lines = "\n".join(f"• {os.path.basename(p)}: {r}" for p, r in clips)
+-        text = f"⚠️ Could not attach this to the model directly; it got the file path instead:\n{lines}"
++        lines = "\n".join(f"• {os.path.basename(p)}" for p, _ in clips)
++        text = f"⚠️ Не удалось передать содержимое следующих файлов напрямую. Модель получила только пути к ним.\n{lines}"
+         turn._schedule(adapter.send(ctx.source.chat_id, text, metadata=getattr(ctx, "_status_thread_metadata", None)),
+                        "Native media skip notice scheduling error")
+     except Exception:
+diff --git a/gateway/session_authority.py b/gateway/session_authority.py
+--- a/gateway/session_authority.py
++++ b/gateway/session_authority.py
+@@ -1837,7 +1837,7 @@
+         except Exception:
+             import logging
+             logging.getLogger(__name__).exception('Admitted turn %s failed', row['admission_id'])
+-            return 'The admitted turn failed.', 'failed'
++            return 'Не удалось завершить обработку сообщения. Если вы просили выполнить действие, проверьте результат перед повтором.', 'failed'
+
+     async def _drain(self, ref):
+         live = self.sessions[ref.session_id]
+diff --git a/gateway/session_ingress.py b/gateway/session_ingress.py
+--- a/gateway/session_ingress.py
++++ b/gateway/session_ingress.py
+@@ -31,19 +31,10 @@
+ # commit task, which command barriers and /restart wait on): ``busy_acceptance`` may already resolve
+ # once the input's FIFO position is fixed behind an earlier input of its chat still capturing.
+ busy_commit = ContextVar('busy_commit', default=None)
+-# ``_validate_native`` clauses about the message's own content, safe to name to the sender's chat.
+-_CONTENT_CLAUSES = frozenset({
+-    'text', 'auto_skill', 'channel_prompt', 'channel_context', 'reply_expected',
+-    'media_urls', 'media_types', 'media_text_inlined', 'media_types_length', 'media_text_inlined_length',
+-    'media_filenames', 'media_filenames_length',
+-})
+-
+-# Nothing was committed (main's busy-queue cap); /retry answers it before rewriting (#139257).
+-QUEUE_FULL_REPLY = ('⏳ Too many messages are already waiting in this conversation; '
+-                    'send this again after the current reply.')
+-# Nothing new was committed: the message id is already admitted with other content.
+-ALREADY_ADMITTED_REPLY = ('⚠️ Hermes already received a different message under this message id, so this '
+-                          'version was not saved. Send it again as a new message to continue.')
++# AIDEV-NOTE: Причина отказа остаётся в журнале. Эти уведомления видит весь чат.
++QUEUE_FULL_REPLY = '⏳ В очереди слишком много сообщений. Дождитесь ответа и отправьте сообщение ещё раз.'
++ALREADY_ADMITTED_REPLY = ('⚠️ Предыдущий вариант сообщения уже принят. Изменения не сохранились. '
++                          'Отправьте их отдельным сообщением.')
+
+
+ async def admit_message(authority, event):
+@@ -60,18 +51,12 @@
+         if exc.reason == 'stale_generation' and exc.field == 'route':
+             return None  # a later /stop or /new of the chat fenced it, as main cancels a queued row
+         if exc.reason == 'invalid_params' and exc.field:
+-            # Refused before commit (_validate_native): a refusal notice instead of a generic turn error.
+-            # The reply reaches the whole chat, so only content clauses are named; trust and provenance
+-            # clauses (and any new one) stay generic, and gateway.log keeps the clause (``_refuse``).
+-            named = f'{exc.reason}: {exc.field}' if exc.field in _CONTENT_CLAUSES else exc.reason
+-            return (f'⚠️ Hermes refused this message ({named}), so it was not saved '
+-                    'or answered. Ask the operator to check gateway.log.')
++            return '⚠️ Не удалось принять и сохранить сообщение. Отправьте его ещё раз.'
+         runner = authority.runner
+         if exc.reason == 'runtime_draining' and runner._draining:
+             # A restart's after-turn wait or a stop refused it before commit: the same notice the
+             # in-process path gives, not a turn error that offers a /retry into the drain (#152410).
+-            from agent.i18n import t
+-            return t('gateway.busy.drain_rejected_new_work', action=runner._status_action_gerund())
++            return '⏳ Идёт перезапуск. Сообщение не принято. Отправьте его ещё раз чуть позже.'
+         if exc.reason == 'admission_conflict' and exc.field == ADMITTED_REQUEST_CONFLICT['field']:
+             # The provider id is already admitted with other content (a redelivery of the same message
+             # resolves to its row in ``reconcile_native_retry``): the earlier message is the one that runs.
+@@ -115,8 +100,7 @@
+         row = admissions.get(admission_id=receipt.admission_id)
+         if row is not None and row.status == 'terminal':
+             # The drain refused this head (``_refuse_head``): cancelled, not saved behind a pause.
+-            return (f'⚠️ Hermes did not answer this message ({exc.reason}): the conversation it was '
+-                    'queued for moved, so it was dropped. Send it again to continue.')
++            return '⚠️ Чат изменился до начала обработки. Сообщение удалено из очереди. Отправьте его ещё раз.'
+         if row is not None:
+             note_busy_parked(event)  # still queued (saved): answered after the pause, not dropped
+         return pause_notice(authority, receipt.ref, exc.reason)
+@@ -308,23 +292,14 @@
+         return None
+     live.pause_notified_at = now
+     if reason == 'runtime_draining':
+-        # Transient: the row runs when the restarted owner drains it, so /reset would be wrong advice.
+-        return '⏳ Hermes is restarting — your message is saved and will be answered when it is back.'
++        return '⏳ Сообщение сохранено. Продолжу обработку после перезапуска.'
+     if reason == 'session_busy':
+-        # Transient: queued behind work already running on this conversation (a worker execution).
+-        return '⏳ Your message is saved and will be answered when the work running in this conversation finishes.'
++        return '⏳ Сообщение сохранено. Отвечу, когда закончу предыдущую задачу.'
+     if reason == 'unknown_execution':
+-        # GW-10: the way out is in this chat. /discard acknowledges the lost turn (never replayed)
+-        # through the same fenced resolve_unknown as Desktop/TUI, and the saved messages then run.
+-        # Slack registers no native /discard (its slash cap): the umbrella `/hermes discard` reaches it.
+-        slack = getattr(getattr(live.source, 'platform', None), 'value', None) == 'slack'
+-        discard = '/hermes discard' if slack else '/discard'
+-        return ('⏸️ This conversation is paused: a previous turn did not finish when Hermes restarted, '
+-                f'and only you know whether to send it again. Your message is saved. Send {discard} to drop '
+-                'the lost turn and continue (it is not re-run), or /reset to start a fresh conversation.')
+-    cause = f'a queued message could not be re-authorized ({reason})'
+-    return (f'⏸️ This conversation is paused: {cause}. Your message is saved but will not be answered here. '
+-            'Send /reset to start a fresh conversation, or ask the operator to resume this one.')
++        return ('⏸️ Чат приостановлен. После перезапуска неизвестно, выполнена ли предыдущая задача. '
++                'Новое сообщение сохранено. Проверьте результат и обратитесь к администратору.')
++    return ('⏸️ Чат приостановлен. Сообщение сохранено, но я не могу продолжить обработку. '
++            'Обратитесь к администратору.')
+
+
+ def row_turn_author(policy, row):
+@@ -452,7 +427,7 @@
+                 result = {'final_response': response or '', 'messages': []}
+                 if is_api or (row['payload'].get('finite') is True and not event.get_command()):
+                     result = {'final_response': '', 'messages': [], 'failed': True, 'completed': False,
+-                              'error': response or 'The admitted turn failed.'}
++                              'error': response or 'Не удалось завершить обработку сообщения. Если вы просили выполнить действие, проверьте результат перед повтором.'}
+             # The drain commits this under the stream lock so no viewer reads `terminal`
+             # before the completion event exists in the replay ring.
+             authority.pending_results[row['admission_id']] = {
+diff --git a/gateway/session_results.py b/gateway/session_results.py
+--- a/gateway/session_results.py
++++ b/gateway/session_results.py
+@@ -15,7 +15,7 @@
+     captured = execution_result.get()
+     if captured is not None and 'result' not in captured:
+         captured['result'] = {'final_response': '', 'messages': [], 'failed': True, 'completed': False,
+-                              'error': str(error or reply or 'The admitted turn failed.')}
++                              'error': str(error or reply or 'Не удалось завершить обработку сообщения. Если вы просили выполнить действие, проверьте результат перед повтором.')}
+         if reason:
+             from agent.turn_failure_copy import stamp_failure
+             stamp_failure(captured['result'], reason, False)

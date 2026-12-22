@@ -1292,7 +1292,18 @@ diff --git a/gateway/run_bootstrap.py b/gateway/run_bootstrap.py
      from gateway.run_sessions_only import runner_sessions_only
      # Sessions only: manual Run now (``cron-run-now``) admits through the provider above; nothing ticks,
      # catches up misfires or respawns a ticker in a gateway the dashboard started for its sessions.
-@@ -987,7 +1008,8 @@
+@@ -843,6 +864,10 @@
+     if threading.current_thread() is threading.main_thread():
+         # add_signal_handler raises NotImplementedError on Windows; SIGUSR1 is POSIX-only.
+         handlers = [(sig, shutdown_signal_handler, (sig,)) for sig in (signal.SIGINT, signal.SIGTERM)]
++        # AIDEV-NOTE: worker.run владеет процессом и останавливает также сокет и relay.
++        # После отключения ingress вложенный runner уже завершён и сигнал принять не может.
++        if os.environ.get("BRAI_IDENTITY_MODE") == "worker":
++            handlers = []
+         if hasattr(signal, "SIGUSR1"):
+             handlers.append((signal.SIGUSR1, restart_signal_handler, ()))  # windows-footgun: ok — hasattr-guarded
+         for sig, handler, args in handlers:
+@@ -987,7 +1012,8 @@
 
  async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = False,
                          verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False,
@@ -1302,7 +1313,7 @@ diff --git a/gateway/run_bootstrap.py b/gateway/run_bootstrap.py
      """Run the gateway without ever turning an inherited daemon TTY (tmux respawn loop, hidden
      Windows console) into a lazy-install ``input()`` prompt that blocks the event loop (#125607)."""
      from pm.extras import suppress_interactive_install_prompts
-@@ -997,7 +1019,12 @@
+@@ -997,7 +1023,12 @@
          logger.error("Incomplete pool claim; retire this slot")
          raise SystemExit(GATEWAY_FATAL_CONFIG_EXIT_CODE)
      with suppress_interactive_install_prompts():
@@ -1316,7 +1327,7 @@ diff --git a/gateway/run_bootstrap.py b/gateway/run_bootstrap.py
 
 
  async def _boot_platform_baseline(config: Optional[GatewayConfig]):
-@@ -1017,7 +1044,8 @@
+@@ -1017,7 +1048,8 @@
 
  async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace: bool = False,
                                   verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False,
@@ -1326,7 +1337,7 @@ diff --git a/gateway/run_bootstrap.py b/gateway/run_bootstrap.py
      """Start the gateway and run until interrupted; False if it failed to start (non-zero exit so
      systemd can auto-restart). ``replace`` kills any existing instance first (avoids restart-loop
      deadlocks); ``force`` starts without consulting the host owner at all; ``idle_exit`` arms the
-@@ -1059,6 +1087,9 @@
+@@ -1059,6 +1091,9 @@
      # The first turn's prompt needs the host toolchain probe (five subprocess calls); start it now
      # so it runs beside the boot imports instead of serially inside the pre-READY warm-up.
      _start_gateway_early_environment_probe()
@@ -1336,7 +1347,7 @@ diff --git a/gateway/run_bootstrap.py b/gateway/run_bootstrap.py
      profile_homes = (_multiplex_profile_homes(resolved_config)
                       if getattr(resolved_config, 'multiplex_profiles', False) else [])
      if profile_homes and not _launch_home_may_multiplex(resolved_config):
-@@ -1070,7 +1101,8 @@
+@@ -1070,7 +1105,8 @@
 
      # Multiplex-only: the ONE host gateway decides first. Attach to it, make it serve this profile,
      # replace it (--replace) or refuse — before anything below binds a port or claims a PID file.
@@ -1346,7 +1357,7 @@ diff --git a/gateway/run_bootstrap.py b/gateway/run_bootstrap.py
      if _host_decision is not None:
          return _host_decision
 
-@@ -1105,18 +1137,20 @@
+@@ -1105,18 +1141,20 @@
          # long ahead of it: one landing within the head start is in the runner's config; a slower one
          # (a clone, another installer's lock) leaves the ready platforms serving and starts when it lands.
          from gateway.run_platform_reconcile import recover_plugins_for_start, start_recovered_platforms
@@ -1369,7 +1380,7 @@ diff --git a/gateway/run_bootstrap.py b/gateway/run_bootstrap.py
          await initialize_gateway_runtime(runner)
          # Multiplex: swap the launch-home file handlers for per-profile routers so each profile's records
          # land in its own logs/. Must run after the runner resolved (possibly None) config and setup_logging.
-@@ -1171,7 +1205,8 @@
+@@ -1171,7 +1209,8 @@
          if _control_server is None:
              raise RuntimeError("gateway session bootstrap control listener unavailable")
          # Now the attach channel answers: republish the host record with the settled served set.
@@ -1379,7 +1390,7 @@ diff --git a/gateway/run_bootstrap.py b/gateway/run_bootstrap.py
          _log_standalone_profiles_at_boot(runner)
          from gateway.run_api import await_session_socket_preload
          _early_verdict, ws_preload, _unclean_exit = await _start_gateway_listener_and_runner(
-@@ -1193,6 +1228,8 @@
+@@ -1193,6 +1232,8 @@
              # READY only once adapters, cron and housekeeping run; missing systemd state just disables watchdog.
              publish_gateway_runtime_ready(runner)
              runner._start_systemd_watchdog()

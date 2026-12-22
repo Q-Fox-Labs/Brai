@@ -13,6 +13,24 @@ import unittest
 
 @unittest.skipUnless(os.environ.get('BRAI_UPGRADE_ENGINE'), 'Нужна полная сборка Hermes v1')
 class NativeIdentityTests(unittest.IsolatedAsyncioTestCase):
+
+    async def test_worker_keeps_process_stop_handlers_after_gateway_start(self):
+        import signal
+        from gateway.run_bootstrap import _start_gateway_install_signal_handlers
+        for mode in ('worker', 'telegram', ''):
+            with self.subTest(mode=mode), patch.dict(os.environ, BRAI_IDENTITY_MODE=mode):
+                loop = Mock()
+                stop, restart = Mock(), Mock()
+                _start_gateway_install_signal_handlers(loop, stop, restart)
+                installed = {call.args[0]: call.args[1] for call in loop.add_signal_handler.call_args_list}
+                for sig in (signal.SIGTERM, signal.SIGINT):
+                    if mode == 'worker':
+                        self.assertNotIn(sig, installed)
+                    else:
+                        self.assertIs(installed[sig], stop)
+                if hasattr(signal, 'SIGUSR1'):
+                    self.assertIs(installed[signal.SIGUSR1], restart)
+
     async def test_long_shared_ingress_reply_uses_one_rich_send(self):
         from plugins.platforms.telegram.adapter import TelegramAdapter
         adapter = object.__new__(TelegramAdapter)

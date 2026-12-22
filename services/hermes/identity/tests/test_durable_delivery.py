@@ -477,6 +477,7 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
         source = SessionSource(platform=Platform.TELEGRAM, chat_id='42', user_id='42', thread_id='7')
         source._brai_actor_id = '42'
         event = MessageEvent(text='Вопрос', message_id='71', source=source)
+        event.metadata = {'fileSets': []}
         event._brai_identity_input_id = IDENT
         event._brai_chat_generation = 3
         runner = self.runner
