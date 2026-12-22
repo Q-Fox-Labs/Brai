@@ -16,7 +16,7 @@ const speechSchema={type:'object',additionalProperties:false,required:['text'],p
 export async function welcomeModel(config) {
  if(config.mode==='socket')return modelPort(config);
  const [prompt,help,speech]=await Promise.all([read('./prompt.md'),read('./help.md'),speechInstructions()]);
- const instructions=prompt+'\nПриветствие, которое сервер отправляет на /start:\n'+GREETING+'\n\nСправка:\n'+help;
+ const instructions='Справочные материалы. Вступление уже отправляет сервер по /start:\n'+GREETING+'\n\nСправка:\n'+help+'\n\nПравила ответа:\n'+prompt;
  return {
   async catalog(){
    await prepareSubscriptionCatalog(config);
