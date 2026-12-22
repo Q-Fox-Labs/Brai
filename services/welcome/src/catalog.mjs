@@ -6,13 +6,26 @@ import {dirname,isAbsolute,join,normalize} from 'node:path';
 
 const terms = text => new Set(text.toLowerCase().replaceAll('ё','е').replace(/(?<![а-я])бра(?:й|и|я|е|ю|ем)(?![а-я])/gu,'brai').match(/[\p{L}\p{N}]{4,}/gu) ?? []);
 
-export function selectWelcomeFacts(articles, query) {
- const tokens=terms(query);
+// Слова просьбы о пояснении часто совпадают с примерами реплик в самих статьях.
+const clarification=terms('ну давай давайте объясни объясните поясни поясните расскажи расскажите рассказать можешь можете подробнее пожалуйста пример примеры например дальше продолжай продолжи тогда ещё именно такое значит просто');
+
+function topic(text){
+ return [...terms(text)].filter(word=>!clarification.has(word));
+}
+
+/** Подбирает подробности к текущей теме. Для короткого уточнения берёт предыдущий вопрос посетителя. */
+export function selectWelcomeFacts(articles, query, context=[]) {
+ let tokens=topic(query);
+ for(let i=context.length-1;!tokens.length&&i>=0;i--){
+  const input=context[i].input;
+  if(input?.startsWith('/start'))break;
+  if(input)tokens=topic(input);
+ }
  const matches=articles.flatMap(article=>{
   const label=terms(article.title+' '+article.brief);
   return (article.detail||article.brief).split(/\n\s*\n/u).filter(Boolean).map(paragraph=>{
    const words=terms(paragraph);
-   const score=[...tokens].reduce((total,word)=>total+2*Number(label.has(word))+Number(words.has(word)),0);
+   const score=tokens.reduce((total,word)=>total+2*Number(label.has(word))+Number(words.has(word)),0);
    return {id:article.id,title:article.title,summary:article.brief,paragraph,score};
   });
  }).filter(match=>match.score>0).sort((a,b)=>b.score-a.score);
@@ -33,8 +46,16 @@ async function readPublic(path) {
  }finally{await file.close();}
 }
 
-export async function welcomeFacts(root, query) {
- if(typeof root!=='string'||!isAbsolute(root)||normalize(root)!==root)return [];
+/** Даёт модели обзор всей открытой справки даже при отсутствии точных совпадений. */
+export function welcomeContext(articles, query, context) {
+ const overview=articles.map(({title,brief})=>({title,summary:brief.trim().split(/\r?\n/,1)[0].slice(0,450)}));
+ return {overview,details:selectWelcomeFacts(articles,query,context)};
+}
+
+/** Загружает единую версию публичных статей. При ошибке остаётся встроенная справка. */
+export async function welcomeFacts(root, query, context=[]) {
+ const empty={overview:[],details:[]};
+ if(typeof root!=='string'||!isAbsolute(root)||normalize(root)!==root)return empty;
  try{
   for(let path=root;;path=dirname(path)){
    const info=await lstat(path);
@@ -42,9 +63,9 @@ export async function welcomeFacts(root, query) {
    if(path==='/')break;
   }
   const pointer=await readPublic(join(root,'current.json'));
-  if(!/^welcome-[0-9a-f]{64}\.json$/.test(pointer.welcomeFile))return [];
+  if(!/^welcome-[0-9a-f]{64}\.json$/.test(pointer.welcomeFile))return empty;
   const {articles}=await readPublic(join(root,pointer.welcomeFile));
-  if(!Array.isArray(articles))return [];
-  return selectWelcomeFacts(articles,query);
- }catch{return [];}
+  if(!Array.isArray(articles))return empty;
+  return welcomeContext(articles,query,context);
+ }catch{return empty;}
 }

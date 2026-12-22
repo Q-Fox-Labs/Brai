@@ -2,7 +2,7 @@
 // ABOUTME: Поиск может найти нужный ответ в подробном абзаце гостевой статьи.
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {selectWelcomeFacts,welcomeFacts} from '../src/catalog.mjs';
+import {selectWelcomeFacts,welcomeContext,welcomeFacts} from '../src/catalog.mjs';
 
 test('selects the matching paragraph and keeps the article excerpt bounded',()=>{
  const articles=[{id:'about',title:'Что такое Brai',brief:'Описание продукта',
@@ -17,6 +17,33 @@ test('selects the matching paragraph and keeps the article excerpt bounded',()=>
 });
 
 test('missing and relative catalog roots leave the standard Welcome help available',async()=>{
- assert.deepEqual(await welcomeFacts(undefined,'Brai'),[]);
- assert.deepEqual(await welcomeFacts('relative','Brai'),[]);
+ assert.deepEqual(await welcomeFacts(undefined,'Brai'),{overview:[],details:[]});
+ assert.deepEqual(await welcomeFacts('relative','Brai'),{overview:[],details:[]});
+});
+
+const publicArticles=[
+ {id:'meeting',title:'Запись встречи',brief:'Из записи можно сделать таблицу.\n## Подробно',detail:'Таблица XLSX из расшифровки.'},
+ {id:'voice',title:'Озвучка',brief:'Ответ вслух',detail:'Объясни давай, как отключить озвучку.'},
+ {id:'image',title:'Рисунок',brief:'Создание картинки',detail:'Изображение по описанию.'}
+];
+
+test('overview is available without matching terms and contains only public labels and summaries',()=>{
+ const facts=welcomeContext(publicArticles,'Что ты можешь?');
+ assert.deepEqual(facts.details,[]);
+ assert.deepEqual(facts.overview,[
+  {title:'Запись встречи',summary:'Из записи можно сделать таблицу.'},
+  {title:'Озвучка',summary:'Ответ вслух'},
+  {title:'Рисунок',summary:'Создание картинки'}
+ ]);
+});
+
+test('clarification follows the visitor across short turns, not an example or a prior model reply',()=>{
+ const context=[{input:'Запись встречи',answer:'Озвучка и рисунок'},
+  {input:'Так рассказать не можешь что ли?',answer:'Объясни давай'}];
+ const facts=welcomeContext(publicArticles,'Ну объясни давай',context);
+ assert.equal(facts.details.length,1);
+ assert.match(facts.details[0].excerpt,/XLSX/);
+ assert.equal(welcomeContext(publicArticles,'А рисунок?',context).details[0].title,'Рисунок');
+ assert.deepEqual(welcomeContext(publicArticles,'Подробнее',[...context,{input:'/start'}]).details,[]);
+ assert.deepEqual(welcomeContext(publicArticles,'Ипотека',context).details,[]);
 });
