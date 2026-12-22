@@ -617,6 +617,21 @@ class Worker:
 
     def _install_restart_recovery(self, runner):
         """Привязать начатый native ход к входу и восстановить его маршрут после рестарта."""
+        admit = getattr(runner, '_hm_admit_to_fifo', None)
+        if callable(admit):
+            async def admit_once(authority, event, source, key, busy):
+                from .scope import input_delivery
+                ident = getattr(event, '_brai_identity_input_id', None)
+                if ident is None or self.delivery_journal is None:
+                    return await admit(authority, event, source, key, busy)
+                # AIDEV-NOTE: Вход уже записан в DeliveryJournal. Повторная очередь Hermes
+                # восстанавливает копию без поколения, отправителя и привязки файлов.
+                generation = self.chat_states.get(self._chat_route(source), {}).get('generation', 0)
+                if (ident != input_delivery.get() or not self.route_allowed(source)
+                        or getattr(event, '_brai_chat_generation', None) != generation):
+                    return True, None
+                return False, None
+            runner._hm_admit_to_fifo = admit_once
         handle = getattr(runner, '_handle_message_with_agent', None)
         if callable(handle):
             async def handle_saved_response(event, source, session_key, *args, **kwargs):

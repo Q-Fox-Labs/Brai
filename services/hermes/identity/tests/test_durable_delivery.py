@@ -464,6 +464,53 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('ready_response', self.worker.delivery_journal.continuation('session'))
         self.runner.async_session_store.clear_resume_pending.assert_awaited_once_with('session')
 
+    async def test_personal_input_keeps_actor_and_generation_through_native_admission(self):
+        from native_engine import native_module
+        inbound = native_module('gateway.run_inbound').GatewayInboundMixin
+        from gateway.config import Platform, PlatformConfig
+        from gateway.platforms.event import MessageEvent
+        from gateway.session import SessionSource
+        from gateway.session_envelope import _snapshot_native, restore_native
+        from identity.adapter import make_adapter
+        from identity.scope import input_delivery
+
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id='42', user_id='42', thread_id='7')
+        source._brai_actor_id = '42'
+        event = MessageEvent(text='Вопрос', message_id='71', source=source)
+        event._brai_identity_input_id = IDENT
+        event._brai_chat_generation = 3
+        runner = self.runner
+        runner.session_authority = object()
+        adapter = make_adapter(PlatformConfig(), Platform.TELEGRAM, self.worker.peer, None)
+        adapter._brai_delivery_journal = self.worker.delivery_journal
+        adapter._message_handler = NS(__self__=runner)
+        self.assertFalse(adapter._shared_runtime_owns_input(event))
+        runner.session_store._generate_session_key = lambda source: 'session'
+        runner._hm_admit_to_fifo = fifo = AsyncMock(return_value=(True, None))
+        runner._mark_durable_active_turn = AsyncMock(return_value=True)
+        self.worker._install_restart_recovery(runner)
+        token = input_delivery.set(IDENT)
+        try:
+            owned, _ = await inbound._hm_authority_admission(runner, event, source, 'session', False)
+            if owned:
+                payload = _snapshot_native(runner, event, None, encoded_source={**source.to_dict(), 'is_bot': False})
+                event = restore_native(payload)
+            await runner._mark_durable_active_turn(event, 'session')
+            fifo.assert_not_awaited()
+            self.assertEqual(event.source._brai_actor_id, '42')
+            self.assertEqual(self.worker.delivery_journal.continuation('session'),
+                             {'input_id': IDENT, 'chat_generation': 3})
+            self.worker.chat_states[('42', '7')]['generation'] += 1
+            self.assertEqual(await inbound._hm_authority_admission(runner, event, source, 'session', False),
+                             (True, None))
+            fifo.assert_not_awaited()
+        finally:
+            input_delivery.reset(token)
+        ordinary = MessageEvent(text='Other', source=source)
+        self.assertTrue(adapter._shared_runtime_owns_input(ordinary))
+        await inbound._hm_authority_admission(runner, ordinary, source, 'session', False)
+        fifo.assert_awaited_once()
+
     async def test_restart_rebinds_running_turn_and_rejects_stale_route(self):
         from identity.scope import input_delivery, continuation_turn, ephemeral_input
         self.runner._mark_durable_active_turn = AsyncMock(return_value=True)
