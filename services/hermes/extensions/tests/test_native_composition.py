@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import py_compile
+import re
 import shutil
 import stat
 import subprocess
@@ -18,6 +19,30 @@ OLD_PATCH = RELEASE / 'runtime/services/hermes/identity/native.patch'
 OLD_SHA256 = 'cd9179217739bfd43bcce9e273aebc7f2532e92dac8bb10d69692384ef91f286'
 IDENTITY = ROOT / 'identity/native.patch'
 BUDGET = ROOT / 'extensions/patches/turn-request-budget.patch'
+
+
+class CompositionManifestTests(unittest.TestCase):
+    """Проверять область всех слоёв ещё до сборки и установки программы."""
+
+    def test_manifest_covers_standalone_overlays(self):
+        bundle = ROOT / 'extensions'
+        manifest = json.loads((bundle / 'manifest.json').read_text())
+        provenance = json.loads((bundle / 'provenance.json').read_text())
+        self.assertEqual(manifest['hermes_base_commit'], provenance['upstream_hermes'])
+        paths, added = set(), set()
+        for name in provenance['standalone_overlay_order']:
+            path = (ROOT.parents[1] if name.startswith('services/') else bundle) / name
+            headers = re.findall(r'^--- (.+)\n\+\+\+ b/(.+)$', path.read_text(), re.M)
+            self.assertTrue(headers, name)
+            for source, target in headers:
+                if source == '/dev/null':
+                    self.assertNotIn(target, paths)
+                    added.add(target)
+                else:
+                    self.assertEqual(source, 'a/' + target)
+                paths.add(target)
+        self.assertEqual(sorted(added), manifest['core_added_files'])
+        self.assertEqual(sorted(paths - added), manifest['core_modified_files'])
 
 
 def digest(data):
