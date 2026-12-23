@@ -23,7 +23,7 @@ class NotificationTopics:
     def __init__(self, ledger, bot, authorize=None, *, watcher=False):
         self.ledger, self.bot, self.authorize = ledger, bot, authorize
         self.watcher = watcher
-        self.title = 'Брай · Наблюдатель' if watcher else 'Уведомления'
+        self.title = '💛 Брай' if watcher else 'Уведомления'
         self.lock = asyncio.Lock()
         ledger.db.execute('CREATE TABLE IF NOT EXISTS notification_topics ('
             'owner TEXT, chat TEXT, thread TEXT, state TEXT NOT NULL, PRIMARY KEY(owner,chat))')

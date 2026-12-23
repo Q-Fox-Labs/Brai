@@ -49,6 +49,21 @@ class NotificationsTest(unittest.IsolatedAsyncioTestCase):
                       edit_forum_topic=AsyncMock(return_value=True))
         self.topics = NotificationTopics(self.ledger, lambda: self.bot)
 
+    async def test_watcher_names_and_reuses_its_own_topic(self):
+        watcher = NotificationTopics(self.ledger, lambda: self.bot, watcher=True)
+        thread = await watcher.ensure(profile(), '123', validate=True)
+        self.assertEqual(self.bot.create_forum_topic.await_args.kwargs['name'], '💛 Брай')
+
+        self.assertEqual(await watcher.ensure(profile(), '123', validate=True), thread)
+        self.bot.create_forum_topic.assert_awaited_once()
+        self.bot.edit_forum_topic.assert_awaited_once()
+        edit = self.bot.edit_forum_topic.await_args.kwargs
+        self.assertEqual(edit['message_thread_id'], int(thread))
+        self.assertEqual(edit['name'], '💛 Брай')
+
+        self.assertNotEqual(await self.topics.ensure(profile(), '123'), thread)
+        self.assertEqual(self.bot.create_forum_topic.await_args.kwargs['name'], 'Уведомления')
+
     async def test_parallel_first_deliveries_create_one_topic_and_send_once_each(self):
         sent = []
         async def send(route, metadata):
