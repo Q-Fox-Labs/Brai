@@ -29,6 +29,15 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(len(self.profile()['homeScope']), 64)
         self.assertEqual(len(self.profile()['memoryEpoch']), 64)
 
+    def test_all_personal_roles_start_with_video_without_guest_background_access(self):
+        for role in ('guest', 'user', 'admin', 'creator'):
+            value = native_profile({**self.profile(), 'role': role},
+                                   instructions_root='/software/instructions', model='fixture')
+            self.assertIs(value['brai_voice_reply_experiment'], True)
+            if role == 'guest':
+                self.assertFalse(value['cron']['enabled'])
+                self.assertFalse(value['delegation']['enabled'])
+
     def test_native_worker_enables_its_telegram_plugin(self):
         value = native_profile(self.profile(), instructions_root='/software/instructions',
                                model='fixture-model')

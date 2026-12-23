@@ -164,6 +164,34 @@ class CheckpointIntegrationTests(unittest.TestCase):
         self.assertLessEqual(len(event_reads), 2, 'Read the complete event at recovery and final verification')
         self.assertEqual(self.provider.outbox.status()['verified_events'], 1)
 
+    def test_repeated_source_readback_uses_only_numbered_parts_and_rejects_gaps(self):
+        _, reads = self.track_chunk_delivery()
+        client = self.modules['client']
+        rows = [{'role':'user', 'content':'Synthetic checkpoint. ' * 180}]
+        with patch.object(client, 'VERIFY_WINDOW_BYTES', 1):
+            self.provider.on_pre_compress(rows, require_checkpoint=True)
+            self.assertGreater(self.add_count, 1)
+            self.assertEqual(sum('info.hermes_chunk_index' not in r for r in reads), 1)
+            final = reads[-self.add_count:]
+            self.assertEqual([r['info.hermes_chunk_index'] for r in final], list(range(self.add_count)))
+            self.assertEqual(self.provider.outbox.status()['verified_events'], 1)
+
+    def test_final_indexed_pass_requires_all_parts_even_after_successful_writes(self):
+        client = self.modules['client']
+        rows = [{'role':'user', 'content':'Synthetic final pass. ' * 180}]
+        expected = len(client.dialogue_parts(rows))
+        with patch.object(client, 'VERIFY_WINDOW_BYTES', 1):
+            original = client.Client._verify_checkpoint_parts
+            def remove_first(instance, job, ids):
+                self.assertEqual(self.add_count, expected)
+                self.rows.pop('memory-1')
+                return original(instance, job, ids)
+            with patch.object(client.Client, '_verify_checkpoint_parts', remove_first):
+                with self.assertRaisesRegex(Exception, 'pending'):
+                    self.provider.on_pre_compress(rows, require_checkpoint=True)
+            self.assertEqual(self.provider.outbox.status()['verified_events'], 0)
+            self.assertEqual(self.add_count, expected)
+
     def test_compact_part_progress_recovers_lost_response_and_legacy_body_without_duplicates(self):
         rows = [{'role':'user', 'content':'Recover synthetic checkpoint evidence. ' * 190}]
         expected = len(self.modules['client'].dialogue_parts(rows))

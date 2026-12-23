@@ -156,7 +156,12 @@ class RoutedRuntime:
         начальные цели и последние уточнения, без доступа к чужим сообщениям.
         """
         body = job['body']
-        rows = self.scoped_rows('main', {'session_id': body['session_id']}, body['info']['hermes_author_id'])
+        # Не запрашивать весь архив checkpoint ради контекста нескольких реплик.
+        rows = []
+        for kind in ('turn', 'explicit', 'native'):
+            rows.extend(self.scoped_rows('main', {'session_id': body['session_id'], 'hermes_kind': kind},
+                                         body['info']['hermes_author_id']))
+        rows.sort(key=lambda r: (str(r.get('metadata', {}).get('created_at') or ''), r['id']), reverse=True)
         seen, context = set(), []
         for row in rows:
             info = row['metadata']['info']

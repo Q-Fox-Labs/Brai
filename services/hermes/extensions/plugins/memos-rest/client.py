@@ -16,6 +16,8 @@ import urllib.request
 
 
 MAX_MEMORY_PART_BYTES = 768
+# Reuse the gateway's single-result budget when estimating a repeated source.
+VERIFY_WINDOW_BYTES = 128 * 1024 * 1024
 
 
 class MemOSError(RuntimeError):
@@ -475,9 +477,35 @@ class Client:
             raise MemOSError("MemOS add returned invalid memory IDs or a different cube")
         return ids
 
+    def _verify_checkpoint_parts(self, job, ids):
+        """Re-read every indexed part without assembling the repeated source in one response."""
+        body = job["body"]
+        parts = dialogue_parts(body["messages"])
+        states = job["memory_parts"]
+        if not parts or len(states) != len(parts):
+            raise MemOSError("Checkpoint part plan does not match the dialogue")
+        verified = set()
+        for index, (part, state) in enumerate(zip(parts, states)):
+            info = {**body["info"], "hermes_chunk_index": index, "hermes_chunk_count": len(parts)}
+            unit = {"body": {**body, "info": info, "messages": [part]}}
+            expected = state.get("memory_ids", [])
+            present = self.verify(unit, expected)
+            if len(present) != len(expected) or verified.intersection(present):
+                raise MemOSError("Checkpoint contains a repeated memory ID")
+            verified.update(present)
+        if len(ids) != len(verified) or set(ids) != verified:
+            raise MemOSError("Checkpoint memory IDs do not match its parts")
+        return sorted(verified)
+
     def verify(self, job, ids):
         """Проверить все ожидаемые IDs; часть читает свой индекс, событие — весь архив."""
         info = job["body"]["info"]
+        # AIDEV-NOTE: Каждая часть старого checkpoint содержит исходный диалог.
+        # Проверка всего события одним GET может превысить даже предел spool.
+        if (info.get("hermes_kind") == "checkpoint" and "hermes_chunk_index" not in info
+                and "memory_parts" in job
+                and len(json.dumps(info, ensure_ascii=False).encode()) * len(job["memory_parts"]) >= VERIFY_WINDOW_BYTES):
+            return self._verify_checkpoint_parts(job, ids)
         filter_ = {"hermes_event_id": info["hermes_event_id"]}
         if "hermes_chunk_index" in info:
             filter_["hermes_chunk_index"] = info["hermes_chunk_index"]
