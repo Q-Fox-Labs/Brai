@@ -8,7 +8,7 @@
   "methods": [
     {
       "name": "watcher.timeline",
-      "summary": "Личный UID DEV. Чтение по действующей привязке Auth и защищённому маршруту Timeline.",
+      "summary": "Личный UID DEV или RELEASE. Чтение по действующей привязке Auth и защищённому маршруту Timeline.",
       "params": [
         {
           "name": "name",

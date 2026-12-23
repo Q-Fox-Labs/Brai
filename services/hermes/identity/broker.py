@@ -1056,7 +1056,8 @@ class Broker:
         if method == project_file_delivery.DELIVERY_METHOD and project_file_read_enabled(self.config):
             return await project_file_delivery.request(self, peer_uid, profile, request_turn, params, protected_json)
         if method == 'watcher.timeline':
-            if (self.config.get('registryPath') != '/etc/brai-dev/identity/registry.json'
+            if (self.config.get('registryPath') not in ('/etc/brai-dev/identity/registry.json',
+                                                        '/etc/brai-release/identity/registry.json')
                     or profile.get('role') not in ('user','creator','admin')
                     or not self.config.get('timelineConfigPath')):
                 raise PermissionError('Personal Watcher Timeline unavailable')

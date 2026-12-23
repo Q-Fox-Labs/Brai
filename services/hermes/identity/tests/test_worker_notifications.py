@@ -49,6 +49,17 @@ class NotificationsTest(unittest.IsolatedAsyncioTestCase):
                       edit_forum_topic=AsyncMock(return_value=True))
         self.topics = NotificationTopics(self.ledger, lambda: self.bot)
 
+    async def test_watcher_requires_supported_instance_and_explicit_switch(self):
+        for instance, flag, enabled in (('dev', '1', True), ('release', '1', True),
+                                        ('release', '0', False), ('prod', '1', False), ('', '1', False)):
+            with self.subTest(instance=instance, flag=flag), patch.dict(os.environ, {
+                    'BRAI_IDENTITY_INSTANCE': instance, 'BRAI_WATCHER_ENABLED': flag}):
+                resolver = runtime.Resolver(NS(_bot=self.bot), ledger=self.ledger)
+                self.assertEqual(resolver.watcher is not None, enabled)
+                if enabled:
+                    self.assertEqual({s[0] for s in self.ledger.db.execute(
+                        'SELECT id FROM sys_watcher_sources WHERE mandatory=1')}, {'timeline', 'dialogues'})
+
     async def test_watcher_names_and_reuses_its_own_topic(self):
         watcher = NotificationTopics(self.ledger, lambda: self.bot, watcher=True)
         thread = await watcher.ensure(profile(), '123', validate=True)

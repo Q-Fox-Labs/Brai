@@ -433,7 +433,8 @@ class Resolver:
         self.interactive_scopes = {}
         self.supervisor = None
         self.watcher = None
-        if os.environ.get('BRAI_IDENTITY_INSTANCE') == 'dev' and os.environ.get('BRAI_WATCHER_ENABLED') == '1':
+        if (os.environ.get('BRAI_IDENTITY_INSTANCE') in ('dev', 'release')
+                and os.environ.get('BRAI_WATCHER_ENABLED') == '1'):
             from .watcher_schedule import WatcherSchedule
             self.watcher = WatcherSchedule(self)
         self.control_server = None

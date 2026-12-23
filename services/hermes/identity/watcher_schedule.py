@@ -1,4 +1,4 @@
-# ABOUTME: Распределяет разрешённые личные профили DEV по окну запуска Watcher.
+# ABOUTME: Распределяет разрешённые личные профили DEV и RELEASE по окну запуска Watcher.
 # ABOUTME: Сохраняет общий реестр источников и привязки, передаёт находки только через личный worker.
 import asyncio
 import json
@@ -6,6 +6,8 @@ import logging
 import time
 from .notifications import NotificationTopics
 
+# AIDEV-NOTE: По этой строке установщик отличает совместимый пакет от прежней версии для отката.
+RELEASE_WATCHER = 1
 WINDOW = 25 * 60
 ROLES = ("user", "admin", "creator")
 

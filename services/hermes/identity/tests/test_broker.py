@@ -99,6 +99,46 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.broker.login_state.close)
         self.broker.profiles = lambda: {WORKER_UID: self.profile}
 
+    async def test_watcher_timeline_binds_current_owner_and_rechecks_access(self):
+        from services.hermes.identity import timeline
+        self.config.update(registryPath='/etc/brai-release/identity/registry.json',
+                           timelineConfigPath='/etc/brai-release/timeline/broker.json')
+        binding = {'owner': self.profile['userId'], 'profile': self.profile['profileId']}
+        foreign = dict(binding, profile='other')
+        params = {'instance': '3c571cb5-61c9-4788-8461-c9892128426d',
+                  'turn': '2b0c8ae2-450c-43ee-87d3-dc64d5955288', 'args': {}, 'name': 'timeline_turn'}
+        async def call():
+            return await self.broker.call(WORKER_UID, 'watcher.timeline', params)
+
+        with mock.patch.object(broker_module, 'protected_json', return_value={'bindings': [foreign, binding]}) as read, \
+             mock.patch.object(timeline, 'call', return_value={'ok': True}) as send:
+            for name in ('timeline_turn', 'timeline_get'):
+                params['name'] = name
+                self.assertEqual(await call(), {'ok': True})
+                self.assertIs(send.call_args.args[0], binding)
+                self.assertEqual(send.call_args.args[1], name)
+            send.reset_mock()
+            params['name'] = 'timeline_record'
+            with self.assertRaises(PermissionError):
+                await call()
+            params['name'] = 'timeline_turn'
+            self.control.role = 'guest'
+            with self.assertRaises(PermissionError):
+                await call()
+            self.control.role = 'user'
+            read.return_value = {'bindings': [foreign]}
+            with self.assertRaises(PermissionError):
+                await call()
+            read.return_value = {'bindings': [binding]}
+            self.config['registryPath'] = '/etc/brai/identity/registry.json'
+            with self.assertRaises(PermissionError):
+                await call()
+            send.assert_not_called()
+            self.config['registryPath'] = '/etc/brai-dev/identity/registry.json'
+            send.side_effect = lambda *_: setattr(self.control, 'role', 'guest')
+            with self.assertRaisesRegex(PermissionError, 'profile changed'):
+                await call()
+
     async def test_creator_development_uses_only_current_private_message(self):
         self.config['registryPath'] = '/etc/brai-dev/identity/registry.json'
         self.control.role = 'creator'
