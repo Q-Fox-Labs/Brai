@@ -429,7 +429,8 @@ class Resolver:
                 self.ledger.db, self._deliver_saved_reply,
                 retry_unknown=os.environ.get('BRAI_IDENTITY_INSTANCE') != 'release')
             self.operator_assignment = OperatorAssignmentControl(self, broker_call)
-        self.notifications = NotificationTopics(self.ledger, lambda: self.adapter._bot, self._account)
+        self.notifications = NotificationTopics(self.ledger, lambda: self.adapter._bot, self._account,
+                                                record_title=self.record_topic_title)
         self.interactive_scopes = {}
         self.supervisor = None
         self.watcher = None
@@ -549,6 +550,14 @@ class Resolver:
             'input': {'request': text, 'icons': [icon['emoji'] for icon in icons]}}, timeout=1800)
         return self.topic_names.validate_suggestion(result, icons)
 
+    def record_topic_title(self, profile, route, title, *, at=None):
+        """Ошибку метаданных сообщить отдельно от уже подтверждённого действия Telegram."""
+        if self.journal is not None:
+            try:
+                self.journal.record_topic_title(profile, route, title, at=at)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                _logger.warning('BRAI_TELEGRAM_TOPIC_TITLE_NOT_SAVED error=%s', type(error).__name__)
+
     async def _name_topic(self, owner, route, source, *, profile=None):
         state, outcome = 'claimed', 'skipped'
         try:
@@ -582,6 +591,8 @@ class Resolver:
                         name=suggestion['title'], icon_custom_emoji_id=suggestion['iconId']) is not True:
                     raise ValueError('Telegram edit unconfirmed')
                 outcome = 'applied'
+                if profile is not None:
+                    self.record_topic_title(profile, route[1:], suggestion['title'])
         except Exception as error:
             _logger.warning('BRAI_TELEGRAM_TOPIC_FAILED error=%s', type(error).__name__)
         finally:
@@ -637,6 +648,7 @@ class Resolver:
             self.ledger.cancel_topic_name(route)
             if await bot.edit_forum_topic(chat_id=int(chat), message_thread_id=int(thread), name=title) is not True:
                 raise ValueError('Telegram edit unconfirmed')
+            self.record_topic_title(profile, (chat, thread), title)
         return {'ok': True, 'title': title}
 
     def _known_forum_chats(self):
@@ -906,9 +918,17 @@ class Resolver:
     async def _supervise(self):
         """Обрыв одного worker не отключает расписания соседних владельцев."""
         semaphore = asyncio.Semaphore(8)
+        seeded_topics = set()
         async def ready(profile):
             async with semaphore:
                 try:
+                    if self.journal is not None:
+                        owner = self.ledger.owner(profile)
+                        if owner not in seeded_topics:
+                            self.notifications.seed_title(profile)
+                            if getattr(self, 'watcher', None) is not None:
+                                self.watcher.topics.seed_title(profile)
+                            seeded_topics.add(owner)
                     bridge = self._bridge(profile)
                     peer = await bridge.connect()
                     await peer.call('health', {'require_tools': True}, timeout=240)

@@ -8,6 +8,31 @@ import { DatabaseSync } from 'node:sqlite';
 import { createChatRead, Control } from '../control.mjs';
 import { createTelegramChatRead } from '../telegram-chat-read.mjs';
 
+test('chat pages rank journal and archived topics by activity and preserve names across tied timestamps', async () => {
+ const journal = new DatabaseSync(':memory:');
+ const native = new DatabaseSync(':memory:');
+ try {
+  journal.exec(`CREATE TABLE messages(id INTEGER PRIMARY KEY,chat TEXT,thread TEXT,direction TEXT,name TEXT,username TEXT,at TEXT);
+   CREATE TABLE chat_topics(chat TEXT,thread TEXT,title TEXT);
+   INSERT INTO messages VALUES (3,'123','10','in','Имя','account','2026-01-01T00:00:00+00:00'),
+      (2,'123','20','out','Brai','','2026-02-01T00:00:00Z'),
+      (1,'123','30','out','Brai','','2026-02-01T00:00:00Z');
+   INSERT INTO chat_topics VALUES ('123','20','💛 Брай');`);
+  native.exec(`CREATE TABLE sessions(id TEXT,source TEXT,chat_id TEXT,thread_id TEXT,title TEXT,last_activity_at INTEGER);
+   INSERT INTO sessions VALUES ('1','telegram','123','10','Старая тема',1),
+      ('2','telegram','123','40','Архив',unixepoch('2026-03-01'));`);
+  const read = createTelegramChatRead({root:'/fixture',uid:42,
+   snapshot:(_profile, use, opts) => use(opts?.databaseName === 'telegram.sqlite3' ? journal : native)});
+  const request = {operation:'admin-chats-list',profile:{profileId:'11111111-1111-4111-8111-111111111111'},limit:2};
+  const first = await read(request);
+  const rest = await read({...request,cursor:first.nextCursor});
+  assert.deepEqual(first.items.map(row => row.title), ['Архив','💛 Брай']);
+  assert.deepEqual(rest.items.map(row => row.title), ['', 'Старая тема']);
+  assert.equal(first.items[1].participant.name, 'Имя');
+  assert.equal(rest.nextCursor, null);
+ } finally { journal.close(); native.close(); }
+});
+
 test('history page completes the album at its boundary and preserves the next cursor', async () => {
  const db = new DatabaseSync(':memory:');
  try {
@@ -108,9 +133,9 @@ test('Telegram source preserves exact text and media; changes update old message
  const reader=createChatRead({telegramJournalRoot:journal,telegramJournalUid:process.getuid()});
  const request={source:'telegram',operation:'admin-chats-get',profile,id:JSON.stringify(['123','topic']),order:'desc',limit:100};
  try{
-  const list=await reader({...request,operation:'admin-chats-list'});
+  const list=await reader({...request,operation:'admin-chats-list',limit:1});
   assert.equal(list.source,'telegram');assert.equal(list.items[0].participant.name,'Имя 👩‍💻');
-  const metadata=await reader({...request,operation:'admin-chats-list',cursor:list.nextCursor});
+  const metadata=await reader({...request,operation:'admin-chats-list',limit:1,cursor:list.nextCursor});
   assert.equal(metadata.items[0].title,'Историческая тема');
   assert.equal(metadata.items[0].participant.name,'Имя из Telegram');
   assert.deepEqual((await reader({...request,id:metadata.items[0].id})).messages,[]);

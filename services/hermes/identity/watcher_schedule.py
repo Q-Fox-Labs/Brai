@@ -17,7 +17,8 @@ class WatcherSchedule:
         self.host = resolver
         self.db = resolver.ledger.db
         self.topics = NotificationTopics(resolver.ledger, lambda: resolver.adapter._bot,
-                                        resolver._account, watcher=True)
+                                        resolver._account, watcher=True,
+                                        record_title=resolver.record_topic_title)
         self.tasks = {}
         self.finished = {}
         self.attempted = {}

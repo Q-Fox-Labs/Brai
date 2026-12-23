@@ -20,21 +20,35 @@ def rejected(error):
 class NotificationTopics:
     """Одна тема на owner/chat; запись pending запрещает повтор после crash/timeout."""
 
-    def __init__(self, ledger, bot, authorize=None, *, watcher=False):
+    def __init__(self, ledger, bot, authorize=None, *, watcher=False, record_title=None):
         self.ledger, self.bot, self.authorize = ledger, bot, authorize
         self.watcher = watcher
+        self.record_title = record_title
         self.title = '💛 Брай' if watcher else 'Уведомления'
         self.lock = asyncio.Lock()
         ledger.db.execute('CREATE TABLE IF NOT EXISTS notification_topics ('
             'owner TEXT, chat TEXT, thread TEXT, state TEXT NOT NULL, PRIMARY KEY(owner,chat))')
 
+    def _owner(self, profile):
+        owner = self.ledger.owner(profile)
+        return 'watcher/' + owner if self.watcher else owner
+
+    def seed_title(self, profile):
+        """Добавить известную подпись для готовой темы, созданной до учёта названий."""
+        if self.record_title is None:
+            return
+        chat = str(profile['telegramId'])
+        row = self.ledger.db.execute(
+            "SELECT thread FROM notification_topics WHERE owner=? AND chat=? AND state='ready'",
+            (self._owner(profile), chat)).fetchone()
+        if row and row[0]:
+            self.record_title(profile, (chat, row[0]), self.title, at=0)
+
     async def ensure(self, profile, chat, *, replace=None, validate=False):
         """Получить тему или создать её после атомарной резервации; unknown не повторять."""
         if not re.fullmatch(r'[1-9][0-9]{0,19}', chat):
             raise PermissionError('Notifications require a private account')
-        owner, db = self.ledger.owner(profile), self.ledger.db
-        if self.watcher:
-            owner = 'watcher/' + owner
+        owner, db = self._owner(profile), self.ledger.db
         async with self.lock:
             row = db.execute('SELECT thread,state FROM notification_topics WHERE owner=? AND chat=?',
                              (owner, chat)).fetchone()
@@ -49,11 +63,15 @@ class NotificationTopics:
                         connect_timeout=5, read_timeout=15, write_timeout=15, pool_timeout=5)
                     if confirmed is not True:
                         raise ValueError('Unconfirmed notification topic probe')
+                    if self.record_title is not None:
+                        self.record_title(profile, (chat, row[0]), self.title)
                     return row[0]
                 except Exception as error:
                     if not rejected(error):
                         raise
                     if str(error).strip().lower() == 'topic_not_modified':
+                        if self.record_title is not None:
+                            self.record_title(profile, (chat, row[0]), self.title)
                         return row[0]
                     if not topic_missing(error):
                         raise
@@ -89,6 +107,8 @@ class NotificationTopics:
             self.ledger.admit(profile, (chat, thread), metadata)
             db.execute("UPDATE notification_topics SET thread=?,state='ready' WHERE owner=? AND chat=?",
                        (thread, owner, chat))
+            if self.record_title is not None:
+                self.record_title(profile, (chat, thread), self.title)
             return thread
 
     @staticmethod

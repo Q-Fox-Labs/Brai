@@ -142,6 +142,9 @@ class IdentityJournal:
               username TEXT NOT NULL, text TEXT NOT NULL, at TEXT, edited TEXT,
               kind TEXT NOT NULL, attachments TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
               rich TEXT NOT NULL DEFAULT 'null', presentation TEXT NOT NULL DEFAULT '{}', UNIQUE(chat,telegram_id));
+            CREATE TABLE IF NOT EXISTS chat_topics(
+              chat TEXT NOT NULL, thread TEXT NOT NULL, title TEXT NOT NULL, updated REAL NOT NULL,
+              PRIMARY KEY(chat,thread));
             CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, message INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS chat_pauses(
               chat TEXT NOT NULL, thread TEXT NOT NULL, paused INTEGER NOT NULL,
@@ -409,6 +412,16 @@ class IdentityJournal:
         self.save(profile, message, 'in', getattr(user, 'full_name', '') or '',
                   getattr(user, 'username', '') or '')
 
+    def record_topic_title(self, profile, route, title, *, at=None):
+        """Сохранить подтверждённое название; время 0 добавляет только исходную подпись."""
+        if not route[1] or not isinstance(title, str) or not title.strip():
+            return
+        with closing(self.database(profile)) as db, db:
+            db.execute("""INSERT INTO chat_topics(chat,thread,title,updated) VALUES (?,?,?,?)
+                ON CONFLICT(chat,thread) DO UPDATE SET title=excluded.title, updated=excluded.updated
+                WHERE excluded.updated >= chat_topics.updated AND excluded.updated > 0""",
+                (*route, title, time.time() if at is None else at))
+
     def save(self, profile, message, direction, name='Brai', username='', refs=()):
         """Записать фактический text/caption, включая пробелы и пустую правку."""
         chat = str(message.chat.id)
@@ -419,6 +432,16 @@ class IdentityJournal:
             thread = active[4]
         if thread == '1':
             thread = ''
+        created = getattr(message, 'forum_topic_created', None)
+        edited = getattr(message, 'forum_topic_edited', None)
+        event = edited if edited is not None else created
+        if event is not None and direction == 'in':
+            topic = getattr(message, 'message_thread_id', None) or (message.message_id if created is not None else None)
+            date = getattr(message, 'date', None)
+            if type(topic) is int and topic > 1:
+                self.record_topic_title(profile, (chat, str(topic)), getattr(event, 'name', None),
+                                        at=date.timestamp() if isinstance(date, datetime) else None)
+            return
         kind = next((key for key in ('photo', 'voice', 'audio', 'video', 'video_note', 'animation', 'document',
                                      'sticker', 'venue', 'location', 'contact', 'poll', 'dice')
                      if getattr(message, key, None)), 'text')

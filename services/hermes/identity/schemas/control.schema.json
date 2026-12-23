@@ -344,6 +344,7 @@
           "type": "string"
         },
         "title": {
+          "description": "For Telegram, the known topic title or an empty string. Participant names are separate.",
           "type": "string"
         },
         "updatedAt": {

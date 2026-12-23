@@ -30,28 +30,58 @@ test("all owners and Telegram pages stay distinct; one failed profile keeps its 
   assert.equal(requests.filter(q=>q.searchParams.get("userId")==="u1").length,2);
  } finally { globalThis.fetch=saved; }
 });
-test("a stalled profile does not hide chats from other profiles", async () => {
+test("the first complete list waits for every profile", async () => {
  const saved = globalThis.fetch;
  const slowOwner = {id:"slow",name:"Медленный профиль",profileId:"p2"};
  const slow = Promise.withResolvers<Response>();
- const progress: AdminChat[][] = [];
+ let resolved = false;
  globalThis.fetch = (async (input: string | URL | Request) => {
   const query = new URL(String(input), "https://fixture.test").searchParams;
   if (query.get("operation") === "users-list") return Response.json({users:[slowOwner,chat.owner]});
   if (query.get("userId") === slowOwner.id) return slow.promise;
   return Response.json({source:"telegram",items:[{id:chat.id,title:chat.title,updatedAt:chat.updatedAt}],nextCursor:null});
  }) as typeof fetch;
- const pending = loadAdminChats([],new AbortController().signal,value=>progress.push(value.chats));
+ const pending = loadAdminChats([],new AbortController().signal).then(value => { resolved = true; return value; });
  try {
   await setImmediate();
-  assert.deepEqual(progress.at(-1)?.map(adminChatKey),[adminChatKey(chat)]);
+  assert.equal(resolved, false);
  } finally {
   slow.resolve(new Response("",{status:503}));
   await pending;
   globalThis.fetch=saved;
  }
  assert.deepEqual((await pending).unavailable,[slowOwner]);
+ assert.deepEqual((await pending).chats.map(adminChatKey),[adminChatKey(chat)]);
 });
+test("the first list reads one page per profile and older chats keep the same order", async () => {
+ const saved = globalThis.fetch, calls: string[] = [];
+ const owners = [chat.owner, { id:"u2", name:"Борис", profileId:"p2" }];
+ globalThis.fetch = async input => {
+  const query = new URL(String(input), "https://fixture.test").searchParams;
+  if (query.get("operation") === "users-list") return Response.json({users:owners});
+  const owner = query.get("userId");
+  const offset = Number(query.get("cursor") ?? 0), limit = Number(query.get("limit"));
+  assert.equal(limit, 30);
+  calls.push(owner + ":" + offset);
+  const items = Array.from({length: Math.min(limit, 40 - offset)}, (_, index) => {
+   const i = offset + index;
+   return {id:String(i).padStart(2,"0"),title:"Тема " + i,updatedAt:new Date(100000 - i * 1000).toISOString()};
+  });
+  return Response.json({source:"telegram",items,nextCursor:offset === 0 ? "30" : null});
+ };
+ try {
+  const first = await loadAdminChats([], new AbortController().signal);
+  assert.deepEqual(calls.sort(), ["u1:0", "u2:0"]);
+  assert.equal(first.chats.length, 30);
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(first.chats.slice(0, 4).map(row => [row.owner.id,row.id]), [["u1","00"],["u2","00"],["u1","01"],["u2","01"]]);
+  const more = await loadAdminChats(first.chats, new AbortController().signal, 60);
+  assert.equal(more.chats.length, 60);
+  assert.deepEqual(more.chats.slice(0, 30).map(adminChatKey), first.chats.map(adminChatKey));
+  assert.equal(new Set(more.chats.map(adminChatKey)).size, 60);
+ } finally { globalThis.fetch = saved; }
+});
+
 test("reconnect recovers more than fifty new messages without a gap and owner never comes from message text", async () => {
  const saved = globalThis.fetch; let calls=0;
  try {

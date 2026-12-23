@@ -1,5 +1,6 @@
 # ABOUTME: Проверяет точность Telegram payload и изоляцию журналов личных профилей.
 # ABOUTME: Использует временные SQLite и управляемый Bot без сети и пользовательских данных.
+from contextlib import closing
 import asyncio
 from datetime import datetime, timezone
 import json
@@ -56,6 +57,17 @@ class JournalTest(unittest.IsolatedAsyncioTestCase):
             return [dict(row) for row in db.execute('SELECT * FROM messages ORDER BY id')]
         finally:
             db.close()
+
+    async def test_topic_title_keeps_the_last_confirmed_name_without_a_message(self):
+        route = ('123', '56')
+        self.journal.record_topic_title(A, route, 'Название при создании', at=0)
+        edited = message(57, message_thread_id=56, forum_topic_edited=NS(name='Новое название'))
+        self.journal.save(A, edited, 'in')
+        self.journal.record_topic_title(A, route, 'Предыдущая правка', at=NOW.timestamp() - 1)
+        self.journal.record_topic_title(A, route, 'Старая подпись', at=0)
+        with closing(self.journal.database(A)) as db:
+            self.assertEqual(db.execute('SELECT title FROM chat_topics').fetchone()[0], 'Новое название')
+        self.assertEqual(self.rows(), [])
 
     async def test_retired_bot_history_keeps_original_writes_isolated(self):
         user = NS(full_name='Tester', username='tester')
