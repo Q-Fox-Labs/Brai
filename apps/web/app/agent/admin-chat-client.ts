@@ -87,16 +87,18 @@ export async function readAdminOwners<T>(owners: T[], signal: AbortSignal, read:
 export async function loadAdminChats(previous: AdminChat[], signal: AbortSignal, count = ADMIN_CHAT_PAGE_SIZE): Promise<AdminChatList> {
   const { users } = await chatQuery<{ users: ChatOwner[] }>("users-list", {}, signal);
   const owners = users.filter(user => user.profileId);
+  const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
   const results = new Map<string, { chats: AdminChat[]; more: boolean; unavailable?: boolean }>();
   await readAdminOwners(owners, signal, async owner => {
     const items = new Map<string, AdminChat>();
+    let unavailable = false, cursor: string | null = null;
     try {
-      let cursor: string | null = null;
       const visited = new Set<string>();
       do {
-        const page: { items: Omit<AdminChat, "owner">[]; profiles?: TelegramProfile[]; nextCursor: string | null } = await chatQuery("admin-chats-list", {
+        const page: { items: Omit<AdminChat, "owner">[]; profiles?: TelegramProfile[]; nextCursor: string | null; metadataUnavailable?: boolean } = await chatQuery("admin-chats-list", {
           userId: owner.id, source: "telegram", limit: String(ADMIN_CHAT_PAGE_SIZE), ...(cursor ? { cursor } : {}),
         }, signal);
+        unavailable ||= page.metadataUnavailable === true;
         for (const item of page.items) {
           if (items.has(item.id)) continue;
           const profile = page.profiles?.find(profile => profile.telegramId === item.participant?.telegramId);
@@ -106,17 +108,20 @@ export async function loadAdminChats(previous: AdminChat[], signal: AbortSignal,
         if (cursor && visited.has(cursor)) throw new AdminChatError(503);
         if (cursor) visited.add(cursor);
       } while (cursor && items.size < count);
-      results.set(owner.id, { chats: [...items.values()], more: !!cursor });
     } catch (error) {
       if (signal.aborted || error instanceof AdminChatError && [401, 403].includes(error.status)) throw error;
+      unavailable = true;
+      cursor = null;
+    }
+    if (unavailable) {
       for (const chat of previous) {
         if (chat.owner.id === owner.id && !items.has(chat.id)) items.set(chat.id, { ...chat, owner });
       }
-      results.set(owner.id, { chats: [...items.values()], more: false, unavailable: true });
     }
+    results.set(owner.id, { chats: [...items.values()], more: !!cursor, unavailable });
   });
   const chats = [...results.values()].flatMap(result => result.chats)
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.owner.id.localeCompare(b.owner.id) || a.id.localeCompare(b.id));
+    .sort((a, b) => compare(b.updatedAt, a.updatedAt) || compare(a.owner.id, b.owner.id) || compare(a.id, b.id));
   return {
     chats: chats.slice(0, count),
     unavailable: owners.filter(owner => results.get(owner.id)?.unavailable),

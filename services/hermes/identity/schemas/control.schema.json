@@ -602,6 +602,10 @@
             "$ref": "#/definitions/ChatItem"
           }
         },
+        "metadataUnavailable": {
+          "description": "Telegram journal was available but the legacy session metadata could not be read.",
+          "const": true
+        },
         "nextCursor": {
           "anyOf": [
             {

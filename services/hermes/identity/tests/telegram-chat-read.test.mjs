@@ -21,15 +21,25 @@ test('chat pages rank journal and archived topics by activity and preserve names
   native.exec(`CREATE TABLE sessions(id TEXT,source TEXT,chat_id TEXT,thread_id TEXT,title TEXT,last_activity_at INTEGER);
    INSERT INTO sessions VALUES ('1','telegram','123','10','Старая тема',1),
       ('2','telegram','123','40','Архив',unixepoch('2026-03-01'));`);
+  let failMetadata = false;
   const read = createTelegramChatRead({root:'/fixture',uid:42,
-   snapshot:(_profile, use, opts) => use(opts?.databaseName === 'telegram.sqlite3' ? journal : native)});
+   snapshot:(_profile, use, opts) => {
+    if (opts?.databaseName === 'telegram.sqlite3') return use(journal);
+    if (failMetadata) throw new Error('SOURCE_UNAVAILABLE');
+    return use(native);
+   }});
   const request = {operation:'admin-chats-list',profile:{profileId:'11111111-1111-4111-8111-111111111111'},limit:2};
   const first = await read(request);
+  journal.exec("INSERT INTO messages VALUES(4,'123','10','out','Brai','','2026-04-01T00:00:00Z')");
   const rest = await read({...request,cursor:first.nextCursor});
   assert.deepEqual(first.items.map(row => row.title), ['Архив','💛 Брай']);
   assert.deepEqual(rest.items.map(row => row.title), ['', 'Старая тема']);
   assert.equal(first.items[1].participant.name, 'Имя');
   assert.equal(rest.nextCursor, null);
+  failMetadata = true;
+  const partial = await read(request);
+  assert.equal(partial.metadataUnavailable, true);
+  assert.deepEqual(partial.items.map(row => JSON.parse(row.id)[1]), ['10','20']);
  } finally { journal.close(); native.close(); }
 });
 

@@ -45,22 +45,33 @@ function knownChats(snapshot, profile) {
   }
 }
 
-const compareChats = (a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id);
+const compareId = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+const compareChats = (a, b) => compareId(b.updatedAt, a.updatedAt) || compareId(a.id, b.id);
 
 function listChats(snapshot, profile, target, cursor, limit) {
   let boundary;
   if (cursor) {
     if (!cursor.startsWith('activity:')) throw new Error('INVALID_CURSOR');
     boundary = JSON.parse(cursor.slice('activity:'.length));
-    if (typeof boundary?.updatedAt !== 'string' || typeof boundary.id !== 'string') throw new Error('INVALID_CURSOR');
+    if (typeof boundary?.updatedAt !== 'string' || typeof boundary.id !== 'string' || !safe(boundary.through)) throw new Error('INVALID_CURSOR');
   }
-  const chats = knownChats(snapshot, profile);
+  let chats, metadataError;
+  try {
+    chats = knownChats(snapshot, profile);
+  } catch (error) {
+    metadataError = error;
+    chats = new Map();
+  }
+  let through = boundary?.through ?? 0;
   try {
     snapshot(target, db => {
       const titles = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_topics'").get()
         ? db.prepare('SELECT chat,thread,title FROM chat_topics').all()
         : [];
-      const rows = db.prepare('SELECT chat,thread,MAX(at) AS updated FROM messages GROUP BY chat,thread').all();
+      // AIDEV-NOTE: Новые записи не перемещают тему за границу уже выданной страницы.
+      through = boundary?.through ?? db.prepare('SELECT COALESCE(MAX(id),0) AS id FROM messages').get().id;
+      const rows = db.prepare(`SELECT chat,thread,MAX(strftime('%Y-%m-%dT%H:%M:%fZ', at)) AS updated
+        FROM messages WHERE id<=? GROUP BY chat,thread`).all(through);
       const participant = db.prepare("SELECT name,username FROM messages WHERE chat=? AND direction='in' ORDER BY id DESC LIMIT 1");
       const participants = new Map();
       for (const row of rows) {
@@ -68,9 +79,8 @@ function listChats(snapshot, profile, target, cursor, limit) {
         const person = participants.get(row.chat);
         const id = JSON.stringify([row.chat, row.thread]);
         const known = chats.get(id);
-        const stamp = Date.parse(row.updated);
         chats.set(id, { id, title: known?.title || '',
-          updatedAt: Number.isFinite(stamp) ? new Date(stamp).toISOString() : known?.updatedAt || '',
+          updatedAt: row.updated || known?.updatedAt || '',
           participant: { telegramId: row.chat, name: person?.name || known?.participant.name || '', username: person?.username || null } });
       }
       for (const row of titles) {
@@ -80,12 +90,14 @@ function listChats(snapshot, profile, target, cursor, limit) {
     }, { databaseName: 'telegram.sqlite3' });
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
+    if (metadataError) throw metadataError;
   }
   const ordered = [...chats.values()].sort(compareChats);
   const page = (boundary ? ordered.filter(chat => compareChats(chat, boundary) > 0) : ordered).slice(0, limit + 1);
   const items = page.slice(0, limit);
   const { id, updatedAt } = items.at(-1) ?? {};
-  return { source: 'telegram', items, nextCursor: page.length > limit ? 'activity:' + JSON.stringify({ id, updatedAt }) : null };
+  return { source: 'telegram', items, nextCursor: page.length > limit ? 'activity:' + JSON.stringify({ id, updatedAt, through }) : null,
+    ...(metadataError ? { metadataUnavailable: true } : {}) };
 }
 
 /** Создать read-only порт; пути и UID поступают только из защищённой сборки. */

@@ -142,9 +142,6 @@ class IdentityJournal:
               username TEXT NOT NULL, text TEXT NOT NULL, at TEXT, edited TEXT,
               kind TEXT NOT NULL, attachments TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
               rich TEXT NOT NULL DEFAULT 'null', presentation TEXT NOT NULL DEFAULT '{}', UNIQUE(chat,telegram_id));
-            CREATE TABLE IF NOT EXISTS chat_topics(
-              chat TEXT NOT NULL, thread TEXT NOT NULL, title TEXT NOT NULL, updated REAL NOT NULL,
-              PRIMARY KEY(chat,thread));
             CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, message INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS chat_pauses(
               chat TEXT NOT NULL, thread TEXT NOT NULL, paused INTEGER NOT NULL,
@@ -417,6 +414,10 @@ class IdentityJournal:
         if not route[1] or not isinstance(title, str) or not title.strip():
             return
         with closing(self.database(profile)) as db, db:
+            # AIDEV-NOTE: Транспортный журнал использует database() с отдельной фиксированной схемой.
+            db.execute("""CREATE TABLE IF NOT EXISTS chat_topics(
+                chat TEXT NOT NULL, thread TEXT NOT NULL, title TEXT NOT NULL, updated REAL NOT NULL,
+                PRIMARY KEY(chat,thread))""")
             db.execute("""INSERT INTO chat_topics(chat,thread,title,updated) VALUES (?,?,?,?)
                 ON CONFLICT(chat,thread) DO UPDATE SET title=excluded.title, updated=excluded.updated
                 WHERE excluded.updated >= chat_topics.updated AND excluded.updated > 0""",
@@ -439,9 +440,9 @@ class IdentityJournal:
             topic = getattr(message, 'message_thread_id', None) or (message.message_id if created is not None else None)
             date = getattr(message, 'date', None)
             if type(topic) is int and topic > 1:
-                self.record_topic_title(profile, (chat, str(topic)), getattr(event, 'name', None),
+                thread = str(topic)
+                self.record_topic_title(profile, (chat, thread), getattr(event, 'name', None),
                                         at=date.timestamp() if isinstance(date, datetime) else None)
-            return
         kind = next((key for key in ('photo', 'voice', 'audio', 'video', 'video_note', 'animation', 'document',
                                      'sticker', 'venue', 'location', 'contact', 'poll', 'dice')
                      if getattr(message, key, None)), 'text')
