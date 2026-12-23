@@ -51,7 +51,7 @@ def bind_event(event):
     marker = injection.get()
     if marker is None:
         return
-    ident, key, session = marker
+    ident, key, session, _, _ = marker
     metadata = event.metadata or {}
     if (event.internal is not True or metadata.get("hermes_plugin_id") != "brai-telegram"
             or metadata.get("gateway_session_key") != key or metadata.get("gateway_session_id") != session):
@@ -60,10 +60,31 @@ def bind_event(event):
     injection.set(None)
 
 
-def install_input_receipts(runner):
+def install_input_receipts(worker):
     """Записать ID фонового входа в штатный журнал Hermes, сохраняя транспортные ID Telegram."""
+    runner = worker.runner
     if getattr(runner, "_brai_watcher_receipts", False):
         return
+    admit = getattr(runner, "_admit_plugin_injection", None)
+    if callable(admit):
+        async def admit_watcher(adapter, source, *, session_key, session_id, content, plugin_id):
+            marker = injection.get()
+            if marker is None:
+                return await admit(adapter, source, session_key=session_key, session_id=session_id,
+                                   content=content, plugin_id=plugin_id)
+            ident, key, session, thread, body = marker
+            if (adapter is not worker.adapter or plugin_id != "brai-telegram"
+                    or (session_key, session_id, content) != (key, session, body)
+                    or (source.chat_id, source.user_id, source.thread_id) !=
+                       (worker.telegram_id, worker.telegram_id, thread)
+                    or ident not in worker._watcher_dispatches or not worker.operational.is_set()
+                    or worker.release.operation is not None or not worker.route_allowed(source, recovery=True)):
+                return False
+            # AIDEV-NOTE: В новой теме ещё нет входящего сообщения для очереди автоматизации.
+            # Передача уже записана в transfers. Hermes продолжит через adapter.handle_message
+            # с исходным событием и проверит привязку в bind_event.
+            return None
+        runner._admit_plugin_injection = admit_watcher
     prepare = runner._hmwa_prepare_turn
     async def prepare_watcher(event, source, session_entry, session_key, quick_key, generation):
         prepared, tokens = await prepare(event, source, session_entry, session_key, quick_key, generation)
@@ -231,7 +252,7 @@ async def handoff(worker, owner, ident, thread, finding, query=False):
                 or task is not worker.adapter._session_tasks.get(key) or not worker.route_allowed(source, recovery=True)):
             return {"state":"blocked"}
         native_owner = str(uuid.uuid5(uuid.NAMESPACE_URL, "brai-watcher/" + ident))
-        install_input_receipts(runner)
+        install_input_receipts(worker)
         db.execute("BEGIN IMMEDIATE")
         try:
             db.execute("INSERT INTO transfers VALUES(?,?,?,'transferring')", (ident, signature, thread))
@@ -244,7 +265,7 @@ async def handoff(worker, owner, ident, thread, finding, query=False):
         if not hasattr(worker, "_watcher_dispatches"):
             worker._watcher_dispatches = set()
         worker._watcher_dispatches.add(ident)
-        marker = injection.set((ident, key, entry.session_id))
+        marker = injection.set((ident, key, entry.session_id, thread, body))
         try:
             if active:
                 notes = getattr(running, "_brai_watcher_notes", None)

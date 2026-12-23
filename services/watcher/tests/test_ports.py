@@ -74,7 +74,20 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
         source_type = types.SimpleNamespace(from_dict=lambda x: types.SimpleNamespace(profile=None,scope_id=None,**x))
         gateway = types.ModuleType("gateway.session")
         gateway.SessionSource = source_type
+        queue = AsyncMock(return_value=False)
         async def dispatch(**kwargs):
+            source = types.SimpleNamespace(chat_id="11", user_id="11", thread_id="33")
+            async def admit(**changes):
+                params = dict(kwargs, session_id="native-1")
+                params.update(changes)
+                return await runner._admit_plugin_injection(worker.adapter, source, **params)
+            self.assertIs(await admit(session_id="foreign"), False)
+            self.assertIs(await admit(plugin_id="other"), False)
+            self.assertIs(await admit(content="other"), False)
+            with patch.object(worker, "route_allowed", return_value=False):
+                self.assertIs(await admit(), False)
+            self.assertIsNone(await admit())
+            queue.assert_not_awaited()
             event = types.SimpleNamespace(internal=True,metadata={"hermes_plugin_id":"brai-telegram",
                 "gateway_session_key":"33","gateway_session_id":"native-1"})
             bind_event(event)
@@ -83,7 +96,7 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
             return True
         runner = types.SimpleNamespace(_hmwa_prepare_turn=AsyncMock(),_plugin_injection_authorized=lambda *a, **kw:True,
             _session_key_for_source=lambda source:source.thread_id,
-            _running_agents={}, _dispatch_plugin_message_injection=dispatch,
+            _running_agents={}, _dispatch_plugin_message_injection=dispatch, _admit_plugin_injection=queue,
             async_session_store=types.SimpleNamespace(get_or_create_session=AsyncMock(return_value=types.SimpleNamespace(
                 session_key="33",session_id="native-1")),has_input_owner=AsyncMock(return_value=True),
                 lookup_by_session_key=AsyncMock(return_value=None)))
@@ -133,6 +146,9 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await handoff(worker,"alice",ident,"",None,True))["state"],expected)
             with self.assertRaises(PermissionError):
                 await handoff(worker,"bob",first,"33",item)
+            await runner._admit_plugin_injection(worker.adapter, None, session_key="other",
+                session_id="other", content="ordinary", plugin_id="other")
+            queue.assert_awaited_once()
 
 class BackupTest(unittest.IsolatedAsyncioTestCase):
     async def test_restore_profile_and_ingress_from_the_same_idle_point(self):
