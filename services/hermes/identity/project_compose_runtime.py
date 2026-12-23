@@ -19,6 +19,8 @@ from .project_compose_spec import compile_manifest, identity_key
 
 BACKENDS = Path(f'/run/brai-{execution.INSTANCE}-project-backends')
 DOCKER = Path(f'/run/brai-{execution.INSTANCE}-project-docker')
+# Linux sockaddr_un reserves one of its 108 bytes for the terminating NUL.
+ENGINE_SOCKET = 'api.sock' if execution.INSTANCE == 'release' else 'docker.sock'
 ENGINE_HELPER = Path(f'/usr/local/libexec/brai-{execution.INSTANCE}-project-engine')
 PATH_ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'HOME': '/nonexistent'}
 
@@ -188,7 +190,7 @@ def _docker_socket(account, key):
     folder = directory.lstat()
     if (not stat.S_ISDIR(folder.st_mode) or folder.st_uid != account.pw_uid or folder.st_mode & 0o022):
         raise PermissionError('Сокет личного Docker недоступен.')
-    path = directory / 'docker.sock'
+    path = directory / ENGINE_SOCKET
     info = path.lstat()
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid != account.pw_uid or info.st_mode & 0o007:
         raise PermissionError('Сокет личного Docker недоступен.')

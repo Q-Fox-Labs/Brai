@@ -27,7 +27,10 @@ class ProjectStorageTest(unittest.TestCase):
     def test_release_process_isolates_project_roots_accounts_and_units(self):
         script = """
 from services.hermes.identity import project_execution as e, project_compose as c, project_publication as p
-from services.hermes.identity import storage_project_file as f
+from services.hermes.identity import storage_project_file as f, project_compose_runtime as docker
+assert docker.ENGINE_SOCKET == 'api.sock'
+assert len(bytes(docker.DOCKER / ('f' * 64) / docker.ENGINE_SOCKET)) <= 107
+assert len(bytes(p.EDGE / ('f' * 64 + '.sock'))) <= 107
 from services.hermes.identity.project_compose_spec import identity_key
 assert e.installed_instance({'registryPath':'/etc/brai-release/identity/registry.json'})
 assert not e.installed_instance({'registryPath':'/etc/brai-dev/identity/registry.json'})
@@ -40,6 +43,9 @@ print(e.scope(%r)[0], identity_key('synthetic-owner','one'), e.SLICE)
         from services.hermes.identity.project_compose_spec import identity_key
         result = subprocess.check_output([sys.executable, '-B', '-c', script],
             cwd=Path(__file__).resolve().parents[4], env={**os.environ,'BRAI_IDENTITY_INSTANCE':'release'}, text=True)
+        from services.hermes.identity import project_compose_runtime as docker
+        self.assertEqual(docker.ENGINE_SOCKET, 'docker.sock')
+        self.assertLessEqual(len(bytes(docker.DOCKER / ('f' * 64) / docker.ENGINE_SOCKET)), 107)
         account, app, group = result.strip().split()
         self.assertNotEqual(runtime.scope(OWNER)[0], account)
         self.assertNotEqual(identity_key('synthetic-owner','one'), app)
