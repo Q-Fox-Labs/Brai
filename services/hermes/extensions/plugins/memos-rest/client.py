@@ -481,14 +481,16 @@ class Client:
         """Re-read every indexed part without assembling the repeated source in one response."""
         body = job["body"]
         parts = dialogue_parts(body["messages"])
-        states = job["memory_parts"]
-        if not parts or len(states) != len(parts):
+        states = job.get("memory_parts")
+        if not parts or not isinstance(states, list) or len(states) != len(parts):
             raise MemOSError("Checkpoint part plan does not match the dialogue")
         verified = set()
         for index, (part, state) in enumerate(zip(parts, states)):
             info = {**body["info"], "hermes_chunk_index": index, "hermes_chunk_count": len(parts)}
             unit = {"body": {**body, "info": info, "messages": [part]}}
-            expected = state.get("memory_ids", [])
+            expected = state.get("memory_ids") if isinstance(state, dict) else None
+            if not isinstance(expected, list) or not expected or not all(isinstance(key, str) and key for key in expected):
+                raise MemOSError("Checkpoint part IDs missing")
             present = self.verify(unit, expected)
             if len(present) != len(expected) or verified.intersection(present):
                 raise MemOSError("Checkpoint contains a repeated memory ID")
@@ -502,10 +504,13 @@ class Client:
         info = job["body"]["info"]
         # AIDEV-NOTE: Каждая часть старого checkpoint содержит исходный диалог.
         # Проверка всего события одним GET может превысить даже предел spool.
-        if (info.get("hermes_kind") == "checkpoint" and "hermes_chunk_index" not in info
-                and "memory_parts" in job
-                and len(json.dumps(info, ensure_ascii=False).encode()) * len(job["memory_parts"]) >= VERIFY_WINDOW_BYTES):
-            return self._verify_checkpoint_parts(job, ids)
+        if info.get("hermes_kind") == "checkpoint" and "hermes_chunk_index" not in info:
+            parts = dialogue_parts(job["body"]["messages"])
+            split = len(parts) > 1 and sum(len(row["content"].encode())
+                                            for row in job["body"]["messages"]) > MAX_MEMORY_PART_BYTES
+            if (split or "memory_parts" in job) and (
+                    len(json.dumps(info, ensure_ascii=False).encode()) * len(parts) >= VERIFY_WINDOW_BYTES):
+                return self._verify_checkpoint_parts(job, ids)
         filter_ = {"hermes_event_id": info["hermes_event_id"]}
         if "hermes_chunk_index" in info:
             filter_["hermes_chunk_index"] = info["hermes_chunk_index"]
@@ -516,6 +521,12 @@ class Client:
         mismatches = set()
         expected_text = '\n'.join(message['content'] for message in job['body']['messages'])
         def content_matches(row):
+            if info.get("hermes_kind") == "checkpoint" and "hermes_chunk_index" in info:
+                role = job["body"]["messages"][0]["role"]
+                text = row.get("memory", "")
+                prefix = re.match(re.escape(role) + r": \[[^\]\n]+\]:[ \t]?", text)
+                return text == expected_text or bool(prefix and
+                    text[prefix.end():].rstrip("\n") == expected_text.rstrip("\n"))
             if info.get('hermes_kind') == 'fact':
                 expected_part = expected_text
                 stored_info = (row.get('metadata') or {}).get('info') or {}
@@ -545,6 +556,13 @@ class Client:
                     and content_matches(row)
                     and all(stored.get(key) == value for key, value in info.items())):
                 verified.add(row["id"])
+        if info.get('hermes_kind') == 'checkpoint' and 'hermes_chunk_index' not in info:
+            committed = [row['metadata']['info'] for row in rows if row.get('id') in verified]
+            if "memory_parts" in job or any('hermes_chunk_index' in item for item in committed):
+                indices = [item.get('hermes_chunk_index') for item in committed]
+                if (any(type(index) is not int for index in indices) or sorted(indices) != list(range(len(parts)))
+                        or any(item.get('hermes_chunk_count') != len(parts) for item in committed)):
+                    raise MemOSError("Checkpoint archive is incomplete")
         if info.get('hermes_kind') == 'fact' and 'hermes_chunk_index' not in info:
             committed = [row for row in rows if row.get('id') in verified]
             if any('hermes_chunk_index' in row['metadata']['info'] for row in committed):

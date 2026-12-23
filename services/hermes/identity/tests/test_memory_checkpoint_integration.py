@@ -176,6 +176,30 @@ class CheckpointIntegrationTests(unittest.TestCase):
             self.assertEqual([r['info.hermes_chunk_index'] for r in final], list(range(self.add_count)))
             self.assertEqual(self.provider.outbox.status()['verified_events'], 1)
 
+    def test_truncated_checkpoint_cannot_select_the_small_event_path(self):
+        module = self.modules['client']
+        rows = [{'role':'user', 'content':'Synthetic final pass. ' * 180}]
+        api = self.provider.client
+        body = self.provider._body(rows, 'session', 'checkpoint', {'id':'multiple_or_unknown'}, 'partial')
+        states = [{'memory_ids':['one']}]
+        with patch.object(module, 'VERIFY_WINDOW_BYTES', len(json.dumps(body['info']).encode()) + 1):
+            for plan in ({}, {'memory_parts':states}):
+                with self.assertRaisesRegex(module.MemOSError, 'part plan'):
+                    api.execute({'body':body, 'memory_ids':['one'], **plan}, lambda _: None)
+            with patch.object(api,'get',return_value=[{'id':'one'}]):
+                with self.assertRaisesRegex(module.MemOSError, 'part plan'):
+                    api.execute({'body':body}, lambda _: None)
+        part = module.dialogue_parts(rows)[0]
+        info = {**body['info'], 'hermes_chunk_index':0}
+        unit = {'body':{**body, 'messages':[part], 'info':info}}
+        record = {'id':'one','metadata':{'user_id':api.user_id,'session_id':body['session_id'],'info':info},
+                  'memory':'user: [timestamp]: ' + part['content'] + '\n'}
+        with patch.object(api,'get',return_value=[record]):
+            self.assertEqual(api.verify(unit,['one']),['one'])
+            record['memory'] += 'altered'
+            with self.assertRaisesRegex(module.MemOSError, 'chunk_content'):
+                api.verify(unit,['one'])
+
     def test_final_indexed_pass_requires_all_parts_even_after_successful_writes(self):
         client = self.modules['client']
         rows = [{'role':'user', 'content':'Synthetic final pass. ' * 180}]
