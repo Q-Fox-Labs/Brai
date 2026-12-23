@@ -87,6 +87,8 @@ export async function readAdminOwners<T>(owners: T[], signal: AbortSignal, read:
 export async function loadAdminChats(previous: AdminChat[], signal: AbortSignal, count = ADMIN_CHAT_PAGE_SIZE): Promise<AdminChatList> {
   const { users } = await chatQuery<{ users: ChatOwner[] }>("users-list", {}, signal);
   const owners = users.filter(user => user.profileId);
+  // AIDEV-NOTE: Hermes Control связывает курсор с limit и принимает до 100 строк.
+  const limit = String(Math.min(count, 100));
   const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
   const results = new Map<string, { chats: AdminChat[]; more: boolean; unavailable?: boolean }>();
   await readAdminOwners(owners, signal, async owner => {
@@ -96,7 +98,7 @@ export async function loadAdminChats(previous: AdminChat[], signal: AbortSignal,
       const visited = new Set<string>();
       do {
         const page: { items: Omit<AdminChat, "owner">[]; profiles?: TelegramProfile[]; nextCursor: string | null; metadataUnavailable?: boolean } = await chatQuery("admin-chats-list", {
-          userId: owner.id, source: "telegram", limit: String(ADMIN_CHAT_PAGE_SIZE), ...(cursor ? { cursor } : {}),
+          userId: owner.id, source: "telegram", limit, ...(cursor ? { cursor } : {}),
         }, signal);
         unavailable ||= page.metadataUnavailable === true;
         for (const item of page.items) {
@@ -115,7 +117,10 @@ export async function loadAdminChats(previous: AdminChat[], signal: AbortSignal,
     }
     if (unavailable) {
       for (const chat of previous) {
-        if (chat.owner.id === owner.id && !items.has(chat.id)) items.set(chat.id, { ...chat, owner });
+        if (chat.owner.id !== owner.id) continue;
+        const current = items.get(chat.id);
+        if (!current) items.set(chat.id, { ...chat, owner });
+        else if (!current.title && chat.title) items.set(chat.id, { ...current, title: chat.title });
       }
     }
     results.set(owner.id, { chats: [...items.values()], more: !!cursor, unavailable });

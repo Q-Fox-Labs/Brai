@@ -107,7 +107,7 @@ export default function WorkspaceFrame({ section, userId, title, titleDetail, ra
  return <RightHeader.Provider value={rightHeader}><div className="workspace-frame" style={style}>
   <header className="workspace-frame-header">
    {leftVisible && <div className={`workspace-frame-heading-left${railStatus ? " has-status" : ""}`}><strong>{railTitle ?? title}</strong>{railStatus && <div className="workspace-frame-rail-status">{railStatus}</div>}{controls("left", true)}</div>}
-   <div className="workspace-frame-heading-center">{rail && !leftVisible && controls("left", temporary === "left")}{titleDetail ? <span className="workspace-frame-title"><strong title={title}>{title}</strong><span title={titleDetail}>{titleDetail}</span></span> : <strong title={title}>{title}</strong>}{!!tabs.length && !rightVisible && controls("right", temporary === "right")}</div>
+   <div className="workspace-frame-heading-center">{rail && !leftVisible && controls("left", temporary === "left")}{titleDetail ? <span className="workspace-frame-title"><strong title={title}>{title}</strong>{" "}<span title={titleDetail}>{titleDetail}</span></span> : <strong title={title}>{title}</strong>}{!!tabs.length && !rightVisible && controls("right", temporary === "right")}</div>
    {rightVisible && <div className="workspace-frame-heading-right">{externalRightHeader ? <div ref={setRightHeader} className="workspace-frame-custom-tabs" /> : tabButtons}{controls("right", true)}</div>}
   </header>
   <div className="workspace-frame-body" ref={frame}>

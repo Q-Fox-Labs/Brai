@@ -61,24 +61,39 @@ test("the first list reads one page per profile and older chats keep the same or
   if (query.get("operation") === "users-list") return Response.json({users:owners});
   const owner = query.get("userId");
   const offset = Number(query.get("cursor") ?? 0), limit = Number(query.get("limit"));
-  assert.equal(limit, 30);
-  calls.push(owner + ":" + offset);
+  calls.push(owner + ":" + offset + ":" + limit);
   const items = Array.from({length: Math.min(limit, 40 - offset)}, (_, index) => {
    const i = offset + index;
    return {id:String(i).padStart(2,"0"),title:"Тема " + i,updatedAt:new Date(100000 - i * 1000).toISOString()};
   });
-  return Response.json({source:"telegram",items,nextCursor:offset === 0 ? "30" : null});
+  return Response.json({source:"telegram",items,nextCursor:offset + limit < 40 ? String(offset + limit) : null});
  };
  try {
   const first = await loadAdminChats([], new AbortController().signal);
-  assert.deepEqual(calls.sort(), ["u1:0", "u2:0"]);
+  assert.deepEqual(calls.sort(), ["u1:0:30", "u2:0:30"]);
+  calls.length = 0;
   assert.equal(first.chats.length, 30);
   assert.equal(first.hasMore, true);
   assert.deepEqual(first.chats.slice(0, 4).map(row => [row.owner.id,row.id]), [["u1","00"],["u2","00"],["u1","01"],["u2","01"]]);
   const more = await loadAdminChats(first.chats, new AbortController().signal, 60);
   assert.equal(more.chats.length, 60);
+  assert.deepEqual(calls.sort(), ["u1:0:60", "u2:0:60"]);
   assert.deepEqual(more.chats.slice(0, 30).map(adminChatKey), first.chats.map(adminChatKey));
   assert.equal(new Set(more.chats.map(adminChatKey)).size, 60);
+ } finally { globalThis.fetch = saved; }
+});
+
+test("missing archive metadata preserves the previously shown topic title", async () => {
+ const saved = globalThis.fetch;
+ globalThis.fetch = async input => {
+  const query = new URL(String(input), "https://fixture.test").searchParams;
+  return query.get("operation") === "users-list" ? Response.json({users:[chat.owner]})
+    : Response.json({source:"telegram",items:[{id:chat.id,title:"",updatedAt:chat.updatedAt}],nextCursor:null,metadataUnavailable:true});
+ };
+ try {
+  const result = await loadAdminChats([chat], new AbortController().signal);
+  assert.equal(result.chats[0]?.title, chat.title);
+  assert.deepEqual(result.unavailable, [chat.owner]);
  } finally { globalThis.fetch = saved; }
 });
 

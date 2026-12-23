@@ -18,7 +18,6 @@
 .tg-admin-chat-copy { flex: 1; }
 .tg-admin-chat-copy .tg-admin-chat-meta { display: flex; align-items: baseline; gap: .5rem; }
 .tg-admin-chat-meta time { flex: none; margin-left: auto; }
-.tg-more-chats { display: block; margin: .5rem auto; }
 .tg-sidebar-foot { padding: 1rem 1.25rem; color: var(--muted-foreground); border-top: 1px solid var(--border); font-size: .72rem; }.tg-empty-list { padding: 1rem .7rem; color: var(--muted-foreground); font-size: .8rem; }
 .tg-main { position: relative; min-width: 0; min-height: 0; flex: 1; display: flex; flex-direction: column; }
 .tg-header { height: 4.25rem; flex: none; display: flex; align-items: center; gap: .8rem; padding: 0 1.5rem; border-bottom: 1px solid var(--border); background: var(--background); }.tg-header > div { display: flex; flex-direction: column; flex: 1; min-width: 0; }.tg-header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .88rem; }.tg-header div span { color: var(--muted-foreground); font-size: .72rem; }.tg-back { display: none; font-size: 1.4rem; cursor: pointer; }
@@ -102,6 +101,7 @@
 .tg-media-error button { color: var(--primary); text-decoration: underline; }
 
 .tg-muted, .tg-error { color: var(--muted-foreground); font-size: .75rem; }.tg-error { padding: .6rem 1.5rem; margin: 0; }.tg-older, .tg-new { border: 1px solid var(--border); border-radius: 999px; background: var(--card); color: var(--foreground); padding: .45rem .8rem; font-size: .75rem; cursor: pointer; }.tg-older { display: block; margin: 0 auto 1rem; }.tg-new { position: absolute; right: 1.5rem; bottom: 1.5rem; box-shadow: 0 .2rem .8rem rgb(0 0 0 / .15); }
+.tg-older.tg-more-chats { margin: .5rem auto; }
 .tg-empty { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 2rem; text-align: center; }.tg-empty-mark { color: var(--primary); font-size: 2rem; }.tg-empty h2 { margin: .5rem 0; font-size: 1.05rem; }.tg-empty p { margin: 0; color: var(--muted-foreground); font-size: .8rem; }
 @media (max-width: 720px) { .tg-sidebar { width: 100%; }.tg-sidebar[data-visible="false"] { display: none; }.tg-main[data-list-visible="true"] { display: none; }.tg-back { display: block; }.tg-timeline { padding: 1rem 1.1rem; }.tg-message { max-width: 94%; } }
 
