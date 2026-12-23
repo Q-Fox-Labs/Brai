@@ -5,7 +5,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import WorkspaceFrame from "../shell/workspace-frame";
 import TelegramEntities, { telegramHref } from "./telegram-entities";
 import TelegramRichMessage from "./telegram-rich";
-import { AdminChatError, chatParticipant, adminChatKey, groupAdminMessages, latestAdminChat, loadAdminChats, mergeAdminMessages, readAdminChat, selectedChatUnavailable, type AdminChat, type ChatMessage, type ChatAttachment, type ChatOwner, type TelegramSummary } from "./admin-chat-client";
+import { ADMIN_CHAT_PAGE_SIZE, AdminChatError, chatParticipant, adminChatKey, groupAdminMessages, latestAdminChat, loadAdminChats, mergeAdminMessages, readAdminChat, selectedChatUnavailable, type AdminChat, type ChatMessage, type ChatAttachment, type ChatOwner, type TelegramSummary } from "./admin-chat-client";
 import "./telegram-observer.css";
 
 type History = { key: string; messages: ChatMessage[]; cursor: string | null; updatesCursor?: string };
@@ -13,7 +13,15 @@ const emptyHistory = (key = ""): History => ({ key, messages: [], cursor: null }
 function time(value: string) {
   return Number.isNaN(Date.parse(value)) ? "" : new Intl.DateTimeFormat("ru", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
 }
-function title(chat: AdminChat) { return chat.title || chatParticipant(chat) || "Чат Telegram"; }
+function participantName(chat: AdminChat) {
+  return chat.participant?.name || chat.participant?.telegramId || chat.owner.name || chat.owner.telegramId || "Пользователь";
+}
+
+function topicTitle(chat: AdminChat) {
+  if (chat.title) return chat.title;
+  const thread = /^\["-?\d+","([1-9]\d*)"\]$/.exec(chat.id)?.[1];
+  return thread && thread !== "1" ? `Тема №${thread}` : "Общий чат";
+}
 /** Миниатюра хранится у Brai; браузер не обращается к Telegram. */
 function ParticipantAvatar({ chat }: { chat: AdminChat }) {
   const avatar = chat.participant?.avatar;
@@ -114,6 +122,8 @@ export default function AdminChats({ userId, active, onUnauthorized, source, emb
   const [unavailable, setUnavailable] = useState<ChatOwner[]>([]);
   const [history, setHistory] = useState<History>(emptyHistory);
   const [listError, setListError] = useState(""), [messageError, setMessageError] = useState(""), [denied, setDenied] = useState(false);
+  const [listSize, setListSize] = useState(ADMIN_CHAT_PAGE_SIZE);
+  const [loadedListSize, setLoadedListSize] = useState(0), [hasMoreChats, setHasMoreChats] = useState(false);
   const [listReady, setListReady] = useState(false), [listAttempt, setListAttempt] = useState(0);
   const [loading, setLoading] = useState(false), [connected, setConnected] = useState(false), [newCount, setNewCount] = useState(0);
   const [visible, setVisible] = useState(true);
@@ -144,12 +154,19 @@ export default function AdminChats({ userId, active, onUnauthorized, source, emb
       if (controller.signal.aborted || deniedRef.current) return;
       setChats(value.chats);
       setUnavailable(value.unavailable); setListError("");
-      setSelected(current => (current && value.chats.find(chat => adminChatKey(chat) === adminChatKey(current))) || value.chats[0] || null);
+      setLoadedListSize(listSize); setHasMoreChats(value.hasMore ?? false); setListReady(true);
+      setSelected(current => {
+        if (current) {
+          const updated = value.chats.find(chat => adminChatKey(chat) === adminChatKey(current));
+          if (updated) return updated;
+          if (value.ownerIds?.has(current.owner.id) && (value.hasMore || selectedChatUnavailable(current, value.unavailable))) return current;
+        }
+        return value.chats[0] || null;
+      });
     };
     const refresh = async () => {
       try {
-        accept(await (source?.list(chatsRef.current, controller.signal) ?? loadAdminChats(chatsRef.current, controller.signal, accept)));
-        if (!controller.signal.aborted && !deniedRef.current) setListReady(true);
+        accept(await (source?.list(chatsRef.current, controller.signal) ?? loadAdminChats(chatsRef.current, controller.signal, listSize)));
       } catch (error) {
         if (!controller.signal.aborted) {
           if (reject(error)) controller.abort();
@@ -160,7 +177,7 @@ export default function AdminChats({ userId, active, onUnauthorized, source, emb
     };
     void refresh();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [running, listAttempt]);
+  }, [running, listAttempt, listSize]);
 
   useEffect(() => {
     olderRequest.current?.abort(); olderBusy.current = false;
@@ -213,10 +230,30 @@ export default function AdminChats({ userId, active, onUnauthorized, source, emb
   const status = offline ? "Нет связи" : ready ? "В эфире" : "Подключение";
   const groups = groupAdminMessages(shown.messages);
   const replyTargets = new Map(groups.flatMap(group => group.map(message => [message.id, { message, anchor: group[0].id }] as const)));
+  const moreChats = () => {
+    if (running && hasMoreChats && loadedListSize === listSize) {
+      setListSize(size => size === loadedListSize ? size + ADMIN_CHAT_PAGE_SIZE : size);
+    }
+  };
   const rail = <aside className="tg-sidebar" aria-label="Список чатов">
-    <div className="tg-chat-list">{chats.map(chat => <button type="button" className="tg-chat" data-frame-close-rail data-selected={selectedKey === adminChatKey(chat)} key={adminChatKey(chat)} onClick={() => setSelected(chat)}>
-      <ParticipantAvatar chat={chat} /><span className="tg-chat-copy"><strong>{title(chat)}</strong><span>{[chat.participant?.username ? "@" + chat.participant.username : "", time(chat.updatedAt)].filter(Boolean).join(" · ")}</span></span>
-    </button>)}{unavailable.map(owner => <p className="tg-error" role="status" key={owner.id}>{owner.name || owner.telegramId || owner.id}: источник чатов недоступен. Повторяем подключение.</p>)}{listError && <p className="tg-error" role="status">{listError}</p>}{!chats.length && !denied && (!listReady || listError) && <p className="tg-empty-list" role="status">{!listError && "Загружаем чаты… "}<button type="button" onClick={() => setListAttempt(attempt => attempt + 1)}>Повторить подключение</button></p>}{!chats.length && listReady && !unavailable.length && !listError && !denied && <p className="tg-empty-list">Чаты появятся здесь после первого сообщения.</p>}</div>
+    <div className="tg-chat-list" onScroll={event => {
+      const list = event.currentTarget;
+      if (list.scrollHeight - list.scrollTop - list.clientHeight <= 1) moreChats();
+    }}>{chats.map(chat => <button type="button" className="tg-chat" data-frame-close-rail data-selected={selectedKey === adminChatKey(chat)} key={adminChatKey(chat)} onClick={() => setSelected(chat)}>
+      <ParticipantAvatar chat={chat} />
+      {embedded ? <span className="tg-chat-copy"><strong>{chat.title || chatParticipant(chat)}</strong><span>{[chat.participant?.username ? "@" + chat.participant.username : "", time(chat.updatedAt)].filter(Boolean).join(" · ")}</span></span>
+        : <span className="tg-chat-copy tg-admin-chat-copy">
+          <strong title={topicTitle(chat)}>{topicTitle(chat)}</strong>
+          <span className="tg-admin-chat-meta">
+            <span className="tg-admin-chat-name" title={participantName(chat)}>{participantName(chat)}</span>
+            <time dateTime={chat.updatedAt}>{time(chat.updatedAt)}</time>
+          </span>
+        </span>}
+    </button>)}
+    {hasMoreChats && !denied && <button type="button" className="tg-older tg-more-chats" disabled={loadedListSize !== listSize} onClick={moreChats}>
+      {loadedListSize === listSize ? "Показать ещё чаты" : "Загружаем чаты…"}
+    </button>}
+    {unavailable.map(owner => <p className="tg-error" role="status" key={owner.id}>{owner.name || owner.telegramId || owner.id}: источник чатов недоступен. Повторяем подключение.</p>)}{listError && <p className="tg-error" role="status">{listError}</p>}{!chats.length && !denied && (!listReady || listError) && <p className="tg-empty-list" role="status">{!listError && "Загружаем чаты… "}<button type="button" onClick={() => setListAttempt(attempt => attempt + 1)}>Повторить подключение</button></p>}{!chats.length && listReady && !unavailable.length && !listError && !denied && <p className="tg-empty-list">Чаты появятся здесь после первого сообщения.</p>}</div>
   </aside>;
   const conversation = <section className="tg-main" aria-label="Переписка">
       {(messageError || denied || selectedChatUnavailable(selected, unavailable)) && <p className="tg-error" role="status">{denied ? "Сервер отклонил доступ к чатам. Обновите страницу; если ошибка повторится, проверьте доступ к разделу." : messageError || "Источник чатов выбранного профиля недоступен. Повторяем подключение."}</p>}
@@ -244,5 +281,5 @@ export default function AdminChats({ userId, active, onUnauthorized, source, emb
       {newCount > 0 && <button type="button" className="tg-new" onClick={() => { follow.current = true; setNewCount(0); if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; }}>Новые сообщения: {newCount} ↓</button>}
     </section>;
   if (embedded) return <div className="welcome-chat-view">{rail}{conversation}</div>;
-  return <WorkspaceFrame section="agent" userId={userId} title={selected ? title(selected) : "Агент"} railTitle="Чаты" railStatus={<span className="tg-live" data-state={offline ? "offline" : ready ? "live" : "loading"} role="status" title={status}><i aria-hidden="true" /><span>{status}</span></span>} rail={rail}>{conversation}</WorkspaceFrame>;
+  return <WorkspaceFrame section="agent" userId={userId} title={selected ? participantName(selected) : "Агент"} titleDetail={selected?.participant?.username ? "@" + selected.participant.username : undefined} railTitle="Чаты" railStatus={<span className="tg-live" data-state={offline ? "offline" : ready ? "live" : "loading"} role="status" title={status}><i aria-hidden="true" /><span>{status}</span></span>} rail={rail}>{conversation}</WorkspaceFrame>;
 }

@@ -66,7 +66,13 @@ export async function chatQuery<T>(operation: string, input: Record<string, stri
   if (input.source === "telegram" && (value as { source?: string }).source !== "telegram") throw new AdminChatError(503);
   return value;
 }
-type AdminChatList = { chats: AdminChat[]; unavailable: ChatOwner[] };
+export const ADMIN_CHAT_PAGE_SIZE = 30;
+export type AdminChatList = {
+  chats: AdminChat[];
+  unavailable: ChatOwner[];
+  hasMore?: boolean;
+  ownerIds?: Set<string>;
+};
 
 /** Сохраняет прежнюю параллельность чтений Hermes для каталога и списков чатов. */
 export async function readAdminOwners<T>(owners: T[], signal: AbortSignal, read: (owner: T) => Promise<void>) {
@@ -77,42 +83,46 @@ export async function readAdminOwners<T>(owners: T[], signal: AbortSignal, read:
   }));
 }
 
-/** Публикует доступные чаты по мере чтения страниц и сохраняет их при сбое отдельного профиля. */
-export async function loadAdminChats(previous: AdminChat[], signal: AbortSignal, onProgress?: (value: AdminChatList) => void): Promise<AdminChatList> {
+/** Собирает одну отсортированную выдачу. Сбой профиля сохраняет его прежние чаты. */
+export async function loadAdminChats(previous: AdminChat[], signal: AbortSignal, count = ADMIN_CHAT_PAGE_SIZE): Promise<AdminChatList> {
   const { users } = await chatQuery<{ users: ChatOwner[] }>("users-list", {}, signal);
-  const owners: ChatOwner[] = users.filter(user => user.profileId);
-  const chats = new Map(owners.map(owner => [owner.id, previous.filter(chat => chat.owner.id === owner.id).map(chat => ({ ...chat, owner }))]));
-  const unavailable: ChatOwner[] = [];
-  const snapshot = () => ({
-    chats: [...chats.values()].flat().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || adminChatKey(a).localeCompare(adminChatKey(b))),
-    unavailable: [...unavailable],
-  });
+  const owners = users.filter(user => user.profileId);
+  const results = new Map<string, { chats: AdminChat[]; more: boolean; unavailable?: boolean }>();
   await readAdminOwners(owners, signal, async owner => {
-    const cached = chats.get(owner.id) ?? [];
     const items = new Map<string, AdminChat>();
     try {
       let cursor: string | null = null;
       const visited = new Set<string>();
       do {
-        const page: { items: Omit<AdminChat, "owner">[]; profiles?: TelegramProfile[]; nextCursor: string | null } = await chatQuery("admin-chats-list", { userId: owner.id, source: "telegram", ...(cursor ? { cursor } : {}) }, signal);
+        const page: { items: Omit<AdminChat, "owner">[]; profiles?: TelegramProfile[]; nextCursor: string | null } = await chatQuery("admin-chats-list", {
+          userId: owner.id, source: "telegram", limit: String(ADMIN_CHAT_PAGE_SIZE), ...(cursor ? { cursor } : {}),
+        }, signal);
         for (const item of page.items) {
           if (items.has(item.id)) continue;
           const profile = page.profiles?.find(profile => profile.telegramId === item.participant?.telegramId);
           items.set(item.id, { ...item, owner, participant: profile ? { ...item.participant, ...profile, name: profile.name || item.participant?.name || "" } : item.participant });
         }
         cursor = page.nextCursor;
-        chats.set(owner.id, cursor ? [...items.values(), ...cached.filter(item => !items.has(item.id))] : [...items.values()]);
-        if (!signal.aborted) onProgress?.(snapshot());
         if (cursor && visited.has(cursor)) throw new AdminChatError(503);
         if (cursor) visited.add(cursor);
-      } while (cursor);
+      } while (cursor && items.size < count);
+      results.set(owner.id, { chats: [...items.values()], more: !!cursor });
     } catch (error) {
       if (signal.aborted || error instanceof AdminChatError && [401, 403].includes(error.status)) throw error;
-      unavailable.push(owner);
-      onProgress?.(snapshot());
+      for (const chat of previous) {
+        if (chat.owner.id === owner.id && !items.has(chat.id)) items.set(chat.id, { ...chat, owner });
+      }
+      results.set(owner.id, { chats: [...items.values()], more: false, unavailable: true });
     }
   });
-  return snapshot();
+  const chats = [...results.values()].flatMap(result => result.chats)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.owner.id.localeCompare(b.owner.id) || a.id.localeCompare(b.id));
+  return {
+    chats: chats.slice(0, count),
+    unavailable: owners.filter(owner => results.get(owner.id)?.unavailable),
+    hasMore: chats.length > count || [...results.values()].some(result => result.more),
+    ownerIds: new Set(owners.map(owner => owner.id)),
+  };
 }
 /** Открывает свежую страницу либо продолжает к более ранним сообщениям того же чата. */
 export async function readAdminChat(chat: AdminChat, signal: AbortSignal, cursor?: string): Promise<ChatPage> {

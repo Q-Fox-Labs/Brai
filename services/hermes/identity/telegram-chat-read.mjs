@@ -16,31 +16,76 @@ const ref = value => {
 
 
 /** Восстановить только список известных тем; содержимое native messages не читается. */
-function knownChats(snapshot, profile, cursor, limit) {
-  const offset = Number(cursor.slice('metadata:'.length));
-  if (!safe(offset)) throw new Error('INVALID_CURSOR');
+function knownChats(snapshot, profile) {
   try {
     return snapshot(profile, db => {
       const columns = new Set(db.prepare('PRAGMA table_info(sessions)').all().map(row => row.name));
       const fields = ['chat_id','thread_id','display_name','origin_json','title','last_activity_at','started_at'].filter(key => columns.has(key));
-      const rows = db.prepare('SELECT id' + (fields.length ? ',' + fields.join(',') : '') + " FROM sessions WHERE source='telegram' ORDER BY id DESC LIMIT ? OFFSET ?").all(limit + 1, offset);
-      const items = [];
-      for (const row of rows.slice(0, limit)) {
+      if (!columns.has('source')) return new Map();
+      const rows = db.prepare('SELECT id' + (fields.length ? ',' + fields.join(',') : '') + " FROM sessions WHERE source='telegram' ORDER BY id").all();
+      const items = new Map();
+      for (const row of rows) {
         let origin = {};
         try { origin = JSON.parse(row.origin_json || '{}') || {}; } catch {}
         const chat = String(row.chat_id || origin.chat_id || ''), thread = String(row.thread_id || origin.thread_id || '');
         if (!/^[1-9][0-9]{0,19}$/.test(chat)) continue;
-        const stamp = row.last_activity_at ?? row.started_at;
-        items.push({ id: JSON.stringify([chat, thread === '1' ? '' : thread]), title: row.title || '',
-          updatedAt: typeof stamp === 'number' ? new Date(stamp * 1000).toISOString() : '',
+        const id = JSON.stringify([chat, thread === '1' ? '' : thread]);
+        const stamp = new Date((row.last_activity_at ?? row.started_at ?? NaN) * 1000);
+        const updatedAt = Number.isFinite(stamp.getTime()) ? stamp.toISOString() : '';
+        const previous = items.get(id);
+        if (previous && previous.updatedAt > updatedAt) continue;
+        items.set(id, { id, title: row.title || previous?.title || '', updatedAt,
           participant: { telegramId: chat, name: row.display_name || origin.user_name || '' } });
       }
-      return { source: 'telegram', items, nextCursor: rows.length > limit ? 'metadata:' + (offset + limit) : null };
+      return items;
     });
   } catch (error) {
-    if (error.code === 'ENOENT') return { source: 'telegram', items: [], nextCursor: null };
+    if (error.code === 'ENOENT') return new Map();
     throw error;
   }
+}
+
+const compareChats = (a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id);
+
+function listChats(snapshot, profile, target, cursor, limit) {
+  let boundary;
+  if (cursor) {
+    if (!cursor.startsWith('activity:')) throw new Error('INVALID_CURSOR');
+    boundary = JSON.parse(cursor.slice('activity:'.length));
+    if (typeof boundary?.updatedAt !== 'string' || typeof boundary.id !== 'string') throw new Error('INVALID_CURSOR');
+  }
+  const chats = knownChats(snapshot, profile);
+  try {
+    snapshot(target, db => {
+      const titles = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_topics'").get()
+        ? db.prepare('SELECT chat,thread,title FROM chat_topics').all()
+        : [];
+      const rows = db.prepare('SELECT chat,thread,MAX(at) AS updated FROM messages GROUP BY chat,thread').all();
+      const participant = db.prepare("SELECT name,username FROM messages WHERE chat=? AND direction='in' ORDER BY id DESC LIMIT 1");
+      const participants = new Map();
+      for (const row of rows) {
+        if (!participants.has(row.chat)) participants.set(row.chat, participant.get(row.chat));
+        const person = participants.get(row.chat);
+        const id = JSON.stringify([row.chat, row.thread]);
+        const known = chats.get(id);
+        const stamp = Date.parse(row.updated);
+        chats.set(id, { id, title: known?.title || '',
+          updatedAt: Number.isFinite(stamp) ? new Date(stamp).toISOString() : known?.updatedAt || '',
+          participant: { telegramId: row.chat, name: person?.name || known?.participant.name || '', username: person?.username || null } });
+      }
+      for (const row of titles) {
+        const chat = chats.get(JSON.stringify([row.chat, row.thread]));
+        if (chat) chat.title = row.title;
+      }
+    }, { databaseName: 'telegram.sqlite3' });
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const ordered = [...chats.values()].sort(compareChats);
+  const page = (boundary ? ordered.filter(chat => compareChats(chat, boundary) > 0) : ordered).slice(0, limit + 1);
+  const items = page.slice(0, limit);
+  const { id, updatedAt } = items.at(-1) ?? {};
+  return { source: 'telegram', items, nextCursor: page.length > limit ? 'activity:' + JSON.stringify({ id, updatedAt }) : null };
 }
 
 /** Создать read-only порт; пути и UID поступают только из защищённой сборки. */
@@ -48,8 +93,8 @@ export function createTelegramChatRead({ root, uid, snapshot }) {
   return async ({ operation, profile, id, cursor, limit }) => {
     if (!isAbsolute(root ?? '') || !Number.isSafeInteger(uid) || uid <= 0 ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(profile.profileId)) throw new Error('SOURCE_UNAVAILABLE');
-    if (operation === 'admin-chats-list' && cursor?.startsWith('metadata:')) return knownChats(snapshot, profile, cursor, limit);
     const target = { ...profile, home: join(root, profile.profileId), workerUid: uid };
+    if (operation === 'admin-chats-list') return listChats(snapshot, profile, target, cursor, limit);
     let page;
     try {
       page = snapshot(target, db => {
@@ -59,18 +104,6 @@ export function createTelegramChatRead({ root, uid, snapshot }) {
           if (!match || !Number.isSafeInteger(Number(match[2])) ||
              (match[1] === 'changes' && !safe(Number(match[2])))) throw new Error('INVALID_CURSOR');
           if (match[1] === 'before') before = Number(match[2]); else after = Number(match[2]);
-        }
-        if (operation === 'admin-chats-list') {
-          if (after !== undefined || before < 0) throw new Error('INVALID_CURSOR');
-          const rows = db.prepare(`SELECT chat,thread,MAX(id) AS last,
-            (SELECT name FROM messages m WHERE m.chat=a.chat AND m.direction='in' ORDER BY id DESC LIMIT 1) AS name,
-            (SELECT username FROM messages m WHERE m.chat=a.chat AND m.direction='in' ORDER BY id DESC LIMIT 1) AS username,
-            MAX(at) AS updated FROM messages a GROUP BY chat,thread HAVING MAX(id)<? ORDER BY last DESC LIMIT ?`)
-            .all(before ?? Number.MAX_SAFE_INTEGER, limit + 1);
-          return { source: 'telegram', items: rows.slice(0, limit).map(row => ({
-            id: JSON.stringify([row.chat, row.thread]), title: row.name || row.username || '', updatedAt: row.updated || '',
-            participant: { telegramId: row.chat, name: row.name || '', username: row.username || null }
-          })), nextCursor: rows.length > limit ? 'before:' + rows[limit - 1].last : 'metadata:0' };
         }
         const route = JSON.parse(id);
         if (!Array.isArray(route) || route.length !== 2 || route.some(value => typeof value !== 'string')) throw new Error('INVALID_CHAT');
@@ -110,9 +143,7 @@ export function createTelegramChatRead({ root, uid, snapshot }) {
         }), nextCursor: next, updatesCursor };
       }, { databaseName: 'telegram.sqlite3' });
     } catch (error) {
-      if (error.code === 'ENOENT') return operation === 'admin-chats-list'
-        ? knownChats(snapshot, profile, 'metadata:0', limit)
-        : { source: 'telegram', messages: [], nextCursor: null, updatesCursor: 'changes:0' };
+      if (error.code === 'ENOENT') return { source: 'telegram', messages: [], nextCursor: null, updatesCursor: 'changes:0' };
       throw error;
     }
     // AIDEV-NOTE: Входные файлы уже публикует штатный FileStore worker. Читаем только
