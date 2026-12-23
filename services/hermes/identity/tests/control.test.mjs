@@ -2,7 +2,21 @@
 // ABOUTME: Порты заменены фикстурами; реальный транспорт проверяется отдельно.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Control, telegramMessagePayload } from '../control.mjs';
+import { Control, telegramMessagePayload, startControl } from '../control.mjs';
+
+test('Control refuses crossed registries before opening NATS', async () => {
+  const previous = process.env.BRAI_IDENTITY_CONTROL_CONFIG;
+  try {
+    for (const [left, right] of [['dev', 'release'], ['release', 'dev']]) {
+      process.env.BRAI_IDENTITY_CONTROL_CONFIG = `/etc/brai-${left}/identity/control.json`;
+      await assert.rejects(startControl({registryPath: `/etc/brai-${right}/identity/registry.json`}),
+        /registry disagree/);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.BRAI_IDENTITY_CONTROL_CONFIG;
+    else process.env.BRAI_IDENTITY_CONTROL_CONFIG = previous;
+  }
+});
 
 const profile = { userId: 'u1', profileId: 'p1', telegramId: '42', memoryEpoch: 'epoch-1', status: 'active' };
 const registry = async () => ({ version: 1, profiles: { '1001': profile } });

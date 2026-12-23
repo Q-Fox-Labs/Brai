@@ -842,6 +842,15 @@ export function telegramMessagePayload({ telegramId, message, threadId, entities
 }
 
 export async function startControl(config, adapters = {}) {
+  const input = process.env.BRAI_IDENTITY_CONTROL_CONFIG;
+  const deployed = ['dev','release'].some(instance =>
+    input === `/etc/brai-${instance}/identity/control.json` ||
+    config.registryPath === `/etc/brai-${instance}/identity/registry.json`);
+  if (deployed && (!['dev','release'].includes(projectInstance) ||
+      input !== `/etc/brai-${projectInstance}/identity/control.json` ||
+      config.registryPath !== `/etc/brai-${projectInstance}/identity/registry.json`)) {
+    throw new Error('Identity instance and registry disagree');
+  }
   const { connect, credsAuthenticator, ServiceError } = await import('nats');
   const n = config.nats;
   if (!object(n) || !Array.isArray(n.servers) || !n.servers.length || !text(config.telegramToken) || !text(config.registryPath) || !text(config.memorySocket)) throw new Error('Invalid control configuration');

@@ -214,7 +214,8 @@ class ControlPort:
         self.process = await asyncio.create_subprocess_exec(
             *self.command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, limit=MAX_FRAME + 1,
-            env={'PATH': '/usr/local/bin:/usr/bin:/bin', 'BRAI_IDENTITY_CONTROL_CONFIG': self.config})
+            env={'PATH': '/usr/local/bin:/usr/bin:/bin', 'BRAI_IDENTITY_CONTROL_CONFIG': self.config,
+                 'BRAI_IDENTITY_INSTANCE': project_ports.project_execution.INSTANCE})
         self.reader = asyncio.create_task(self.read())
 
     async def read(self):
@@ -1617,6 +1618,13 @@ async def artifact_response(broker, uid, request, writer):
 
 async def serve(config):
     """Запустить ограниченный Unix listener и закрыть его по сигналу."""
+    roots = ('/etc/brai-dev/identity/', '/etc/brai-release/identity/')
+    registry, control_path = config.get('registryPath'), config.get('controlConfigPath')
+    if any(registry == root + 'registry.json' or control_path == root + 'control.json' for root in roots):
+        if (not project_ports.project_execution.installed_instance(config)
+                or control_path != str(Path(registry).with_name('control.json'))
+                or protected_json(control_path).get('registryPath') != registry):
+            raise ValueError('Identity instance and registry disagree')
     control = ControlPort(config['controlCommand'], config['controlConfigPath'])
     await control.start()
     broker = Broker(config, control)

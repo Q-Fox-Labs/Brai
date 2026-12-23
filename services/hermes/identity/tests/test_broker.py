@@ -85,6 +85,36 @@ class FakeControl:
         return {"ok": True}
 
 
+class ControlInstanceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_control_inherits_only_trusted_instance(self):
+        for instance in ('dev', 'release'):
+            with mock.patch.object(broker_module.project_ports.project_execution, 'INSTANCE', instance):
+                port = broker_module.ControlPort(['/usr/bin/node'], '/trusted/control.json')
+                with mock.patch.object(asyncio, 'create_subprocess_exec', side_effect=OSError) as launch:
+                    with self.assertRaises(OSError):
+                        await port.start()
+                self.assertEqual(launch.call_args.kwargs['env'], {
+                    'PATH': '/usr/local/bin:/usr/bin:/bin',
+                    'BRAI_IDENTITY_CONTROL_CONFIG': '/trusted/control.json',
+                    'BRAI_IDENTITY_INSTANCE': instance,
+                })
+
+    async def test_wrong_registry_never_starts_privileged_control(self):
+        with mock.patch.object(broker_module.ControlPort, 'start') as start, \
+                mock.patch.object(broker_module.project_ports.project_execution, 'REGISTRY', '/etc/brai-dev/identity/registry.json'):
+            with self.assertRaisesRegex(ValueError, 'registry disagree'):
+                await broker_module.serve({'registryPath': '/etc/brai-release/identity/registry.json'})
+            dev = '/etc/brai-dev/identity/'
+            release = '/etc/brai-release/identity/'
+            for path in (release, dev):
+                with mock.patch.object(broker_module, 'protected_json',
+                                       return_value={'registryPath': release + 'registry.json'}):
+                    with self.assertRaisesRegex(ValueError, 'registry disagree'):
+                        await broker_module.serve({'registryPath': dev + 'registry.json',
+                                                   'controlConfigPath': path + 'control.json'})
+            start.assert_not_called()
+
+
 class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.profile = make_profile()
