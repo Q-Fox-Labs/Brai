@@ -186,7 +186,7 @@ export async function unlinkTelegram(pool:Pool,telegramId:string,targetTelegramI
   if(!user){await client.query("COMMIT");return false;}
   const accounts=await client.query("SELECT telegram_id FROM sys_telegram_account WHERE user_id=$1",[user.id]);
   // AIDEV-NOTE: Здесь учитываются все реализованные каналы связи; сейчас подключён только Telegram.
-  if(!accounts.rows.some(row=>row.telegram_id===targetTelegramId)||(["creator","admin"].includes(user.role)&&accounts.rows.length<=1)){await client.query("COMMIT");return false;}
+  if(!accounts.rows.some(row=>row.telegram_id===targetTelegramId)||accounts.rows.length<=1){await client.query("COMMIT");return false;}
   await client.query("DELETE FROM sys_telegram_account WHERE telegram_id=$1 AND user_id=$2",[targetTelegramId,user.id]);
   // AIDEV-NOTE: Уже погашенный код не должен создать новую действующую сессию после отвязки.
   await client.query("UPDATE brai_identity SET lifecycle_generation=lifecycle_generation+1 WHERE user_id=$1",[user.id]);

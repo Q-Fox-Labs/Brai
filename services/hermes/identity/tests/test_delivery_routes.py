@@ -168,6 +168,25 @@ class AccountCompatibilityTest(unittest.IsolatedAsyncioTestCase):
             return {'profiles': [self.primary]}
         return {}
 
+    async def test_watcher_uses_the_last_connected_private_sender(self):
+        async def watcher_broker(method, params, **kwargs):
+            if method == 'ingress.watcher-addresses':
+                return {'addresses': sorted(self.accounts)}
+            return await self.broker(method, params, **kwargs)
+        with patch.object(runtime,'broker_call',watcher_broker):
+            self.accounts.add('123')
+            for index, chat in enumerate(('456','123','456')):
+                self.resolver.ledger.admit(self.primary, (chat,''), {}, '60'+str(index))
+                self.resolver.ledger.admit(self.primary, ('-900',''), {}, '80'+str(index))
+                self.resolver.ledger.record(self.primary, ('123',''), '90'+str(index))
+                selected = await self.resolver.watcher_account(self.primary)
+                self.assertEqual(selected['telegramId'], chat)
+                self.assertEqual(selected['authorTelegramId'], '123')
+            self.accounts.remove('456')
+            self.assertEqual((await self.resolver.watcher_account(self.primary))['telegramId'], '123')
+            self.accounts.clear()
+            self.assertIsNone(await self.resolver.watcher_account(self.primary))
+
     def update(self, actor='456', *, chat=None, kind='private'):
         chat = actor if chat is None else chat
         raw = {'update_id': 9, 'callback_query': {'id': 'query', 'chat_instance': 'private', 'data': 'cp:0',

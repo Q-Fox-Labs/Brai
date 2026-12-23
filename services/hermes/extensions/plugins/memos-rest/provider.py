@@ -334,7 +334,7 @@ class MemOSProvider(MemoryProvider):
             "project",
         ) if kwargs.get(key) is not None}
         self.primary = kwargs.get("agent_context", "primary") == "primary"
-        self.author = {"id": str(kwargs.get("user_id") or self.config["user_id"]),
+        self.author = {"id": self._profile_author(str(kwargs.get("user_id") or self.config["user_id"])),
                        "name": str(kwargs.get("user_name") or ""), "is_bot": False}
         if self.config.get("routing_enabled"):
             from .routing import RoutedRuntime
@@ -369,6 +369,20 @@ class MemOSProvider(MemoryProvider):
     def get_tool_schemas(self):
         return ROUTED_TOOLS if self._routed_schema else TOOLS
 
+    def _profile_author(self, fallback):
+        """У фонового хода нет адресата. Поиск ограничен автором личного worker."""
+        if (os.environ.get('BRAI_IDENTITY_MODE') == 'worker'
+                and self.config.get('socket_path') == '/run/brai-profile/memory.sock'
+                and self.config.get('user_id') == os.environ.get('BRAI_IDENTITY_USER_ID')
+                and self.config.get('user_id') and self.config.get('routing_enabled')
+                and self.context.get('platform') == 'cron'
+                and self.home == Path(os.environ.get('HERMES_HOME') or '/nonexistent')
+                and fallback in ('system:cron', self.config['user_id'])):
+            owner = os.environ.get('BRAI_IDENTITY_TELEGRAM_ID', '')
+            if re.fullmatch(r'[1-9][0-9]{0,19}', owner) and str(self.context.get('chat_id') or owner) == owner:
+                return owner
+        return fallback
+
     def on_turn_start(self, turn_number, message, **kwargs):
         with self._lock:
             self.context_window = int(kwargs.get('context_length') or 0)
@@ -390,7 +404,7 @@ class MemOSProvider(MemoryProvider):
                     break
             self.recent_dialogue = scrub(list(reversed(recent)))
             if kwargs.get("author_id") is not None:
-                self.author = {"id": str(kwargs["author_id"]), "name": str(kwargs.get("author_name") or ""),
+                self.author = {"id": self._profile_author(str(kwargs["author_id"])), "name": str(kwargs.get("author_name") or ""),
                                "is_bot": bool(kwargs.get("author_is_bot", False))}
 
     def _body(self, rows, session_id, kind, author, event_id, extra=None):

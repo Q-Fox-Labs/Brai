@@ -1774,7 +1774,11 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         route = {'platform': 'telegram', 'account': 'local', 'sender': 'sender', 'chat': 'chat', 'thread': 'topic'}
         self.store.set_reply_mode(route, 'voice')
         with patch.dict(os.environ, {'BRAI_IDENTITY_MODE': 'worker', 'BRAI_VOICE_REPLY_EXPERIMENT': '1'}):
-            self.assertEqual(native._effective_reply_mode(route), 'video_note')
+            self.assertEqual(native._effective_reply_mode(route), 'voice')
+            fresh = {**route, 'thread':'new'}
+            self.assertEqual(native._effective_reply_mode(fresh), 'video_note')
+            self.store.set_reply_mode(fresh, 'off')
+            self.assertEqual(native._effective_reply_mode(fresh), 'off')
             self.store.set_reply_mode(route, 'off', experiment=True)
             self.assertEqual(native._effective_reply_mode(route), 'off')
         self.assertEqual(self.store.reply_mode(route), 'voice')

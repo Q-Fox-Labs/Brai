@@ -150,5 +150,18 @@ with tempfile.TemporaryDirectory() as directory:
     outbox.process_once()
     assert attempted == ['temporary','ready','later'], attempted
     assert json.loads((outbox.pending / 'temporary.json').read_text())['failure_class'] == 'temporary'
+with tempfile.TemporaryDirectory() as directory:
+    calls.clear()
+    outbox = Outbox(directory, API())
+    submit('checkpoint', 'turn')
+    outbox.process_once()
+    submit('add', 'explicit')
+    submit('next')
+    submit('replace', 'explicit', replacement_id='old')
+    submit('blocked')
+    outbox.process_once()
+    outbox.process_once()
+    assert calls == ['checkpoint', 'add', 'next'], calls
+    assert outbox.status()['failed'] == 1 and outbox.status()['pending'] == 2
 `], { cwd: root, stdio: 'pipe' });
 });

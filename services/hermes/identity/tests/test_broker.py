@@ -1191,6 +1191,28 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(PermissionError):
                 await self.broker.call(INGRESS_UID, 'ingress.profiles-strict', {})
 
+    async def test_watcher_addresses_require_current_private_owner_and_ingress(self):
+        action = 'ingress.watcher-addresses'
+        params = {'uid': WORKER_UID}
+        current = await self.control.call('identity.resolve', {'telegramId': self.profile['telegramId']})
+        original = self.control.call
+        async def resolve(method, args, **kwargs):
+            return current if method == 'identity.get' else await original(method, args, **kwargs)
+        with mock.patch.object(self.control, 'call', resolve):
+            for ids in ([], ['333444'], ['111222', '333444']):
+                current['telegramIds'] = ids
+                self.assertEqual(await self.broker.call(INGRESS_UID, action, params), {'addresses':ids})
+            with self.assertRaises((PermissionError, ValueError)):
+                await self.broker.call(WORKER_UID, action, params)
+            for ids in (['333444','333444'], ['-123'], ['333444','111222','666'], None):
+                current['telegramIds'] = ids
+                with self.assertRaises(PermissionError):
+                    await self.broker.call(INGRESS_UID, action, params)
+            current['telegramIds'] = ['333444']
+            current['user']['generation'] += 1
+            with self.assertRaises(PermissionError):
+                await self.broker.call(INGRESS_UID, action, params)
+
     async def test_preack_identity_distinguishes_null_inactive_alias_and_failure(self):
         params = {'telegramId': '333444'}
         self.control.aliases['333444'] = self.profile['telegramId']

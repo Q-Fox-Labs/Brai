@@ -198,7 +198,10 @@ def _voice_experiment():
 
 def _effective_reply_mode(route):
     experiment = _voice_experiment()
-    saved = store().reply_mode(route, experiment=experiment)
+    preferences = store()
+    saved = preferences.reply_mode(route, experiment=experiment)
+    if experiment and saved is None:
+        saved = preferences.reply_mode(route)
     return saved if saved is not None else 'video_note' if experiment else None
 
 

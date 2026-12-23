@@ -138,7 +138,7 @@ export function createRuntimeAdapters(config,{readProtected=readProtectedJSON,st
     localRequest = ports.request.bind(ports);
     try{
     const history=createHistoryCatalog(ports.request.bind(ports));
-    if(shared?.bugHunt?.enabled===true)bugHunt=createBugHuntCatalog(ports.request.bind(ports),{userId:entry.userId,profileId:entry.profileId});
+    if((shared?.bugHunt?.enabled ?? true) === true)bugHunt=createBugHuntCatalog(ports.request.bind(ports),{userId:entry.userId,profileId:entry.profileId});
     const endpoint=shared?.transcription;
     const transcription=endpoint&&endpoint.enabled!==false
      ? transcriptionFactory({userId:entry.userId,profileId:entry.profileId},endpoint,

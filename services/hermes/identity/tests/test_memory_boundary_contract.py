@@ -9,7 +9,7 @@ import threading
 import time
 import unittest
 
-from services.hermes.identity.memory_gateway import Boundary, Denied, Server
+from services.hermes.identity.memory_gateway import Boundary, Denied, Server, VerifiedSpool
 
 
 TEMP_ROOT = Path(os.environ["BRAI_MEMORY_GATEWAY_TMP"])
@@ -307,6 +307,31 @@ class MemoryGatewayBoundaryTests(unittest.TestCase):
             self.assertEqual(result['data']['memories'][0]['_cube_id'], 'main')
             call = [call for call in FakeClient.calls if call[0] == '/product/recall_index'][-1]
             self.assertEqual(call[2]['cubes'], [('profile-a' if uid == A_UID else 'profile-b') + '__main'])
+
+    def test_saturated_reads_are_retryable_without_reclassifying_scope_denials(self):
+        path = str(TEMP_ROOT / ('busy-' + str(os.getpid()) + '.sock'))
+        server = Server(path, self.boundary, admin=False)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        slots = []
+        try:
+            with patch('services.hermes.identity.memory_gateway.SPOOL_SLOTS', threading.BoundedSemaphore(2)):
+                for _ in range(2):
+                    slots.append(VerifiedSpool(TEMP_ROOT))
+                for route in ('/product/get_memory', '/product/get_memory_stream'):
+                    response = self._request(path, route, {'mem_cube_id':'main', 'filter':{}})
+                    self.assertIn(b' 503 ', response.splitlines()[0])
+                    self.assertIn(b'SPOOL_BUSY', response)
+                    denied = self._request(path, route, {'user_id':'foreign', 'mem_cube_id':'main'})
+                    self.assertIn(b' 403 ', denied.splitlines()[0])
+                slots.pop().close()
+                response = self._request(path, '/product/get_memory', {'mem_cube_id':'main', 'filter':{}})
+                self.assertIn(b' 200 ', response.splitlines()[0])
+                slots.pop().close()
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+            server.server_close()
 
     def test_revocation_during_read_prevents_response(self):
         FakeClient.rows_by_cube = {'main': [row('private-result')]}

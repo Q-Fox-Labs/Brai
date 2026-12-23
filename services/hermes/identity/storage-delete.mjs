@@ -1,4 +1,5 @@
 // ABOUTME: Удаляет выбранную версию только через штатный сервис проверенного владельца.
+import { operator } from './storage-usage.mjs';
 import {execFile} from 'node:child_process';
 const digest = /^[a-f0-9]{64}$/;
 const goodItem = item => item && Object.keys(item).sort().join(',') === 'area,id,version' &&
@@ -7,7 +8,7 @@ const goodItem = item => item && Object.keys(item).sort().join(',') === 'area,id
 
 export function removeProject(input) {
   return new Promise((resolve,reject) => {
-    const proc = execFile('/usr/bin/python3',['-I','-B','/opt/brai-identity/dev/operator/owner_catalog.py',input.role === 'guest' ? 'remove-retained' : 'remove'],
+    const proc = execFile('/usr/bin/python3',['-I','-B',operator,input.role === 'guest' ? 'remove-retained' : 'remove'],
       (error,stdout) => {
         try {
           if (error) throw error;

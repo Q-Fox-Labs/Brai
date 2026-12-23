@@ -1,4 +1,4 @@
-# ABOUTME: Binds personal project RPCs to installed DEV services and the authenticated worker.
+# ABOUTME: Binds personal project RPCs to installed services and the authenticated worker.
 # ABOUTME: The worker cannot supply an owner, execution identity, domain, or upstream address.
 import asyncio
 import errno
@@ -29,7 +29,7 @@ def backend(tool):
 
 
 def allowed(config, role, tool):
-    return (config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
+    return (project_execution.installed_instance(config)
             and role in ROLES and tool in PORTS and backend(tool).enabled(config))
 
 

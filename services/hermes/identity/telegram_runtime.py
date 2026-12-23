@@ -708,7 +708,7 @@ class Resolver:
         if path and not self.closed and self.control_server is None:
             self.control_server = asyncio.create_task(serve_chat_control(
                 path, self.chat_control, self.release_gate, self.operator_assignment,
-                self.send_project_file if os.environ.get('BRAI_IDENTITY_INSTANCE') == 'dev' else None))
+                self.send_project_file if os.environ.get('BRAI_IDENTITY_INSTANCE') in ('dev','release') else None))
         if not self.closed and self.supervisor is None:
             self.supervisor = asyncio.create_task(self._supervise())
 
@@ -840,8 +840,8 @@ class Resolver:
         self.ledger.close()
 
     def schedule_welcome(self, profile, message):
-        """Начать одно личное видео после текстового приветствия DEV."""
-        if (self.closed or self.journal is None or os.environ.get('BRAI_IDENTITY_INSTANCE') != 'dev'
+        """Начать одно личное видео после текстового приветствия."""
+        if (self.closed or self.journal is None or os.environ.get('BRAI_IDENTITY_INSTANCE') not in ('dev', 'release')
                 or not isinstance(profile, dict)):
             return
         chat = str(profile['telegramId'])
@@ -1377,6 +1377,18 @@ class Resolver:
         bridge.telegram_ids.add(str(profile['telegramId']))
         return bridge
 
+    async def watcher_account(self, profile):
+        """Выбрать последнюю личную переписку среди подтверждённых адресов."""
+        result = await broker_call('ingress.watcher-addresses', {'uid': profile['uid']})
+        addresses = set(result['addresses'])
+        if not addresses:
+            return None
+        recent = self.ledger.db.execute(
+            'SELECT chat FROM messages WHERE owner=? AND outgoing=0 ORDER BY rowid DESC',
+            (self.ledger.owner(profile),))
+        chat = next((row[0] for row in recent if row[0] in addresses), min(addresses, key=int))
+        return await self._account(profile, chat)
+
     async def _account(self, profile, telegram_id):
         """Проверить фактический канал через Auth, сохранив стабильного автора."""
         if not re.fullmatch(r'[1-9][0-9]{0,19}', str(telegram_id)):
@@ -1752,8 +1764,8 @@ class Resolver:
                 or not isinstance(thread, str) or thread and not re.fullmatch('[1-9][0-9]{0,19}', thread)):
             raise RpcError(-32602, 'Invalid project file delivery')
 
-        profile = {'uid': uid, 'userId': userId, 'profileId': profileId, 'telegramId': chat,
-                   'role': role, 'generation': generation}
+        requested = {'uid': uid, 'userId': userId, 'profileId': profileId, 'telegramId': chat,
+                     'role': role, 'generation': generation}
         turn, route = self.turns.get(uid), (chat, thread)
         if turn is None or 'actor' in turn:
             return {'status': 'unavailable'}
@@ -1787,6 +1799,10 @@ class Resolver:
                 raise PermissionError('Project file delivery already attempted')
 
         try:
+            # Ключ журнала содержит постоянного автора даже при смене адреса доставки.
+            profile = await broker_call('identity.resolve', {'telegramId': chat})
+            if any(profile.get(k) != v for k,v in requested.items()):
+                return {'status': 'unavailable'}
             await authorize()
             prior = self.ledger.project_file_receipt(operation)
             if prior is not None:

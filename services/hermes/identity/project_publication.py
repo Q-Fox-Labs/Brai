@@ -19,11 +19,11 @@ import uuid
 from . import project_execution as execution
 from .project_execution_command import PROJECT_NAME
 
-CONFIG = Path('/etc/brai-dev/project-publications.json')
-STORAGE = Path('/var/lib/brai-dev/project-storage')
-ACTIVE = Path('/run/brai-dev-project-active')
-EDGE = Path('/run/brai-dev-project-edge')
-BACKENDS = Path('/run/brai-dev-project-backends')
+CONFIG = Path(f'/etc/brai-{execution.INSTANCE}/project-publications.json')
+STORAGE = execution.STORAGE
+ACTIVE = Path(f'/run/brai-{execution.INSTANCE}-project-active')
+EDGE = Path(f'/run/brai-{execution.INSTANCE}-project-edge')
+BACKENDS = Path(f'/run/brai-{execution.INSTANCE}-project-backends')
 REVISION = re.compile('[0-9a-f]{64}')
 LABEL = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
 DIRECTORY = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
@@ -682,7 +682,7 @@ def _restore_checked(broker, uid, grant, store, project, wanted):
 async def reconcile(broker):
     """Restore only the unchanged intent, current Auth generation and exact assigned hostname."""
     if not enabled(broker.config):
-        if broker.config.get('registryPath') == '/etc/brai-dev/identity/registry.json':
+        if execution.installed_instance(broker.config):
             for owner_key, project in _bindings(ACTIVE, True):
                 _close(ACTIVE / owner_key / project)
         return {'state':'ready'}

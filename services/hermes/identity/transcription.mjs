@@ -133,7 +133,7 @@ export function createOwnerTranscription(profile, endpoint, {
  if (!validateDto('TrustedPrincipal', principal)) throw fault('INVALID_HERMES_CONFIG');
  return {
   list() {
-   return [...methods].filter(([,entry]) => !release || entry.method!=='settings.set')
+   return [...methods]
     .map(([name, entry]) => ({name, description:entry.method==='request.submit'
     ? 'Штатная расшифровка аудио Hermes. Передай ID готового личного аудиоартефакта. Скачанное медиа при необходимости приведи к mono WAV 16 кГц. Сохрани ключ и полученный requestId, затем проверь состояние и получи текст.'
     : 'Операция Transcription в личной области текущего профиля.',
@@ -144,7 +144,7 @@ export function createOwnerTranscription(profile, endpoint, {
    if (!entry || !validateDto(entry.input, args)) throw fault('INVALID_ARGUMENT');
    const trusted = {...principal, permissions:[...principal.permissions]};
    if (entry.method === 'settings.set') {
-    if (release || await isAdmin() !== true) throw fault('FORBIDDEN');
+    if (await isAdmin() !== true) throw fault('FORBIDDEN');
     trusted.permissions.push('transcription:settings:write');
    }
    const body = JSON.stringify({method:entry.method, params:args, principal:trusted});

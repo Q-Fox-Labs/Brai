@@ -415,7 +415,7 @@ test('archive requires active admin, successful audit and complete protected con
   assert.deepEqual(await missingConfig.sendLogin({ uid: 995, telegramId: '42', privateChat: true, requestId: 'r' }), { status: 'denied' });
 });
 
-test('unlink offer exposes a pinned label without sending and preserves the admin last-channel rule', async () => {
+test('unlink offer exposes a pinned label without sending and preserves the last contact for each role', async () => {
   const f = accountFixture({ accounts: ['42', '84'] });
   const input = { uid: 1001, telegramId: '84', target: 'other' };
   const offer = await f.control.sendAccountUnlink({ ...input, phase: 'offer' });
@@ -435,10 +435,10 @@ test('unlink offer exposes a pinned label without sending and preserves the admi
     { status: 'denied', reason: 'admin-last-channel' });
   f.role('user');
   const last = await f.control.sendAccountUnlink({ ...input, target: 'current', phase: 'offer' });
-  assert.equal(last.status, 'needs_consent');
-  assert.equal(last.lastChannel, true);
-  assert.equal((await f.control.sendAccountUnlink({ ...input, target: 'current', phase: 'confirm', targetTelegramId: '84' })).status, 'sent');
-  assert.deepEqual(f.accounts(), []);
+  assert.deepEqual(last, { status: 'denied', reason: 'admin-last-channel' });
+  assert.equal((await f.control.sendAccountUnlink({ ...input, target: 'current', phase: 'confirm', targetTelegramId: '84' })).status, 'denied');
+  assert.deepEqual(f.accounts(), ['84']);
+  assert.equal(f.delivered.length, 1);
   assert.equal((await f.control.sendAccountUnlink({ ...input, target: 'current', phase: 'offer' })).status, 'denied');
 });
 

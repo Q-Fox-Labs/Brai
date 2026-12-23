@@ -25,7 +25,7 @@ ID = 'retained-engine'
 ROLES = ('guest', 'user')
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 HEX = re.compile('[a-f0-9]{64}')
-CGROUP = Path('/sys/fs/cgroup/braiproject.slice')
+CGROUP = Path(f'/sys/fs/cgroup/{execution.SLICE}.slice')
 
 
 def _helpers():
@@ -147,7 +147,7 @@ def _cold(key,account):
     active = subprocess.check_output(['/usr/bin/systemctl','show','--value','--property=ActiveState',unit],text=True).strip()
     if active not in ('inactive','failed'):
         raise BlockingIOError('Личный Docker ещё не остановлен.')
-    group = CGROUP/('braiproject-'+key+'.slice')/unit/'cgroup.events'
+    group = CGROUP/(execution.SLICE+'-'+key+'.slice')/unit/'cgroup.events'
     if group.exists() and dict(line.split() for line in group.read_text().splitlines()).get('populated') != '0':
         raise BlockingIOError('Процессы личного Docker ещё работают.')
     try:
@@ -218,7 +218,7 @@ def _held(profile, settings):
             lockfile('.writer',fcntl.LOCK_EX)
             fcntl.flock(reader,fcntl.LOCK_EX|fcntl.LOCK_NB)
             check_binding()
-        account = pwd.getpwnam('bproj-'+hashlib.sha256(('dev:'+owner).encode()).hexdigest()[:24])
+        account = pwd.getpwnam('bproj-'+hashlib.sha256((execution.INSTANCE+':'+owner).encode()).hexdigest()[:24])
         if account.pw_uid <= 0 or account.pw_gid <= 0 or set(os.getgrouplist(account.pw_name,account.pw_gid)) != {account.pw_gid}:
             raise PermissionError('Invalid engine account')
         _cold(key,account)

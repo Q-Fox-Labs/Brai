@@ -16,7 +16,7 @@ import { createTelegramChatRead } from './telegram-chat-read.mjs';
 
 import { openCatalogStore, catalogQuery } from './storage-catalog.mjs';
 import { storageDelete } from './storage-delete.mjs';
-import { managedFiles, projectFiles, storageUsage } from './storage-usage.mjs';
+import { managedFiles, projectFiles, storageUsage, projectInstance } from './storage-usage.mjs';
 
 const operations = {
   'admin-storage-files': ['personal.read', 'storageFiles'],
@@ -494,14 +494,14 @@ export class Control {
       if (!identity) return { status: 'denied' };
       const selected = phase === 'offer' ? (target === 'current' ? telegramId : identity.ids.find(id => id !== telegramId)) : targetTelegramId;
       if (!selected || !identity.ids.includes(selected) || (target === 'current') !== (selected === telegramId)) return { status: 'denied', reason: 'account-unavailable' };
-      if (manager(identity.user.role) && identity.ids.length <= 1) return { status: 'denied', reason: 'admin-last-channel' };
+      if (identity.ids.length <= 1) return { status: 'denied', reason: 'admin-last-channel' };
       const [account] = await this.accountNames([selected]);
       if (phase === 'offer') return { status: 'needs_consent', targetTelegramId: selected, account, lastChannel: identity.ids.length === 1 };
       const result = await this.authCall('telegram-unlink', { telegramId, targetTelegramId: selected });
       if (result?.unlinked !== true) return { status: 'denied', reason: 'account-unavailable' };
       const label = (account.name ?? 'Имя аккаунта недоступно') + (account.username ? ' (@' + account.username + ')' : '');
       const message = 'Аккаунт ' + label + ' отключён. Память, файлы и другие данные сохранены.' +
-        (identity.ids.length === 1 ? ' Подключённых Telegram-аккаунтов больше нет.' : ' Вы можете продолжить общение с другого подключённого аккаунта.');
+        ' Вы можете продолжить общение с другого подключённого аккаунта.';
       const receipt = await this.telegramSend({ telegramId, message, ...(threadId === undefined ? {} : { threadId }) });
       return { status: receipt?.ok === true ? 'sent' : receipt?.ok === false ? 'failed' : 'unknown', targetTelegramId: selected };
     } catch { return { status: 'unknown' }; }
@@ -904,7 +904,7 @@ export async function startControl(config, adapters = {}) {
   control.accessCall = input => wire('brai.welcome.v1.telegram-access', input,
     {noMux:true, reply:'_INBOX.brai_hermes_identity.access.'+randomUUID()});
   control.avatarPhoto = (id, offset) => telegramAvatarPhoto(profileInfo, photoDownload, id, offset);
-  if (config.registryPath === '/etc/brai-dev/identity/registry.json') {
+  if (['dev','release'].includes(projectInstance) && config.registryPath === `/etc/brai-${projectInstance}/identity/registry.json`) {
     let source;
     control.storageFiles = (input) => {
       if (!source) {

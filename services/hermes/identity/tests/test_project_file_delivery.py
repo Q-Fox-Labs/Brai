@@ -112,6 +112,14 @@ class ProjectFileDeliveryTest(unittest.IsolatedAsyncioTestCase):
         with redirect_stderr(StringIO()):
             return await broker.rpc_request(self.broker, UID, frame)
 
+    async def test_alias_uses_the_stable_owner_for_the_ledger_and_current_chat_for_delivery(self):
+        self.profile['authorTelegramId'] = '456'
+        self.resolver.ledger.admit(self.profile, ROUTE, {}, MESSAGE)
+        self.assertEqual((await self.rpc())['result']['status'], 'sent')
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(str(self.sent[0][2]['chat_id']), CHAT)
+        self.assertTrue(self.resolver.ledger.owns(self.profile, ROUTE, '777', outgoing=True))
+
     async def test_verified_file_delivered_once_as_reply_in_exact_private_topic(self):
         expected = {'status': 'sent', 'filename': 'diagram.bin', 'sizeBytes': len(PAYLOAD),
                     'mimeType': 'application/octet-stream', 'version': ITEM['version'], 'messageId': '777'}

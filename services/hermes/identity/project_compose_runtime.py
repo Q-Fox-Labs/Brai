@@ -17,9 +17,9 @@ from .ipc import MAX_FRAME
 from .project_compose_spec import compile_manifest, identity_key
 
 
-BACKENDS = Path('/run/brai-dev-project-backends')
-DOCKER = Path('/run/brai-dev-project-docker')
-ENGINE_HELPER = Path('/usr/local/libexec/brai-dev-project-engine')
+BACKENDS = Path(f'/run/brai-{execution.INSTANCE}-project-backends')
+DOCKER = Path(f'/run/brai-{execution.INSTANCE}-project-docker')
+ENGINE_HELPER = Path(f'/usr/local/libexec/brai-{execution.INSTANCE}-project-engine')
 PATH_ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'HOME': '/nonexistent'}
 
 
@@ -361,7 +361,7 @@ class Runtime:
             await self._compose(spec, ['up', '--detach', '--no-build', '--pull', 'never', '--remove-orphans'])
 
     async def _ensure_engine(self):
-        execution.verify_slice('braiproject-' + self.key + '.slice')
+        execution.verify_slice(execution.SLICE + '-' + self.key + '.slice')
         execution._protected_directory(ENGINE_HELPER.parent)
         helper = ENGINE_HELPER.lstat()
         if not stat.S_ISREG(helper.st_mode) or helper.st_uid != 0 or helper.st_mode & 0o022:
@@ -484,7 +484,7 @@ async def _owner_metadata(profile, settings, *args):
             info = owner_root.lstat()
         except FileNotFoundError:
             return {'items':[], 'nextCursor':None} if args else 0
-        account = pwd.getpwnam('bproj-' + hashlib.sha256(('dev:' + owner).encode()).hexdigest()[:24])
+        account = pwd.getpwnam('bproj-' + hashlib.sha256((execution.INSTANCE + ':' + owner).encode()).hexdigest()[:24])
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != account.pw_uid or not account.pw_uid or not account.pw_gid:
             return None
         if not _verify_data_root(execution.STORAGE / 'projects' / key, owner_root, account):
@@ -493,7 +493,7 @@ async def _owner_metadata(profile, settings, *args):
         user_run = '/run/user/' + str(account.pw_uid)
         env = {**PATH_ENV,'XDG_RUNTIME_DIR':user_run,'DBUS_SESSION_BUS_ADDRESS':'unix:path=' + user_run + '/bus'}
         rc, _, _, _ = await _command(['/usr/bin/systemctl', '--user', 'is-active', '--quiet',
-            'brai-dev-project-docker.service'], account=account, env=env)
+            f'brai-{execution.INSTANCE}-project-docker.service'], account=account, env=env)
         if rc:
             return None
         path = _docker_socket(account, key)

@@ -17,8 +17,8 @@ from .project_compose_runtime import Runtime, StorageFailure, check_grant, _dock
 from .project_compose_spec import ROLES, identity_key, validate
 
 
-STATE = Path('/var/lib/brai-dev-project-apps')
-DEV_CONFIG = {'registryPath': '/etc/brai-dev/identity/registry.json'}
+STATE = Path(f'/var/lib/brai-{execution.INSTANCE}-project-apps')
+LOCAL_CONFIG = {'registryPath': execution.REGISTRY}
 BINDING = ('userId', 'profileId', 'generation', 'role')
 
 
@@ -453,7 +453,7 @@ async def revoke(profile, *, processes_stopped=False):
                 runtime = Runtime({**json.loads(saved['profile']), 'uid': saved['uid']}, row['project'], None)
                 # On revocation avoid needing Auth or a live settings read just to stop an ordinary service.
                 if row['kind'] == 'compose':
-                    runtime.settings = execution.load_settings(DEV_CONFIG)
+                    runtime.settings = execution.load_settings(LOCAL_CONFIG)
                 await _apply(db, saved, runtime)
             except (OSError, RuntimeError, ValueError) as exc:
                 failures.append(type(exc).__name__)

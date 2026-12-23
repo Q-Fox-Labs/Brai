@@ -24,6 +24,27 @@ VOLUME = '66fc671d-c094-4cd7-ad8b-3f28f1e40b4e'
 
 
 class ProjectStorageTest(unittest.TestCase):
+    def test_release_process_isolates_project_roots_accounts_and_units(self):
+        script = """
+from services.hermes.identity import project_execution as e, project_compose as c, project_publication as p
+from services.hermes.identity import storage_project_file as f
+from services.hermes.identity.project_compose_spec import identity_key
+assert e.installed_instance({'registryPath':'/etc/brai-release/identity/registry.json'})
+assert not e.installed_instance({'registryPath':'/etc/brai-dev/identity/registry.json'})
+assert not e.installed_instance({'registryPath':'/etc/brai/identity/registry.json'})
+for path in [e.STORAGE,e.SANDBOX,e.SETTINGS,c.STATE,p.CONFIG,p.ACTIVE,p.EDGE,p.BACKENDS,f.OPERATOR,f.LEDGER]:
+    assert 'release' in str(path) and 'dev' not in str(path), path
+print(e.scope(%r)[0], identity_key('synthetic-owner','one'), e.SLICE)
+""" % OWNER
+        import subprocess
+        from services.hermes.identity.project_compose_spec import identity_key
+        result = subprocess.check_output([sys.executable, '-B', '-c', script],
+            cwd=Path(__file__).resolve().parents[4], env={**os.environ,'BRAI_IDENTITY_INSTANCE':'release'}, text=True)
+        account, app, group = result.strip().split()
+        self.assertNotEqual(runtime.scope(OWNER)[0], account)
+        self.assertNotEqual(identity_key('synthetic-owner','one'), app)
+        self.assertNotEqual(runtime.SLICE, group)
+
     def test_roles_and_identity_are_distinct(self):
         account, key = runtime.scope(OWNER)
         self.assertTrue(account.startswith('bproj-'))

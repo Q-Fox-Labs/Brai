@@ -106,11 +106,11 @@ class Outbox:
                         path.unlink(missing_ok=True)
                         continue
                     job = json.loads(path.read_text(encoding="utf-8"))
-                    # AIDEV-NOTE: Только независимые события диалога можно переставлять.
-                    # Любая другая операция остаётся барьером для всех последующих событий.
+                    # AIDEV-NOTE: Явное добавление тоже создаёт собственный event_id.
+                    # Изменения, удаления и общие записи сохраняют порядок.
                     independent = (job.get("operation") in (None, "route") and not job.get("delete_filter")
                                    and not job.get("replacement_id") and not job.get("shared_infra")
-                                   and (job.get("body", {}).get("info") or {}).get("hermes_kind") in ("turn", "checkpoint", "business_message"))
+                                   and (job.get("body", {}).get("info") or {}).get("hermes_kind") in ("turn", "checkpoint", "business_message", "explicit"))
                     if path.parent == self.failed:
                         if not independent:
                             break

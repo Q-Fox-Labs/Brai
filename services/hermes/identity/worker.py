@@ -149,8 +149,8 @@ class Worker:
         async def watcher_call(owner, request):
             return await watcher_runtime.execute(self, owner, request)
 
-        async def watcher_handoff(owner, ident, thread, finding, query=False):
-            return await watcher_runtime.handoff(self, owner, ident, thread, finding, query)
+        async def watcher_handoff(owner, ident, thread, finding, query=False, chat=None):
+            return await watcher_runtime.handoff(self, owner, ident, thread, finding, query, chat=chat)
 
         peer = Peer(reader, writer, {'watcher.call': primary(watcher_call),
                     'watcher.handoff': primary(watcher_handoff),

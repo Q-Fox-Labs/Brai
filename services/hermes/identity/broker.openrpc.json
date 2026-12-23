@@ -951,6 +951,15 @@
           "allProfileIds": {"type": "array", "items": {"type": "string"}}}}}
     },
     {
+      "name": "ingress.watcher-addresses",
+      "description": "Только ingress. Действующие адреса личного профиля из Auth после проверки владельца, роли и поколения. Пустой список запрещает отправку.",
+      "paramStructure": "by-name",
+      "params": [{"name":"uid","required":true,"schema":{"type":"integer","minimum":1}}],
+      "result": {"name":"result","schema":{"type":"object","additionalProperties":false,"required":["addresses"],
+        "properties":{"addresses":{"type":"array","maxItems":2,"uniqueItems":true,
+          "items":{"type":"string","pattern":"^[1-9][0-9]{0,19}$"}}}}}
+    },
+    {
       "name": "ingress.resolve-known",
       "description": "Только ingress: подтверждённый null Auth отличает незарегистрированный аккаунт от отказа и недоступности.",
       "paramStructure": "by-name",

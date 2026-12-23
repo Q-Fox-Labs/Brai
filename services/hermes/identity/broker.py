@@ -286,7 +286,7 @@ class ControlPort:
 class Broker:
     """Применить права ядра и актуальную идентичность до любого владельческого порта."""
     def __init__(self, config, control):
-        self.project_wake = asyncio.Event() if config.get('registryPath') == '/etc/brai-dev/identity/registry.json' else None
+        self.project_wake = asyncio.Event() if project_ports.project_execution.installed_instance(config) else None
         self.config, self.control = config, control
         self.turns, self.locks = {}, {}
         self.summary_lock = asyncio.Lock()
@@ -715,6 +715,23 @@ class Broker:
             if set(params) != {'telegramId'}:
                 raise ValueError('Invalid identity request')
             return await self.resolve_known(params['telegramId'])
+        if method == 'ingress.watcher-addresses' and ingress:
+            uid = params['uid']
+            if type(uid) is not int or uid <= 0:
+                raise ValueError('Invalid worker uid')
+            profile = await self.authorize(uid, require_generation=True)
+            current = await self.control.call('identity.get', {'userId': profile['userId']})
+            user = current.get('user') or {}
+            addresses = current.get('telegramIds')
+            if (user.get('status') != 'active' or user.get('id') != profile['userId']
+                    or user.get('profileId') != profile['profileId']
+                    or user.get('generation') != profile['generation']
+                    or user.get('role') != profile['role'] or profile['role'] not in ('creator','admin','user')
+                    or not isinstance(addresses, list) or len(addresses) > 2
+                    or not all(isinstance(a, str) and re.fullmatch('[1-9][0-9]{0,19}', a) for a in addresses)
+                    or len(set(addresses)) != len(addresses)):
+                raise PermissionError('Watcher binding changed')
+            return {'addresses': addresses}
         if method == 'identity.resolve' and ingress:
             return await self.resolve(params.get('telegramId'))
         if method == 'ingress.login-receipt' and ingress:
@@ -891,7 +908,7 @@ class Broker:
             if params and (set(params) != {'capabilities'} or params['capabilities'] is not True):
                 raise ValueError('Invalid params')
             state = await self.control.call(method, {'uid': peer_uid})
-            if params and self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json':
+            if params and project_ports.project_execution.installed_instance(self.config):
                 return {**state, 'isolatedProjectExecution': True}
             return state
         if method == 'tools.list' and not params:
@@ -904,7 +921,7 @@ class Broker:
                 if b:
                     extras = [t for t in b['tools'] if t['name'] in timeline.PERSONAL]
                     result = {**result, 'tools': [t for t in result['tools'] if t['name'] not in timeline.PERSONAL] + extras}
-            if self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json':
+            if project_ports.project_execution.installed_instance(self.config):
                 result = {**result, 'storageUsage': True,'storageManaged':True}
                 if result.get('role') in project_file_delivery.ALLOWED_ROLES and project_file_read_enabled(self.config):
                     result['storageProjectFile'] = True
@@ -920,7 +937,7 @@ class Broker:
             state = await self.control.call('permissions.bootstrap', {'uid': peer_uid})
             name = params['name']
             allowed = state['role'] != 'guest' or name in TOOL_POLICY['guestNative']
-            if (self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
+            if (project_ports.project_execution.installed_instance(self.config)
                     and (name in TOOL_POLICY['projectWorkerDenied'] or name in ('terminal', 'process_manage') and not params.get('productSkillOnly'))):
                 allowed = False
             if name.startswith('mcp__brai__'):
@@ -936,7 +953,7 @@ class Broker:
             if name == 'mcp__brai__brai_telegram_access':
                 allowed = state['role'] in ('creator', 'admin')
             if name in ('mcp__brai__storage_usage','mcp__brai__storage_files','mcp__brai__storage_delete'):
-                allowed = self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
+                allowed = project_ports.project_execution.installed_instance(self.config)
             if name == 'mcp__brai__storage_send_project_file':
                 allowed = state['role'] in project_file_delivery.ALLOWED_ROLES and project_file_read_enabled(self.config)
             if name == 'mcp__brai__brai_development_start':
@@ -1017,7 +1034,7 @@ class Broker:
                 raise ValueError('Invalid params')
             name = params['name']
             allowed = profile['role'] != 'guest' or name in TOOL_POLICY['guestNative']
-            if (self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
+            if (project_ports.project_execution.installed_instance(self.config)
                     and (name in TOOL_POLICY['projectWorkerDenied'] or name in ('terminal', 'process_manage') and not params.get('productSkillOnly'))):
                 allowed = False
             if name.startswith('mcp__brai__'):
@@ -1033,7 +1050,7 @@ class Broker:
             if name == 'mcp__brai__brai_telegram_access':
                 allowed = profile['role'] in ('creator', 'admin')
             if name in ('mcp__brai__storage_usage','mcp__brai__storage_files','mcp__brai__storage_delete'):
-                allowed = self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
+                allowed = project_ports.project_execution.installed_instance(self.config)
             if name == 'mcp__brai__storage_send_project_file':
                 allowed = profile['role'] in project_file_delivery.ALLOWED_ROLES and project_file_read_enabled(self.config)
             if name == 'mcp__brai__brai_development_start':
@@ -1051,7 +1068,7 @@ class Broker:
                 raise PermissionError('Generation port unavailable')
             action = getattr(self.generated, method.split('.')[1].removesuffix('-named'))
             return await action(peer_uid,profile,params)
-        if method == 'storage.delete' and self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json':
+        if method == 'storage.delete' and project_ports.project_execution.installed_instance(self.config):
             return await storage_cleanup.request(self, peer_uid, profile, params)
         if method == project_file_delivery.DELIVERY_METHOD and project_file_read_enabled(self.config):
             return await project_file_delivery.request(self, peer_uid, profile, request_turn, params, protected_json)
@@ -1107,8 +1124,8 @@ class Broker:
                 raise PermissionError('Access changed')
             return result
         if method == 'telegram.avatar-photo':
-            if self.config.get('registryPath') != '/etc/brai-dev/identity/registry.json':
-                raise PermissionError('DEV avatar unavailable')
+            if self.config.get('registryPath') not in ('/etc/brai-dev/identity/registry.json', '/etc/brai-release/identity/registry.json'):
+                raise PermissionError('Avatar unavailable')
             photo = await self.control.call(method, {**params, 'uid': peer_uid})
             current = await self.authorize(peer_uid)
             if any(current.get(key) != profile.get(key) for key in ('userId', 'profileId', 'generation')):
@@ -1332,6 +1349,7 @@ PARAMETERS = {
     'authorize': ({'uid'}, set()),
     'dialogues.authorize': (set(), set()),
     'watcher.timeline': ({'name','args','turn','instance'}, set()),
+    'ingress.watcher-addresses': ({'uid'}, set()),
     'identity.resolve': ({'telegramId'}, set()),
     'ingress.resolve-known': ({'telegramId'}, set()),
     'ingress.topic-suggestion': ({'telegramId', 'profileId', 'input'}, set()),

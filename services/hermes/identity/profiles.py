@@ -126,6 +126,7 @@ def native_profile(profile, *, relay_port=18080, instructions_root, model, stt_m
         raise ValueError('Explicit operator model is required')
     home = profile['home']
     config = {
+        'brai_voice_reply_experiment': profile.get('role', 'user') in ('creator', 'admin', 'user'),
         'model': {'provider': 'brai-model', 'default': model},
         'providers': {'brai-model': {
             'base_url': 'http://127.0.0.1:' + str(relay_port) + '/model/v1',

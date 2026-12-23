@@ -1,10 +1,12 @@
-// ABOUTME: Получает счётчик XFS у локального оператора по подтверждённому профилю DEV.
+// ABOUTME: Получает счётчик XFS у локального оператора по подтверждённому профилю.
 // ABOUTME: Права на выбор владельца проверяет вызывающий административный или персональный вход.
 import {fileURLToPath} from 'node:url';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { spawn, execFile } from 'node:child_process';
-const operator = '/opt/brai-identity/dev/operator/owner_catalog.py';
+export const projectInstance = process.env.BRAI_IDENTITY_INSTANCE ?? 'dev';
+export const operator = ['dev','release'].includes(projectInstance)
+  ? `/opt/brai-identity/${projectInstance}/operator/owner_catalog.py` : null;
 
 export function storageUsage(profile) {
   return new Promise((resolve, reject) => {

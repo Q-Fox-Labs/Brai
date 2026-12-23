@@ -29,6 +29,22 @@ with tempfile.TemporaryDirectory() as directory:
             db.execute('INSERT INTO messages VALUES(?,?,?,?,?,?)', (number,'session-a','user',text,number,number))
     config = {'user_id':'user-b','socket_path':'/run/brai-profile/memory.sock','routing_enabled':True,'memory_epoch':'epoch'}
     os.environ.update(HERMES_HOME=str(home), BRAI_IDENTITY_MODE='worker', BRAI_IDENTITY_USER_ID='user-b', BRAI_IDENTITY_TELEGRAM_ID='222')
+    from types import SimpleNamespace
+    method = next(n for cls in tree.body if isinstance(cls, ast.ClassDef) and cls.name == 'MemOSProvider'
+                  for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == '_profile_author')
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[])), '<provider>', 'exec'), scope)
+    worker = SimpleNamespace(home=home, config=config, context={'platform':'cron'})
+    resolve = scope['_profile_author']
+    assert resolve(worker, 'system:cron') == '222'
+    assert resolve(worker, 'user-b') == '222'
+    assert resolve(worker, '333') == '333'
+    worker.context['chat_id'] = '-100'
+    assert resolve(worker, 'system:cron') == 'system:cron'
+    worker.context = {'platform':'telegram'}
+    assert resolve(worker, 'user-b') == 'user-b'
+    worker.context = {'platform':'cron'}
+    worker.config = {**config,'user_id':'other'}
+    assert resolve(worker, 'system:cron') == 'system:cron'
     author = scope['telegram_author'](home,'session-a',[{'role':'user','content':'first'}],config)
     assert author['id'] == '222'
     author = scope['telegram_author'](home,'session-a',[{'role':'user','content':'second'}],config)

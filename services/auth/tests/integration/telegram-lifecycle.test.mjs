@@ -85,7 +85,10 @@ test("aliases share admin lifecycle and unlink invalidates pending web login",as
   context.internalAdapter.createSession=async(...args)=>{
    context.internalAdapter.createSession=createSession;
    await owner.query("UPDATE brai_identity SET role='user' WHERE user_id=$1",[user.id]);
-   assert.equal(await unlinkTelegram(app,second,second),true);
+   assert.equal(await unlinkTelegram(app,second,second),false);
+   assert.deepEqual((await getIdentity(app,user.id)).telegramIds,[second]);
+   // Воспроизвести импорт прежней записи без контакта для проверки гонки входа.
+   await owner.query("DELETE FROM sys_telegram_account WHERE user_id=$1",[user.id]);
    return createSession(...args);
   };
   const finalCode=await issueCode(app,secret,second);

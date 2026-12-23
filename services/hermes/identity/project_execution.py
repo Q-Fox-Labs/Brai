@@ -1,4 +1,4 @@
-# ABOUTME: Запускает операции личного проекта с отдельной идентичностью в quota-backed среде DEV.
+# ABOUTME: Запускает операции личного проекта с отдельной идентичностью в среде с дисковыми квотами.
 # ABOUTME: Блокировка соответствует lifecycle роли; перед передачей команды повторно проверяет Auth.
 import asyncio
 from contextlib import closing
@@ -18,16 +18,24 @@ from .ipc import MAX_FRAME, RpcError
 from .project_execution_command import validate
 
 
-SETTINGS = Path('/etc/brai-dev/identity/project-runner.json')
-STORAGE = Path('/var/lib/brai-dev/project-storage')
-SANDBOX = Path('/var/lib/brai-dev/project-runtime/root')
+# Выбор фиксирует оператор процесса. Профиль и аргументы инструмента его не меняют.
+INSTANCE = os.environ.get('BRAI_IDENTITY_INSTANCE', 'dev')
+REGISTRY = f'/etc/brai-{INSTANCE}/identity/registry.json'
+SLICE = 'braiproject' if INSTANCE == 'dev' else 'braireleaseproject'
+SETTINGS = Path(REGISTRY).with_name('project-runner.json')
+STORAGE = Path(f'/var/lib/brai-{INSTANCE}/project-storage')
+SANDBOX = Path(f'/var/lib/brai-{INSTANCE}/project-runtime/root')
 RECEIPTS = SANDBOX.parent / 'receipts.sqlite3'
 BINDING = ('userId', 'profileId', 'role', 'generation')
 READY = b'BRAI_PROJECT_READY\n'
 
 
+def installed_instance(config):
+    return INSTANCE in ('dev', 'release') and config.get('registryPath') == REGISTRY
+
+
 def enabled(config):
-    if config.get('registryPath') != '/etc/brai-dev/identity/registry.json':
+    if not installed_instance(config):
         return False
     try:
         return SETTINGS.is_file()
@@ -50,7 +58,7 @@ def load_settings(config):
 
 
 def verify_node(value):
-    if not isinstance(value, str) or not re.fullmatch(r'/opt/(?:brai-dev-project-node/)?node-v[0-9]+[.][0-9]+[.][0-9]+-linux-(?:x64|arm64)', value):
+    if not isinstance(value, str) or not re.fullmatch(r'/opt/(?:brai-(?:dev|release)-project-node/)?node-v[0-9]+[.][0-9]+[.][0-9]+-linux-(?:x64|arm64)', value):
         raise ValueError('Invalid installed Node distribution')
     root = Path(value)
     _protected_directory(root / 'bin')
@@ -70,7 +78,7 @@ def scope(profile):
             or type(profile.get('generation')) is not int or profile['generation'] < 0
             or not isinstance(profile.get('profileId'), str) or not profile['profileId']):
         raise PermissionError('Project access unavailable')
-    account = 'bproj-' + hashlib.sha256(('dev:' + owner).encode()).hexdigest()[:24]
+    account = 'bproj-' + hashlib.sha256((INSTANCE + ':' + owner).encode()).hexdigest()[:24]
     return account, hashlib.sha256(owner.encode()).hexdigest()
 
 
@@ -109,7 +117,7 @@ def verify_slice(name):
 def unit_properties(profile, settings):
     account, key = scope(profile)
     owner = pwd.getpwnam(account)
-    slice_name = 'braiproject-' + key + '.slice'
+    slice_name = SLICE + '-' + key + '.slice'
     verify_slice(slice_name)
     if (owner.pw_uid <= 0 or owner.pw_gid <= 0 or owner.pw_uid == profile.get('uid')
             or set(os.getgrouplist(account, owner.pw_gid)) != {owner.pw_gid}):
@@ -222,7 +230,7 @@ async def request(broker, uid, profile, params):
         raise ValueError('Unexpected project request ID')
     _, owner = scope(profile)
     prop = await asyncio.to_thread(unit_properties, {**profile, 'uid': uid}, settings)
-    unit = 'braiproject-run-' + owner + '-' + uuid.uuid4().hex + '.service'
+    unit = SLICE + '-run-' + owner + '-' + uuid.uuid4().hex + '.service'
     argv = ['/usr/bin/systemd-run', '--quiet', '--collect', '--wait', '--pipe', '--service-type=exec',
             '--unit=' + unit, *('--property=' + item for item in prop), '--',
             '/usr/bin/python3', '-I', '-B', '/project_command.py']

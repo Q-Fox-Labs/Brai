@@ -95,10 +95,11 @@ class WatcherSchedule:
             self.finished[owner] = slot
         if due is not None and due <= time.time():
             self.attempted[owner] = due
-        chat = str(profile["telegramId"])
-        current = await self.host._account(profile, chat)
-        if current.get("role") not in ROLES or current.get("generation") != profile.get("generation"):
+        current = await self.host.watcher_account(profile)
+        if not current or current.get("role") not in ROLES or current.get("generation") != profile.get("generation"):
             return
+        profile = current
+        chat = str(profile["telegramId"])
         self.db.execute("INSERT OR IGNORE INTO watcher_profiles(owner) VALUES(?)", (owner,))
         self.db.execute("""INSERT OR IGNORE INTO watcher_connections(owner,source,enabled)
             SELECT ?,id,1 FROM sys_watcher_sources WHERE mandatory=1""", (owner,))
@@ -109,7 +110,7 @@ class WatcherSchedule:
             return await peer.call("watcher.call", {"owner":profile["userId"],"request":request}, timeout=None)
         async def transfer(ident, thread="", finding=None, query=False):
             return await peer.call("watcher.handoff", {"owner":profile["userId"],"ident":ident,
-                                   "thread":thread,"finding":finding,"query":query}, timeout=None)
+                                   "thread":thread,"finding":finding,"query":query,"chat":chat}, timeout=None)
         result = await call({"operation":"tick","slot":slot if regular else when,"last_human":last,"timezone":"UTC","catalog":catalog})
         if result.get("status") not in ("quiet","analyzed","waiting"):
             return

@@ -12,14 +12,16 @@ import socket
 import stat
 import sys
 
-OPERATOR = Path('/opt/brai-identity/dev/operator')
-MOUNT = Path('/var/lib/brai-dev/project-storage')
+from . import project_execution as execution
+
+OPERATOR = Path(f'/opt/brai-identity/{execution.INSTANCE}/operator')
+MOUNT = execution.STORAGE
 LEDGER = MOUNT/'owners/file-removals-v2'
 
 
 def enabled(config):
     try:
-        return (config.get('registryPath') == '/etc/brai-dev/identity/registry.json' and
+        return (execution.installed_instance(config) and
                 (OPERATOR/'owner_catalog.py').is_file() and LEDGER.is_dir())
     except OSError:
         return False

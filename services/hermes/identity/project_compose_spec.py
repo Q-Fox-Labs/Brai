@@ -24,7 +24,9 @@ def named(name):
 
 
 def identity_key(owner, project):
-    return hashlib.sha256(json.dumps([owner, project], separators=(',', ':')).encode()).hexdigest()
+    from .project_execution import INSTANCE
+    parts = [owner, project] if INSTANCE == 'dev' else [INSTANCE, owner, project]
+    return hashlib.sha256(json.dumps(parts, separators=(',', ':')).encode()).hexdigest()
 
 
 def validate(params, role):

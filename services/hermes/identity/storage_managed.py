@@ -75,7 +75,7 @@ async def docker_objects(profile,settings):
 
 
 async def inventory(profile):
-    settings = execution.load_settings({'registryPath':'/etc/brai-dev/identity/registry.json'})
+    settings = execution.load_settings({'registryPath':execution.REGISTRY})
     try:
         for version in publication_rows(profile['userId'],profile['role'],settings):
             print(json.dumps(version))

@@ -127,8 +127,17 @@ test("registry, codes, invitations and last admin survive concurrent requests",a
   assert.equal(await resolveTelegram(runtime,'30001'),null);
   assert.equal(await issueCode(runtime,secret,'30002'),null);
   const detachedLink=await issueTelegramLink(runtime,secret,'30002');
-  assert.equal(await unlinkTelegram(runtime,'30002','30002'),true);
+  assert.equal(await unlinkTelegram(runtime,'30002','30002'),false);
+  assert.deepEqual(await getIdentity(runtime,equal.id),{user:equal,telegramIds:['30002']});
+  assert.ok(await redeemTelegramLink(runtime,secret,'30003',detachedLink.code));
+  const concurrent=await Promise.all([
+   unlinkTelegram(runtime,'30002','30003'),unlinkTelegram(runtime,'30003','30002')
+  ]);
+  assert.equal(concurrent.filter(Boolean).length,1);
   equal.generation+=1;
+  assert.equal((await getIdentity(runtime,equal.id)).telegramIds.length,1);
+  // Импорт старой записи без контакта должен сохранять профиль при миграции.
+  await pool.query('DELETE FROM sys_telegram_account WHERE user_id=$1',[equal.id]);
   assert.deepEqual(await getIdentity(runtime,equal.id),{user:equal,telegramIds:[]});
   assert.equal(await resolveTelegram(runtime,'30002'),null);
   assert.equal(await redeemTelegramLink(runtime,secret,'30003',detachedLink.code),null);
@@ -159,8 +168,8 @@ test("registry, codes, invitations and last admin survive concurrent requests",a
    const raceUser=await provision(runtime,secret,{requestId:randomUUID(),telegramId,role:'user',status:'active',profileId:'fixture-issuance-'+index});
    if(index===0){
     await pool.query("UPDATE brai_identity SET role='creator' WHERE user_id=$1",[raceUser.id]);
-    await pool.query('INSERT INTO sys_telegram_account(telegram_id,user_id) VALUES($1,$2)',[telegramId+'9',raceUser.id]);
    }
+   await pool.query('INSERT INTO sys_telegram_account(telegram_id,user_id) VALUES($1,$2)',[telegramId+'9',raceUser.id]);
    const issuing=new Pool({connectionString:appURL.href,application_name:application});
    let release,locked,pid,issuer,revocation;
    const gate=new Promise(resolve=>{release=resolve;});
@@ -187,7 +196,7 @@ test("registry, codes, invitations and last admin survive concurrent requests",a
     assert.equal(await revocation,true);
     assert.equal(await issuer,null,"A detached account must not obtain a new credential after waiting");
     assert.equal(await resolveTelegram(runtime,telegramId),null);
-    assert.deepEqual((await getIdentity(runtime,raceUser.id)).telegramIds,index===0?[telegramId+'9']:[]);
+    assert.deepEqual((await getIdentity(runtime,raceUser.id)).telegramIds,[telegramId+'9']);
    }finally{
     release();await Promise.allSettled([revocation,issuer].filter(Boolean));await issuing.end();
    }

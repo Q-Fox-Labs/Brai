@@ -49,6 +49,10 @@ class Denied(ValueError):
     """Отказ области или формы запроса, безопасный для возврата клиенту."""
 
 
+class SpoolBusy(RuntimeError):
+    """Дождаться следующей попытки без постоянного отказа в доступе."""
+
+
 class UnconfirmedWrite(RuntimeError):
     """MemOS не вернул подтверждение записи."""
 
@@ -58,7 +62,7 @@ class VerifiedSpool:
 
     def __init__(self, directory=None):
         if not SPOOL_SLOTS.acquire(blocking=False):
-            raise Denied('SPOOL_BUSY')
+            raise SpoolBusy
         try:
             self.file = tempfile.TemporaryFile(mode='w+b', dir=directory)
         except BaseException:
@@ -765,6 +769,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise Denied('PROFILE_CHANGED')
         except Denied as error:
             status, payload = 403, json.dumps({'error': str(error)}).encode()
+        except SpoolBusy:
+            status, payload = 503, b'{"error":"SPOOL_BUSY"}'
         except UnconfirmedWrite:
             status, payload = 503, b'{"error":"MEMORY_WRITE_UNCONFIRMED"}'
         except (ValueError, KeyError, TypeError):

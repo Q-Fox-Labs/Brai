@@ -166,7 +166,7 @@ def relay(host, owner, project, listener):
     # this frontend listener or its active selector and receive no access to the owner registry.
     if not publication.PROJECT_NAME.fullmatch(project):
         raise ValueError('Invalid project name')
-    project_uid = pwd.getpwnam('bproj-' + publication.key('dev:' + owner)[:24]).pw_uid
+    project_uid = pwd.getpwnam('bproj-' + publication.key(publication.execution.INSTANCE + ':' + owner)[:24]).pw_uid
     if os.getuid() != project_uid or not project_uid or os.geteuid() != project_uid:
         raise PermissionError('Relay must run as the assigned project account')
     front = publication.EDGE / (publication.route_key(owner, project) + '.sock')

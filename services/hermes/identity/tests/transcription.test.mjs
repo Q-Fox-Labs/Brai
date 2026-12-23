@@ -93,8 +93,9 @@ test('RELEASE resolves an immutable container every call and sends credentials o
     Type:'bind',RW:false}],{brai_release_database_private:{},brai_release_nats_private:{}},{},true]
   .map(value=>JSON.stringify(value)).join('\n'));
  const dockerCalls = [];
+ let admin=true;
  let id = 'a'.repeat(64);
- const adapter = createOwnerTranscription(profile, release, {isAdmin:async()=>true,
+ const adapter = createOwnerTranscription(profile, release, {isAdmin:async()=>admin,
   fetchImpl:async()=>assert.fail('RELEASE must keep credentials off the host HTTP network'),
   docker:async (argv, options) => {
    dockerCalls.push({argv,options});
@@ -108,15 +109,21 @@ test('RELEASE resolves an immutable container every call and sends credentials o
    assert.equal(token,release.token);
    assert.ok(Number(argv.at(-1))>Date.now());
    assert.equal(JSON.parse(body).principal.ownerId,profile.userId);
+   if(JSON.parse(body).method==='settings.set'){
+    assert.deepEqual(JSON.parse(body).principal.permissions,['transcription:use','transcription:settings:write']);
+    return Buffer.from('200\n'+JSON.stringify({settings,revision:2}));
+   }
    return Buffer.from('200\n'+JSON.stringify(result));
   }});
  assert.deepEqual(await adapter.call('transcription_result_get',{requestId}),result);
  id='b'.repeat(64);
  assert.deepEqual(await adapter.call('transcription_result_get',{requestId}),result);
  assert.equal(dockerCalls.length,4);
- assert.ok(!adapter.list().some(tool=>tool.name==='transcription_settings_set'));
+ assert.ok(adapter.list().some(tool=>tool.name==='transcription_settings_set'));
+ assert.deepEqual(await adapter.call('transcription_settings_set',{settings,expectedRevision:1}),{settings,revision:2});
+ admin=false;
  await assert.rejects(adapter.call('transcription_settings_set',{settings,expectedRevision:1}),{code:'FORBIDDEN'});
- assert.equal(dockerCalls.length,4);
+ assert.equal(dockerCalls.length,6);
 });
 
 test('RELEASE rejects an unverified route before any mutating request is sent', async () => {
