@@ -12,16 +12,18 @@ import socket
 import stat
 import sys
 
-from . import project_execution as execution
-
-OPERATOR = Path(f'/opt/brai-identity/{execution.INSTANCE}/operator')
-MOUNT = execution.STORAGE
+# Этот файл запускается и напрямую через python3 -I, без пакета identity.
+INSTANCE = os.environ.get('BRAI_IDENTITY_INSTANCE', 'dev')
+if INSTANCE not in ('dev', 'release'):
+    raise PermissionError('Unknown project storage instance')
+OPERATOR = Path('/opt/brai-identity/release/operator' if INSTANCE == 'release' else '/opt/brai-identity/dev/operator')
+MOUNT = Path(f'/var/lib/brai-{INSTANCE}/project-storage')
 LEDGER = MOUNT/'owners/file-removals-v2'
 
 
 def enabled(config):
     try:
-        return (execution.installed_instance(config) and
+        return (config.get('registryPath') == f'/etc/brai-{INSTANCE}/identity/registry.json' and
                 (OPERATOR/'owner_catalog.py').is_file() and LEDGER.is_dir())
     except OSError:
         return False

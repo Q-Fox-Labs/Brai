@@ -5,6 +5,8 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import socket
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace as NS
@@ -23,6 +25,24 @@ TURN, INPUT = 'fixture-turn', '5' * 64
 DEV = '/etc/brai-dev/identity/registry.json'
 ITEM = {'id': 'reports/diagram.bin', 'version': '9' * 64}
 PAYLOAD = b'\x00\xfffixture\x10'
+
+
+class SnapshotHelperTest(unittest.TestCase):
+    def test_standalone_helper_accepts_only_fixed_instances(self):
+        for instance in ('dev', 'release', '../other'):
+            with self.subTest(instance=instance):
+                parent, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
+                with parent, child:
+                    result = subprocess.run(['/usr/bin/python3', '-I', '-B', storage_project_file.__file__, str(child.fileno())],
+                        pass_fds=(child.fileno(),), env={'BRAI_IDENTITY_INSTANCE':instance},
+                        input=b'{', capture_output=True, timeout=5)
+                    child.close()
+                    if instance == '../other':
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(b'Unknown project storage instance', result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(parent.recv(32), b'failed')
 
 
 class ProjectFileDeliveryTest(unittest.IsolatedAsyncioTestCase):
