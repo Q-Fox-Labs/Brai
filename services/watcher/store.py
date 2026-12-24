@@ -159,9 +159,13 @@ class Store:
             rows = self.db.execute("""SELECT entry FROM observations WHERE source='timeline'
                 AND seq IN (SELECT MAX(seq) FROM observations WHERE source='timeline' GROUP BY ref)""")
             for row in rows:
-                change = json.loads(row[0]).get("change", {})
-                if change.get("event", {}).get("ref") in discussions and change.get("layer") != "near":
-                    return []
+                linked = json.loads(row[0])
+                change = linked.get("change", {})
+                if change.get("event", {}).get("ref") in discussions:
+                    if change.get("layer") != "near":
+                        return []
+                    if linked not in items:
+                        items.append(linked)
         if all(item.get("baseline") for item in items):
             return []
         return items

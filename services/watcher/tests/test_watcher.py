@@ -128,6 +128,20 @@ class WatcherTest(unittest.TestCase):
             self.assertFalse(personal_text(text.replace("\\n","\n")),text)
         self.assertTrue(personal_text("Напомню, встреча в 15:00."))
 
+    def test_reverse_link_adds_calendar_to_mandatory_detail_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Store(tmp)
+            entry = {"source":"dialogues","ref":"D5","version":"1"}
+            state.ingest("dialogues",None,{"position":1,"entries":[entry]})
+            event = {"source":"timeline","ref":"e","version":"2",
+                     "change":{"layer":"near","event":{"ref":"D5"}}}
+            state.ingest("timeline",None,{"position":1,"entries":[event]})
+            finding = {"kind":"urgent_change","why_now":"выезжать","text":"Я вижу, что встречу перенесли.",
+                       "refs":[reference(entry)]}
+            self.assertEqual(state.evidence(finding),[entry,event])
+            self.assertEqual(state.evidence({**finding,"refs":[reference(entry),reference(event)]}),[entry,event])
+            state.db.close()
+
     def test_independent_review_must_confirm_current_usefulness(self):
         from services.watcher.observe import confirmed
         with tempfile.TemporaryDirectory() as tmp:

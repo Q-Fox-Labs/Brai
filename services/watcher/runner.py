@@ -49,8 +49,11 @@ def main():
             return {"reserved":False}
         lookup = {item["id"]:item for item in request["catalog"]}
         transport = Sources(broker_call, store.instance, request["id"])
-        for key in finding["refs"]:
-            source, ref, version = json.loads(key)
+        evidence = store.evidence(finding)
+        if not evidence:
+            return {"reserved":False}
+        for item in evidence:
+            source, ref, version = item["source"], item["ref"], item["version"]
             latest = store.db.execute("SELECT version,entry FROM observations WHERE source=? AND ref=? ORDER BY seq DESC LIMIT 1",
                                       (source,ref)).fetchone()
             if source not in lookup or not latest or latest[0] != version:
