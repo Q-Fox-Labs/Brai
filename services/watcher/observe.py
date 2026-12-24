@@ -90,7 +90,7 @@ def requests_notification(text):
     """Короткое поручение сообщить факт сейчас не разрешает будущую отправку."""
     plain = re.sub(r'«[^»]*»|"[^"]*"|“[^”]*”|`[^`]*`', " ", text.casefold())
     if re.search(r"\b(?:не\s+(?:напом|напоми|сообщ|уведом|предупред|оповест|давай)|"
-                 r"отмен|don['’]t|do not|never)", plain):
+                 r"отмен\w*\s+(?:напомин|уведомл)|don['’]t|do not|never)", plain):
         return False
     return bool(re.search(r"\b(?:напомни(?:те)?|уведоми(?:те)?|оповести(?:те)?|remind me|notify me)\b", plain)
                 or (re.search(r"\b(?:предупреди(?:те)?|сообщи(?:те)?|дай(?:те)? знать|let me know)\b", plain)
@@ -152,6 +152,20 @@ def collect(store, sources, read):
             store.failed(name, type(error).__name__)
             complete = False
     return complete
+
+
+def reserve_current(store, ident, catalog, read):
+    """Во время анализа человек мог отменить просьбу или получить обычный ответ."""
+    if "dialogues" not in catalog or store.reserve_candidate(ident) is None:
+        return None
+    with (store.root / "active.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return None
+        if not collect(store, [catalog["dialogues"]], read):
+            return None
+        return store.reserve_candidate(ident)
 
 
 def observe(store, ports, now, slot, timezone, last_human):

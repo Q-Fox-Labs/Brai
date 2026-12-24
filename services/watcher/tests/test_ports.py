@@ -65,6 +65,13 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(calls[1]["arguments"]["message_ids"], ["M5"])
         self.assertEqual(calls[2]["_brai_context_receipt"], receipt)
 
+    def test_page_with_pending_cancellation_requests_another_poll(self):
+        def broker(method, params):
+            return {"structuredContent":{"context":"M1 Пользователь Напомни\nОстальные изменения придут при следующем input."},
+                    "_meta":{"brai_dialogues_delivery":str(uuid.uuid4())}}
+        ports = Sources(broker, str(uuid.uuid4()), 1500)
+        self.assertTrue(ports.read({"id":"dialogues","poll":"dialogues_exchange"},None)["more"])
+
     def test_long_original_reads_every_cursor(self):
         requested = []
         def broker(method, params):
@@ -204,10 +211,11 @@ class BackupTest(unittest.IsolatedAsyncioTestCase):
             item = {"ref":"M1","version":"one","source":"dialogues","summary":"новый срок"}
             s.ingest("dialogues",None,{"position":"one","entries":[item]})
             pending = s.pending().fetchone()
-            finding = {"refs":[reference(item)],"text":"срок перенесён","related":None}
+            finding = {"refs":[reference(item)],"text":"Я заметил перенос срока.","related":None,
+                       "reviewed":True,"dialogue_revision":s.dialogue_revision(),"kind":"urgent_change","why_now":"срок"}
             s.complete([pending[0]],[],"Открыт срок",None,[finding],"w",0)
             fid = s.ready()[0]["id"]
-            s.begin_delivery(fid)
+            self.assertTrue(s.begin_delivery(fid))
             runner = types.SimpleNamespace(_hmwa_prepare_turn=AsyncMock(),_plugin_injection_authorized=lambda *a,**kw:True,
                 _session_key_for_source=lambda src:src.thread_id, _running_agents={},
                 async_session_store=types.SimpleNamespace(get_or_create_session=AsyncMock(

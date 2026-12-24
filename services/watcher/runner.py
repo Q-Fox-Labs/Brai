@@ -14,7 +14,7 @@ sys.path[:0] = ["/opt/brai-profile/site-packages", "/opt/brai-profile/engine",
                 str(services), str(services / "hermes")]
 from watcher.context import CONTEXT_LIMIT
 from watcher.model import Model
-from watcher.observe import observe
+from watcher.observe import observe, reserve_current
 from watcher.sources import Sources, same_calendar_event
 from watcher.store import Store
 
@@ -44,11 +44,11 @@ def main():
         store.receipt(request["id"], request["receipt"])
         return {"status":"recorded"}
     if request["operation"] == "begin":
-        finding = store.reserve_candidate(request["id"])
-        if finding is None:
-            return {"reserved":False}
         lookup = {item["id"]:item for item in request["catalog"]}
         transport = Sources(broker_call, store.instance, request["id"])
+        finding = reserve_current(store, request["id"], lookup, transport.read)
+        if finding is None:
+            return {"reserved":False}
         evidence = store.evidence(finding)
         if not evidence:
             return {"reserved":False}

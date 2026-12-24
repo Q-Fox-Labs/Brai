@@ -94,6 +94,42 @@ class WatcherTest(unittest.TestCase):
             ports.detail = lambda *args: {"pages":[{"messages":[part]} for part in pages]}
             self.assertEqual(original_request(ports,item),expected)
 
+    def test_cancellation_is_not_lost_when_earlier_message_is_summarized(self):
+        from services.watcher.observe import requests_notification
+        self.assertTrue(requests_notification("Напомни завтра отменить подписку"))
+        self.assertTrue(requests_notification("Уведоми меня, если встречу отменят"))
+        self.assertFalse(requests_notification("Отмени напоминание «Напомни мне завтра»"))
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Store(tmp)
+            self.addCleanup(state.db.close)
+            old = dict(ref="M1",version="a",summary="M1 Пользователь [оригинал по запросу]")
+            cancel = dict(ref="M2",version="b",summary="M2 Пользователь Не напоминай, уже оплатил")
+            new = dict(old,version="c",summary="M1 Пользователь [свёртка] Напомни об оплате")
+            state.ingest("dialogues",None,{"position":1,"entries":[old,cancel]})
+            state.ingest("dialogues",1,{"position":2,"entries":[new]})
+            self.assertIn(cancel["summary"],list(state.following([new])))
+
+    def test_refresh_before_delivery_catches_cancellation_while_model_was_running(self):
+        from services.watcher.observe import reserve_current
+        with tempfile.TemporaryDirectory() as tmp:
+            state, ports = Store(tmp), Ports()
+            self.addCleanup(state.db.close)
+            ports.batches["dialogues"] = {"position":"one","entries":[
+                dict(ref="M1",version="v1",summary="M1 Пользователь Напомни о сроке")]}
+            observe(state,ports,3600,3600,"UTC",3520)
+            ident = state.ready()[0]["id"]
+            def refresh(source,pos):
+                self.assertEqual(pos,"one")
+                return {"position":"two","entries":[
+                    dict(ref="M2",version="v2",summary="M2 Пользователь Не надо напоминать")]}
+            catalog = {"dialogues":{"id":"dialogues"}}
+            self.assertIsNone(reserve_current(state,ident,{},refresh))
+            self.assertIsNone(reserve_current(state,ident,catalog,lambda *args: 1/0))
+            self.assertTrue(reserve_current(state,ident,catalog,ports.read))
+            self.assertIsNone(reserve_current(state,ident,{"dialogues":{"id":"dialogues"}},refresh))
+            self.assertFalse(state.ready())
+            self.assertEqual(len(list(state.pending())),1)
+
     def test_review_sees_later_answer_and_queued_contact_expires_on_new_input(self):
         from services.watcher.observe import confirmed
         with tempfile.TemporaryDirectory() as tmp:
@@ -232,10 +268,29 @@ class WatcherTest(unittest.TestCase):
                 self.assertEqual(confirmed(store,ports,candidate,3600,"UTC",set(candidate["refs"])),answer=="SEND")
             store.db.close()
 
+    def test_summary_change_cannot_resend_the_same_reminder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Store(tmp)
+            self.addCleanup(state.db.close)
+            item = dict(source="dialogues",ref="M1",version="v1")
+            state.ingest("dialogues",None,{"position":1,"entries":[item]})
+            old = {"refs":[reference(item)],"text":"Напомню о встрече.", "reviewed":True,
+                   "dialogue_revision":state.dialogue_revision(),"kind":"requested_reminder","why_now":"срок"}
+            state.complete([],[],"",None,[old],"window",0)
+            ident = state.ready()[0]["id"]
+            self.assertTrue(state.begin_delivery(ident))
+            state.receipt(ident,{"accepted":True})
+            new = {"refs":[reference(dict(item,version="v2"))],"text":"Напомню, встреча через час."}
+            state.complete([],[],"",None,[new],"window",1)
+            self.assertFalse(state.ready())
+
     def test_old_receipt_prevents_rephrased_message(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Store(tmp)
-            old = {"refs":["ref"],"text":"Заседание перенесено"}
+            item = dict(source="dialogues",ref="M1",version="v1")
+            state.ingest("dialogues",None,{"position":1,"entries":[item]})
+            old = {"refs":[reference(item)],"text":"Я заметил перенос заседания.", "reviewed":True,
+                   "dialogue_revision":state.dialogue_revision(),"kind":"urgent_change","why_now":"срок"}
             state.complete([],[],"",None,[old],"window",0)
             ident = state.ready()[0]["id"]
             self.assertTrue(state.begin_delivery(ident))

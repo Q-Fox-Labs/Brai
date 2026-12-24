@@ -34,6 +34,19 @@ def personal_text(text):
         "уведомленияотключены", "недостаточноданных", "http", "asdocument", "media"))
 
 
+def delivery_refs(keys):
+    """Новая свёртка той же реплики не означает повторную просьбу."""
+    result = set()
+    for key in keys:
+        try:
+            source, ref, _ = json.loads(key)
+        except (TypeError, ValueError):
+            result.add(key)
+            continue
+        result.add((source, ref) if source == "dialogues" and re.fullmatch(r"M[0-9]+", ref) else key)
+    return result
+
+
 class Store:
     def __init__(self, root):
         self.root = Path(root)
@@ -176,8 +189,8 @@ class Store:
 
     def following(self, items):
         """Добавить ответы и отмены независимо от того, какие ссылки выбрала модель."""
-        start = min(self.db.execute("SELECT seq FROM observations WHERE source='dialogues' AND ref=? AND version=?",
-                                    (item["ref"], item["version"])).fetchone()[0] for item in items)
+        start = min(self.db.execute("SELECT min(seq) FROM observations WHERE source='dialogues' AND ref=?",
+                                    (item["ref"],)).fetchone()[0] for item in items)
         for row in self.db.execute("""SELECT entry FROM observations WHERE source='dialogues'
                 AND seq>? AND ref GLOB 'M[0-9]*' ORDER BY seq""", (start,)):
             yield json.loads(row[0])["summary"]
@@ -230,9 +243,9 @@ class Store:
             self.db.executemany("UPDATE observations SET processed=1 WHERE seq=?", ((seq,) for seq in processed))
             for item in findings:
                 # Старые ID зависели от текста. Не повторять прежнюю передачу при смене формулировки.
-                keys = set(item["refs"])
+                keys = delivery_refs(item["refs"])
                 existing = self.db.execute("SELECT payload FROM findings WHERE status IN ('pending','transferring','accepted')")
-                if any(set(json.loads(row[0])["refs"]) == keys for row in existing):
+                if any(delivery_refs(json.loads(row[0])["refs"]) == keys for row in existing):
                     continue
                 ident = hashlib.sha256(encoded([self.instance, sorted(item["refs"]), item["text"]]).encode()).hexdigest()
                 self.db.execute("INSERT OR IGNORE INTO findings VALUES(?,?, 'pending',NULL)",
@@ -250,6 +263,9 @@ class Store:
 
     def begin_delivery(self, ident):
         with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.reserve_candidate(ident) is None:
+                return False
             return self.db.execute("UPDATE findings SET status='transferring' WHERE id=? AND status='pending'",
                                    (ident,)).rowcount == 1
 

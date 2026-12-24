@@ -86,7 +86,8 @@ class Sources:
                 if match:
                     entries.append({"ref": match[2], "version": digest([receipt, line]),
                                     "summary": line, "removed": bool(match[1]), "baseline": position is None})
-            return {"position": {"receipt": receipt}, "entries": entries}
+            return {"position": {"receipt": receipt}, "entries": entries,
+                    "more": (reply["context"] or "").endswith("Остальные изменения придут при следующем input.")}
 
         if name != "timeline":
             args = {"cursor": position, "request_id": request_id}
