@@ -44,12 +44,12 @@ def main():
         store.receipt(request["id"], request["receipt"])
         return {"status":"recorded"}
     if request["operation"] == "begin":
-        row = store.db.execute("SELECT payload,status FROM findings WHERE id=?", (request["id"],)).fetchone()
-        if not row or row["status"] != "pending":
+        finding = store.reserve_candidate(request["id"])
+        if finding is None:
             return {"reserved":False}
         lookup = {item["id"]:item for item in request["catalog"]}
         transport = Sources(broker_call, store.instance, request["id"])
-        for key in json.loads(row["payload"])["refs"]:
+        for key in finding["refs"]:
             source, ref, version = json.loads(key)
             latest = store.db.execute("SELECT version FROM observations WHERE source=? AND ref=? ORDER BY seq DESC LIMIT 1",
                                       (source,ref)).fetchone()

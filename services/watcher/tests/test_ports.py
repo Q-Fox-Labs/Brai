@@ -10,11 +10,27 @@ import unittest
 import uuid
 from unittest.mock import AsyncMock, patch
 
-from services.hermes.identity.watcher_runtime import bind_event, handoff
+from services.hermes.identity.watcher_runtime import bind_event, handoff, notice, admit_notice
 from services.watcher.sources import Sources
 
 
 class SourceTest(unittest.TestCase):
+    def test_only_reviewed_personal_text_passes_once_in_its_own_topic(self):
+        text = "Я заметил, что время встречи изменилось. Успеешь к 15:00?"
+        msg = {"chat_id":"11", "metadata":{"thread_id":"33"}, "content":text}
+        token = notice.set({"chat":"11","thread":"33","sent":False,"text":text})
+        try:
+            for action in ("edit_message","send_draft","send_file_set","send_voice"):
+                self.assertFalse(admit_notice(action,msg))
+            for extra in ({"chat_id":"22"}, {"metadata":{"thread_id":"44"}},
+                          {"content":text + " Не могу подтвердить сумму."}, {"content":"SKIP"}):
+                self.assertFalse(admit_notice("send",{**msg,**extra}))
+            self.assertTrue(admit_notice("send",msg))
+            self.assertFalse(admit_notice("send",msg))
+        finally:
+            notice.reset(token)
+        self.assertTrue(admit_notice("send",{"content":"Обычный ответ о Timeline"}))
+
     def test_dialogues_messages_and_original(self):
         calls = []
         receipt = str(uuid.uuid4())
@@ -92,6 +108,10 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
                 "gateway_session_key":"33","gateway_session_id":"native-1"})
             bind_event(event)
             self.assertEqual(event._brai_watcher_receipt[1:], ("33","native-1"))
+            self.assertNotIn("Наблюдател", kwargs["content"])
+            self.assertNotIn("refs", kwargs["content"])
+            self.assertNotIn("why_now", kwargs["content"])
+            self.assertEqual(event._brai_notice["text"], "Я заметил, что заседание перенесли.")
             messages.append(kwargs)
             return True
         runner = types.SimpleNamespace(_hmwa_prepare_turn=AsyncMock(),_plugin_injection_authorized=lambda *a, **kw:True,
@@ -106,7 +126,7 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
             adapter=types.SimpleNamespace(_session_tasks={},bind_source=lambda source:None))
         worker.operational.set()
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HERMES_HOME=tmp), patch.dict(sys.modules, {"gateway.session":gateway}):
-            item = {"text":"Заседание перенесено","refs":["a"],"related":None}
+            item = {"text":"Я заметил, что заседание перенесли.", "why_now":"Timeline","refs":["a"],"related":None}
             first = "a"*64
             for _ in range(2):
                 self.assertEqual((await handoff(worker,"alice",first,"33",item))["state"],"accepted")

@@ -14,6 +14,7 @@ from .native_policy import bug_hunt_turn, new_bug_hunt_turn
 from .scope import (delivery_scope, input_delivery, ephemeral_input, final_text_session,
                     operator_assignment, prepared_response, prepared_voice)
 from .telegram_proxy import BotProxy
+from .watcher_runtime import admit_notice, notice
 
 
 def delivery_method(action, payload):
@@ -120,11 +121,13 @@ def make_adapter(config, platform, peer, publish_file):
             token = input_delivery.set(getattr(event, '_brai_identity_input_id', None)) if external else None
             scope_token = delivery_scope.set(getattr(event, '_brai_delivery_scope', None)) if external else None
             stop_token = bug_hunt_turn.set(new_bug_hunt_turn()) if external else None
+            notice_token = notice.set(getattr(event, "_brai_notice", None))
             response_token = prepared_response.set(None)
             voice_token = prepared_voice.set([0])
             try:
                 return await super()._process_message_background(event, session_key)
             finally:
+                notice.reset(notice_token)
                 prepared_response.reset(response_token)
                 prepared_voice.reset(voice_token)
                 if stop_token is not None:
@@ -409,6 +412,8 @@ def make_adapter(config, platform, peer, publish_file):
             self._bot = None
 
         async def _action(self, name, payload):
+            if not admit_notice(name, payload):
+                return SendResult(success=False, retryable=False, error_kind='notice_suppressed')
             if operator_assignment.get() is not None:
                 return SendResult(success=False, retryable=False, error_kind='operator_assignment_held')
             metadata = payload.get('metadata') or {}
@@ -573,7 +578,7 @@ def make_adapter(config, platform, peer, publish_file):
 
         def supports_draft_streaming(self, chat_type=None, metadata=None):
             """Сохранить native draft в личном чате; Root проверяет доступность API."""
-            return self._bot is not None and (chat_type or '').lower() in {'dm', 'private'}
+            return notice.get() is None and self._bot is not None and (chat_type or '').lower() in {'dm', 'private'}
 
         async def send_draft(self, chat_id, draft_id, content, metadata=None):
             """Передать preview штатному Root renderer без отдельного Bot API порта."""
@@ -592,7 +597,7 @@ def make_adapter(config, platform, peer, publish_file):
 
         def start_turn_typing(self, event):
             """Обновлять typing каждые две секунды до отмены владельцем native task."""
-            if not getattr(self.config, 'typing_indicator', True):
+            if notice.get() is not None or not getattr(self.config, 'typing_indicator', True):
                 return None
             metadata = {'thread_id': event.source.thread_id} if event.source.thread_id else None
             return asyncio.create_task(self._keep_turn_typing(event.source.chat_id, metadata))

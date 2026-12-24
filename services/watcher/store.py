@@ -5,12 +5,30 @@ import fcntl
 import hashlib
 import json
 import os
+import re
+import unicodedata
 from pathlib import Path
 import sqlite3
 import uuid
 from tempfile import NamedTemporaryFile
 
 from .context import encoded
+
+
+def personal_text(text):
+    """Разрешаем только самостоятельную реплику без технического послесловия."""
+    if not isinstance(text, str) or not text.strip() or len(text.splitlines()) != 1:
+        return False
+    normalized = unicodedata.normalize("NFKC", text).casefold().strip()
+    if not re.match(r"(?:я|напомню|напоминаю|вижу|заметил|узнал|увидел|хочу предупредить|предупреждаю)\b", normalized):
+        return False
+    compact = re.sub(r"[\W_]+", "", normalized)
+    return not any(term in compact for term in (
+        "наблюдател", "вотчер", "ватчер", "watcher", "timeline", "таймлайн", "таймлан", "таймлаин",
+        "memos", "мемос", "hermes", "гермес", "bughunt", "dialogues", "release", "dev", "mcp",
+        "фонов", "служебн", "агент", "находк", "проверк", "проверить", "подтвержд", "подтверд",
+        "неизвестно", "неудалось", "неясно", "записьсоздан", "появиласьзапись", "сбоя", "ошибк",
+        "уведомленияотключены", "недостаточноданных", "http", "asdocument", "media"))
 
 
 class Store:
@@ -115,6 +133,39 @@ class Store:
         return not (item.get("removed") or item.get("change", {}).get("op") == "remove"
                     or (not allow_baseline and item.get("baseline")))
 
+    def evidence(self, finding):
+        """Срок перепроверки не разрешает публикацию. Учитываем все связанные источники."""
+        if (finding.get("kind") not in ("urgent_change", "requested_reminder")
+                or not isinstance(finding.get("why_now"), str) or not finding["why_now"].strip()
+                or not personal_text(finding.get("text")) or not finding.get("refs")):
+            return []
+        items = []
+        for key in finding["refs"]:
+            if not self.current_ref(key):
+                return []
+            row = self.db.execute("SELECT entry FROM observations WHERE source=? AND ref=? AND version=?",
+                                  json.loads(key)).fetchone()
+            item = json.loads(row[0])
+            if item["source"] == "timeline":
+                change = item.get("change", {})
+                if change.get("layer") != "near" or not change.get("event"):
+                    return []
+            items.append(item)
+        if all(item.get("baseline") for item in items):
+            return []
+        return items
+
+    def reserve_candidate(self, ident):
+        """Старую очередь и прежние версии сверяем до создания темы."""
+        row = self.db.execute("SELECT payload FROM findings WHERE id=? AND status='pending'", (ident,)).fetchone()
+        if row:
+            finding = json.loads(row[0])
+            if finding.get("reviewed") is True and self.evidence(finding):
+                return finding
+            with self.db:
+                self.db.execute("UPDATE findings SET status='withdrawn' WHERE id=? AND status='pending'", (ident,))
+        return None
+
     def pending(self):
         return self.db.execute("SELECT seq,entry FROM observations WHERE processed=0 ORDER BY seq")
 
@@ -150,7 +201,7 @@ class Store:
                 self.db.execute("INSERT OR IGNORE INTO retained_refs VALUES(?)", (encoded(list(row)),))
             self.db.executemany("UPDATE observations SET processed=1 WHERE seq=?", ((seq,) for seq in processed))
             for item in findings:
-                ident = hashlib.sha256(encoded([self.instance, sorted(item["refs"]), item["text"]]).encode()).hexdigest()
+                ident = hashlib.sha256(encoded([self.instance, sorted(set(item["refs"])), item.get("kind", item["text"])]).encode()).hexdigest()
                 self.db.execute("INSERT OR IGNORE INTO findings VALUES(?,?, 'pending',NULL)",
                                 (ident, encoded(item)))
             self.db.execute("""UPDATE state SET checkpoint=?,history=?,next_check=?,

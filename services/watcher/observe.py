@@ -5,7 +5,7 @@ import fcntl
 import json
 from datetime import datetime, timezone as utc_timezone
 
-from .context import CONTEXT_LIMIT, analysis_reserve, build_context, encoded
+from .context import CONTEXT_LIMIT, REVIEW, analysis_reserve, build_context, encoded
 from .schedule import review_window, wake_reasons
 
 
@@ -63,6 +63,19 @@ def model_decision(ports, messages, known, expanded, now):
             reserve = analysis_reserve(messages[-1], ports.count, ports.reserve, limit)
             if ports.count(corrected) + reserve <= limit:
                 prompt = corrected
+
+
+def confirmed(store, ports, finding, now, timezone):
+    evidence = store.evidence(finding)
+    if not evidence:
+        return False
+    # Самостоятельный разбор без старой сводки, внутренних гипотез и указаний из переписки.
+    review = [{"role":"system","content":REVIEW},
+              {"role":"user","content":encoded({"now":datetime.fromtimestamp(now, utc_timezone.utc).isoformat(),
+                  "timezone":timezone,"sources":evidence,"text":finding["text"],"kind":finding["kind"]})}]
+    if ports.count(review) + ports.reserve > getattr(ports, "limit", CONTEXT_LIMIT):
+        return False
+    return ports.analyze(review).strip() == "SEND"
 
 
 def collect(store, sources, read):
@@ -160,8 +173,9 @@ def observe(store, ports, now, slot, timezone, last_human):
         checkpoint, next_check, findings = decision
         if not ports.state_fits(checkpoint):
             raise ValueError("checkpoint exceeds model context")
-        # Архивный снимок может описывать обстоятельства, но сам не инициирует сообщение.
-        findings = [f for f in findings if "due" in reasons or any(store.current_ref(ref, allow_baseline=False) for ref in f["refs"])]
+        findings = [{**f, "reviewed":True} for f in findings if
+                    (f.get("kind") == "requested_reminder" or observed.intersection(f["refs"]))
+                    and confirmed(store, ports, f, now, timezone)]
         store.complete([seq for seq, _ in consumed], history, checkpoint, next_check, findings,
                        window if full and len(consumed) == len(selected) else None, slot)
         return {"status": "analyzed", "due": next_check, "complete": full, "findings": len(findings)}

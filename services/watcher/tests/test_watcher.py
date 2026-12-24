@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.watcher.context import analysis_reserve, build_context, INSTRUCTIONS
+from services.watcher.context import analysis_reserve, build_context, INSTRUCTIONS, REVIEW
 from services.watcher.observe import model_decision, observe, reference
 from services.watcher.schedule import slot_start, wake_reasons
 from services.watcher.store import Store
@@ -32,12 +32,14 @@ class Ports:
     summarize = staticmethod(lambda msgs: "Сводка")
     state_fits = staticmethod(lambda text: True)
     def analyze(self, messages):
+        if messages[0]["content"] == REVIEW:
+            return "SEND"
         self.answers.append(messages)
         find = []
         for m in messages[1:]:
             if m["content"].startswith('{"data"'):
                 datum = json.loads(m["content"])
-                find.append({"text":"Изменился срок", "refs":[datum["key"]], "related":None})
+                find.append({"text":"Я заметил, что срок перенесли на сегодня.", "kind":"urgent_change","why_now":"решить сейчас", "refs":[datum["key"]], "related":None})
         return json.dumps({"state":"Жду решения", "findings":find, "next_check":None})
 
 
@@ -87,6 +89,54 @@ class WatcherTest(unittest.TestCase):
             self.assertEqual(calls[0][:-1], calls[1][:-2])
             self.assertEqual(calls[0][-1], calls[1][-1])
             self.assertEqual(json.loads(calls[0][1]["content"])["now"],"1970-01-01T00:01:40+00:00")
+
+    def test_mixed_future_payment_never_triggers_a_notice_or_old_queue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            ports = Ports()
+            refs = []
+            for source,entry in (("timeline",{"change":{"op":"upsert","layer":"season",
+                    "event":{"date":"2027-01-14","title":"Платёж"}}}),("dialogues",{"summary":"сверить дату"})):
+                item = dict(entry,source=source,ref="1",version="v1")
+                ports.batches[source] = {"position":"one","entries":[item]}
+                refs.append(reference(item))
+            candidate = {"kind":"urgent_change","why_now":"сверка","refs":refs,
+                         "text":"Я увидел, что платёж будет 14 января."}
+            def answer(messages):
+                self.assertNotEqual(messages[0]["content"], REVIEW)
+                return json.dumps({"findings":[candidate],"state":"","next_check":None})
+            ports.analyze = answer
+            with store.db:
+                store.db.execute("UPDATE state SET next_check=1")
+            self.assertEqual(observe(store,ports,2,2,"UTC",1)["findings"],0)
+            for item in (candidate,{**candidate,"reviewed":True,"kind":"requested_reminder"}):
+                store.complete([],[],"",None,[item],"a",3)
+                self.assertIsNone(store.reserve_candidate(store.ready()[0]["id"]))
+                self.assertFalse(store.ready())
+            store.db.close()
+
+    def test_internal_language_is_blocked_even_if_reviewer_would_accept(self):
+        from services.watcher.store import personal_text
+        for text in ("Наблюдатель увидел", "Я увидел в TimeLine запись", "Я заметил в Таймлайне",
+                     "Я увидел в **Time**line", "Я нашёл запись. Пока нельзя подтвердить сумму.",
+                     "Я не знаю, устранена ли причина сбоя.", "Я нашёл запись.\\n\\nВнутренний отчёт.",
+                     "Я узнал это от Watcher", "Я вижу результат проверки в MemOS"):
+            self.assertFalse(personal_text(text.replace("\\n","\n")),text)
+        self.assertTrue(personal_text("Напомню, встреча в 15:00."))
+
+    def test_independent_review_must_confirm_current_usefulness(self):
+        from services.watcher.observe import confirmed
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            ports = Ports()
+            item = {"source":"timeline","ref":"1","version":"v1","change":{"layer":"near","event":{"title":"Встреча"}}}
+            store.ingest("timeline",None,{"position":"one","entries":[item]})
+            candidate = {"kind":"urgent_change","why_now":"выезжать сейчас","refs":[reference(item)],
+                         "text":"Я заметил, что встречу перенесли на 15:00."}
+            for answer in ("SKIP", "", "SEND но...", "SEND"):
+                ports.analyze = lambda msgs: answer
+                self.assertEqual(confirmed(store,ports,candidate,3600,"UTC"),answer=="SEND")
+            store.db.close()
 
     def test_profile_slots(self):
         self.assertEqual([slot_start(1501, i, 10) for i in range(3)], [1500,1650,1800])
