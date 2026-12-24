@@ -1138,7 +1138,11 @@ export async function privateCall(runtime, method, params) {
       if (method === 'identity.revalidate') return { active: false };
       throw new Error('FORBIDDEN');
     }
-    return { active: true, userId: profile.userId, profileId: profile.profileId, role: user.role, ...(user.generation === undefined ? {} : {generation:user.generation}) };
+    const applied = user.appliedGeneration;
+    if (applied !== undefined && (!Number.isSafeInteger(applied) || applied < 0 ||
+        !Number.isSafeInteger(user.generation) || applied > user.generation)) throw new Error('FORBIDDEN');
+    return { active: true, userId: profile.userId, profileId: profile.profileId, role: user.role,
+      ...(method === 'authorize' && applied !== undefined ? {appliedGeneration:applied} : {}), ...(user.generation === undefined ? {} : {generation:user.generation}) };
   }
   throw new Error('METHOD_NOT_FOUND');
 }

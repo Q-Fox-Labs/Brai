@@ -37,6 +37,10 @@ test('owner guard is mandatory, catalog versions and current role reach upstream
   const project={...params,item:{area:'project',id:'edit/file',version}};
   await storageDelete({...project,role:'guest'},ctrl,async()=>({...profile,role:'guest'}));
   assert.equal(calls.at(-1).role,'guest');
+  const relinked = {...profile, generation:5, appliedGeneration:4};
+  await assert.rejects(storageDelete(project,ctrl,async()=>relinked));
+  await storageDelete({...project,generation:5},ctrl,async()=>relinked);
+  assert.equal(calls.at(-1).generation,4);
   await storageDelete({...params,role:'guest'},ctrl,async()=>({...profile,role:'guest'}));
   assert.equal((await storageDelete(project,ctrl,async()=>profile)).status,'changed');
   assert.deepEqual(calls.at(-1),{userId:'owner',actorId:'owner',role:'user',profileId:'profile',generation:4,ownerCommandId:params.commandId,id:'edit/file',version});

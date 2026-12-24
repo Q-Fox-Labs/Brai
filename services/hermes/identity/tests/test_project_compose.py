@@ -448,6 +448,14 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         await self.call('compose.stop')
         self.assertEqual(await apps.reconcile(self.broker), {'state':'ready','watchRunning':False,'changed':False})
 
+    async def test_telegram_change_preserves_applied_application(self):
+        await self.call('compose.start',manifest=MANIFEST,requestId=FIRST,webService='site')
+        self.broker.authorize.return_value={**OWNER,'generation':4,'appliedGeneration':3}
+        await apps.reconcile(self.broker)
+        self.assertTrue(apps.backend_authorized(OWNER['userId'],'site',OWNER['profileId'],3))
+        with self.assertRaises(PermissionError):
+            await apps._authorize(self.broker, 1001, OWNER, 'compose')
+
     async def test_downgrade_retires_service_before_any_new_generation_restore(self):
         await self.call('compose.start',manifest=MANIFEST,requestId=FIRST,webService='site')
         self.broker.authorize.return_value={**OWNER,'generation':4,'role':'user'}

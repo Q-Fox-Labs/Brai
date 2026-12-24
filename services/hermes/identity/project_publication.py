@@ -327,7 +327,7 @@ class Store:
             if old != selected:
                 old.unlink()
         self.info(project_dir, revision)
-        value = {'grant':{field:grant[field] for field in execution.BINDING}, 'host':host, 'revision':revision}
+        value = {'grant':execution.grant_binding(grant), 'host':host, 'revision':revision}
         intended = project_dir / 'desired.json'
         with tempfile.NamedTemporaryFile(dir=project_dir, mode='w', delete=False) as state:
             temporary = Path(state.name)
@@ -414,7 +414,7 @@ async def request(broker, uid, profile, params):
         raise PermissionError('Project publication unavailable')
     owner, project, action = profile['userId'], params['project'], params['action']
     current = await broker.authorize(uid, require_generation=True)
-    if any(current.get(field) != profile.get(field) for field in execution.BINDING):
+    if not execution.same_access(current, profile):
         raise PermissionError('Project publication grant changed')
     if action == 'purge':
         from . import storage_cleanup
@@ -431,7 +431,7 @@ async def request(broker, uid, profile, params):
         project_dir, revision = await asyncio.to_thread(
             _under_admission, profile, _prepare_revision, store, owner, params, source_root, project_uid)
         current = await broker.authorize(uid, require_generation=True)
-        if any(current.get(field) != profile.get(field) for field in execution.BINDING):
+        if not execution.same_access(current, profile):
             raise PermissionError('Project publication grant changed')
         return await asyncio.to_thread(_under_admission, profile, _apply, store, owner, project, project_dir,
                                        host, profile, revision, action, project_uid)
@@ -458,7 +458,7 @@ def _apply(store, owner, project, project_dir, host, profile, revision, action, 
             if store.info(project_dir, revision)['kind'] == 'dynamic':
                 from .project_compose import backend_authorized
                 from .project_publication_edge import connect_backend
-                if not backend_authorized(owner, project, profile['profileId'], profile['generation']):
+                if not backend_authorized(owner, project, profile['profileId'], execution.grant_binding(profile)['generation']):
                     raise PermissionError('Application endpoint is not active for this owner and generation')
                 with connect_backend(owner, project, project_uid):
                     pass
@@ -516,7 +516,7 @@ async def _remove_confirmed(broker, uid, profile, project, revision, current, *,
     async def check_turn():
         await current()
         checked = await broker.authorize(uid, require_generation=True)
-        if any(checked.get(field) != profile.get(field) for field in execution.BINDING):
+        if not execution.same_access(checked, profile):
             raise PermissionError('Owner or profile generation changed')
     await check_turn()
     owner = profile['userId']
@@ -722,7 +722,7 @@ async def reconcile(broker):
             uid = match[0][0]
             current = await broker.authorize(uid, require_generation=True)
             if (grant.get('role') not in ('user', 'admin', 'creator')
-                    or any(current.get(name) != grant.get(name) for name in execution.BINDING)):
+                    or execution.grant_binding(current) != grant):
                 await asyncio.to_thread(_close_if_current, base, selectors, wanted)
                 continue
             await asyncio.to_thread(_under_admission, grant, _restore_checked, broker, uid, grant, store, project, wanted)

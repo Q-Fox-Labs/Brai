@@ -144,7 +144,11 @@ print(e.scope(%r)[0], identity_key('synthetic-owner','one'), e.SLICE)
                 fcntl.flock(admin, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 with self.assertRaises(BlockingIOError):
                     runtime.admission_lock(key, OWNER)
+            changed = {**OWNER, 'generation':2, 'appliedGeneration':1}
+            os.close(runtime.admission_lock(key, changed))
             grant.return_value = {**OWNER, 'generation':2}
+            with self.assertRaises(PermissionError):
+                runtime.admission_lock(key, changed)
             with self.assertRaises(PermissionError):
                 runtime.admission_lock(key, OWNER)
 

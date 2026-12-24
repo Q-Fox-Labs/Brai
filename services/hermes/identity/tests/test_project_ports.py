@@ -289,6 +289,20 @@ class ProjectPortsTests(unittest.IsolatedAsyncioTestCase):
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
+    async def test_fresh_session_keeps_installed_project_access(self):
+        self.profiles[FIRST_UID].update(generation=0, role='user')
+        self.auth[FIRST_UID].update(appliedGeneration=0)
+        for session in (1, 2):
+            self.auth[FIRST_UID]['generation'] = session
+            reply = await self.rpc('projects.execute', {'action':'list'})
+            self.assertNotIn('error', reply)
+            bound = self.services['personal_project'].await_args.args[2]
+            self.assertEqual((bound['generation'], bound['appliedGeneration']), (session, 0))
+        for invalid in (1, -1, True, None):
+            self.auth[FIRST_UID]['appliedGeneration'] = invalid
+            reply = await self.rpc('projects.execute', {'action':'list'})
+            self.assertIn('error', reply)
+
     async def test_current_generation_is_required_to_run_and_to_return_project_results(self):
         del self.auth[FIRST_UID]['generation']
         arguments = {'action': 'list'}

@@ -30,6 +30,21 @@ BINDING = ('userId', 'profileId', 'role', 'generation')
 READY = b'BRAI_PROJECT_READY\n'
 
 
+def grant_binding(profile):
+    # AIDEV-NOTE: При отвязке Telegram меняется сеанс. Разрешение на том
+    # действует до смены установленной среды. На диске его формат прежний.
+    binding = {field: profile[field] for field in BINDING}
+    applied = profile.get('appliedGeneration', binding['generation'])
+    if type(applied) is not int or type(binding['generation']) is not int or not 0 <= applied <= binding['generation']:
+        raise PermissionError('Invalid project generation')
+    return {**binding, 'generation': applied}
+
+
+def same_access(current, expected):
+    return (all(current.get(k) == expected.get(k) for k in BINDING)
+            and grant_binding(current) == grant_binding(expected))
+
+
 def installed_instance(config):
     return INSTANCE in ('dev', 'release') and config.get('registryPath') == REGISTRY
 
@@ -163,7 +178,7 @@ def admission_lock(key, profile):
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or info.st_mode & 0o077:
             raise PermissionError('Project grant unavailable')
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        if protected_json(directory / (key + '.json')) != {field: profile[field] for field in BINDING}:
+        if protected_json(directory / (key + '.json')) != grant_binding(profile):
             raise PermissionError('Project grant expired')
         return fd
     except BaseException:
@@ -257,7 +272,7 @@ async def request(broker, uid, profile, params):
             raise RuntimeError('Project runtime did not confirm isolation')
         locked = admission_lock(owner, profile)
         current = await broker.authorize(uid, require_generation=True)
-        if any(current.get(field) != profile[field] for field in BINDING):
+        if not same_access(current, profile):
             raise PermissionError('Project access changed')
         sent = True
         proc.stdin.write(wire)
@@ -273,7 +288,7 @@ async def request(broker, uid, profile, params):
         if run:
             _finish(path, owner, request_id, code)
         current = await broker.authorize(uid, require_generation=True)
-        if any(current.get(field) != profile[field] for field in BINDING):
+        if not same_access(current, profile):
             raise PermissionError('Project access changed')
         if run:
             result = {'state': 'finished', 'requestId': request_id, 'exitCode': code, 'stdout': stdout,

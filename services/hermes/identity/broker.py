@@ -371,6 +371,13 @@ class Broker:
         generation = principal.get('generation', 0)
         if require_generation and (type(principal.get('generation')) is not int or generation < 0):
             raise PermissionError('Creator generation unavailable')
+        if 'appliedGeneration' in principal:
+            applied = principal['appliedGeneration']
+            if (type(applied) is not int or type(generation) is not int or not 0 <= applied <= generation
+                    or type(profile.get('generation')) is not int or profile['generation'] != applied
+                    or profile.get('role') != principal['role']):
+                raise PermissionError('Installed profile changed')
+            profile = {**profile, 'appliedGeneration': applied}
         return {**profile, 'role': principal['role'], 'generation': generation}
 
     async def resolve(self, telegram_id, *, require_generation=False):

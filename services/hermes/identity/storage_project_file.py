@@ -155,10 +155,11 @@ async def open_selected(broker,uid,profile,item,*,maximum=None):
     if (not enabled(broker.config) or profile['role'] not in ('user','creator','admin') or
             maximum is not None and (type(maximum) is not int or maximum<0)):
         raise PermissionError('Чтение файла проекта недоступно.')
-    binding={k:profile[k] for k in ('userId','role','profileId','generation')}
+    from .project_execution import grant_binding, same_access
+    binding = grant_binding(profile)
     async def check():
         current=await broker.authorize(uid,require_generation=True)
-        if any(current.get(k)!=v for k,v in binding.items()):
+        if not same_access(current, profile):
             raise PermissionError('Права владельца изменились.')
     await check()
     with ExitStack() as held:

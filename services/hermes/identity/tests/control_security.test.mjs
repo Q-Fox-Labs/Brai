@@ -69,6 +69,20 @@ test('JSON-RPC accepts batches, suppresses notifications and preserves error cod
   assert.equal((await handlePrivateRpc(runtime, [])).error.code, -32600);
 });
 
+test('authorizing after either Telegram unlink separates sessions from the installed grant', async () => {
+  for (const telegramId of ['42','43']) {
+    const installed = {...profile, role:'user', generation:0};
+    const user = {...installed, id:'u1', generation:1, appliedGeneration:0, linkedTelegramIds:[telegramId]};
+    const runtime = {control:{},registry:async()=>({version:1,profiles:{'1001':installed}}),authCall:async()=>({user})};
+    const authorize = () => handlePrivateRpc(runtime,{jsonrpc:'2.0',id:1,method:'authorize',params:{uid:1001}});
+    const {result} = await authorize();
+    assert.equal(result.generation,1);
+    assert.equal(result.appliedGeneration,0);
+    installed.generation=1;
+    assert.ok((await authorize()).error);
+  }
+});
+
 test('revalidation signals blocked identity to broker', async () => {
   const changes = [];
   const runtime = { control: { onIdentityChanged: async event => changes.push(event) },

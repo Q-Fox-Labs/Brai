@@ -112,9 +112,11 @@ def _binding(profile):
     return {field: profile[field] for field in BINDING}
 
 
-async def _authorize(broker, uid, expected, kind):
+async def _authorize(broker, uid, expected, kind, *, restoring=False):
     fresh = await broker.authorize(uid, require_generation=True)
-    if _binding(fresh) != _binding(expected) or fresh['role'] not in ROLES[kind]:
+    bound = (execution.grant_binding(fresh) == _binding(expected) if restoring
+             else execution.same_access(fresh, expected))
+    if not bound or fresh['role'] not in ROLES[kind]:
         raise PermissionError('Роль или профиль проекта изменились.')
     return {**fresh, 'uid': uid}
 
@@ -137,7 +139,7 @@ def _record_storage_failure(db, owner, revision, error):
 def _intend_start(db, uid, profile, kind, params, existing):
     owner, name, revision = profile['userId'], params['project'], params['requestId']
     spec = {key: params[key] for key in ('command', 'manifest', 'webService') if key in params}
-    snapshot = json.dumps(_binding(profile), separators=(',', ':'), sort_keys=True)
+    snapshot = json.dumps(execution.grant_binding(profile), separators=(',', ':'), sort_keys=True)
     serialized = json.dumps(spec, separators=(',', ':'), sort_keys=True)
     digest = hashlib.sha256(json.dumps([name, kind, snapshot, serialized]).encode()).hexdigest()
     with db:
@@ -481,7 +483,7 @@ async def reconcile(broker):
                     changed |= await _apply(db, row, runtime)
                     continue
                 try:
-                    await _authorize(broker, row['uid'], original, row['kind'])
+                    checked = await _authorize(broker, row['uid'], original, row['kind'], restoring=True)
                     _, key = execution.scope(original)
                     grant = execution.admission_lock(key, original)
                 except (BlockingIOError, ConnectionError, TimeoutError):
@@ -492,7 +494,7 @@ async def reconcile(broker):
                     continue
                 try:
                     changed |= await _apply(db, row, runtime)
-                    await _check_running_grant(db, broker, row, original, runtime)
+                    await _check_running_grant(db, broker, row, checked, runtime)
                 finally:
                     os.close(grant)
         except (OSError, ValueError, RuntimeError, KeyError, sqlite3.Error):

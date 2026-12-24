@@ -66,7 +66,7 @@ async def dispatch(broker, uid, profile, method, params):
         raise PermissionError('Application runtime unavailable')
     result = await backend(tool).request(broker, uid, profile, params)
     current = await broker.authorize(uid, require_generation=True)
-    if any(current.get(field) != profile[field] for field in ('userId','profileId','role','generation')):
+    if not project_execution.same_access(current, profile):
         raise PermissionError('Project access changed')
     return result
 

@@ -209,7 +209,7 @@ def _held(profile, settings):
                 from .broker import protected_json
                 actual = protected_json(grant)
                 if actual.get('userId') != owner or actual.get('role') != 'user' or any(
-                        k in profile and actual.get(k) != profile[k] for k in ('generation','profileId')):
+                        k in profile and actual.get(k) != execution.grant_binding(profile)[k] for k in ('generation','profileId')):
                     raise PermissionError('Project grant changed')
         check_binding()
         def freeze():
@@ -345,7 +345,7 @@ async def remove(broker,uid,profile,item,current):
     async def authorized():
         await current()
         fresh = await broker.authorize(uid,require_generation=True)
-        if fresh.get('role') not in ROLES or any(fresh[k]!=profile[k] for k in ('userId','role','profileId','generation')):
+        if fresh.get('role') not in ROLES or not execution.same_access(fresh, profile):
             raise PermissionError('Role changed')
 
     def perform():
@@ -371,7 +371,7 @@ async def remove(broker,uid,profile,item,current):
                     db.execute("INSERT OR REPLACE INTO archive_removals(owner,command,version,volume,inode,uid,quota,generation,state) "
                                "VALUES (?,?,?,?,?,?,?,?,'planned')",
                                (owner,command,item['version'],settings['volumeUuid'],info.st_ino,info.st_uid,
-                                _quota(source,directory=True),profile['generation']))
+                                _quota(source,directory=True),execution.grant_binding(profile)['generation']))
                 target = key+'-'+command
                 trash = _trash(parent,open_entry)
                 try:

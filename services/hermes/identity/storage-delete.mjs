@@ -49,7 +49,7 @@ export async function storageDelete(params, control, authorize) {
       !Number.isSafeInteger(params.generation) || params.generation !== profile.generation) throw new Error('FORBIDDEN');
   if (item.area === 'project') return (control.removeProject ?? removeProject)({
     userId:profile.userId, actorId:profile.userId, role:profile.role, profileId:profile.profileId,
-    generation:profile.generation, ownerCommandId:params.commandId,id:item.id,version:item.version});
+    generation:profile.appliedGeneration ?? profile.generation, ownerCommandId:params.commandId,id:item.id,version:item.version});
   const args = {artifactId:item.id,requestId:params.commandId,guard:{ownerId:profile.userId,version:item.version}};
   let result;
   try {result = await control.deleteArtifact(args);}

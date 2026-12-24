@@ -140,6 +140,18 @@ class PublicationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await remove(), {'status':'absent'})
         self.assertTrue(self.file.exists())
 
+    async def test_restored_publication_uses_grant_after_relink(self):
+        self.scope.update(generation=4, appliedGeneration=3)
+        await self.call('publish_static', source='dist')
+        grant = json.loads((self.public / self.project / 'desired.json').read_text())['grant']
+        self.assertEqual(grant['generation'], 3)
+        self.scope['generation'] = 5
+        await publication.reconcile(self.broker)
+        self.assertTrue(self.link.exists())
+        self.scope['appliedGeneration'] = 5
+        await publication.reconcile(self.broker)
+        self.assertFalse(self.link.exists())
+
     async def test_restore_data_and_revalidate_original_binding(self):
         revision = (await self.call('publish_static', source='dist'))['active']
         backup = self.root / 'backup'

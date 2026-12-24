@@ -40,7 +40,7 @@ async function* operatorRows(argv,profile,admin=false) {
   const proc = spawn('/usr/bin/python3', argv, {stdio:['pipe','pipe','ignore']});
   const completion = once(proc,'close').catch(() => [-1]);
   proc.stdin.on('error', () => {});
-  proc.stdin.end(JSON.stringify({userId:profile.userId,role:profile.role,profileId:profile.profileId,generation:profile.generation,...(admin ? {admin:true} : {})}));
+  proc.stdin.end(JSON.stringify({userId:profile.userId,role:profile.role,profileId:profile.profileId,generation:profile.appliedGeneration ?? profile.generation,...(admin ? {admin:true} : {})}));
   try {
     for await (const line of createInterface({input:proc.stdout,crlfDelay:Infinity})) yield JSON.parse(line);
     if ((await completion)[0] !== 0) throw new Error('SOURCE_UNAVAILABLE');
