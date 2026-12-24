@@ -73,8 +73,23 @@ class PreferencesTest(unittest.TestCase):
         path.unlink()
         self.assertRaises(FileNotFoundError, rules.read)
 
+    def test_background_never_borrows_active_private_turn(self):
+        from services.hermes.identity.native_policy import native_params
+        from services.hermes.identity.scope import delivery_scope
+        from services.hermes.identity.watcher_runtime import notice
+        name = 'mcp__brai__notification_preferences'
+        self.assertNotIn('notificationTurn', native_params(name))
+        token = delivery_scope.set('private')
+        self.addCleanup(delivery_scope.reset, token)
+        self.assertEqual(native_params(name)['notificationTurn'], 'private')
+        self.assertNotIn('notificationTurn', native_params(name,catalog=True))
+        self.addCleanup(notice.reset, notice.set({}))
+        self.assertNotIn('notificationTurn', native_params(name))
+
     def test_tool_requires_authorization(self):
         params = dict(name='notification_preferences',arguments=dict(action='read'))
+        self.assertRaises(PermissionError, tool_client.handle, 'tools/call',params)
+        params['arguments']['_notificationTurn'] = 'private'
         with patch.object(tool_client,'broker_call',return_value={'allowed':False}):
             self.assertRaises(PermissionError, tool_client.handle, 'tools/call',params)
         with patch.object(tool_client,'broker_call',return_value={'allowed':True,'role':'user'}):

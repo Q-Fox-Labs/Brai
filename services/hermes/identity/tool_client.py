@@ -324,7 +324,11 @@ def handle(method, params):
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise ValueError('Invalid tool call')
         if name == 'notification_preferences':
-            auth = broker_call('native.authorize', {'name':'mcp__brai__notification_preferences'})
+            arguments = arguments.copy()
+            turn = arguments.pop('_notificationTurn', None)
+            if not isinstance(turn, str) or not turn:
+                raise PermissionError('Personal conversation required')
+            auth = broker_call('native.authorize', {'name':'mcp__brai__notification_preferences', 'notificationTurn':turn})
             if auth.get('allowed') is not True or auth.get('role') not in ('user','admin','creator'):
                 raise PermissionError('Personal conversation required')
             result = notification_rules().manage(arguments)

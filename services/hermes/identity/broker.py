@@ -1049,6 +1049,9 @@ class Broker:
         if method == 'permissions.get' and not params:
             return {key: profile[key] for key in ('role', 'generation')}
         if method == 'native.authorize' and isinstance(params.get('name'), str):
+            if 'notificationTurn' in params and (params['name'] != 'mcp__brai__notification_preferences'
+                    or not isinstance(params['notificationTurn'], str) or not 1 <= len(params['notificationTurn']) <= 128):
+                raise ValueError('Invalid params')
             if 'productSkillOnly' in params and (params['name'] not in ('terminal', 'process_manage') or params['productSkillOnly'] is not True):
                 raise ValueError('Invalid params')
             name = params['name']
@@ -1079,6 +1082,7 @@ class Broker:
             current = await self.authorize(peer_uid)
             if name == 'mcp__brai__notification_preferences':
                 allowed = (profile['role'] in ('creator','admin','user') and request_turn is not None
+                           and 'notificationTurn' in params and params['notificationTurn'] == request_turn.get('turnId')
                            and request_turn.get('privateChat') is True and self.turns.get(peer_uid) is request_turn)
             if any(current[key] != profile[key] for key in ('role','generation')):
                 allowed = False
@@ -1401,7 +1405,7 @@ PARAMETERS = {
     'dev.release': ({'action'}, {'requestId','sourceSha','expectedBase','operationId'}),
     'permissions.bootstrap': (set(), {'capabilities'}),
     'permissions.get': (set(), set()),
-    'native.authorize': ({'name'}, {'productSkillOnly'}),
+    'native.authorize': ({'name'}, {'productSkillOnly', 'notificationTurn'}),
     'native.catalog': ({'name'}, {'productSkillOnly'}),
     'generated.begin': ({'kind'}, set()),
     'generated.begin-named': ({'kind', 'title'}, set()),

@@ -130,16 +130,18 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.broker.profiles = lambda: {WORKER_UID: self.profile}
 
     async def test_notification_preferences_only_for_current_private_turn(self):
-        async def allowed():
+        async def allowed(**context):
             return (await self.broker.call(WORKER_UID,'native.authorize',
-                {'name':'mcp__brai__notification_preferences'}))['allowed']
+                {'name':'mcp__brai__notification_preferences', **context}))['allowed']
+        self.assertFalse(await allowed(notificationTurn='private'))
+        self.broker.turns[WORKER_UID] = {'privateChat':False, 'turnId':'group'}
+        self.assertFalse(await allowed(notificationTurn='group'))
+        self.broker.turns[WORKER_UID] = {'privateChat':True, 'turnId':'private'}
         self.assertFalse(await allowed())
-        self.broker.turns[WORKER_UID] = {'privateChat':False}
-        self.assertFalse(await allowed())
-        self.broker.turns[WORKER_UID] = {'privateChat':True}
-        self.assertTrue(await allowed())
+        self.assertFalse(await allowed(notificationTurn='other'))
+        self.assertTrue(await allowed(notificationTurn='private'))
         self.profile['role'] = self.control.role = 'guest'
-        self.assertFalse(await allowed())
+        self.assertFalse(await allowed(notificationTurn='private'))
 
     async def test_browser_lifecycle_binds_worker_pid_and_instance(self):
         self.profile['profileId'] = '11111111-1111-4111-8111-111111111111'

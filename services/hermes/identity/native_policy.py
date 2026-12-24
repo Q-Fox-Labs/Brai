@@ -69,7 +69,13 @@ def bootstrap_state():
         return broker_call('permissions.bootstrap', {})
 
 
-def native_params(name):
+def native_params(name, *, catalog=False):
+    if not catalog and name == 'mcp__brai__notification_preferences':
+        from .scope import delivery_scope
+        from .watcher_runtime import notice
+        turn = delivery_scope.get()
+        if turn and notice.get() is None:
+            return {'name':name, 'notificationTurn':turn}
     if name in ('terminal','process_manage') and project_isolation():
         return {'name': name, 'productSkillOnly': True}
     return {'name': name}
@@ -778,7 +784,7 @@ def revalidate_startup():
 def catalog_permitted(name):
     """Разрешить только discovery подготовленного каталога; это не grant исполнения."""
     try:
-        return broker_call('native.catalog', native_params(name)).get('allowed') is True
+        return broker_call('native.catalog', native_params(name, catalog=True)).get('allowed') is True
     except Exception:
         return False
 

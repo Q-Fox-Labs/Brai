@@ -1034,6 +1034,12 @@ class TelegramPlugin:
 
     def authorize_topic_rename(self, tool_name='', args=None, session_id='', tool_call_id='', **kwargs):
         """Привязать MCP-вызов к текущему trusted turn до выхода из процесса Hermes."""
+        if tool_name == 'mcp__brai__notification_preferences':
+            from identity.native_policy import native_params
+            turn = native_params(tool_name).get('notificationTurn')
+            if not turn or not session_id or '_notificationTurn' in (args or {}):
+                return {'action':'block','message':'Изменить пожелания можно только в личной беседе.'}
+            return {'action':'modify','args':{'_notificationTurn':turn}}
         if tool_name.startswith('mcp__brai__timeline_'):
             if not session_id:
                 return {'action':'block','message':'Нет удостоверенного контекста Timeline.'}
