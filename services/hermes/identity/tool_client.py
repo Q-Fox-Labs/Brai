@@ -195,6 +195,18 @@ def access_text(result, continued=False):
     return '\n\n'.join(rows) if rows else ('На этой странице записей нет.' if continued else empty)
 
 
+def telegram_schema(item):
+    """Объявить служебное поле только на участке Telegram → MCP-клиент."""
+    if item['name'] not in TIMELINE_NAMES or not item['name'].startswith('timeline_'):
+        return item
+    # Hermes проверяет закрытую схему после pre_tool_call. Клиент забирает
+    # маркер сеанса до timeline.call, владельца и ход устанавливает брокер.
+    schema = item['inputSchema']
+    fields = {**schema['properties'], '_timelineSession': {
+        'type': 'string', 'description': 'Заполняет Telegram. Не передавай самостоятельно.'}}
+    return {**item, 'inputSchema': {**schema, 'properties': fields}}
+
+
 def handle(method, params):
     """Предоставить только MCP initialize и ограниченный каталог инструментов."""
     # Native MCP SDK передаёт params:null для tools/list и ping.
@@ -291,7 +303,7 @@ def handle(method, params):
                 'inputSchema':{'type':'object','properties':{'action':{'enum':['release','status']},
                     'requestId':{'type':'string'},'sourceSha':{'type':'string'},'expectedBase':{'type':'string'},
                     'operationId':{'type':'string'}},'required':['action'],'additionalProperties':False}})
-        return {'tools': [*tools, *(item for item in client_tools if role != 'guest' or item['name'] in TOOL_POLICY['guestClient'])]}
+        return {'tools': [*map(telegram_schema, tools), *(item for item in client_tools if role != 'guest' or item['name'] in TOOL_POLICY['guestClient'])]}
     if method == 'tools/call':
         name, arguments = params.get('name'), params.get('arguments', {})
         if not isinstance(name, str) or not isinstance(arguments, dict):

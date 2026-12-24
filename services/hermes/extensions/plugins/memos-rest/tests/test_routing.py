@@ -361,6 +361,30 @@ class RoutingTests(unittest.TestCase):
         self.send()
         self.assertEqual(self.provider.outbox.status()['pending'], 0)
 
+    def test_restart_delivers_pending_once_without_a_session(self):
+        from identity.worker import Worker
+        worker = Worker(os.getuid() + 1, 'root', '123', None)
+        self.provider.sync_turn('I am studying sales.', 'Good.', messages=[
+            {'role': 'user', 'content': 'I am studying sales.'}, {'role': 'assistant', 'content': 'Good.'}])
+        self.cfg.update(socket_path='/run/brai-profile/memory.sock')
+        self.save_config()
+        plugin = importlib.import_module('extensions.plugins.memos-rest')
+        runtime = importlib.import_module(plugin.__name__ + '.routing')
+        client = importlib.import_module(plugin.__name__ + '.client')
+        self.router_reply([self.fact()])
+        request = self.provider.client.request
+        with patch('identity.native_policy.principal', return_value={'role': 'guest'}) as auth, (
+                patch.object(client.Client, 'request', side_effect=request)), (
+                patch.object(runtime.SemanticRouter, '_http', side_effect=self.provider.routing.router.transport)):
+            worker._deliver_memory()
+            self.assertEqual(self.backend.calls, [])
+            auth.return_value = {'role': 'user'}
+            worker._deliver_memory()
+            worker._deliver_memory()
+        self.assertEqual(self.provider.outbox.status()['pending'], 0)
+        self.assertEqual(self.provider.outbox.status()['verified_events'], 1)
+        self.assertCountEqual([r['cube'] for r in self.backend.rows.values()], ['main', 'life_intellect'])
+
     def test_worker_archives_original_and_routes_grounded_atomic_fact(self):
         self.assertIsNotNone(getattr(self.provider, 'routing', None), 'semantic runtime must be enabled')
         self.router_reply([self.fact()])

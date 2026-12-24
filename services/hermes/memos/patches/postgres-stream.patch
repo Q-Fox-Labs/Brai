@@ -23,7 +23,7 @@ diff --git a/src/memos/graph_dbs/postgres.py b/src/memos/graph_dbs/postgres.py
                  logger.info(f"Schema {self.schema} initialized successfully")
          except Exception as e:
              logger.error(f"Failed to init schema: {e}")
-@@ -1106,6 +1114,351 @@
+@@ -1106,6 +1114,368 @@
          finally:
              self._put_conn(conn)
 
@@ -225,13 +225,30 @@ diff --git a/src/memos/graph_dbs/postgres.py b/src/memos/graph_dbs/postgres.py
 +                    patterns = [pattern(term) for term in dict.fromkeys(meaningful)]
 +                elif terms:
 +                    patterns = [pattern(query)]
-+                # AIDEV-NOTE: No ORDER BY vector-distance/LIMIT: pgvector uses exact
-+                # cosine distances, not the approximate ivfflat nearest-neighbour index.
++                # AIDEV-NOTE: Exact cosine over every scoped part, without ANN or LIMIT.
++                # Compare the best part per logical source against this query's
++                # background. Cube copies and long transcripts get one vote each.
++                # EmbeddingGemma control pairs with different wording scored
++                # 0.83–0.88. Keep strong matches even in a tiny or uniform corpus.
 +                hit = f"""SELECT {key} AS logical FROM {self.schema}.memories WHERE {where}
-+                    AND embedding <=> %s::vector <= %s
-+                    UNION SELECT {key} AS logical FROM {self.schema}.memories WHERE {where}
 +                    AND {anchor} AND {self.schema}.brai_recall_text_v1(memory,properties) ILIKE ANY(%s)"""
-+                args = [*params, json.dumps(vector), 1 - relativity, *params, patterns]
++                args = [*params, patterns]
++                if re.fullmatch(r'(?:[a-f0-9]{32,}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}|(?=[a-z0-9_.-]*[0-9])(?=[a-z0-9_.-]*[a-z])[a-z0-9]+(?:[_.-][a-z0-9]+)*)',
++                                query.strip(), re.I):
++                    # Match a standalone opaque identifier as a whole, never by its date or prefix.
++                    args[-1] = [pattern(query.strip())]
++                else:
++                    hit += f""" UNION (
++                        WITH scores AS MATERIALIZED (
++                            SELECT {key} AS logical, max(1 - (embedding <=> %s::vector)) AS score
++                            FROM {self.schema}.memories WHERE {where} GROUP BY 1
++                        ), background AS (
++                            SELECT avg(score) AS baseline, stddev_pop(score) AS spread FROM scores
++                        )
++                        SELECT logical FROM scores CROSS JOIN background
++                        WHERE score >= %s AND (score >= 0.82 OR score > baseline + 2 * spread)
++                    )"""
++                    args.extend([json.dumps(vector), *params, relativity])
 +                if goal == 'locate_document':
 +                    # Verified artifact filenames may be opaque in archived pointers.
 +                    # Every document-bearing source remains eligible for metadata resolution.

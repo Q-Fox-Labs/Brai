@@ -4,6 +4,7 @@
 import argparse
 import asyncio
 import errno
+import importlib
 import json
 import logging
 import os
@@ -1106,6 +1107,41 @@ class Worker:
         if self.policy_stopping or self.policy_error is not None:
             raise RpcError(-32603, 'Worker startup unavailable')
 
+    def _deliver_memory(self):
+        """Доставить очередь этого UID без запуска агента и повторения диалога."""
+        from .native_policy import principal
+        home = Path(os.environ['HERMES_HOME'])
+        if not any((home / 'memos-rest/pending').glob('*.json')):
+            return
+        if principal()['role'] not in ('user', 'admin', 'creator'):
+            return
+        plugin = importlib.import_module('extensions.plugins.memos-rest')
+        provider = plugin.MemOSProvider()
+        # AIDEV-NOTE: process_once сам берёт общий delivery.lock. Второй
+        # постоянный поток провайдера здесь не нужен.
+        provider.initialize(None, hermes_home=home, agent_context='queue')
+        cfg = provider.config
+        if (cfg.get('socket_path') != '/run/brai-profile/memory.sock'
+                or cfg.get('user_id') != self.user_id or not provider.routing):
+            raise PermissionError('Invalid personal memory binding')
+        if cfg.get('enabled', True) and not cfg.get('frozen') and not cfg.get('suspended'):
+            provider.outbox.process_once()
+
+    async def resume_memory(self, stop):
+        """Пережить смену сеанса и дождаться окончания записи перед выпуском."""
+        while not stop.is_set():
+            if self.release.open.is_set():
+                async with self.release.source():
+                    try:
+                        await asyncio.to_thread(self._deliver_memory)
+                    except Exception as error:
+                        logging.getLogger(__name__).warning(
+                            'MemOS queue recovery deferred: %s', type(error).__name__)
+            try:
+                await asyncio.wait_for(stop.wait(), 1)
+            except asyncio.TimeoutError:
+                pass
+
     async def _run_lifecycle(self):
         """Выполнить native daemon lifecycle и сохранить service restart verdict."""
         # Bootstrap health EOF не завершает ещё не активированный native daemon.
@@ -1944,6 +1980,7 @@ async def run(config_path):
     for signum in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(signum, stop.set)
     serving = asyncio.create_task(serve(path, worker, stop))
+    memory = asyncio.create_task(worker.resume_memory(stop))
     exited = asyncio.create_task(worker.exited.wait())
     try:
         await asyncio.wait((serving, exited), return_when=asyncio.FIRST_COMPLETED)
@@ -1951,6 +1988,8 @@ async def run(config_path):
         await worker.stop_runtime()
         await serving
     finally:
+        stop.set()
+        await memory
         exited.cancel()
         await asyncio.gather(exited, return_exceptions=True)
         if worker.browser is not None:

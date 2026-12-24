@@ -20,6 +20,24 @@ from identity.ingress import Bridge
 
 
 class LifecycleTest(unittest.IsolatedAsyncioTestCase):
+    async def test_memory_waits_for_release_then_drains_without_gateway_or_new_input(self):
+        worker = Worker(os.getuid() + 1, 'owner', '123', AsyncMock())
+        stop = asyncio.Event()
+        worker.release.open.clear()
+        loop = asyncio.get_running_loop()
+        def deliver():
+            self.assertEqual(worker.release.sources, 1)
+            loop.call_soon_threadsafe(stop.set)
+        with patch.object(worker, '_deliver_memory', side_effect=deliver) as drain:
+            task = asyncio.create_task(worker.resume_memory(stop))
+            await asyncio.sleep(0)
+            drain.assert_not_called()
+            worker.release.open.set()
+            await asyncio.wait_for(task, 3)
+            drain.assert_called_once()
+            self.assertEqual(worker.release.sources, 0)
+            self.assertFalse(worker.activation.is_set())
+
     async def test_cold_bridge_claims_worker_before_commands_without_supervisor(self):
         for command in ('/commands', '/start'):
             with self.subTest(command=command), tempfile.TemporaryDirectory() as directory:

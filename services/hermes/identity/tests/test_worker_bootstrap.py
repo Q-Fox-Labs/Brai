@@ -39,6 +39,40 @@ class WorkerConfigTest(unittest.TestCase):
 
 
 class ToolClientTest(unittest.TestCase):
+    def test_telegram_hook_arguments_are_local_to_the_mcp_client(self):
+        schema = {'type': 'object', 'additionalProperties': False, 'properties': {}}
+        tools = [{'name': name, 'inputSchema': schema} for name in tool_client.TIMELINE_NAMES]
+        for role in ('user', 'admin', 'creator'):
+            with patch.object(tool_client, 'broker_call', return_value={'role': role, 'tools': tools}):
+                catalog = tool_client.handle('tools/list', {})['tools']
+            for item in catalog:
+                fields = item['inputSchema']['properties']
+                self.assertEqual('_timelineSession' in fields, item['name'].startswith('timeline_'))
+        self.assertFalse(schema['properties'])
+        scope = {'thread': 'personal', 'turn': 'first'}
+        sent = []
+        def call(method, params):
+            if method == 'timeline.scope':
+                return scope
+            self.assertEqual(method, 'timeline.call')
+            self.assertNotIn('_timelineSession', params['args'])
+            sent.append(params)
+            return {'structuredContent': {'mode': 'snapshot', 'version': len(sent),
+                                          'delivery_id': str(len(sent))}}
+        def invoke(session, name='timeline_turn'):
+            tool_client.handle('tools/call', {'name': name, 'arguments': {'_timelineSession': session}})
+            return sent[-1]
+        with patch.object(tool_client, 'broker_call', side_effect=call), (
+                patch.dict(tool_client.TIMELINE_RECEIPTS, clear=True)), (
+                patch.dict(tool_client.TIMELINE_PENDING, clear=True)):
+            first = invoke('old')
+            self.assertEqual(invoke('old', 'timeline_record')['instance'], first['instance'])
+            scope['turn'] = 'second'
+            self.assertEqual(invoke('old')['args']['receipt'], '1')
+            self.assertNotIn('receipt', invoke('new')['args'])
+            scope['thread'] = 'other'
+            self.assertNotIn('receipt', invoke('old')['args'])
+
     def test_native_sdk_null_params_are_supported(self):
         with patch.object(tool_client, 'broker_call', return_value={'role': 'user', 'tools': []}):
             result = tool_client.handle('tools/list', None)

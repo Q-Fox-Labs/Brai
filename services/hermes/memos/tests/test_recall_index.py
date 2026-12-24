@@ -116,6 +116,32 @@ class RecallIndexPostgresTests(unittest.TestCase):
         self.assertEqual(result['matched_count'], 45)
         self.assertEqual(result['physical_count'], 90)
 
+    def test_high_cosine_background_keeps_paraphrase_and_literal_only(self):
+        for i in range(30):
+            self.add(str(i), 'Расписание автобуса', vector=(.75, .66, 0))
+        self.add('literal', 'Питомец заболел')
+        self.add('semantic', 'Кот любит рыбу', vector=(.86, .51, 0))
+        self.add('foreign', 'Питомец', vector=(1, 0, 0), author='bob')
+        result = self.search('Что ест питомец?')
+        self.assertEqual({m['id'] for m in result['memories']}, {'literal', 'semantic'})
+        self.assertEqual(result['logical_count'], 32)
+
+    def test_identifiers_do_not_match_year_fragments_or_uniform_high_vectors(self):
+        for i in range(30):
+            self.add(str(i), 'Отчёт 2026', vector=(.85, .53, 0))
+        for token in ('INV-2026-X9', 'missing_Z9Q8', 'X9Q8', '20261224-1024-4112-8000-123456789012'):
+            self.assertEqual(self.search(token)['matched_count'], 0)
+        self.add('invoice', 'Номер INV-2026-X9')
+        self.assertEqual([m['id'] for m in self.search('INV-2026-X9')['memories']], ['invoice'])
+
+    def test_uuid_is_literal_even_when_vectors_match(self):
+        code = 'b4104213-3afa-4a90-935b-f3a9869b3b52'
+        self.add('fragment', 'b4104213', vector=(1, 0, 0))
+        self.assertEqual(self.search(code)['matched_count'], 0)
+        self.assertEqual(self.search(code.replace('-', ''))['matched_count'], 0)
+        self.add('source', 'artifact:' + code)
+        self.assertEqual([m['id'] for m in self.search(code)['memories']], ['source'])
+
     def test_old_rare_literal_and_short_terms_survive_unrelated_vectors(self):
         self.add('old', 'The identifier A_B is literal. Ёж.', date='1990-01-01')
         self.add('other', 'The identifier AXB is different')
