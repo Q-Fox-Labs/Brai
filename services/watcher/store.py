@@ -48,7 +48,8 @@ def delivery_refs(keys):
 
 
 class Store:
-    def __init__(self, root):
+    def __init__(self, root, *, preference_revision=None):
+        self.preference_revision = preference_revision
         self.root = Path(root)
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.root / "watcher.sqlite")
@@ -201,6 +202,8 @@ class Store:
         if row:
             finding = json.loads(row[0])
             if (finding.get("reviewed") is True and "dialogue_revision" in finding
+                    and (self.preference_revision is None or
+                         finding.get("preference_revision") == self.preference_revision())
                     and finding["dialogue_revision"] == self.dialogue_revision() and self.evidence(finding)):
                 return finding
             with self.db:

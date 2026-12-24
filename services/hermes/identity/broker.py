@@ -960,6 +960,8 @@ class Broker:
                 allowed = project_ports.allowed(self.config, state['role'], name.removeprefix('mcp__brai__'))
             if name.removeprefix('mcp__brai__') in timeline.PERSONAL and self.config.get('timelineConfigPath'):
                 allowed = (not request_turn or request_turn.get('privateChat') is True) and (self.profiles().get(peer_uid) or {}).get('status')=='active' and bool(timeline.binding(self.config, protected_json, await self.authorize(peer_uid)))
+            if name == 'mcp__brai__notification_preferences':
+                allowed = state['role'] in ('creator','admin','user')
             if name == 'mcp__brai__brai_telegram_access':
                 allowed = state['role'] in ('creator', 'admin')
             if name in ('mcp__brai__storage_usage','mcp__brai__storage_files','mcp__brai__storage_delete'):
@@ -1075,6 +1077,9 @@ class Broker:
             if name == 'mcp__brai__brai_dev_release':
                 allowed = profile['role'] in ('creator', 'admin') and self.config.get('registryPath') == '/etc/brai-dev/identity/registry.json'
             current = await self.authorize(peer_uid)
+            if name == 'mcp__brai__notification_preferences':
+                allowed = (profile['role'] in ('creator','admin','user') and request_turn is not None
+                           and request_turn.get('privateChat') is True and self.turns.get(peer_uid) is request_turn)
             if any(current[key] != profile[key] for key in ('role','generation')):
                 allowed = False
             return {'allowed': allowed, 'role': profile['role'], 'generation': profile['generation']}

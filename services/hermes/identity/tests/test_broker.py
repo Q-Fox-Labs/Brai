@@ -129,6 +129,18 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.broker.login_state.close)
         self.broker.profiles = lambda: {WORKER_UID: self.profile}
 
+    async def test_notification_preferences_only_for_current_private_turn(self):
+        async def allowed():
+            return (await self.broker.call(WORKER_UID,'native.authorize',
+                {'name':'mcp__brai__notification_preferences'}))['allowed']
+        self.assertFalse(await allowed())
+        self.broker.turns[WORKER_UID] = {'privateChat':False}
+        self.assertFalse(await allowed())
+        self.broker.turns[WORKER_UID] = {'privateChat':True}
+        self.assertTrue(await allowed())
+        self.profile['role'] = self.control.role = 'guest'
+        self.assertFalse(await allowed())
+
     async def test_browser_lifecycle_binds_worker_pid_and_instance(self):
         self.profile['profileId'] = '11111111-1111-4111-8111-111111111111'
         process = SimpleNamespace(returncode=0, communicate=mock.AsyncMock(return_value=(b'88', b'')),

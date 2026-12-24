@@ -335,6 +335,7 @@
       "services/hermes/identity/voice_queue.py",
       "services/hermes/identity/durable_inputs.py",
       "services/hermes/identity/reply_outbox.py",
+      "services/hermes/identity/watcher_preferences.py",
       "services/hermes/identity/watcher_runtime.py",
       "services/hermes/identity/watcher_schedule.py"
     ],
@@ -1181,6 +1182,7 @@
       "services/hermes/identity/operator_assignment_control.py",
       "services/hermes/identity/operator_assignments.py",
       "services/hermes/identity/operator_assignment_cli.py",
+      "services/hermes/identity/watcher_preferences.py",
       "services/hermes/identity/watcher_runtime.py",
       "services/hermes/identity/watcher_schedule.py"
     ],

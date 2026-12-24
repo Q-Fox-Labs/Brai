@@ -242,7 +242,8 @@ def observe(store, ports, now, slot, timezone, last_human):
         checkpoint, next_check, findings = decision
         if not ports.state_fits(checkpoint):
             raise ValueError("checkpoint exceeds model context")
-        findings = [{**f, "reviewed":True, "dialogue_revision":store.dialogue_revision()} for f in findings if
+        findings = [{**f, "reviewed":True, "dialogue_revision":store.dialogue_revision(),
+                     "preference_revision":getattr(ports, "preference_revision", None)} for f in findings if
                     (f.get("kind") == "requested_reminder" or observed.intersection(f["refs"]))
                     and confirmed(store, ports, f, now, timezone, observed)]
         store.complete([seq for seq, _ in consumed], history, checkpoint, next_check, findings,

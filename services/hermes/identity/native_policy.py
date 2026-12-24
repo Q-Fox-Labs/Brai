@@ -158,6 +158,14 @@ def personal_code_enabled():
     return not project_isolation() and active_configuration()
 
 
+def chat_defaults(config):
+    """Политика этой версии действует и при чтении профиля прежнего выпуска."""
+    result = deepcopy(config)
+    result.setdefault('model', {})['default'] = 'gpt-6.2-sol'
+    result.setdefault('agent', {})['reasoning_effort'] = 'high'
+    return result
+
+
 def protect_config_readers(config, accepted):
     """Закрепить обычные и raw readers SDK за одним доверенным guest/staged config."""
     for name in ('load_config', 'load_config_readonly', 'read_raw_config',
@@ -562,11 +570,19 @@ def install(*, cold_start=False):
     identity_worker = os.environ.get('BRAI_IDENTITY_MODE') == 'worker'
     if identity_worker:
         _managed_stt = install_managed_stt(Path('/opt/brai-profile/profile-config.json'))
+        if not _guest:
+            from . import watcher_preferences
+            try:
+                watcher_preferences.initialize()
+            except (OSError, UnicodeError):
+                # Повреждение личной инструкции блокирует уведомления, но не обычный чат.
+                import logging
+                logging.getLogger(__name__).error('WATCHER_PREFERENCES_UNAVAILABLE')
     if _guest or state.get('staged') is True or project_isolation():
         product = Path(__file__).resolve().parents[1]
         restrict_exclusive_plugins(product)
         import hermes_cli.config as config
-        accepted = protected_config('/opt/brai-profile/profile-config.json')
+        accepted = chat_defaults(protected_config('/opt/brai-profile/profile-config.json'))
         # AIDEV-NOTE: Не читаем прежний личный config: он мог сохранить hooks, MCP и исполняемые плагины.
         protect_config_readers(config, accepted)
         # Gateway turn/startup readers имеют отдельные raw YAML/legacy пути.

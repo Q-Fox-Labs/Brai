@@ -207,6 +207,19 @@ def telegram_schema(item):
     return {**item, 'inputSchema': {**schema, 'properties': fields}}
 
 
+def notification_rules():
+    if __package__:
+        from . import watcher_preferences
+    else:
+        # MCP stdio запускается с -P, без каталога скрипта в sys.path.
+        sys.path.insert(0, '/opt/brai-profile/runtime/services/hermes')
+        try:
+            from identity import watcher_preferences
+        finally:
+            sys.path.pop(0)
+    return watcher_preferences
+
+
 def handle(method, params):
     """Предоставить только MCP initialize и ограниченный каталог инструментов."""
     # Native MCP SDK передаёт params:null для tools/list и ping.
@@ -227,7 +240,7 @@ def handle(method, params):
         if not isinstance(result, dict) or not isinstance(result.get('tools'), list):
             raise RuntimeError('Broker tools unavailable')
         tools = result['tools']
-        if any(not isinstance(item, dict) or item.get('name') in TOOL_POLICY.get('projectTools', {}) or item.get('name') in ('brai_login', 'brai_telegram_access', 'brai_telegram_accounts', 'brai_telegram_link_account', 'brai_telegram_unlink_account', 'publish_file', 'fetch_file', 'brai_dev_release', 'brai_development_start', 'storage_usage', 'storage_files', 'storage_delete', TOPIC_RENAME, PROJECT_FILE_SEND) for item in tools):
+        if any(not isinstance(item, dict) or item.get('name') in TOOL_POLICY.get('projectTools', {}) or item.get('name') in ('brai_login', 'brai_telegram_access', 'brai_telegram_accounts', 'brai_telegram_link_account', 'brai_telegram_unlink_account', 'publish_file', 'fetch_file', 'brai_dev_release', 'brai_development_start', 'storage_usage', 'storage_files', 'storage_delete', 'notification_preferences', TOPIC_RENAME, PROJECT_FILE_SEND) for item in tools):
             raise RuntimeError('Invalid tool catalog')
         role = result.get('role')
         if role not in TOOL_POLICY['roles']:
@@ -292,6 +305,8 @@ def handle(method, params):
                 'inputSchema':{'type':'object','properties':{'action':{'enum':['applications','users','grant']},
                     'cursor':{'type':'string'}, 'profile':{'type':'string','description':'Имя пользователя Telegram с @ или без него, ссылка t.me или ссылка на Telegram-пользователя'},
                     'role':{'enum':['guest','user']}},'required':['action'],'additionalProperties':False}})
+        if role in ('user','admin','creator'):
+            client_tools.append(notification_rules().TOOL)
         client_tools.extend(project_tools(result, role))
         if role == 'creator' and result.get('developmentStart') is True:
             client_tools.append({'name':'brai_development_start',
@@ -308,6 +323,12 @@ def handle(method, params):
         name, arguments = params.get('name'), params.get('arguments', {})
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise ValueError('Invalid tool call')
+        if name == 'notification_preferences':
+            auth = broker_call('native.authorize', {'name':'mcp__brai__notification_preferences'})
+            if auth.get('allowed') is not True or auth.get('role') not in ('user','admin','creator'):
+                raise PermissionError('Personal conversation required')
+            result = notification_rules().manage(arguments)
+            return {'content':[{'type':'text','text':json.dumps(result,ensure_ascii=False)}]}
         if name in TIMELINE_NAMES:
             scope = broker_call('timeline.scope', {})
             session = arguments.pop('_timelineSession', None)

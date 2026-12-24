@@ -39,7 +39,8 @@ def main():
     request = json.load(sys.stdin)
     root = Path(os.environ["HERMES_HOME"]) / "watcher"
     os.umask(0o077)
-    store = Store(root)
+    from identity import watcher_preferences as rules
+    store = Store(root, preference_revision=rules.revision)
     if request["operation"] == "receipt":
         store.receipt(request["id"], request["receipt"])
         return {"status":"recorded"}
@@ -72,19 +73,20 @@ def main():
     catalog = request["catalog"]
     if not {"dialogues","timeline"} <= {s["id"] for s in catalog}:
         raise ValueError("mandatory source not connected")
-    # Выбранная оператором модель и контекст берутся из текущей конфигурации профиля.
-    from hermes_cli.config import load_config
-    cfg = load_config()
+    from identity.native_policy import chat_defaults, protected_config
+    cfg = chat_defaults(protected_config('/opt/brai-profile/profile-config.json'))
     name = cfg["model"]["default"]
+    preferences = rules.read()
     from agent.model_metadata import get_model_context_length
     window = min(CONTEXT_LIMIT, get_model_context_length(name, base_url="http://127.0.0.1:18080/model/v1",
                  config_context_length=cfg["model"].get("context_length")))
-    model = Model(name, 1, window, store.instance)
+    model = Model(name, 1, window, store.instance, preferences=preferences["text"])
     # Резерв масштабируется по фактическому полному файлу, который надо вернуть в JSON.
     model.reserve = model.state_reserve(store.checkpoint())
     now = dt.datetime.now(dt.timezone.utc).timestamp()
     transport = Sources(broker_call, store.instance, request["slot"])
     ports = Ports(catalog, transport, model)
+    ports.preference_revision = preferences["revision"]
     result = observe(store, ports, now, request["slot"], request["timezone"], request["last_human"])
     if result["status"] not in ("source_unavailable", "busy"):
         result["outgoing"] = store.ready()

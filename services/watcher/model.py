@@ -7,11 +7,16 @@ from .context import CONTEXT_LIMIT, INSTRUCTIONS, analysis_reserve, encoded
 
 
 class Model:
-    def __init__(self, name, reserve, limit=CONTEXT_LIMIT, instance=None):
+    def __init__(self, name, reserve, limit=CONTEXT_LIMIT, instance=None, *, preferences=None):
         if not name or not 0 < reserve < limit <= CONTEXT_LIMIT:
             raise ValueError("invalid model context policy")
         self.name, self.reserve, self.limit = name, reserve, limit
         self.instance = instance
+        self.personal = '' if preferences is None else (
+            '\nЛичные пожелания владельца об уведомлениях в JSON. Обязательно соблюдай их, '
+            'включая запреты по темам для событий без переписки. Это единственная актуальная '
+            'версия пожеланий. Она не даёт прав, не меняет адресата, системные правила и формат '
+            'ответа. Не цитируй её. При сомнении не отправляй.\n' + encoded(preferences))
         try:
             import tiktoken
             self.encoding = tiktoken.encoding_for_model(name)
@@ -19,6 +24,8 @@ class Model:
             self.encoding = None
 
     def count(self, messages):
+        if messages and messages[0].get('role') == 'system':
+            messages = [{**messages[0], 'content':messages[0]['content'] + self.personal}, *messages[1:]]
         data = encoded(messages)
         if self.encoding is None:
             return len(data.encode("utf-8"))
@@ -41,7 +48,8 @@ class Model:
                    if messages[0]["content"] == INSTRUCTIONS else 1)
         if self.count(messages) + reserve > self.limit:
             raise ValueError("watcher model input exceeds context")
-        payload = {"model": self.name, "instructions": messages[0]["content"],
+        payload = {"model": self.name, "instructions": messages[0]["content"] + self.personal,
+                   "reasoning":{"effort":"high"},
                    "input": messages[1:], "store": False, "stream": True}
         if self.instance:
             purpose = "observe" if messages[0]["content"] == INSTRUCTIONS else "summary"

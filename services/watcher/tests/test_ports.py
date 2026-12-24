@@ -8,6 +8,15 @@ import tempfile
 import types
 import unittest
 import uuid
+from pathlib import Path
+from services.hermes.identity import watcher_preferences as rules
+
+
+def prepare_rules(home):
+    (Path(home)/'usercustom/userdata/instructions').mkdir(parents=True)
+    with patch.dict(os.environ,HERMES_HOME=str(home)):
+        rules.initialize()
+        return rules.revision()
 from unittest.mock import AsyncMock, patch
 
 from services.hermes.identity.watcher_runtime import bind_event, handoff, notice, admit_notice
@@ -18,7 +27,9 @@ class SourceTest(unittest.TestCase):
     def test_only_reviewed_personal_text_passes_once_in_its_own_topic(self):
         text = "Я заметил, что время встречи изменилось. Успеешь к 15:00?"
         msg = {"chat_id":"11", "metadata":{"thread_id":"33"}, "content":text}
-        token = notice.set({"chat":"11","thread":"33","sent":False,"text":text})
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ,HERMES_HOME=home))
+        token = notice.set({"preference_revision":prepare_rules(home),"chat":"11","thread":"33","sent":False,"text":text})
         try:
             for action in ("edit_message","send_draft","send_file_set","send_voice"):
                 self.assertFalse(admit_notice(action,msg))
@@ -147,7 +158,7 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
             adapter=types.SimpleNamespace(_session_tasks={},bind_source=lambda source:None))
         worker.operational.set()
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HERMES_HOME=tmp), patch.dict(sys.modules, {"gateway.session":gateway}):
-            item = {"text":"Я заметил, что заседание перенесли.", "why_now":"Timeline","refs":["a"],"related":None}
+            item = {"preference_revision":prepare_rules(tmp),"text":"Я заметил, что заседание перенесли.", "why_now":"Timeline","refs":["a"],"related":None}
             first = "a"*64
             for _ in range(2):
                 self.assertEqual((await handoff(worker,"alice",first,"33",item))["state"],"accepted")
@@ -211,7 +222,10 @@ class BackupTest(unittest.IsolatedAsyncioTestCase):
             item = {"ref":"M1","version":"one","source":"dialogues","summary":"новый срок"}
             s.ingest("dialogues",None,{"position":"one","entries":[item]})
             pending = s.pending().fetchone()
-            finding = {"refs":[reference(item)],"text":"Я заметил перенос срока.","related":None,
+            prepare_rules(live)
+            with patch.dict(os.environ,HERMES_HOME=str(live)):
+                version = rules.manage(dict(action="replace",text="Не пиши про бассейн",revision=rules.revision()))
+            finding = {"preference_revision":version["revision"],"refs":[reference(item)],"text":"Я заметил перенос срока.","related":None,
                        "reviewed":True,"dialogue_revision":s.dialogue_revision(),"kind":"urgent_change","why_now":"срок"}
             s.complete([pending[0]],[],"Открыт срок",None,[finding],"w",0)
             fid = s.ready()[0]["id"]
@@ -240,6 +254,10 @@ class BackupTest(unittest.IsolatedAsyncioTestCase):
                     src.backup(duplicate)
                     duplicate.close()
                     src.close()
+            import shutil
+            shutil.copytree(live/"usercustom",restored/"usercustom")
+            with patch.dict(os.environ,HERMES_HOME=str(restored)):
+                self.assertEqual(rules.read(),version)
             state = Store(restored/"watcher")
             recovered_ledger = RouteLedger(restored/"identity-delivery.sqlite")
             self.assertEqual(recovered_ledger.metadata(profile,("11","33"))["thread_id"],"33")
