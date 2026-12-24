@@ -1,5 +1,5 @@
 # ABOUTME: Отделяет список окон служебного Chrome от постоянных данных сайтов.
-# ABOUTME: Работает только под личным UID браузера в его PrivateTmp.
+# ABOUTME: Работает только под личным UID браузера в отдельной файловой системе журнала.
 """Keep the original session for rollback, including after a machine restart."""
 import os
 from pathlib import Path
@@ -42,7 +42,7 @@ def prepare(home, transient, action):
         if state and stat.S_ISLNK(state.st_mode):
             if os.readlink(current, dir_fd=fd) != str(transient):
                 raise PermissionError('Unexpected browser windows link')
-            # A power loss can leave our link pointing at a vanished PrivateTmp.
+            # A power loss can leave our link pointing at a vanished journal mount.
             os.unlink(current, dir_fd=fd)
         elif state:
             if previous or not stat.S_ISDIR(state.st_mode) or state.st_uid != os.geteuid():
@@ -51,7 +51,6 @@ def prepare(home, transient, action):
                 return
             os.rename(current, saved, src_dir_fd=fd, dst_dir_fd=fd)
         if action == 'start':
-            transient.mkdir(mode=0o700)
             os.symlink(transient, current, dir_fd=fd)
         elif previous:
             os.rename(saved, current, src_dir_fd=fd, dst_dir_fd=fd)
@@ -62,4 +61,7 @@ def prepare(home, transient, action):
 if __name__ == '__main__':
     if not os.geteuid():
         raise PermissionError('Browser preparation requires a personal UID')
-    prepare(Path(os.environ['HOME']), Path('/tmp/brai-window-journal'), sys.argv[1])
+    journal = Path('/run/brai-window-journal')
+    if sys.argv[1] == 'start' and not journal.is_mount():
+        raise RuntimeError('Private browser journal not mounted')
+    prepare(Path(os.environ['HOME']), journal, sys.argv[1])

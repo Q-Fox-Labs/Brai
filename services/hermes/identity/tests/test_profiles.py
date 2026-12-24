@@ -203,6 +203,15 @@ class ProfileTests(unittest.TestCase):
                                     cwd=temp, env=env, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr.decode())
 
+    def test_window_journal_has_its_own_mount_under_shared_network(self):
+        unit = browser_unit(self.profile(), chrome_root='/software/chrome',
+                            window_helper='/software/identity/browser_windows.py')
+        self.assertIn('TemporaryFileSystem=/run/brai-window-journal:rw,nosuid,nodev,noexec,mode=1777', unit)
+        self.assertIn('ExecStartPre=/usr/bin/python3 -ISB /opt/brai-browser-windows.py start', unit)
+        self.assertIn('ExecStopPost=/usr/bin/python3 -ISB /opt/brai-browser-windows.py stop', unit)
+        with self.assertRaises(ValueError):
+            browser_unit(self.profile(), chrome_root='/software/chrome', window_helper='/tmp/a:/b/browser_windows.py')
+
     def test_browser_owns_network_and_keeps_sandbox(self):
         profile = self.profile()
         value = browser_unit(profile, chrome_root='/software/chrome')

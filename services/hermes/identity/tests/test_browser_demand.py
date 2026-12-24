@@ -111,13 +111,15 @@ class BrowserDemandTests(unittest.IsolatedAsyncioTestCase):
             state = old.parent / 'Cookies'
             state.write_bytes(b'persistent')
             for n in range(3):
-                transient = home / str(n)
+                transient = home / 'journal'
+                transient.mkdir()
                 prepare(home, transient, 'start')
                 self.assertEqual(list(old.iterdir()), [])
                 (old / 'Session_1').write_bytes(b'current')
                 self.assertEqual((transient / 'Session_1').read_bytes(), b'current')
                 prepare(home, transient, 'stop')
                 self.assertEqual((old / 'Session_1').read_bytes(), b'previous')
+                transient.rename(home / str(n))
                 self.assertFalse(old.is_symlink())
                 self.assertEqual(state.read_bytes(), b'persistent')
 
@@ -130,8 +132,10 @@ class BrowserDemandTests(unittest.IsolatedAsyncioTestCase):
             profile = home / 'browser/profile'
             profile.mkdir(parents=True)
             target = home / 'private'
+            target.mkdir()
             prepare(home, target, 'start')
-            target.rmdir()  # PrivateTmp disappeared on reboot
+            target.rmdir()  # mount disappeared on reboot
+            target.mkdir()
             prepare(home, target, 'start')
             prepare(home, target, 'stop')
             sessions = profile / 'Default/Sessions'

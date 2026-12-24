@@ -67,7 +67,10 @@ def browser_unit(profile, *, chrome_root, instance='dev', window_helper=None):
         helper = _path(window_helper)
         if not re.fullmatch(r'/[a-zA-Z0-9_./-]+/browser_windows[.]py', helper):
             raise ValueError('Invalid browser window helper')
+        # JoinsNamespaceOf also shares PrivateTmp. The journal must outlive
+        # neither Chrome nor its own mount namespace, even with a warm worker.
         lines[lines.index('[Install]'):lines.index('[Install]')] = [
+            'TemporaryFileSystem=/run/brai-window-journal:rw,nosuid,nodev,noexec,mode=1777',
             'BindReadOnlyPaths=' + helper + ':/opt/brai-browser-windows.py',
             'ExecStartPre=/usr/bin/python3 -ISB /opt/brai-browser-windows.py start',
             'ExecStopPost=/usr/bin/python3 -ISB /opt/brai-browser-windows.py stop',
