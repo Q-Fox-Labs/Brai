@@ -14,7 +14,7 @@ from .tool_client import broker_call
 LOGGER = logging.getLogger(__name__)
 CHROME_PORT = 19365
 CDP_PORT = 19364
-BROWSER_IDLE_SECONDS = 10 * 60
+STOP_RETRY_SECONDS = 10 * 60
 
 
 class BrowserDemand:
@@ -42,7 +42,7 @@ class BrowserDemand:
                     self.busy_check = loop.call_later(1, self._check_work)
             else:
                 self._cancel_busy_check()
-                self.idle_timer = loop.call_later(BROWSER_IDLE_SECONDS, self._idle_elapsed)
+                self.idle_timer = loop.call_soon(self._idle_elapsed)
 
     def _check_work(self):
         self.busy_check = None
@@ -136,8 +136,9 @@ class BrowserDemand:
                 await self._command('stop')
             except (OSError, TimeoutError) as error:
                 LOGGER.error('HERMES_BROWSER_STOP_FAILED type=%s', type(error).__name__)
-                self.cleanup = None
-                self.task_ended()
+                if not self.closing:
+                    self.idle_timer = asyncio.get_running_loop().call_later(
+                        STOP_RETRY_SECONDS, self._idle_elapsed)
             else:
                 self.started = False
 

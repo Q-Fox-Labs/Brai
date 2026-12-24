@@ -39,9 +39,6 @@ class BrowserDemandTests(unittest.IsolatedAsyncioTestCase):
         self.frontend_port = patch('identity.browser_demand.CDP_PORT', 0)
         self.frontend_port.start()
         self.addCleanup(self.frontend_port.stop)
-        idle = patch('identity.browser_demand.BROWSER_IDLE_SECONDS', 60)
-        idle.start()
-        self.addCleanup(idle.stop)
         await self.browser.open()
         self.port = self.browser.server.sockets[0].getsockname()[1]
         self.addAsyncCleanup(self.browser.close)
@@ -72,17 +69,80 @@ class BrowserDemandTests(unittest.IsolatedAsyncioTestCase):
         self.browser.task_ended()
         timer = self.browser.idle_timer
         self.assertIsNotNone(timer)
+        self.assertFalse(timer.cancelled())
         self.assertEqual(self.commands, ['start'])
         self.working = True
         self.assertEqual(await self.request(b'GET '), b'CDP\n')
-        self.assertTrue(timer.cancelled())
+        self.assertTrue(self.browser.started)
         self.assertEqual(self.commands, ['start'])
         self.working = False
         # Native background work can finish without a Telegram callback.
         self.browser.busy_check.cancel()
         self.browser._check_work()
-        self.browser.idle_timer.cancel()
-        self.browser._idle_elapsed()
+        await asyncio.sleep(0)
         await self.browser.cleanup
         self.assertEqual(self.commands, ['start', 'stop'])
         self.browser._graceful_exit.assert_awaited_once()
+
+    async def test_stop_rejected_once_is_retried_without_another_request(self):
+        self.working = True
+        self.assertEqual(await self.request(b'GET '), b'CDP\n')
+        self.working = False
+        command = self.browser._command
+        self.browser._command = AsyncMock(side_effect=ConnectionError())
+        with self.assertLogs('identity.browser_demand', level='ERROR'):
+            await self.browser._stop_if_idle()
+        self.assertTrue(self.browser.started)
+        self.assertIsNotNone(self.browser.idle_timer)
+        self.browser._command = command
+        self.browser._cancel_idle()
+        await self.browser._stop_if_idle()
+        self.assertEqual(self.commands, ['start', 'stop'])
+
+    async def test_sessions_are_private_to_one_launch(self):
+        import tempfile
+        from pathlib import Path
+        from identity.browser_windows import prepare
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            old = home / 'browser/profile/Default/Sessions'
+            old.mkdir(parents=True)
+            (old / 'Session_1').write_bytes(b'previous')
+            state = old.parent / 'Cookies'
+            state.write_bytes(b'persistent')
+            for n in range(3):
+                transient = home / str(n)
+                prepare(home, transient, 'start')
+                self.assertEqual(list(old.iterdir()), [])
+                (old / 'Session_1').write_bytes(b'current')
+                self.assertEqual((transient / 'Session_1').read_bytes(), b'current')
+                prepare(home, transient, 'stop')
+                self.assertEqual((old / 'Session_1').read_bytes(), b'previous')
+                self.assertFalse(old.is_symlink())
+                self.assertEqual(state.read_bytes(), b'persistent')
+
+    async def test_fresh_profile_crash_and_untrusted_paths(self):
+        import tempfile
+        from pathlib import Path
+        from identity.browser_windows import prepare
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            profile = home / 'browser/profile'
+            profile.mkdir(parents=True)
+            target = home / 'private'
+            prepare(home, target, 'start')
+            target.rmdir()  # PrivateTmp disappeared on reboot
+            prepare(home, target, 'start')
+            prepare(home, target, 'stop')
+            sessions = profile / 'Default/Sessions'
+            self.assertFalse(sessions.is_symlink())
+            sessions.symlink_to(home)
+            with self.assertRaises((OSError, ValueError)):
+                prepare(home, home / 'next', 'start')
+            self.assertEqual(sessions.readlink(), home)
+            sessions.unlink()
+            sessions.parent.rmdir()
+            sessions.parent.symlink_to(home)
+            with self.assertRaises(OSError):
+                prepare(home, home / 'next', 'start')
+            self.assertFalse((home / 'Sessions').is_symlink())

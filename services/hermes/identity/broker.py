@@ -593,16 +593,18 @@ class Broker:
             raise
 
     async def browser_lifecycle(self, uid, pid, action):
-        """Управлять только Chrome вызывающего личного RELEASE worker."""
-        if (self.config.get('registryPath') != '/etc/brai-release/identity/registry.json'
+        """Вывести оба имени служб из доверенного пути и личного профиля."""
+        instance = {'/etc/brai-dev/identity/registry.json': 'dev',
+                    '/etc/brai-release/identity/registry.json': 'release'}.get(self.config.get('registryPath'))
+        if (not instance
                 or uid in (0, self.config['ingressUid']) or not pid or action not in ('start', 'stop')):
             raise PermissionError('Browser lifecycle is unavailable')
         profile = self.profiles().get(uid)
         if profile is None:
             raise PermissionError('Browser owner is unavailable')
         profile_id = str(uuid.UUID(profile['profileId']))
-        worker = 'brai-hermes-release-user-' + profile_id + '.service'
-        browser = 'brai-hermes-release-browser-' + profile_id + '.service'
+        worker = f'brai-hermes-{instance}-user-' + profile_id + '.service'
+        browser = f'brai-hermes-{instance}-browser-' + profile_id + '.service'
         if action == 'start':
             authorized = await self.authorize(uid)
             if authorized['profileId'] != profile_id:

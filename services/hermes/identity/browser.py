@@ -24,7 +24,7 @@ def browser_identity(profile):
     return {'username': name, 'home': home, 'browser': home + '/browser'}
 
 
-def browser_unit(profile, *, chrome_root, instance='dev'):
+def browser_unit(profile, *, chrome_root, instance='dev', window_helper=None):
     """Сформировать unit Chrome с отдельным стабильным сетевым пространством."""
     identity = browser_identity(profile)
     home, name, browser = identity['home'], identity['username'], identity['browser']
@@ -62,4 +62,14 @@ def browser_unit(profile, *, chrome_root, instance='dev'):
         'TasksMax=256', 'MemoryHigh=1G', 'MemoryMax=2G',
         '[Install]', 'WantedBy=multi-user.target', '',
     ]
+    if window_helper is not None:
+        # This file belongs to the immutable software generation, never to HOME.
+        helper = _path(window_helper)
+        if not re.fullmatch(r'/[a-zA-Z0-9_./-]+/browser_windows[.]py', helper):
+            raise ValueError('Invalid browser window helper')
+        lines[lines.index('[Install]'):lines.index('[Install]')] = [
+            'BindReadOnlyPaths=' + helper + ':/opt/brai-browser-windows.py',
+            'ExecStartPre=/usr/bin/python3 -ISB /opt/brai-browser-windows.py start',
+            'ExecStopPost=/usr/bin/python3 -ISB /opt/brai-browser-windows.py stop',
+        ]
     return '\n'.join(lines)

@@ -129,6 +129,25 @@ class BrokerSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.broker.login_state.close)
         self.broker.profiles = lambda: {WORKER_UID: self.profile}
 
+    async def test_browser_lifecycle_binds_worker_pid_and_instance(self):
+        self.profile['profileId'] = '11111111-1111-4111-8111-111111111111'
+        process = SimpleNamespace(returncode=0, communicate=mock.AsyncMock(return_value=(b'88', b'')),
+                                  wait=mock.AsyncMock(return_value=0))
+        with mock.patch.object(asyncio, 'create_subprocess_exec', return_value=process) as system:
+            for instance in ('dev', 'release'):
+                self.config['registryPath'] = f'/etc/brai-{instance}/identity/registry.json'
+                for action in ('start', 'stop'):
+                    await self.broker.browser_lifecycle(WORKER_UID, 88, action)
+                    self.assertEqual(system.await_args.args[-1],
+                                     f"brai-hermes-{instance}-browser-{self.profile['profileId']}.service")
+                    with self.assertRaises(PermissionError):
+                        await self.broker.browser_lifecycle(WORKER_UID, 99, action)
+                    self.assertEqual(system.await_args.args[-1],
+                                     f"brai-hermes-{instance}-user-{self.profile['profileId']}.service")
+            self.config['registryPath'] = '/untrusted'
+            with self.assertRaises(PermissionError):
+                await self.broker.browser_lifecycle(WORKER_UID, 88, 'stop')
+
     async def test_watcher_timeline_binds_current_owner_and_rechecks_access(self):
         from services.hermes.identity import timeline
         self.config.update(registryPath='/etc/brai-release/identity/registry.json',
