@@ -76,6 +76,23 @@ class ProjectPortsTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(tool_client, 'broker_call', broker_call):
             return await asyncio.to_thread(tool_client._one, request)
 
+    async def test_old_or_replaced_turn_cannot_use_fresh_authority(self):
+        self.profiles[FIRST_UID].update(generation=3, role='user', telegramId='41')
+        self.auth[FIRST_UID].update(generation=4, appliedGeneration=3)
+        self.broker.turns[FIRST_UID] = {'telegramId':'42', 'storageBinding':('owner-a','profile-a','user',3,3)}
+        params = {'action':'create','project':'demo'}
+        service = self.services['personal_project']
+        self.assertIn('error', await self.rpc('projects.execute',params))
+        service.assert_not_awaited()
+        turn = {'telegramId':'41','storageBinding':('owner-a','profile-a','user',4,3)}
+        self.broker.turns[FIRST_UID] = turn
+        self.assertIn('result', await self.rpc('projects.execute',params))
+        async def replace(*args):
+            self.broker.turns[FIRST_UID] = dict(turn)
+            return {'state':'ready'}
+        service.side_effect = replace
+        self.assertIn('error', await self.rpc('projects.execute',params))
+
     async def test_catalog_agrees_with_native_permissions_and_role_specific_schema(self):
         for instance, role, installed in (
                 (DEV, 'guest', NAMES), (DEV, 'user', NAMES), (DEV, 'admin', NAMES),

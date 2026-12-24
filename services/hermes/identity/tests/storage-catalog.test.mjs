@@ -22,6 +22,15 @@ test('both sources are sorted before paging, including partial upload sizes',asy
  const {page,input}=await build(read);assert.equal(page.total,2);assert.equal(page.items[0].purpose,'output');
  const second=await read({...input,cursor:page.nextCursor});assert.equal(second.items[0].id,project.id);assert.equal(reads,1);
 });
+test('a newly applied profile cannot use the previous catalog',async t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ const read=openCatalogStore({db,wire:async()=>({items:[artifact],total:1}),projectFiles:async function*(){yield project;}});
+ const profile={userId:'alice',role:'user',profileId:'one',generation:4,appliedGeneration:3};
+ const {page,input}=await build(read,{profile,includeManaged:true});
+ const next={...profile,appliedGeneration:4};
+ await assert.rejects(read({...input,profile:next,cursor:page.nextCursor}),/SNAPSHOT_EXPIRED/);
+ assert.throws(()=>read.select(next,[]),/SNAPSHOT_EXPIRED/);
+});
 test('guest skips project source and foreign page is never disclosed',async t=>{
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());let visits=0;
  const read=openCatalogStore({db,wire:async()=>({items:[{...artifact,ownerId:'bob'}],total:1}),projectFiles:async function*(){visits++;}});

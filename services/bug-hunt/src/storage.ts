@@ -13,7 +13,7 @@ import {taskFamily,taskRef} from "./task-replay.js";
 import {currentCheckSource} from "./apply-current-check.js";
 import {attributedTool,lookupComponent,operationFamily,reportTarget} from "./current-review.js";
 import {deploymentTarget,exactSignature,reviewLocation,prepareExternalProjection} from "./projection.js";
-import {matchesJournalEvent,resolvedTarget,currentEventSource,requestWitnessSource,validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
+import {journalEvidenceMatches,matchesJournalEvent,resolvedTarget,currentEventSource,requestWitnessSource,validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
 
 import {matchingCorrections} from "./source-corrections.js";
 import {problemMembers,problemListQuery,problemCasesQuery,problemFindingQuery,problemTaskQuery} from "./problem-register.js";
@@ -387,13 +387,15 @@ export function createStore(pool:Pool,options:Options) {
     if(seals.length!==1 || seals[0].observed_at!==inventory[0].observed_at || !/^[a-f0-9]{64}$/.test(seals[0].fact) ||
        !timingSafeEqual(expected,Buffer.from(seals[0].fact,"hex")))throw new Fault("INVALID_ARGUMENT");
    }
+   if(installationId==="brai-release" && result?.evidence.some(item=>item.source===requestWitnessSource))
+    throw new Fault("INVALID_ARGUMENT");
    const events=result?.evidence.filter(item=>item.source===currentEventSource)??[];
    if(result && events.length){
     const sha=result.scope.commit_sha;
     const target=reportTarget(row.observation);
     if(events.length!==1 || !p.installationInvestigator || !row.batch_id || row.current_check ||
        !sha || !matchesJournalEvent(installationId,target,reviewLocation(row.observation),sha,events[0].fact) ||
-       !result.evidence.some(item=>item.source==="ansible:read_brai_bug_hunt_diagnostics"))
+       !journalEvidenceMatches(installationId,row.component_id,result.evidence))
      throw new Fault("INVALID_ARGUMENT");
    }
    const seals=result?.evidence.filter(item=>item.source===currentCheckSource)??[];

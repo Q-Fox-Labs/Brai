@@ -114,7 +114,7 @@ def _binding(profile):
 
 async def _authorize(broker, uid, expected, kind, *, restoring=False):
     fresh = await broker.authorize(uid, require_generation=True)
-    bound = (execution.grant_binding(fresh) == _binding(expected) if restoring
+    bound = (execution.grant_binding(fresh) == execution.grant_binding(expected) if restoring
              else execution.same_access(fresh, expected))
     if not bound or fresh['role'] not in ROLES[kind]:
         raise PermissionError('Роль или профиль проекта изменились.')
@@ -222,9 +222,9 @@ async def _apply(db, row, runtime):
     return True
 
 
-async def _check_running_grant(db, broker, row, profile, runtime):
+async def _check_running_grant(db, broker, row, profile, runtime, *, restoring=False):
     try:
-        await _authorize(broker, row['uid'], profile, row['kind'])
+        await _authorize(broker, row['uid'], profile, row['kind'], restoring=restoring)
         check_grant(profile)
     except PermissionError:
         _stop_intent(db, row, 'stopped')
@@ -494,7 +494,7 @@ async def reconcile(broker):
                     continue
                 try:
                     changed |= await _apply(db, row, runtime)
-                    await _check_running_grant(db, broker, row, checked, runtime)
+                    await _check_running_grant(db, broker, row, checked, runtime, restoring=True)
                 finally:
                     os.close(grant)
         except (OSError, ValueError, RuntimeError, KeyError, sqlite3.Error):

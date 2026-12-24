@@ -2007,6 +2007,10 @@
           "role"
         ],
         "properties": {
+          "appliedGeneration": {
+            "type": "integer",
+            "minimum": 0
+          },
           "generation": {
             "type": "integer",
             "minimum": 0

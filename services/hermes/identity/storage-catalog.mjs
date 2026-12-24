@@ -112,7 +112,7 @@ export function openCatalogStore({db, wire, projectFiles, managedFiles, snapshot
   async function read({profile,fileQuery,cursor,limit,reuse=false,includeManaged=false,operation}) {
     const admin = operation === 'admin-storage-files';
     if (!includeManaged && ['docker','publication'].includes(fileQuery.area)) throw new Error('INVALID_ARGUMENT');
-    const owner=JSON.stringify([profile.userId,profile.role,profile.profileId,profile.generation,admin,includeManaged]);
+    const owner=JSON.stringify([profile.userId,profile.role,profile.profileId,profile.generation,profile.appliedGeneration,admin,includeManaged]);
     const token=cursor?JSON.parse(cursor):null;
     let active=pending.get(owner);
     const shared = reuse && latest.get(owner);
@@ -143,7 +143,7 @@ export function openCatalogStore({db, wire, projectFiles, managedFiles, snapshot
       nextCursor:items.length>limit?JSON.stringify({scan,offset:offset+limit}):null};
   }
   read.select = (profile, items, command) => {
-    const owner = JSON.stringify([profile.userId,profile.role,profile.profileId,profile.generation,false,true]);
+    const owner = JSON.stringify([profile.userId,profile.role,profile.profileId,profile.generation,profile.appliedGeneration,false,true]);
     const scan = latest.get(owner), snapshot = complete.get(scan);
     if (!snapshot) throw new Error('SNAPSHOT_EXPIRED');
     const fetch = db.prepare('SELECT row FROM catalog WHERE owner=? AND scan=? AND area=? AND id=?');

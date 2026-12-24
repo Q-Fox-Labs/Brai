@@ -3,7 +3,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {releaseInventory,currentAuthority} from "../dist/current-authority.js";
-import {matchesJournalEvent} from "../dist/investigation-contract.js";
+import {journalEvidenceMatches,matchesJournalEvent} from "../dist/investigation-contract.js";
 
 const sha="a".repeat(40);
 const inventory={environment:"RELEASE",components:{"bug-hunt":sha,hermes:sha}};
@@ -28,4 +28,12 @@ test("event receipt must agree with installation, observation, target and commit
   assert.ok(!matchesJournalEvent(id,env,env,sha,fact.replace(env,other)));
   assert.ok(!matchesJournalEvent(id,env,env,"b".repeat(40),fact));
  }
+});
+
+test("mixed or missing service identity cannot attest the selected installation",()=>{
+ const row=unit=>({source:"ansible:read_brai_bug_hunt_diagnostics",fact:JSON.stringify({fact:{unit}})});
+ const good=row("brai-hermes-release.service"),foreign=row("brai-hermes-dev.service");
+ assert.ok(journalEvidenceMatches("brai-release","hermes",[good]));
+ for(const wrong of [foreign,row(undefined),row("brai-release-web"),{...good,fact:"bad"}])
+  assert.ok(!journalEvidenceMatches("brai-release","hermes",[good,wrong]));
 });

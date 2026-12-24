@@ -219,7 +219,7 @@ test("один запуск на связанные события с прове
  const snapshot={as_of:at,examined:candidates.length,candidates,review_sets:[{representative:"a",members:candidates}]};
  const diagnostics=Object.fromEntries(candidates.map(c=>[c.id,{component,since:c.id==="shift"?"other":at,until:at,
   observed_at:at,current_scope:{commit_sha:c.id==="stale"?"f".repeat(40):sha},
-  facts:c.id==="unmatched"?[]:[{unit:"dialogues",event_matches:{"error_code+correlation_id+commit_sha":{commit_sha:sha,count:1}}}]}]));
+  facts:c.id==="unmatched"?[]:[{unit:"brai-dev-dialogues",event_matches:{"error_code+correlation_id+commit_sha":{commit_sha:sha,count:1}}}]}]));
  const call=async(op,{case_id:id})=>{
   const c=candidates.find(row=>row.id===id);
   if(op==="get")return {case:{id,component_id:component,revision:1,review_state:"new"},investigation:{state:"pending"},
@@ -235,6 +235,9 @@ test("один запуск на связанные события с прове
    return events.map(e=>e.job.case_id==="b"?"failed":"completed");
   });
  assert.deepEqual(batches,[["a","b"],["other"]]);
+ const mixed=await runBatch(call,snapshot,{diagnostics,failed_components:[],components_without_reader:[]},
+  1,()=>assert.fail(),()=>assert.fail(),"batch",{...installed,environment:"RELEASE"},()=>assert.fail());
+ assert.equal(mixed.model_started,0);
  assert.equal(done.model_started,2);
  assert.equal(done.completed,2);
  assert.equal(done.failed,1);

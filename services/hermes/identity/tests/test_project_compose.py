@@ -450,8 +450,12 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_telegram_change_preserves_applied_application(self):
         await self.call('compose.start',manifest=MANIFEST,requestId=FIRST,webService='site')
-        self.broker.authorize.return_value={**OWNER,'generation':4,'appliedGeneration':3}
-        await apps.reconcile(self.broker)
+        after = {**OWNER,'generation':4,'appliedGeneration':3}
+        self.broker.authorize.side_effect = [OWNER, after]
+        self.assertTrue((await apps.reconcile(self.broker))['watchRunning'])
+        self.broker.authorize.side_effect = None
+        self.broker.authorize.return_value = after
+        self.assertTrue((await apps.reconcile(self.broker))['watchRunning'])
         self.assertTrue(apps.backend_authorized(OWNER['userId'],'site',OWNER['profileId'],3))
         with self.assertRaises(PermissionError):
             await apps._authorize(self.broker, 1001, OWNER, 'compose')

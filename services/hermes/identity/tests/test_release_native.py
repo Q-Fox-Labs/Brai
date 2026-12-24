@@ -42,7 +42,7 @@ class NativeReleaseTest(unittest.IsolatedAsyncioTestCase):
             'hermes_cli': module('hermes_cli'),
             'hermes_cli.backend_retirement': module('hermes_cli.backend_retirement', retirement=self.retirement),
             'cron': module('cron'),
-            'cron.scheduler': module('cron.scheduler', get_running_job_ids=lambda: []),
+            'cron.scheduler': module('cron.scheduler', get_running_job_ids=frozenset),
             'tools': module('tools'),
             'agent.subagents.background': module('agent.subagents.background', active_count=lambda: 0),
             'tools.process_registry': module('tools.process_registry', process_registry=self.registry),
@@ -429,6 +429,24 @@ subprocess.check_call([sys.executable, '-B', '-c', 'import os; assert all(k not 
             self.assertEqual((await self.release.status('op'))['state'], 'ready')
         finally:
             await self.release.resume('op')
+
+    async def test_unknown_native_values_block_both_operations(self):
+        profile = str(uuid.uuid4())
+        for target, name, bad in (
+                (sys.modules['cron.scheduler'], 'get_running_job_ids', lambda: None),
+                (sys.modules['agent.subagents.background'], 'active_count', lambda: False),
+                (self.registry, 'has_any_active', lambda: None),
+                (self.registry, 'pending_watchers', None),
+                (self.registry.completion_queue, 'empty', lambda: 'unknown')):
+            with self.subTest(reader=name), patch.object(target, name, bad), patch.dict(
+                    os.environ, {'BRAI_IDENTITY_PROFILE_ID': profile}):
+                release = NativeRelease(self.worker)
+                result = await release.begin('op')
+                self.assertEqual((result['state'], result['reason']), ('blocked','native_reader_invalid'))
+                await release.resume('op')
+                reply = await release.try_hold(str(uuid.uuid4()), str(uuid.uuid4()), profile, 'a'*64,
+                    os.getpid(), Path('/proc/self/stat').read_text().rsplit(')', 1)[1].split()[19])
+                self.assertEqual((reply['state'], reply['reason']), ('blocked','native_reader_invalid'))
 
     async def test_unknown_or_throwing_reader_never_reports_ready(self):
         self.worker.policy_ready.clear()

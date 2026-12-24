@@ -43,10 +43,17 @@ def validated(items):
     return sorted(items,key=lambda i:(i['area'],i['id']))
 
 
+def access_binding(profile):
+    fields = ('userId', 'profileId', 'role', 'generation')
+    if 'appliedGeneration' in profile:
+        fields += ('appliedGeneration',)
+    return tuple(profile.get(key) for key in fields)
+
+
 def context(profile, turn):
     if not turn or not turn.get('privateChat') or not turn.get('storageText') or not turn.get('messageId'):
         raise PermissionError('Удаление доступно по исходному сообщению владельца в личном чате.')
-    binding = tuple(profile[k] for k in ('userId','profileId','role','generation'))
+    binding = access_binding(profile)
     if binding != turn.get('storageBinding') or turn['chatId'] != str(turn['telegramId']):
         raise PermissionError('Профиль изменился.')
     return (*binding,turn['chatId'],turn.get('threadId'))

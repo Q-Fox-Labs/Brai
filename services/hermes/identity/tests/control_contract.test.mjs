@@ -80,6 +80,7 @@ test('service replies carry only permitted NATS errors', () => {
 
 test('OpenRPC inventory and references match private methods', async () => {
   assert.equal(rpc.openrpc, '1.3.2');
+  assert.deepEqual(rpc.components.schemas.ActivePrincipal.properties.appliedGeneration,{type:'integer',minimum:0});
   assert.deepEqual(rpc.methods.map(item => item.name).sort(), [
     'identity.lifecycle-claim','identity.lifecycle-renew','identity.lifecycle-complete',
     'identity.get','identity.resolve','telegram.access','telegram.access-commit','telegram.accounts','telegram.avatar-photo','telegram.link','telegram.unlink','identity.link-redeem','identity.invite-redeem','identity.profile-ready','authorize','identity.revalidate','login.send','login.send-reply',

@@ -1046,11 +1046,11 @@ export async function privateCall(runtime, method, params) {
     const fileQuery = catalogQuery(params), limit = params.limit ?? 50;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('INVALID_ARGUMENT');
     if (params.includeManaged !== undefined && params.includeManaged !== true) throw new Error('INVALID_ARGUMENT');
-    const binding = {method,...(params.includeManaged ? {includeManaged:true} : {}),owner:profile.userId,profileId:profile.profileId,role:profile.role,generation:profile.generation,fileQuery,limit};
+    const binding = {method,...(params.includeManaged ? {includeManaged:true} : {}),owner:profile.userId,profileId:profile.profileId,role:profile.role,generation:profile.generation,appliedGeneration:profile.appliedGeneration,fileQuery,limit};
     const cursor = params.cursor === undefined ? null : control.decodeCursor(binding,params.cursor);
     const result = await control.storageFiles({profile,fileQuery,cursor,limit,includeManaged:params.includeManaged === true});
     const current = await privateCall(runtime, 'authorize', {uid:params.uid});
-    if (['userId','profileId','role','generation'].some(k=>current[k] !== profile[k])) throw new Error('FORBIDDEN');
+    if (['userId','profileId','role','generation','appliedGeneration'].some(k=>current[k] !== profile[k])) throw new Error('FORBIDDEN');
     return {...result,nextCursor:result.nextCursor ? control.encodeCursor(binding,result.nextCursor) : null};
   }
   if (method === 'storage.usage') {
@@ -1059,7 +1059,7 @@ export async function privateCall(runtime, method, params) {
     if (!control.usageRead) throw new Error('SOURCE_UNAVAILABLE');
     const summary = await control.usageRead({ profile: principal });
     const current = await privateCall(runtime, 'authorize', params);
-    if (['userId', 'profileId', 'role', 'generation'].some(k => current[k] !== principal[k])) throw new Error('FORBIDDEN');
+    if (['userId', 'profileId', 'role', 'generation', 'appliedGeneration'].some(k => current[k] !== principal[k])) throw new Error('FORBIDDEN');
     return summary;
   }
   if (method === 'voice.call') return control.invokeTool(params.uid, params.name, params.args, undefined, true);

@@ -44,6 +44,25 @@ export const investigationSchemas = {
 };
 
 /** Только удостоверенная версия журнала данной установки может подтвердить событие. */
+export function journalFactsMatch(environment:string,component:string,facts:unknown[]){
+ if(!["DEV","RELEASE"].includes(environment) || !Array.isArray(facts) || !facts.length)return false;
+ const prefix=environment.toLowerCase();
+ const allowed=component==="hermes" ? ["","-identity-broker","-identity-egress","-identity-memory"]
+  .map(suffix=>`brai-hermes-${prefix}${suffix}.service`) :
+  component==="agent" && environment==="DEV"?["brai-dev-agent.service","brai-dev-codex.service"]:
+  [`brai-${prefix}-${component}`];
+ return facts.every(item=>!!item && typeof item==="object" && "unit" in item &&
+   typeof item.unit==="string" && allowed.includes(item.unit));
+}
+
+export function journalEvidenceMatches(installationId:string,component:string,evidence:{source:string;fact:string}[]){
+ const environment=installationId==="brai-release"?"RELEASE":"DEV";
+ try{
+  const rows=evidence.filter(item=>item.source==="ansible:read_brai_bug_hunt_diagnostics");
+  return journalFactsMatch(environment,component,rows.map(row=>JSON.parse(row.fact)?.fact));
+ }catch{return false;}
+}
+
 export function matchesJournalEvent(installationId:string, target:string, hint:string|undefined, sha:string, fact:string){
  // Обновление отдельного экземпляра RELEASE не меняет старые квитанции расследователя DEV.
  const environment=installationId==="brai-release"?"RELEASE":"DEV";

@@ -9,7 +9,7 @@ import {currentAuthority} from "./current-authority.js";
 import {applyCurrentCheck,approvedCurrentCheck,remainingEvidence,reviewEvidence} from "./apply-current-check.js";
 import {readPrivate} from "./config.js";
 import {canonical,limits} from "./contracts.js";
-import {currentEventSource,resultSchema,validateInvestigation} from "./investigation-contract.js";
+import {journalFactsMatch,currentEventSource,resultSchema,validateInvestigation} from "./investigation-contract.js";
 import {codexExecutor,type NativeProfile} from "./verification-models.js";
 import {diagnosticWindows,runBatch,snapshotQueue,eventCommit,type DiagnosticInput,type EventReview} from "./investigation-batch.js";
 import {investigatorOwnerBlock,nativeProcessRpc,type NativeProcessProfile} from "./verification-native.js";
@@ -212,7 +212,8 @@ async function resolve(job:{investigation_id:string;component:string|null;projec
  invoke:(operation:string,args:Record<string,unknown>)=>Promise<Record<string,unknown>>,
  onDispatch?:()=>void,eventEnvironment?:string) {
  if(diagnostics?.component!==(job.component??"unknown") || !("facts" in diagnostics) ||
-   !Array.isArray(diagnostics.facts)||!eventCommit(diagnostics)){
+   !Array.isArray(diagnostics.facts)||!eventCommit(diagnostics) ||
+   (eventEnvironment && !journalFactsMatch(eventEnvironment,diagnostics.component,diagnostics.facts))){
   return await invoke("fail",{request_id:randomUUID(),investigation_id:job.investigation_id});
  }
  return (await resolveEvents([{job,diagnostics}],native,invoke,onDispatch,eventEnvironment))[0];

@@ -17,7 +17,7 @@ _PROCESS_METADATA = ('INVOCATION_ID', 'JOURNAL_STREAM', 'SYSTEMD_EXEC_PID',
 
 def _blocked_reason(error):
     # Только фиксированные коды. В сообщении внешнего reader могут быть данные профиля.
-    codes = ('NATIVE_LIFECYCLE_FAILED', 'NATIVE_STARTUP_NOT_SETTLED', 'NATIVE_RELEASE_HOOK_REQUIRED',
+    codes = ('NATIVE_READER_INVALID', 'NATIVE_LIFECYCLE_FAILED', 'NATIVE_STARTUP_NOT_SETTLED', 'NATIVE_RELEASE_HOOK_REQUIRED',
              'NATIVE_SCHEDULER_UNSUPPORTED', 'NATIVE_QUEUE_UNAVAILABLE', 'NATIVE_TASKS_UNAVAILABLE',
              'NATIVE_BACKGROUND_UNAVAILABLE', 'NATIVE_DEFERRED_UNAVAILABLE', 'NATIVE_ADAPTER_SET_CHANGED')
     if type(error) is RuntimeError and len(error.args) == 1 and type(error.args[0]) is str and error.args[0] in codes:
@@ -316,8 +316,13 @@ class NativeRelease:
         from cron.scheduler import get_running_job_ids
         from agent.subagents.background import active_count
         from tools.process_registry import process_registry
-        if (get_running_job_ids() or active_count() or process_registry.has_any_active()
-                or process_registry.pending_watchers or not process_registry.completion_queue.empty()):
+        jobs, agents = get_running_job_ids(), active_count()
+        running, watchers = process_registry.has_any_active(), process_registry.pending_watchers
+        empty = process_registry.completion_queue.empty()
+        if (not isinstance(jobs, frozenset) or type(agents) is not int or agents < 0
+                or type(running) is not bool or not isinstance(watchers, list) or type(empty) is not bool):
+            raise RuntimeError('NATIVE_READER_INVALID')
+        if jobs or agents or running or watchers or not empty:
             return True
         # Worker поддерживает ровно один Telegram adapter; новый API listener запрещает proof.
         if len(runner.adapters) != 1 or next(iter(runner.adapters.values())) is not adapter:

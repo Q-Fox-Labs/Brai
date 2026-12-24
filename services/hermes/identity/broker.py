@@ -855,7 +855,7 @@ class Broker:
                     'accountAction': ('link' if link_answer else 'unlink') if candidate else None,
                     'storageText': params.get('storageText') if private else None,
                     'storageReply': params.get('storageReply') if private else None,
-                    'storageBinding': tuple(profile.get(k) for k in ('userId','profileId','role','generation')),
+                    'storageBinding': storage_cleanup.access_binding(profile),
                     'accountAnswer': answer if candidate else None,
                     'accountExpires': candidate['expires'] if candidate else 0,
                     'unlinkTarget': candidate['targetTelegramId'] if candidate and unlink_answer else None,
@@ -972,8 +972,15 @@ class Broker:
             return {'allowed': allowed and current == state, 'role': state['role'], 'generation': state['generation']}
         if method in project_ports.PORTS.values():
             profile = await self.authorize(peer_uid, require_generation=True)
+            def check_turn():
+                if (self.turns.get(peer_uid) is not request_turn or
+                        (request_turn is not None and request_turn.get('storageBinding') != storage_cleanup.access_binding(profile))):
+                    raise PermissionError('Project turn changed')
+            check_turn()
             try:
-                return await project_ports.dispatch(self, peer_uid, profile, method, params)
+                result = await project_ports.dispatch(self, peer_uid, profile, method, params)
+                check_turn()
+                return result
             finally:
                 if (self.project_wake is not None and method == 'projects.application'
                         and params.get('action') in project_ports.APP_CHANGES):

@@ -2,7 +2,7 @@
 // ABOUTME: Повторы одной сигнатуры разбираются последовательно внутри группы.
 import {randomUUID} from "node:crypto";
 import {limits,type Observation} from "./contracts.js";
-import {resolvedTarget,currentEventSource,requestWitnessSource,type DiagnosticResult} from "./investigation-contract.js";
+import {journalFactsMatch,resolvedTarget,currentEventSource,requestWitnessSource,type DiagnosticResult} from "./investigation-contract.js";
 import {needsTelegramProbe,telegramRevision} from "./telegram-input-probe.js";
 import {needsPlatform,platformRevision} from "./hermes-platform-probe.js";
 import {scenarioTool} from "./operator-probe.js";
@@ -288,7 +288,9 @@ export async function runBatch(call:CallTool,snapshot:Snapshot,batch:DiagnosticB
   const currentRef="hints" in detail ? detail.hints.contract_ref : undefined;
   const reportedCommit="hints" in detail ? detail.hints.reported_commit : undefined;
   if ("facts" in diagnostics) diagnostics={...diagnostics,reported_commit:reportedCommit};
-  const expected=currentRef && currentRef===card.contract_ref && component===diagnostics.component && since===diagnostics.since && until===diagnostics.until && card.error_code==="IDEMPOTENCY_CONFLICT" && card.correlation_id
+  if(installed && !known && "facts" in diagnostics &&
+     !journalFactsMatch(installed.environment,component,diagnostics.facts))return "skipped";
+  const expected=(!installed || installed.environment==="DEV") && currentRef && currentRef===card.contract_ref && component===diagnostics.component && since===diagnostics.since && until===diagnostics.until && card.error_code==="IDEMPOTENCY_CONFLICT" && card.correlation_id
    ? expectedReportRejection(diagnostics,currentRef,reportedCommit) : null;
   const previous=provisionalId(detail);
   if (previous && !known) {
