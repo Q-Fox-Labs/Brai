@@ -992,6 +992,28 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             finally:
                 native.release_event(event)
 
+    async def test_worker_restart_never_injects_a_second_telegram_photo(self):
+        for mid in ('92', '93'):
+            event = self.event(mid)
+            event._brai_chat_generation = 0
+            event._brai_identity_inputs = [{'path': event.media_urls[0], 'itemId': mid + ':0'}]
+            if mid == '93':
+                event._brai_identity_input_id = 'a' * 64
+            self.assertTrue(await native.accept_event(event, admit=False))
+        adapter = SimpleNamespace(platform='telegram', handle_message=AsyncMock())
+        modules = {'gateway.config': SimpleNamespace(Platform=str),
+                   'gateway.session': SimpleNamespace(SessionSource=SimpleNamespace),
+                   'gateway.platforms.event': SimpleNamespace(MessageEvent=SimpleNamespace,
+                       MessageType=SimpleNamespace(DOCUMENT='document'))}
+        with patch.dict(os.environ, BRAI_IDENTITY_MODE='worker'), patch.dict(sys.modules, modules):
+            for _ in range(2):
+                native.configure(self.config, self.backend)
+                await native.recover(adapter)
+            adapter.handle_message.assert_not_awaited()
+        with native.store().db() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM items WHERE artifact IS NOT NULL').fetchone()[0], 2)
+            self.assertEqual(db.execute('SELECT count(*) FROM durable_voice_items').fetchone()[0], 1)
+
     async def test_unadmitted_voice_recovers_its_mime_and_transcription_operation(self):
         # Соседний вход уже принадлежит очереди Telegram. Только обычный
         # файл 91 должен пройти через файловое восстановление после перезапуска.

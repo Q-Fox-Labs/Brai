@@ -318,7 +318,8 @@ async def accept_event(event, admit=True):
             refs.append(await asyncio.to_thread(files.ingest, source, item['itemId'], item['path'],
                 position, item.get('caption') or '', item.get('groupId') or str(event.message_id),
                 audio_mime=audio_mime(len(refs)), chat_generation=generation,
-                durable_voice=getattr(event, '_brai_durable_voice', False)))
+                durable_voice=(getattr(event, '_brai_durable_voice', False)
+                               or bool(getattr(event, '_brai_identity_input_id', None)))))
         event.metadata['_brai_artifacts'] = refs
         with files.db() as db:
             route = {'chat_type': getattr(event.source, 'chat_type', 'dm'), 'profile': getattr(event.source, 'profile', None)}
@@ -2409,6 +2410,12 @@ async def recover(adapter):
             if not pending or any(not row['artifact'] for row in rows):
                 continue
             origins = [json.loads(row['source']) for row in pending]
+            # AIDEV-NOTE: До общей отметки durable_voice_items обычные вложения
+            # личного Telegram сохраняли только поколение чата. Их восстанавливает
+            # владелец входа, иначе теряются квитанция, автор и привязка ответа.
+            if os.environ.get('BRAI_IDENTITY_MODE') == 'worker' and any(
+                    item['platform'] == 'telegram' and 'chatGeneration' in item for item in origins):
+                continue
             generation = origins[0].get('chatGeneration', 0)
             if any(item.get('chatGeneration', 0) != generation for item in origins):
                 continue

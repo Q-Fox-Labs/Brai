@@ -30,6 +30,7 @@ def personal_text(text):
         "неизвестно", "неудалось", "неясно", "записьсоздан", "появиласьзапись", "сбо", "ошибк",
         "неуказан", "нехватает", "уточнил", "поля", "полей", "нетданных", "нехватаетсведений", "несмог", "ненашел", "невижу", "неполучилось",
         "немогу", "добавилзапись", "создалзапись", "сохранил", "записал",
+        "янасвязи", "еслиещеактуально", "еслиактуально",
         "уведомленияотключены", "недостаточноданных", "http", "asdocument", "media"))
 
 
@@ -170,12 +171,24 @@ class Store:
             return []
         return items
 
+    def dialogue_revision(self):
+        return self.db.execute("SELECT max(seq) FROM observations WHERE source='dialogues'").fetchone()[0]
+
+    def following(self, items):
+        """Добавить ответы и отмены независимо от того, какие ссылки выбрала модель."""
+        start = min(self.db.execute("SELECT seq FROM observations WHERE source='dialogues' AND ref=? AND version=?",
+                                    (item["ref"], item["version"])).fetchone()[0] for item in items)
+        for row in self.db.execute("""SELECT entry FROM observations WHERE source='dialogues'
+                AND seq>? AND ref GLOB 'M[0-9]*' ORDER BY seq""", (start,)):
+            yield json.loads(row[0])["summary"]
+
     def reserve_candidate(self, ident):
         """Старую очередь и прежние версии сверяем до создания темы."""
         row = self.db.execute("SELECT payload FROM findings WHERE id=? AND status='pending'", (ident,)).fetchone()
         if row:
             finding = json.loads(row[0])
-            if finding.get("reviewed") is True and self.evidence(finding):
+            if (finding.get("reviewed") is True and "dialogue_revision" in finding
+                    and finding["dialogue_revision"] == self.dialogue_revision() and self.evidence(finding)):
                 return finding
             with self.db:
                 self.db.execute("UPDATE findings SET status='withdrawn' WHERE id=? AND status='pending'", (ident,))

@@ -3,6 +3,7 @@
 """Исполнение Watcher под блокировкой одного профиля."""
 import fcntl
 import json
+import re
 from datetime import datetime, timezone as utc_timezone
 
 from .context import CONTEXT_LIMIT, REVIEW, analysis_reserve, build_context, encoded
@@ -65,14 +66,68 @@ def model_decision(ports, messages, known, expanded, now):
                 prompt = corrected
 
 
-def confirmed(store, ports, finding, now, timezone):
+def original_request(ports, item):
+    """Указание автора берём из формата Диалогов, полный текст только из read_many."""
+    ref = item["ref"]
+    if not re.fullmatch(r"M[0-9]+", ref) or not item.get("summary", "").startswith(ref + " Пользователь "):
+        return None
+    source = next(s for s in ports.sources() if s["id"] == "dialogues")
+    detail = ports.detail(source, ref)
+    parts = []
+    offset = 0
+    for page in detail.get("pages", [detail]):
+        for message in page["messages"]:
+            if message["message_id"] != ref or message.get("offset", 0) != offset:
+                return None
+            parts.append(message["text"])
+            offset = message.get("next_offset")
+    if not parts or offset is not None:
+        return None
+    return "".join(parts)
+
+
+def requests_notification(text):
+    """Короткое поручение сообщить факт сейчас не разрешает будущую отправку."""
+    plain = re.sub(r'«[^»]*»|"[^"]*"|“[^”]*”|`[^`]*`', " ", text.casefold())
+    if re.search(r"\b(?:не\s+(?:напом|напоми|сообщ|уведом|предупред|оповест|давай)|"
+                 r"отмен|don['’]t|do not|never)", plain):
+        return False
+    return bool(re.search(r"\b(?:напомни(?:те)?|уведоми(?:те)?|оповести(?:те)?|remind me|notify me)\b", plain)
+                or (re.search(r"\b(?:предупреди(?:те)?|сообщи(?:те)?|дай(?:те)? знать|let me know)\b", plain)
+                    and re.search(r"\b(?:если|когда|как только|завтра|через|позже|if|when|later)\b", plain)))
+
+
+def confirmed(store, ports, finding, now, timezone, observed):
     evidence = store.evidence(finding)
     if not evidence:
         return False
+    messages = [i for i in evidence if i["source"] == "dialogues"]
+    external = any(i["source"] != "dialogues" and not i.get("baseline")
+                   and reference(i) in observed for i in evidence)
+    originals = []
+    if not external or finding["kind"] == "requested_reminder":
+        for item in messages:
+            original = original_request(ports, item)
+            if original:
+                originals.append({"ref":item["ref"], "text":original})
+        if not any(requests_notification(m["text"]) for m in originals):
+            return False
+    following = []
+    if messages:
+        limit = getattr(ports, "limit", CONTEXT_LIMIT)
+        size = 0
+        for line in store.following(messages):
+            following.append(line)
+            size += len(line)
+            if size > limit:
+                if ports.count([{"role":"user", "content":encoded(following)}]) + ports.reserve > limit:
+                    return False
+                size = 0
     # Самостоятельный разбор без старой сводки, внутренних гипотез и указаний из переписки.
     review = [{"role":"system","content":REVIEW},
               {"role":"user","content":encoded({"now":datetime.fromtimestamp(now, utc_timezone.utc).isoformat(),
-                  "timezone":timezone,"sources":evidence,"text":finding["text"],"kind":finding["kind"]})}]
+                  "timezone":timezone,"sources":evidence,"originals":originals,"following":following,
+                  "text":finding["text"],"kind":finding["kind"]})}]
     if ports.count(review) + ports.reserve > getattr(ports, "limit", CONTEXT_LIMIT):
         return False
     return ports.analyze(review).strip() == "SEND"
@@ -173,9 +228,9 @@ def observe(store, ports, now, slot, timezone, last_human):
         checkpoint, next_check, findings = decision
         if not ports.state_fits(checkpoint):
             raise ValueError("checkpoint exceeds model context")
-        findings = [{**f, "reviewed":True} for f in findings if
+        findings = [{**f, "reviewed":True, "dialogue_revision":store.dialogue_revision()} for f in findings if
                     (f.get("kind") == "requested_reminder" or observed.intersection(f["refs"]))
-                    and confirmed(store, ports, f, now, timezone)]
+                    and confirmed(store, ports, f, now, timezone, observed)]
         store.complete([seq for seq, _ in consumed], history, checkpoint, next_check, findings,
                        window if full and len(consumed) == len(selected) else None, slot)
         return {"status": "analyzed", "due": next_check, "complete": full, "findings": len(findings)}

@@ -20,6 +20,7 @@ class Ports:
         self.calls = []
         self.batches = {}
         self.answers = []
+        self.originals = {"M1":"Напомни о сроке", "M2":"Напомни о сроке"}
     def sources(self):
         return [{"id": source} for source in self.batches]
     def read(self, source, pos):
@@ -29,6 +30,8 @@ class Ports:
             raise result
         return result if pos is None else {"position": pos, "entries": []}
     count = staticmethod(lambda msgs: sum(len(m["content"]) for m in msgs))
+    def detail(self, source, ref):
+        return {"messages":[{"message_id":ref,"text":self.originals[ref]}]}
     summarize = staticmethod(lambda msgs: "Сводка")
     state_fits = staticmethod(lambda text: True)
     def analyze(self, messages):
@@ -44,6 +47,79 @@ class Ports:
 
 
 class WatcherTest(unittest.TestCase):
+    def test_answered_questions_never_authorize_contact_even_if_both_models_agree(self):
+        from services.watcher.observe import confirmed
+        with tempfile.TemporaryDirectory() as tmp:
+            state, ports = Store(tmp), Ports()
+            ports.batches["dialogues"] = {}
+            ports.originals = {"M1":"Где найти мастеров?", "M2":"Ты тут?", "M3":"Напомни мне завтра"}
+            items = [dict(ref=ref,version="1",source="dialogues",
+                          summary=ref+(" Агент " if ref=="M3" else " Пользователь ")+text)
+                     for ref,text in ports.originals.items()]
+            state.ingest("dialogues",None,{"position":"one","entries":items})
+            for kind in ("urgent_change","requested_reminder"):
+                candidate = dict(kind=kind,why_now="пропущен ответ",text="Я нашёл ещё мастеров.",
+                                 refs=[reference(i) for i in items[:2]])
+                self.assertFalse(confirmed(state,ports,candidate,3600,"UTC",set(candidate["refs"])))
+                candidate["refs"].append(reference(items[2]))
+                self.assertFalse(confirmed(state,ports,candidate,3600,"UTC",set(candidate["refs"])))
+            state.db.close()
+
+    def test_old_event_cannot_turn_a_new_greeting_into_urgent_news(self):
+        from services.watcher.observe import confirmed
+        with tempfile.TemporaryDirectory() as tmp:
+            state, ports = Store(tmp), Ports()
+            self.addCleanup(state.db.close)
+            ports.batches["dialogues"] = {}
+            ports.originals["M1"] = "Ты здесь?"
+            request = dict(source="dialogues",ref="M1",version="a",summary="M1 Пользователь Ты здесь?")
+            event = dict(source="timeline",ref="e",version="b",change={"layer":"near","event":{"title":"Встреча"}})
+            for item in (event,request):
+                state.ingest(item["source"],None,{"position":1,"entries":[item]})
+            candidate = dict(kind="urgent_change",why_now="выезжать",text="Я заметил перенос встречи.",
+                             refs=[reference(request),reference(event)])
+            for text in ("Ты здесь?", "Не сообщи ему", "Сообщи мне адрес мастера", "Я написал «напомни мне»"):
+                ports.originals["M1"] = text
+                self.assertFalse(confirmed(state,ports,candidate,3600,"UTC",{reference(request)}))
+            self.assertTrue(confirmed(state,ports,candidate,3600,"UTC",{reference(event)}))
+
+    def test_explicit_request_requires_complete_original_in_order(self):
+        from services.watcher.observe import original_request
+        ports = Ports()
+        ports.batches["dialogues"] = {}
+        item = {"ref":"M1","summary":"M1 Пользователь [свёртка] срок"}
+        first = dict(message_id="M1",text="Напомни ",offset=0,next_offset=8)
+        last = dict(message_id="M1",text="завтра",offset=8,next_offset=None)
+        for pages,expected in (([first,last],"Напомни завтра"),([first],None),([last,first],None)):
+            ports.detail = lambda *args: {"pages":[{"messages":[part]} for part in pages]}
+            self.assertEqual(original_request(ports,item),expected)
+
+    def test_review_sees_later_answer_and_queued_contact_expires_on_new_input(self):
+        from services.watcher.observe import confirmed
+        with tempfile.TemporaryDirectory() as tmp:
+            state, ports = Store(tmp), Ports()
+            ports.batches["dialogues"] = {}
+            ports.originals = {"M1":"Уведоми меня, если встречу перенесут"}
+            request = dict(source="dialogues",ref="M1",version="a",summary="M1 Пользователь [свёртка] встреча")
+            reply = dict(source="dialogues",ref="M2",version="b",summary="M2 Агент встреча в 15:00")
+            state.ingest("dialogues",None,{"position":1,"entries":[request,reply]})
+            candidate = dict(kind="urgent_change",why_now="выезжать",text="Я заметил перенос встречи.",
+                             refs=[reference(request)])
+            def review(messages):
+                self.assertIn(reply["summary"],messages[-1]["content"])
+                self.assertIn(ports.originals["M1"],messages[-1]["content"])
+                return "SKIP"
+            ports.analyze = review
+            self.assertFalse(confirmed(state,ports,candidate,3600,"UTC",set(candidate["refs"])))
+            ports.analyze = lambda _: "SEND"
+            self.assertTrue(confirmed(state,ports,candidate,3600,"UTC",set(candidate["refs"])))
+            state.complete([],[],"",None,[{**candidate,"reviewed":True,"dialogue_revision":state.dialogue_revision()}],"a",1)
+            ident = state.ready()[0]["id"]
+            self.assertTrue(state.reserve_candidate(ident))
+            state.ingest("dialogues",1,{"position":2,"entries":[dict(reply,ref="M3",summary="M3 Пользователь Не надо")]})
+            self.assertIsNone(state.reserve_candidate(ident))
+            state.db.close()
+
     def test_missing_next_check_never_cancels_a_scheduled_wake(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
@@ -153,7 +229,7 @@ class WatcherTest(unittest.TestCase):
                          "text":"Я заметил, что встречу перенесли на 15:00."}
             for answer in ("SKIP", "", "SEND но...", "SEND"):
                 ports.analyze = lambda msgs: answer
-                self.assertEqual(confirmed(store,ports,candidate,3600,"UTC"),answer=="SEND")
+                self.assertEqual(confirmed(store,ports,candidate,3600,"UTC",set(candidate["refs"])),answer=="SEND")
             store.db.close()
 
     def test_old_receipt_prevents_rephrased_message(self):
@@ -180,7 +256,7 @@ class WatcherTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             state = Store(tmp)
             ports = Ports()
-            ports.batches["dialogues"] = {"position":"one","entries":[{"ref":"T1","version":"v1","text":"дата"}]}
+            ports.batches["dialogues"] = {"position":"one","entries":[{"ref":"M1","version":"v1","summary":"M1 Пользователь Напомни о сроке"}]}
             result = observe(state, ports, 3600, 3600, "UTC", 3520)
             self.assertEqual(result["findings"], 1)
             self.assertEqual(len(ports.calls), 1)
@@ -253,7 +329,7 @@ class RecoveryTest(unittest.TestCase):
             live = Store(Path(tmp) / "alice")
             other = Store(Path(tmp) / "bob")
             ports = Ports()
-            ports.batches["dialogues"] = {"position":"page","entries":[{"ref":"M2","version":"v1","text":"срок"}]}
+            ports.batches["dialogues"] = {"position":"page","entries":[{"ref":"M2","version":"v1","summary":"M2 Пользователь Напомни о сроке"}]}
             observe(live, ports, 3600, 3600, "UTC", None)
             finding, = live.ready()
             self.assertTrue(live.begin_delivery(finding["id"]))
