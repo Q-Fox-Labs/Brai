@@ -89,12 +89,16 @@ class CheckpointIntegrationTests(unittest.TestCase):
         source_class.decorator_list = []
         source_class.body = [node for node in source_class.body if isinstance(node, ast.FunctionDef)
                              and node.name in ('_body', '_archive', 'on_pre_compress')]
-        scope = {'Path':Path, 'digest':stable_id, 'scrub':lambda value:value, 'dialogue':lambda rows:rows,
-                 'internal_dialogue':lambda rows:False, 'MemOSError':self.modules['client'].MemOSError}
+        helpers = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                   and node.name in ('dialogue', 'text_content')]
+        scope = {'hashlib':hashlib, 'Path':Path, 'digest':stable_id, 'scrub':lambda value:value,
+                 'resume_text':self.modules['client'].resume_text,
+                 'internal_dialogue':self.modules['client'].internal_dialogue,
+                 'MemOSError':self.modules['client'].MemOSError}
         provider_module = types.ModuleType(package.__name__ + '.provider')
         provider_module.scrub = scope['scrub']
         sys.modules[provider_module.__name__] = provider_module
-        exec(compile(ast.fix_missing_locations(ast.Module(body=[source_class], type_ignores=[])), '<provider>', 'exec'), scope)
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[*helpers, source_class], type_ignores=[])), '<provider>', 'exec'), scope)
         self.provider = provider = scope['MemOSProvider']()
         provider.home, provider.config, provider.context = self.home, self.config, {'platform':'telegram'}
         provider.session_id, provider.primary, provider._lock = 'session', True, threading.RLock()
@@ -115,6 +119,30 @@ class CheckpointIntegrationTests(unittest.TestCase):
 
     def save_config(self):
         (self.home / 'memos-rest.json').write_text(json.dumps(self.config))
+
+    def test_resume_attempts_do_not_multiply_checkpoint_or_become_user_facts(self):
+        note = ('[System note: The previous turn was interrupted by a gateway interruption; '
+                'the gateway is now back online. Any restart/shutdown command in the history '
+                'has already run — do NOT re-execute or verify it. '
+                'Review the conversation history and CONTINUE the interrupted task to completion.]')
+        retry = [{'role':'user', 'content':note}]
+        self.provider.on_pre_compress(retry * 2498, require_checkpoint=True)
+        self.assertEqual(self.add_count, 0)
+        real = {'role':'user', 'content':'Please continue.'}
+        rows = [real, *retry * 2498, {'role':'user', 'content':note + '\n\nPlease continue.', 'platform_message_id':'74'}]
+        self.provider.on_pre_compress(rows, require_checkpoint=True)
+        self.assertEqual(self.add_count, 1)
+        info = next(iter(self.rows.values()))['metadata']['info']
+        self.assertEqual(info['hermes_messages'], [real, real])
+        self.assertEqual(len(info['hermes_checkpoint']['authors']), 2)
+        self.provider.on_pre_compress([real, real], require_checkpoint=True)
+        self.assertEqual(self.add_count, 1)
+
+        result = {'role':'assistant','content':'Here is the finished report.', 'finish_reason':'error'}
+        self.provider.on_pre_compress([real, retry[0], result,
+                                       dict(retry[0], platform_message_id='73')], require_checkpoint=True)
+        saved = list(self.rows.values())[-1]['metadata']['info']
+        self.assertEqual(saved['hermes_messages'], [real, {'role':'assistant','content':result['content']}, retry[0]])
 
     def test_provider_checkpoint_roundtrip_and_legacy_do_not_extract_facts(self):
         self.provider.routing.router.extract = lambda *args: self.fail('Checkpoint must not extract facts')

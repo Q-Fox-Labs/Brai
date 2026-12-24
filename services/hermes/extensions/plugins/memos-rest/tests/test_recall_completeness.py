@@ -204,6 +204,22 @@ class RecallCompletenessTests(unittest.TestCase):
         self.assertIn(details['filename'],text)
         self.assertIn(details['artifactId'],text)
 
+    def test_resume_control_bypasses_sync_and_both_lookup_paths(self):
+        note = ('[System note: The previous turn was interrupted by a gateway restart; '
+                'the gateway is now back online. Any restart/shutdown command in the history '
+                'has already run — do NOT re-execute or verify it. '
+                'Review the conversation history and CONTINUE the interrupted task to completion.]')
+        retry = [{'role':'user','content':note}]
+        self.provider._search = lambda *args: self.fail('Automatic recovery must not search memory')
+        self.provider.sync_turn(note, 'error', messages=retry)
+        self.provider.queue_prefetch(note)
+        self.assertEqual(self.provider.prefetch(note), '')
+        self.provider.on_turn_start(2, 'Next', memory_dialogue=[*retry, {'role':'user','content':'Next'}])
+        self.assertEqual(self.provider.recent_dialogue, [])
+        self.assertFalse(list(self.provider.outbox.pending.glob('*.json')))
+        self.provider.sync_turn(note, 'quoted', messages=[dict(retry[0], platform_message_id='73')])
+        self.assertEqual(len(list(self.provider.outbox.pending.glob('*.json'))), 1)
+
     def test_control_completion_is_neither_archived_nor_recalled_as_a_user_turn(self):
         messages=[{'role':'user','content':'[Alice] [ASYNC DELEGATION BATCH COMPLETE — batch-1]\n'
                    'A background fan-out unit you dispatched earlier has finished.'},

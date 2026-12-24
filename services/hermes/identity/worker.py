@@ -334,17 +334,37 @@ class Worker:
                 return prompt
             runner._get_system_prompt_for_channel = assignment_prompt
 
-        async def remember(source, session_key):
-            if session_key and self.route_allowed(source, recovery=True):
-                from .scope import input_delivery
-                input_id = input_delivery.get()
-                if self.delivery_journal is not None and input_id is not None:
-                    generation = self.chat_states.get(self._chat_route(source), {}).get('generation', 0)
-                    self.delivery_journal.save_continuation(session_key, input_id, generation)
-                await runner.async_session_store.mark_resume_pending(session_key, 'brai_technical_failure')
-                logging.getLogger(__name__).info(
-                    'HERMES_FAILED_TURN_RECOVERY_MARKED session=%s binding=%s',
-                    session_key, input_id is not None and self.delivery_journal is not None)
+        async def remember(source, session_key, result):
+            if not session_key or not self.route_allowed(source, recovery=True):
+                return
+            from .scope import input_delivery, continuation_turn
+            from .delivery_journal import delivery_id
+            input_id = input_delivery.get()
+            terminal = result.get('failure_retryable') is False
+            if self.delivery_journal is not None and input_id is not None:
+                generation = self.chat_states.get(self._chat_route(source), {}).get('generation', 0)
+                # AIDEV-NOTE: Сравниваем результат одной попытки для того же входа.
+                # Не пишем содержание ошибки в журнал и не считаем подсказку прогрессом.
+                tools = [str(m.get('content')) for m in result.get('messages') or ()
+                         if isinstance(m, dict) and m.get('role') == 'tool']
+                cause = result.get('failure_reason') or result.get('brai_failure_kind')
+                if not cause:
+                    cause = 'partial' if result.get('partial') else 'unclassified'
+                failure = delivery_id([str(cause), str(result.get('brai_delivered_partial') or ''),
+                                       list(dict.fromkeys(tools))])
+                state = self.delivery_journal.save_continuation(session_key, input_id, generation,
+                    failure=failure, automatic=continuation_turn.get(), terminal=terminal)
+                if state == 'superseded':
+                    return
+                terminal = state == 'stopped'
+            if terminal:
+                await runner.async_session_store.clear_resume_pending(session_key)
+                logging.getLogger(__name__).info('HERMES_FAILED_TURN_RECOVERY_STOPPED')
+                return
+            await runner.async_session_store.mark_resume_pending(session_key, 'brai_technical_failure')
+            logging.getLogger(__name__).info(
+                'HERMES_FAILED_TURN_RECOVERY_MARKED session=%s binding=%s',
+                session_key, input_id is not None and self.delivery_journal is not None)
 
         async def shape(result, source, history, entry, session_key, *args, **kwargs):
             from .scope import operator_assignment
@@ -369,13 +389,13 @@ class Worker:
                 return value
             guardrail = result.get('guardrail') if isinstance(result, dict) else None
             review_unavailable = isinstance(guardrail, dict) and guardrail.get('code') == 'brai_review_unavailable'
-            if (isinstance(result, dict) and not result.get('interrupted')
+            if (isinstance(result, dict) and not result.get('interrupted') and not review_unavailable
                     and (result.get('failed') or (result.get('partial') and result.get('error')))):
-                await remember(source, session_key)
+                await remember(source, session_key, result)
             value = await original(result, source, history, entry, session_key, *args, **kwargs)
             if review_unavailable and not result.get('interrupted'):
                 # Native regards a controlled guardrail halt as complete; restore the marker afterwards.
-                await remember(source, session_key)
+                await remember(source, session_key, result)
             return value
 
         runner._hmwa_shape_agent_response = shape
@@ -386,7 +406,7 @@ class Worker:
                 if operator_assignment.get() is not None:
                     return None
                 value = await original_error(error, event, source, entry, session_key, prepared)
-                await remember(source, session_key)
+                await remember(source, session_key, {'failure_reason':type(error).__name__, 'error':str(error)})
                 return None if continuation_turn.get() else value
             runner._hmwa_agent_error_reply = error_reply
         original_deliver = getattr(runner, '_hmwa_deliver_turn_response', None)

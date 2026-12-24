@@ -76,7 +76,7 @@ class DeliveryJournal:
         with self.open() as db:
             return db.execute('SELECT rowid,id,digest FROM input_deliveries ORDER BY rowid DESC LIMIT 1').fetchone()
 
-    def save_continuation(self, session_key, input_id, chat_generation):
+    def save_continuation(self, session_key, input_id, chat_generation, *, failure=None, automatic=False, terminal=False):
         """Связать незавершённую сессию с исходным durable input и поколением чата."""
         self.identity(input_id, input_id)
         if not isinstance(session_key, str) or not session_key or type(chat_generation) is not int or chat_generation < 0:
@@ -86,10 +86,22 @@ class DeliveryJournal:
             if db.execute('SELECT 1 FROM input_deliveries WHERE id=?', (input_id,)).fetchone() is None:
                 raise ValueError('CONTINUATION_INPUT_UNKNOWN')
             ident = delivery_id(['continuation', session_key])
-            old = db.execute('SELECT action FROM output_deliveries WHERE id=?', (ident,)).fetchone()
+            old = db.execute('SELECT action,payload FROM output_deliveries WHERE id=?', (ident,)).fetchone()
             if old is not None and old[0] != 'continuation':
                 raise ValueError('CONTINUATION_BINDING_CONFLICT')
-            payload = canonical({'session_key': session_key, 'input_id': input_id, 'chat_generation': chat_generation})
+            saved = json.loads(old[1]) if old else {}
+            same = saved.get('input_id') == input_id and saved.get('chat_generation') == chat_generation
+            if (automatic or terminal) and old and not same:
+                return 'superseded'
+            if same and (saved.get('ready_response') or saved.get('ready_output')):
+                return 'prepared'
+            if terminal or (automatic and failure and same and saved.get('failure') == failure):
+                db.execute("DELETE FROM output_deliveries WHERE id=? AND action='continuation'", (ident,))
+                return 'stopped'
+            data = saved if same else {'session_key': session_key, 'input_id': input_id, 'chat_generation': chat_generation}
+            if failure:
+                data['failure'] = failure
+            payload = canonical(data)
             db.execute("""INSERT INTO output_deliveries(id,action,payload,phase) VALUES(?,'continuation',?,'continuation')
                        ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,phase='continuation'""", (ident, payload))
 

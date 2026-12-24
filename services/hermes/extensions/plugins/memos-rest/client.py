@@ -99,6 +99,20 @@ def document_references(text):
     return list(dict.fromkeys([*paths, *('artifact:' + value.lower() for value in identifiers)]))
 
 
+_RESUME = re.compile(
+    r"^\[System note: The previous turn was interrupted by a gateway "
+    r"(?:restart|shutdown|interruption); the gateway is now back online\. "
+    r"Any restart/shutdown command in the history has already run — do NOT re-execute or verify it\. "
+    r"(?:Review the conversation history and CONTINUE|No user is present on this non-interactive platform"
+    r"|Address the user's NEW message).*?\](?:\n\n|\Z)", re.DOTALL)
+
+
+def resume_text(text):
+    """Отделить служебную оболочку Hermes от нового сообщения, если оно есть."""
+    match = _RESUME.match(text)
+    return text[match.end():] if match else text
+
+
 def internal_dialogue(messages):
     """Распознать протокол фонового результата Hermes, а не слова о делегировании."""
     users = [m.get('content', '') for m in messages or [] if m.get('role') == 'user']

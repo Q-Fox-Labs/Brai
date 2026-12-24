@@ -20,7 +20,7 @@ from agent.memory_provider import MemoryProvider, RecallStatus, is_trivial_promp
 from hermes_constants import get_hermes_home
 from utils import atomic_json_write, read_json_or_empty
 
-from .client import Client, MemOSError, public_memory, internal_dialogue, recall_budget
+from .client import Client, MemOSError, public_memory, internal_dialogue, recall_budget, resume_text
 from .outbox import Outbox
 from .schemas import TOOLS, ROUTED_TOOLS
 
@@ -72,16 +72,32 @@ def document_metadata(reference):
         raise MemOSError('Document metadata lookup failed') from None
 
 
-def dialogue(messages):
+def dialogue(messages, *, checkpoint=False):
     rows = []
+    recovering = False
     for message in messages or []:
         if not isinstance(message, dict) or message.get("_compressed_summary"):
             continue
-        if message.get("role") not in ("user", "assistant"):
+        role = message.get("role")
+        if role not in ("user", "assistant"):
+            recovering = False
             continue
         text = text_content(message.get("content"))
+        if checkpoint and role == 'user':
+            clean = resume_text(text)
+            if not clean and message.get('platform_message_id') is not None:
+                clean = text
+            recovering = bool(text) and not clean
+            text = clean
+        elif recovering:
+            # AIDEV-NOTE: Восстановление может закончиться полезным ответом.
+            # Убираем лишь известную заглушку предыдущей версии.
+            recovering = False
+            if (hashlib.sha256(text.encode()).hexdigest() ==
+                    '4ec513b5c4bc1a22388a0210116b7d0b2bf67a9e858c64af8f9dc48debca949f'):
+                continue
         if text:
-            row = {"role": message["role"], "content": text}
+            row = {"role": role, "content": text}
             if message.get("name"):
                 row["name"] = str(message["name"])
             rows.append(row)
@@ -93,10 +109,10 @@ def turns(messages):
     for index, message in enumerate(messages or []):
         if message.get("role") == "user" and not message.get("_compressed_summary"):
             if start is not None:
-                yield index, dialogue(messages[start:index])
+                yield index, messages[start:index]
             start = index
     if start is not None:
-        yield len(messages), dialogue(messages[start:])
+        yield len(messages), messages[start:]
 
 
 def gateway_origin(text):
@@ -393,7 +409,7 @@ class MemOSProvider(MemoryProvider):
             # user message. Его транспортная обёртка может отличаться от query.
             if history and isinstance(history[-1], dict) and history[-1].get('role') == 'user':
                 history = history[:-1]
-            for row in reversed(history):
+            for row in reversed(dialogue(history, checkpoint=True)):
                 if not isinstance(row, dict) or row.get('role') not in ('user', 'assistant'):
                     continue
                 content = text_content(row.get('content'))
@@ -449,10 +465,26 @@ class MemOSProvider(MemoryProvider):
             return
         with self._lock:
             sid = session_id or self.session_id
-            user_content = scrub(text_content(user_content))
+            original = scrub(text_content(user_content))
+            user_content = resume_text(original)
             author = dict(turn_author or self.author)
             self._counter += 1
-            pairs = list(turns(messages)) if messages else []
+            pairs = []
+            for ordinal, batch in turns(messages):
+                first = batch[0]
+                rows = dialogue(batch)
+                if not rows or rows[0]['role'] != 'user':
+                    continue
+                clean = resume_text(rows[0]['content'])
+                if clean:
+                    rows[0]['content'] = clean
+                elif first.get('platform_message_id') is None:
+                    continue
+                elif rows[0]['content'] == original:
+                    user_content = original
+                pairs.append((ordinal, rows))
+            if original and not user_content:
+                return
             anchors = [i for i, (_, rows) in enumerate(pairs) if rows and same_user_text(rows[0]['content'], user_content)]
             resolved_pairs = {}
             if self.context.get('platform') == 'telegram':
@@ -507,7 +539,7 @@ class MemOSProvider(MemoryProvider):
             if require_checkpoint:
                 raise MemOSError("MemOS checkpoints require a primary agent context")
             return ""
-        rows = dialogue(messages)
+        rows = dialogue(messages, checkpoint=True)
         if not rows:
             return "MemOS: no direct dialogue evidence to checkpoint."
         with self._lock:
@@ -594,7 +626,8 @@ class MemOSProvider(MemoryProvider):
     def _prefetch_with_budget(self, query, *, session_id=""):
         with self._lock:
             self._recall = None
-        if is_trivial_prompt(query) or len(query.strip()) < 3:
+        query = resume_text(query)
+        if not query or is_trivial_prompt(query) or len(query.strip()) < 3:
             return ""
         sid = session_id or self.session_id
         key = self._recall_key(sid, query)
@@ -675,7 +708,8 @@ class MemOSProvider(MemoryProvider):
         return render(blocks)
 
     def queue_prefetch(self, query, *, session_id=""):
-        if is_trivial_prompt(query):
+        query = resume_text(query)
+        if not query or is_trivial_prompt(query):
             return
         sid = session_id or self.session_id
         with self._lock:

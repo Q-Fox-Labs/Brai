@@ -620,6 +620,54 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('HERMES_FAILED_TURN_RECOVERY_MARKED session=session binding=True', '\n'.join(records.output))
                 self.assertIn('HERMES_FAILED_TURN_RECOVERY_STARTED session=session', '\n'.join(records.output))
 
+    async def test_terminal_provider_rejection_stops_recovery_even_after_restart(self):
+        from identity.scope import input_delivery
+        async def clear(key):
+            self.entry.resume_pending = False
+        self.runner.async_session_store.clear_resume_pending = clear
+        token = input_delivery.set(IDENT)
+        try:
+            failure = {'failed': True, 'error': 'provider refused', 'failure_retryable': False}
+            await self.runner._hmwa_shape_agent_response(failure, self.source, [], self.entry, 'session')
+            self.assertFalse(self.entry.resume_pending)
+            await self.runner._hmwa_shape_agent_response(dict(failure, failure_retryable=True),
+                                                         self.source, [], self.entry, 'session')
+            self.assertTrue(self.entry.resume_pending)
+            await self.runner._hmwa_shape_agent_response(failure, self.source, [], self.entry, 'session')
+            self.assertFalse(self.entry.resume_pending)
+            self.worker.delivery_journal = DeliveryJournal(Path(self.tmp.name) / 'delivery.sqlite3', 'owner')
+            self.assertIsNone(self.worker.delivery_journal.continuation('session'))
+            self.entry.resume_pending = True
+            with patch('identity.native_policy.principal', return_value={'role':'user'}):
+                await self.worker._retry_failed_sessions()
+                await self.worker._retry_failed_sessions()
+            self.assertEqual(self.tasks, [])
+        finally:
+            input_delivery.reset(token)
+
+    async def test_identical_partial_retry_survives_restart_without_rearming_itself(self):
+        from identity.scope import input_delivery, continuation_turn
+        self.runner.async_session_store.clear_resume_pending = AsyncMock()
+        token = input_delivery.set(IDENT)
+        resume = continuation_turn.set(False)
+        try:
+            failure = {'partial':True, 'error':'continuation exhausted'}
+            await self.runner._hmwa_shape_agent_response(failure, self.source, [], self.entry, 'session')
+            continuation_turn.set(True)
+            progress = dict(failure, messages=[{'role':'tool','content':'completed'}])
+            await self.runner._hmwa_shape_agent_response(progress, self.source, [], self.entry, 'session')
+            self.runner.async_session_store.clear_resume_pending.assert_not_awaited()
+            self.worker.delivery_journal = DeliveryJournal(Path(self.tmp.name) / 'delivery.sqlite3', 'owner')
+            self.worker.delivery_journal.save_continuation('session', IDENT, 3)
+            progress['messages'] *= 2
+            progress.update(error='new request ID', final_response='retry in 3 minutes')
+            await self.runner._hmwa_shape_agent_response(progress, self.source, [], self.entry, 'session')
+            self.runner.async_session_store.clear_resume_pending.assert_awaited_once_with('session')
+            self.assertIsNone(self.worker.delivery_journal.continuation('session'))
+        finally:
+            continuation_turn.reset(resume)
+            input_delivery.reset(token)
+
     async def test_pause_or_changed_chat_generation_prevents_automatic_resume(self):
         self.worker.delivery_journal.save_continuation('session', IDENT, 3)
         self.entry.resume_pending, self.entry.resume_reason = True, 'brai_technical_failure'
