@@ -59,6 +59,11 @@ async function publishPlan(invoke:(name:string,input:Record<string,unknown>)=>Pr
 async function main() {
  const [, , action, configPath] = process.argv;
  const config = readPrivate(configPath);
+ const readAuthority=()=>{
+  const authority=currentAuthority(configPath,process.argv[4]);
+  if(!authority)throw Error("MISSING_ACCEPTED_INSTALLATION");
+  return authority;
+ };
  const url = new URL(config.mcp_url);
  const native = config.native;
  const sourceRef = native?.sourceRef;
@@ -86,8 +91,7 @@ async function main() {
   const checkProvider=async()=>await investigatorOwnerBlock(native) ?? await (catalogCheck??=probeCatalog(native));
   if (action==="apply-current-check") {
    if(config.installation_queue!==true) throw new Error("INVESTIGATOR_INSTALLATION_QUEUE_REQUIRED");
-   const authority=currentAuthority();
-   if(!authority)throw Error("CURRENT_CHECK_NOT_APPROVED");
+   const authority=readAuthority();
    const requested=authority.checks.find(check=>check.check_id===input.check_id);
    if(!requested)throw Error("CURRENT_CHECK_NOT_APPROVED");
    const snapshot=await snapshotQueue(call,new Date(),requested.covered.map(item=>item.id),authority.installation,authority.checks);
@@ -110,27 +114,26 @@ async function main() {
    return;
   }
   if(action==="replay"){
-   const authority=config.installation_queue===true?currentAuthority():null;
+   const authority=config.installation_queue===true?readAuthority():null;
    if(!authority)throw Error("MISSING_ACCEPTED_INSTALLATION");
    console.log(JSON.stringify(await replaySelected(call,input,authority.installation,authority.checks)));
    return;
   }
   if(action==="refresh-plan"){
-   const authority=config.installation_queue===true?currentAuthority():null;
+   const authority=config.installation_queue===true?readAuthority():null;
    if(!authority || Object.keys(input).length)throw Error("FULL_REVIEW_PLAN_REQUIRED");
    const snapshot=await snapshotQueue(call,new Date(),undefined,authority.installation,authority.checks);
    console.log(JSON.stringify(await publishPlan(invoke,snapshot)));
    return;
   }
   if (action==="plan") {
-   const authority=config.installation_queue===true?currentAuthority():null;
+   const authority=config.installation_queue===true?readAuthority():null;
    const snapshot=await snapshotQueue(call,new Date(),input.case_ids,authority?.installation,authority?.checks);
    console.log(JSON.stringify({snapshot:{...snapshot,...(input.case_ids?{partial:true}:{})},windows:diagnosticWindows(snapshot)}));
    return;
   }
   if (action==="batch") {
-   const authority=config.installation_queue===true?currentAuthority():null;
-   if(config.installation_queue===true&&!authority)throw Error("MISSING_ACCEPTED_INSTALLATION");
+   const authority=config.installation_queue===true?readAuthority():null;
    const planned=new Set<string>((input.snapshot.review_sets??[]).flatMap((set:{members:{id:string}[]})=>set.members.map(member=>member.id)));
    if(authority && !input.snapshot.partial)await publishPlan(invoke,input.snapshot);
    const proofs=authority?reviewEvidence(input.snapshot.review_sets??[],authority.installation,authority.checks):null;
@@ -166,7 +169,7 @@ async function main() {
     }
     try {
      return String((await resolve(job,facts,isolated,invoke,
-      onDispatch,config.installation_queue===true)).state);
+      onDispatch,authority?.installation.environment)).state);
     } finally {
      await rm(isolated.stateRoot,{recursive:true,force:true});
     }
@@ -178,7 +181,7 @@ async function main() {
       request_id:randomUUID(),investigation_id:job.investigation_id})).state)));
     }
     try{
-     const results=await resolveEvents(events,isolated,invoke,onDispatch,true);
+     const results=await resolveEvents(events,isolated,invoke,onDispatch,authority?.installation.environment);
      return results.map(result=>String(result.state));
     }finally{await rm(isolated.stateRoot,{recursive:true,force:true});}
    });
@@ -199,7 +202,7 @@ async function main() {
   if (job?.state!=="running" || job.replayed!==false) throw new Error("INVESTIGATION_INPUT_INVALID");
   const result=action==="fail"
    ? await invoke("fail",{request_id:randomUUID(),investigation_id:job.investigation_id})
-   : action==="resolve" ? await resolve(job,input.diagnostics,native,invoke,undefined,config.installation_queue===true) : null;
+   : action==="resolve" ? await resolve(job,input.diagnostics,native,invoke,undefined,config.installation_queue===true?readAuthority().installation.environment:undefined) : null;
   if (!result) throw new Error("INVESTIGATION_INPUT_INVALID");
   console.log(JSON.stringify(result));
  } finally {await client.close();}
@@ -207,12 +210,12 @@ async function main() {
 
 async function resolve(job:{investigation_id:string;component:string|null;projection:unknown},diagnostics:DiagnosticInput,native:NativeProcessProfile,
  invoke:(operation:string,args:Record<string,unknown>)=>Promise<Record<string,unknown>>,
- onDispatch?:()=>void,recordDispatch=false) {
+ onDispatch?:()=>void,eventEnvironment?:string) {
  if(diagnostics?.component!==(job.component??"unknown") || !("facts" in diagnostics) ||
    !Array.isArray(diagnostics.facts)||!eventCommit(diagnostics)){
   return await invoke("fail",{request_id:randomUUID(),investigation_id:job.investigation_id});
  }
- return (await resolveEvents([{job,diagnostics}],native,invoke,onDispatch,recordDispatch))[0];
+ return (await resolveEvents([{job,diagnostics}],native,invoke,onDispatch,eventEnvironment))[0];
 }
 
 type ReadEvent={job:Pick<EventReview["job"],"investigation_id"|"component"|"projection">;diagnostics:EventReview["diagnostics"]};
@@ -220,7 +223,7 @@ type ReadEvent={job:Pick<EventReview["job"],"investigation_id"|"component"|"proj
 /** Одна сессия на набор связанных операций. В каждый ответ входят только собственные свидетельства. */
 async function resolveEvents(events:ReadEvent[],native:NativeProcessProfile,
  invoke:(operation:string,args:Record<string,unknown>)=>Promise<Record<string,unknown>>,
- onDispatch?:()=>void,recordDispatch=false) {
+ onDispatch?:()=>void,eventEnvironment?:string) {
  const job=events[0].job;
  let totalTokens:number|undefined;
  const finish=(index:number,operation:string,result?:unknown)=>invoke(operation,{
@@ -249,7 +252,7 @@ async function resolveEvents(events:ReadEvent[],native:NativeProcessProfile,
   const response = await executor.startStep({id:job.investigation_id,scope:{investigation_id:job.investigation_id,owner_id:"",installation_id:""},phase:"investigator",executor:"codex_app_server",config_hash:sourceRef,model:resolveSol(ready.models,ready.catalog_revision),deadline_at:null,input:modelInput,input_hash:sha(canonical(modelInput))},async checkpoint=>{
    // AIDEV-NOTE: Thread setup has no model call. This field is saved immediately before turn/start.
    if (checkpoint.state==="dispatching" && Object.hasOwn(checkpoint.native,"call_deadline_at") && !dispatching) {
-    if(recordDispatch)for(const [i] of events.entries())await finish(i,"dispatch");
+    if(eventEnvironment)for(const [i] of events.entries())await finish(i,"dispatch");
     dispatching=true;
     onDispatch?.();
    }
@@ -273,8 +276,8 @@ async function resolveEvents(events:ReadEvent[],native:NativeProcessProfile,
    if(answer?.verdict!=="confirmed"){states.push(await finish(i,"fail"));continue;}
    const evidence=diagnostics.facts.map(fact=>({source:"ansible:read_brai_bug_hunt_diagnostics",
     observed_at:diagnostics.observed_at,fact:JSON.stringify({since:diagnostics.since,until:diagnostics.until,fact})}));
-   if(recordDispatch)evidence.push({source:currentEventSource,observed_at:diagnostics.observed_at,
-    fact:JSON.stringify({environment:"DEV",commit_sha:verified_event_scope.commit_sha})});
+   if(eventEnvironment)evidence.push({source:currentEventSource,observed_at:diagnostics.observed_at,
+    fact:JSON.stringify({environment:eventEnvironment,commit_sha:verified_event_scope.commit_sha})});
    const result={verdict:answer.verdict,description:answer.description,...(answer.advice?{advice:answer.advice}:{}),
     scope:verified_event_scope,evidence};
    try {validateInvestigation("complete",{request_id:randomUUID(),investigation_id:events[i].job.investigation_id,result});}

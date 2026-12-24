@@ -13,7 +13,7 @@ import {taskFamily,taskRef} from "./task-replay.js";
 import {currentCheckSource} from "./apply-current-check.js";
 import {attributedTool,lookupComponent,operationFamily,reportTarget} from "./current-review.js";
 import {deploymentTarget,exactSignature,reviewLocation,prepareExternalProjection} from "./projection.js";
-import {resolvedTarget,currentEventSource,requestWitnessSource,validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
+import {matchesJournalEvent,resolvedTarget,currentEventSource,requestWitnessSource,validateInvestigation,type Claim,type Complete,type DiagnosticResult,type Fail} from "./investigation-contract.js";
 
 import {matchingCorrections} from "./source-corrections.js";
 import {problemMembers,problemListQuery,problemCasesQuery,problemFindingQuery,problemTaskQuery} from "./problem-register.js";
@@ -392,8 +392,7 @@ export function createStore(pool:Pool,options:Options) {
     const sha=result.scope.commit_sha;
     const target=reportTarget(row.observation);
     if(events.length!==1 || !p.installationInvestigator || !row.batch_id || row.current_check ||
-       !sha || !/^[a-f0-9]{40}$/.test(sha) || (target!=="DEV" && target!=="unspecified") ||
-       (reviewLocation(row.observation) && reviewLocation(row.observation)!=="DEV") || events[0].fact!==JSON.stringify({environment:"DEV",commit_sha:sha}) ||
+       !sha || !matchesJournalEvent(installationId,target,reviewLocation(row.observation),sha,events[0].fact) ||
        !result.evidence.some(item=>item.source==="ansible:read_brai_bug_hunt_diagnostics"))
      throw new Fault("INVALID_ARGUMENT");
    }

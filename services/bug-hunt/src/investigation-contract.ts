@@ -43,6 +43,14 @@ export const investigationSchemas = {
  fail: object({request_id: uuid, investigation_id: uuid, total_tokens:{type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER}}, ["request_id","investigation_id"]),
 };
 
+/** Только удостоверенная версия журнала данной установки может подтвердить событие. */
+export function matchesJournalEvent(installationId:string, target:string, hint:string|undefined, sha:string, fact:string){
+ // Обновление отдельного экземпляра RELEASE не меняет старые квитанции расследователя DEV.
+ const environment=installationId==="brai-release"?"RELEASE":"DEV";
+ return (target===environment || target==="unspecified") && (!hint || hint===environment) &&
+  /^[a-f0-9]{40}$/.test(sha) && fact===JSON.stringify({environment,commit_sha:sha});
+}
+
 export const currentEventSource="bug-hunt:current-journal-event";
 export const requestWitnessSource="ansible:brai-dev-bug-hunt:report_changed_payload_rejected";
 

@@ -73,13 +73,25 @@ test('authorizing after either Telegram unlink separates sessions from the insta
   for (const telegramId of ['42','43']) {
     const installed = {...profile, role:'user', generation:0};
     const user = {...installed, id:'u1', generation:1, appliedGeneration:0, linkedTelegramIds:[telegramId]};
-    const runtime = {control:{},registry:async()=>({version:1,profiles:{'1001':installed}}),authCall:async()=>({user})};
+    const runtime = {control:{},registry:async()=>({version:1,profiles:{'1001':installed}}),
+      authCall:async(method,args)=>{
+        if (method==='telegram-resolve') return {user:user.linkedTelegramIds.includes(args.telegramId)?user:null};
+        assert.equal(method,'identity-get');
+        assert.equal(args.userId,user.id);
+        return {user};
+      }};
+    const resolve = async id => (await handlePrivateRpc(runtime,{jsonrpc:'2.0',id:1,method:'identity.resolve',params:{telegramId:id}})).result.user;
+    assert.equal((await resolve(telegramId)).profileId,installed.profileId);
+    assert.equal(await resolve(telegramId==='42'?'43':'42'),null);
     const authorize = () => handlePrivateRpc(runtime,{jsonrpc:'2.0',id:1,method:'authorize',params:{uid:1001}});
     const {result} = await authorize();
     assert.equal(result.generation,1);
     assert.equal(result.appliedGeneration,0);
     installed.generation=1;
     assert.ok((await authorize()).error);
+    delete installed.role;
+    delete installed.generation;
+    assert.deepEqual((await authorize()).result,{active:true,userId:user.id,profileId:user.profileId,role:user.role,generation:1});
   }
 });
 

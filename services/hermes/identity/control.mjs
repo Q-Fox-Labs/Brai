@@ -1142,7 +1142,7 @@ export async function privateCall(runtime, method, params) {
     if (applied !== undefined && (!Number.isSafeInteger(applied) || applied < 0 ||
         !Number.isSafeInteger(user.generation) || applied > user.generation)) throw new Error('FORBIDDEN');
     return { active: true, userId: profile.userId, profileId: profile.profileId, role: user.role,
-      ...(method === 'authorize' && applied !== undefined ? {appliedGeneration:applied} : {}), ...(user.generation === undefined ? {} : {generation:user.generation}) };
+      ...(method === 'authorize' && profile.generation !== undefined && applied !== undefined ? {appliedGeneration:applied} : {}), ...(user.generation === undefined ? {} : {generation:user.generation}) };
   }
   throw new Error('METHOD_NOT_FOUND');
 }

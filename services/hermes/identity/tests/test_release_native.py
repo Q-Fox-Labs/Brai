@@ -431,13 +431,23 @@ subprocess.check_call([sys.executable, '-B', '-c', 'import os; assert all(k not 
             await self.release.resume('op')
 
     async def test_unknown_or_throwing_reader_never_reports_ready(self):
+        self.worker.policy_ready.clear()
+        self.assertEqual(await self.release.begin('op'), {
+            'state': 'blocked', 'operationId': 'op', 'reason': 'native_startup_not_settled'})
+        self.worker.policy_ready.set()
         del self.adapter._pending_messages
-        self.assertEqual((await self.release.begin('op'))['state'], 'blocked')
+        self.assertEqual((await self.release.status('op'))['reason'], 'native_reader_missing')
         self.adapter._pending_messages = {}
         def failed():
             raise OSError('reader unavailable')
         self.registry.has_any_active = failed
-        self.assertEqual((await self.release.status('op'))['state'], 'blocked')
+        self.assertEqual(await self.release.status('op'), {
+            'operationId': 'op', 'state': 'blocked', 'reason': 'native_reader_io_failed'})
+        def private():
+            raise RuntimeError('sensitive reader details')
+        self.registry.has_any_active = private
+        self.assertEqual(await self.release.status('op'), {
+            'operationId': 'op', 'state': 'blocked', 'reason': 'native_state_unavailable'})
         await self.release.resume('op')
 
     async def test_completion_handoff_can_finish_without_cancellation(self):

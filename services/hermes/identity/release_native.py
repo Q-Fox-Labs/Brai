@@ -15,6 +15,22 @@ _PROCESS_METADATA = ('INVOCATION_ID', 'JOURNAL_STREAM', 'SYSTEMD_EXEC_PID',
                      'MEMORY_PRESSURE_WATCH', 'MEMORY_PRESSURE_WRITE')
 
 
+def _blocked_reason(error):
+    # Только фиксированные коды. В сообщении внешнего reader могут быть данные профиля.
+    codes = ('NATIVE_LIFECYCLE_FAILED', 'NATIVE_STARTUP_NOT_SETTLED', 'NATIVE_RELEASE_HOOK_REQUIRED',
+             'NATIVE_SCHEDULER_UNSUPPORTED', 'NATIVE_QUEUE_UNAVAILABLE', 'NATIVE_TASKS_UNAVAILABLE',
+             'NATIVE_BACKGROUND_UNAVAILABLE', 'NATIVE_DEFERRED_UNAVAILABLE', 'NATIVE_ADAPTER_SET_CHANGED')
+    if type(error) is RuntimeError and len(error.args) == 1 and type(error.args[0]) is str and error.args[0] in codes:
+        return error.args[0].lower()
+    if isinstance(error, AttributeError):
+        return 'native_reader_missing'
+    if isinstance(error, ImportError):
+        return 'native_reader_import_failed'
+    if isinstance(error, OSError):
+        return 'native_reader_io_failed'
+    return 'native_state_unavailable'
+
+
 class NativeRelease:
     """Сериализовать один release; готовность означает отсутствие живой работы."""
 
@@ -165,12 +181,12 @@ class NativeRelease:
             self.open.clear()
             self.completions_open.clear()
             result = {**result, 'state': 'ready', 'reason': None}
-        except Exception:
+        except Exception as error:
             if self.fence is not None:
                 self.operation = operationId
                 self.open.clear()
                 self.completions_open.clear()
-            result = {**result, 'state': 'blocked', 'reason': 'native_state_unavailable'}
+            result = {**result, 'state': 'blocked', 'reason': _blocked_reason(error)}
         self.attempt = (binding, dict(result))
         return result
 
@@ -318,7 +334,7 @@ class NativeRelease:
         result = {'operationId': operationId, 'state': 'draining', 'reason': 'native_work'}
         if self.cold_start and self.recovery_open.is_set():
             if self.worker.policy_error is not None:
-                return {**result, 'state': 'blocked', 'reason': 'native_state_unavailable'}
+                return {**result, 'state': 'blocked', 'reason': 'native_recovery_failed'}
             return {**result, 'reason': 'native_recovery'}
         try:
             # Уже принятый async turn может ещё создавать дочерние units: сначала ждём его.
@@ -335,8 +351,8 @@ class NativeRelease:
                 self.fence = retirement
             if self._busy():
                 return result
-        except Exception:
-            return {**result, 'state': 'blocked', 'reason': 'native_state_unavailable'}
+        except Exception as error:
+            return {**result, 'state': 'blocked', 'reason': _blocked_reason(error)}
         # После пустого снимка не даём следующему completion scan пересечь proof.
         # Между снимком и закрытием нет await; durable completions останутся до запуска.
         self.completions_open.clear()
