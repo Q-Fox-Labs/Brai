@@ -1770,6 +1770,52 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item['presentation'] for item in items], ['voice', 'video_note'])
         self.assertEqual([item['file']['filename'] for item in items], ['first.ogg', 'note.mp4'])
 
+    def test_default_personal_reply_requires_authenticated_success(self):
+        source = SimpleNamespace(platform='telegram', chat_id='42', user_id='11', _brai_actor_id='42', thread_id='7')
+        agent = SimpleNamespace(session_id='session', ephemeral_system_prompt='', platform='telegram')
+        def finish(text, message='11', **fields):
+            with native.inbound_handoff(source, message), native.conversation(agent, 'Вопрос'):
+                out = native.final_text(text, 'op', final_output=True)
+            return native.result_envelope(dict({'final_response': out, 'completed': True}, **fields), agent)
+        with patch.dict(os.environ, {'BRAI_IDENTITY_MODE':'worker', 'BRAI_VOICE_REPLY_EXPERIMENT':'1'}), \
+             patch('identity.instructions.system_context', return_value=''), \
+             patch('identity.instructions.without_legacy_dialogues', side_effect=lambda value:value), \
+             patch.object(native, 'commit_inbound'):
+            event = SimpleNamespace(source=source, message_id='11')
+            plan = finish('Ответ')['_brai_speech']
+            self.assertEqual(plan['mode'], 'video_note')
+            self.assertEqual(finish('[[brai_reply_once:voice]] Ответ')['_brai_speech']['mode'], 'voice')
+            self.assertNotIn('_brai_speech', finish('Ответ', message=None))
+            for flags in ({'failed':True}, {'interrupted':True}, {'partial':True}, {'completed':False},
+                          {'messages':[{'role':'assistant','tool_calls':[{'function':{'name':'text_to_speech'}}]}]}):
+                self.assertNotIn('_brai_speech', finish('Ответ', **flags))
+            off = finish('[[brai_reply_mode:off]] Готово')
+            self.assertNotIn('_brai_speech', off)
+            native.commit_reply_mode(off, event)
+            self.assertNotIn('_brai_speech', finish('Ответ'))
+            source.chat_id = source._brai_actor_id = '11'
+            self.assertEqual(finish('Ответ')['_brai_speech']['mode'], 'video_note')
+            with patch('identity.synthesize.reply_audio') as call:
+                self.assertEqual(native.automatic_speech(event, plan, 'Ответ', 'id'), 'Ответ')
+                call.assert_not_called()
+            source.chat_id = '-7'
+            self.assertNotIn('_brai_speech', finish('Ответ'))
+
+    def test_automatic_speech_preserves_public_words(self):
+        from identity.synthesize import spoken_reply
+        self.assertEqual(spoken_reply('**Готово!** Осталось 12 мест.'), 'Готово! Осталось твэлв мест.')
+        self.assertEqual(spoken_reply('Встреча отменена. ' + 'Дальше. '*300), 'Встреча отменена.')
+        self.assertEqual(spoken_reply('Привет! Встреча перенесена на четверг. ' + 'Подтвердите. '*100),
+                         'Встреча перенесена на четверг.')
+        excerpt = spoken_reply('Нужно взять ' + 'чемодан, документы, тёплую одежду, '*40 + 'и деньги.')
+        self.assertTrue(excerpt.startswith('Нужно взять чемодан, документы'))
+        self.assertLessEqual(len(excerpt), 900)
+        self.assertEqual(spoken_reply('Включил кружочки.'), 'Включил кружочки.')
+        for text in ('Пароль 123', 'Код доступа', '/tmp/cache', '[[internal]]', 'token: пример',
+                     'ПИН: 1234.', 'Для входа введите ПИН: 1234.', 'Данные для входа: 1234.',
+                     'https://example.org', 'Мой ключ', 'ссылка на user@example.org', 'Пример `код`'):
+            self.assertFalse(spoken_reply(text))
+
     def test_experiment_default_and_explicit_choice_keep_rollback_preference(self):
         route = {'platform': 'telegram', 'account': 'local', 'sender': 'sender', 'chat': 'chat', 'thread': 'topic'}
         self.store.set_reply_mode(route, 'voice')

@@ -45,6 +45,27 @@ class GeneratedTests(unittest.IsolatedAsyncioTestCase):
         self.root_check.stop()
         self.tmp.cleanup()
 
+    async def test_guest_note_uses_a_fixed_single_use_destination(self):
+        from files.video_note import _guest_note
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        with self.assertRaises(PermissionError):
+            await self.port.begin(self.uid, self.profile, {'kind':'video_note','title':'custom'})
+        ticket = await self.port.begin(self.uid, self.profile, {'kind':'video_note'})
+        self.assertEqual(Path(ticket['path']).name, 'reply.mp4')
+        path = self.home / 'source.mp4'
+        raw = b'0000ftypisom'
+        path.write_bytes(raw)
+        value = {'mimeType':'video/mp4','sizeBytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest()}
+        backend = SimpleNamespace(call=Mock(side_effect=[ticket, value]), checked=Mock())
+        self.assertEqual(_guest_note(backend, path), value)
+        receipt = backend.call.call_args.args[1]
+        self.assertEqual(backend.call.call_args.args[0], 'generated.finish')
+        await self.port.finish(self.uid, self.profile, receipt)
+        self.assertEqual(self.files.control.calls, [raw])
+        with self.assertRaises(PermissionError):
+            await self.port.finish(self.uid, self.profile, receipt)
+
     async def test_publish_once_and_check_digest(self):
         ticket = await self.port.begin(self.uid, self.profile, {'kind': 'image'})
         Path(ticket['path']).write_bytes(b'picture')

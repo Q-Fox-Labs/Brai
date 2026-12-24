@@ -223,6 +223,9 @@ class Worker:
             managed_stt = install(cold_start=self.release.cold_start)
         from gateway.run import GatewayRunner
         from gateway.config import Platform, PlatformConfig
+        if os.environ.get('BRAI_IDENTITY_MODE') == 'worker':
+            from gateway import run_turn_runner
+            self._install_reply_projection(run_turn_runner)
         self.runner = self.runner_factory() if self.runner_factory else GatewayRunner()
         self.release.install(self.runner)
         if os.environ.get('BRAI_IDENTITY_MODE') == 'worker':
@@ -299,6 +302,14 @@ class Worker:
             return self.adapter
         self.runner._instantiate_adapter = adapter_factory
         self.lifecycle_task = asyncio.create_task(self._run_lifecycle())
+
+    @staticmethod
+    def _install_reply_projection(module):
+        """Сохранить адресный выбор и план озвучки в результате личного gateway."""
+        # AIDEV-NOTE: Именно этот список попадает в common для всех исходов.
+        # Без него gateway отбрасывает выбор до проверки адреса и поколения.
+        keys = module._FAILURE_DESCRIPTOR_KEYS
+        module._FAILURE_DESCRIPTOR_KEYS = tuple(dict.fromkeys((*keys, '_brai_reply_mode', '_brai_speech')))
 
     def _install_failure_recovery(self, runner):
         """Сохранить технически прерванный ход до его закрытия и подключить штатный watcher."""
@@ -448,6 +459,29 @@ class Worker:
                 from gateway.warning_notifications import diagnostic_wake_muted
                 ident = input_delivery.get()
                 adapter = runner._delivery_adapter_for(source)
+                plan = result.pop('_brai_speech', None) if isinstance(result, dict) else None
+                if (plan and event._brai_successful_turn and ident and not continuation_turn.get()
+                        and adapter is not None and self.delivery_journal is not None
+                        and not intentional_silence and not diagnostic_wake_muted(event)
+                        and not result.get('media_already_delivered') and not result.get('queued_terminal_display_kind')
+                        and not getattr(event, 'metadata', {}).get('notification_origin')
+                        and isinstance(response, str) and response.strip()
+                        and (not callable(current) or current(session_key, generation))):
+                    import brai_files
+                    saved = self.delivery_journal.prepared_response(session_key, ident)
+                    if saved:
+                        response = saved['response']
+                    elif not getattr(adapter, '_streaming_tts_turn_completed', lambda *_: False)(session_key, generation):
+                        try:
+                            response = await asyncio.to_thread(brai_files.automatic_speech, event, plan, response, ident)
+                        except Exception as error:
+                            logging.getLogger(__name__).warning('BRAI_REPLY_AUDIO_FAILED kind=%s', type(error).__name__)
+                        if callable(current) and not current(session_key, generation):
+                            return None
+                    if len(args) > 1:
+                        args = (args[0], response, *args[2:])
+                    else:
+                        kwargs['response'] = response
                 streaming_media = []
                 footer = (args[2] if len(args) > 2 else kwargs.get('_footer_line')) or None
                 if (event._brai_successful_turn and result.get('already_sent')
@@ -1464,10 +1498,10 @@ class Worker:
             refs = event['source'].get('brai_previous_avatar_refs', ())
             followup = avatar_followup(text) if source._brai_avatar_action is None and refs else None
             if followup:
-                from files.native import source_of, store
-                route = source_of(message)
+                import brai_files
+                route = brai_files.source_of(message)
                 source._brai_avatar_action = avatar_dialogue_action(
-                    store(), actor, [route[name] for name in ('account', 'chat', 'thread')],
+                    brai_files.store(), actor, [route[name] for name in ('account', 'chat', 'thread')],
                     str(message.message_id), followup, refs)
         if 'voice_retry' in event:
             if event['voice_retry'] is not True or message.message_type != MessageType.VOICE or len(inputs) != 1:

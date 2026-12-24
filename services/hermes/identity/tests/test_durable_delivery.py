@@ -726,6 +726,68 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
         original.assert_awaited_once()
         self.assertEqual(self.worker.delivery_journal.continuation('session')['input_id'], newer)
 
+    async def _check_default_video(self, adapter, source, workspace, native, MessageEvent, MessageType):
+        """Проверить передачу от текста до очереди на закреплённом gateway без настоящего бота."""
+        from gateway import run_turn_runner
+        from identity.scope import input_delivery, prepared_response
+        from identity.adapter import delivery_method
+        import subprocess
+        audio = workspace / 'sample.ogg'
+        subprocess.run(['/usr/bin/ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+            'anullsrc=sample_rate=48000:channel_layout=mono', '-t', '0.5', '-c:a', 'libopus', str(audio)], check=True)
+        aid = native.store().resolve(str(audio), ['speech-test'])['artifactId']
+        with patch.dict(os.environ, {'BRAI_IDENTITY_MODE':'worker', 'BRAI_VOICE_REPLY_EXPERIMENT':'1'}), \
+             patch('identity.instructions.system_context', return_value=''), \
+             patch('identity.instructions.without_legacy_dialogues', side_effect=lambda value:value), \
+             patch.object(native, 'commit_inbound'), patch('identity.avatar.profile_avatar.avatar_for_reply', return_value=None), \
+             patch('identity.synthesize.broker_call', return_value={'audioArtifactId':aid}) as call, \
+             patch.object(run_turn_runner, '_FAILURE_DESCRIPTOR_KEYS', run_turn_runner._FAILURE_DESCRIPTOR_KEYS):
+            self.worker._install_reply_projection(run_turn_runner)
+            for stream in (False, True):
+                session = 'personal-' + str(stream)
+                ident = delivery_id(session)
+                journal = self.worker.delivery_journal
+                journal.begin_input(ident, delivery_id([session]))
+                journal.save_continuation(session, ident, 3)
+                event = MessageEvent(text='Привет', message_type=MessageType.TEXT, source=source, message_id='88')
+                agent = NS(session_id=session, ephemeral_system_prompt='', platform='telegram')
+                with native.inbound_handoff(source, '88'), native.conversation(agent, event.text):
+                    text = native.final_text('Добрый день!', session, final_output=True)
+                envelope = native.result_envelope({'completed':True, 'final_response':text}, agent)
+                result = {k:v for k,v in envelope.items() if k in run_turn_runner._FAILURE_DESCRIPTOR_KEYS}
+                self.assertIn('_brai_speech', result)
+                result.update(completed=True, already_sent=stream)
+                scope = input_delivery.set(ident)
+                previous = prepared_response.set(None)
+                try:
+                    answer = await self.runner._hmwa_deliver_turn_response(event, source, NS(session_id=session),
+                        session, 0, result, [], text, '', False)
+                    saved = journal.prepared_response(session, ident)
+                    self.assertTrue(saved['response'].startswith('Добрый день!\nMEDIA:'))
+                    if not stream:
+                        self.assertEqual(saved['response'], answer)
+                        extracted = await adapter._extract_response_content(answer, event, session, is_ephemeral_response=False)
+                        await adapter._send_final_text(event, session, extracted.text_content, {'thread_id':'7'}, False, 0, lambda _:None)
+                        await adapter._deliver_attachments(event, extracted, {'thread_id':'7'},
+                            anything_sent=True, record_delivery=lambda _:None)
+                    pending = journal.pending_outputs()
+                    self.assertEqual([r['action'] for r in pending], (['send'] if not stream else []) + ['send_file_set'])
+                    note = pending[-1]['payload']['payload']
+                    self.assertEqual(delivery_method('send_file_set', note), 'send_video_note')
+                    self.assertEqual((note['chat_id'], note['metadata']['thread_id']), ('42', '7'))
+                    self.assertEqual([i['presentation'] for i in note['items']], ['video_note'])
+                    if not stream:
+                        self.assertEqual(pending[0]['payload']['payload']['content'].strip(), text)
+                    with self.assertRaises(ValueError):
+                        journal.output_state(pending[-1]['id'], 'sent', {'success':True})
+                    for row in pending:
+                        journal.output_state(row['id'], 'sent', {'success':True,'message_id':'80'})
+                    journal.clear_response(session, ident, saved['response'])
+                finally:
+                    input_delivery.reset(scope)
+                    prepared_response.reset(previous)
+            self.assertEqual(call.call_count, 2)
+
     @unittest.skipUnless(os.environ.get('HERMES_TEST_ENGINE'), 'Pinned native engine required')
     async def test_native_media_plan_survives_removed_temporary_file(self):
         from gateway.config import Platform, PlatformConfig
@@ -808,6 +870,23 @@ class FailedTurnRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.runner._voice_realtime_controller_for_event = lambda _event: None
                 self.runner._hmwa_deliver_turn_response = MethodType(GatewayTurnMixin._hmwa_deliver_turn_response, self.runner)
                 self.worker._install_failure_recovery(self.runner)
+                # Проверить загрузку под рабочим именем _brai_files, отдельно от files.native.
+                import importlib
+                backend = native.store().backend
+                def rpc(method, params, timeout):
+                    if method == 'files.configuration':
+                        return dict(config, node='node', entry='test', toolsConfig='test',
+                                    moduleRoot=str(Path(native.__file__).parent))
+                    return backend.call(method, params, timeout=timeout)
+                with patch.dict(sys.modules, {'_brai_identity_worker':NS(call=rpc)}), patch.dict(
+                        os.environ, {'BRAI_IDENTITY_MODE':'worker'}):
+                    for name in list(sys.modules):
+                        if name == 'brai_files' or name.startswith('_brai_files'):
+                            sys.modules.pop(name)
+                    bootstrap = importlib.import_module('brai_files')
+                    self.assertIsNot(bootstrap.store(), native.store())
+                    with patch.object(native, '_store', None):
+                        await self._check_default_video(adapter, source, workspace, bootstrap.native, MessageEvent, MessageType)
                 nested_input, nested_response = input_delivery.set(stream_input), prepared_response.set(None)
                 try:
                     with patch.object(adapter, '_deliver_attachments', AsyncMock(side_effect=RuntimeError('crash before file queue'))):

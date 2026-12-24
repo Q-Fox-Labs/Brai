@@ -84,6 +84,26 @@ def _audio_parts(source, directory, *, single=False):
     return parts
 
 
+def _guest_note(files, output):
+    """Передать только проверенный ролик через одноразовый порт генератора."""
+    from .identity import copy_fd
+    ticket = files.call('generated.begin', {'kind': 'video_note'})
+    try:
+        with output.open('rb') as source, Path(ticket['path']).open('xb') as dest:
+            size, digest = copy_fd(source.fileno(), dest.fileno())
+        value = files.call('generated.finish', {'ticket': ticket['ticket'], 'sizeBytes': size, 'sha256': digest})
+        files.checked(value)
+        if (value['sizeBytes'], value['sha256'], value['mimeType']) != (size, digest, 'video/mp4'):
+            raise FileError('VIDEO_NOTE_INVALID_OUTPUT')
+        return value
+    except Exception:
+        try:
+            files.call('generated.abort', {'ticket': ticket['ticket']})
+        except FileError:
+            pass
+        raise
+
+
 def render_video_notes(files, audio, operation, *, python='/usr/bin/python3', single=False, avatar=None):
     """Вернуть MP4 для аудио, проверив предел одного кружочка для ответа."""
     if not audio['mimeType'].startswith('audio/'):
@@ -132,9 +152,13 @@ def render_video_notes(files, audio, operation, *, python='/usr/bin/python3', si
                             or video['width'] != VIDEO_NOTE_SIZE or video['height'] != VIDEO_NOTE_SIZE
                             or audio_stream['codec_name'] != 'aac'):
                         raise FileError('VIDEO_NOTE_INVALID_OUTPUT')
+                    from identity.native_policy import guest_mode
                     with files.lock('cache'):
-                        videos.append(files.resolve(str(output), ['video-note', operation,
-                                                                  audio['artifactId'], index]))
+                        if guest_mode():
+                            videos.append(_guest_note(files, output))
+                        else:
+                            videos.append(files.resolve(str(output), ['video-note', operation,
+                                                                      audio['artifactId'], index]))
                 return videos
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError, StopIteration, TypeError, wave.Error) as error:
         raise FileError('VIDEO_NOTE_RENDER_FAILED') from error

@@ -385,7 +385,7 @@ class SystemTests(unittest.TestCase):
         calls = []
         def broker(method, params, **kwargs):
             calls.append((method, params))
-            if method == 'tools.call':
+            if method == 'voice.call':
                 self.assertEqual(params['name'], 'local_ai_invoke_synthesize')
                 self.assertEqual(params['args']['text'], 'Привет')
                 self.assertRegex(params['args']['operationId'], r'^[a-f0-9-]{36}$')
@@ -394,7 +394,7 @@ class SystemTests(unittest.TestCase):
                     'sizeBytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}
         synthesize_file(str(source), str(output), call=broker)
         self.assertEqual(output.read_bytes(), raw)
-        self.assertEqual([method for method, _ in calls], ['tools.call', 'files.fetch'])
+        self.assertEqual([method for method, _ in calls], ['voice.call', 'files.fetch'])
         with self.assertRaisesRegex(ValueError, 'OUTPUT_EXISTS'):
             synthesize_file(str(source), str(output), call=broker)
         self.assertEqual(len(calls), 2)
@@ -403,7 +403,7 @@ class SystemTests(unittest.TestCase):
         source, output = self.root / 'text.txt', self.root / 'out.ogg'
         source.write_text('Привет')
         def broker(method, params, **kwargs):
-            if method == 'tools.call':
+            if method == 'voice.call':
                 return {'audioArtifactId': 'owned'}
             return {'artifactId': 'foreign', 'mimeType': 'audio/ogg'}
         with self.assertRaisesRegex(ValueError, 'INVALID_AUDIO_ARTIFACT'):

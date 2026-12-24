@@ -1068,6 +1068,9 @@ def conversation(agent, user_message, task_id=None):
     if inbound is not None and route and route['platform'] == 'telegram':
         actor = getattr(source, '_brai_actor_id', None) or route['sender']
         candidate = {'source': {**route, 'sender': str(actor)}, 'mode': None, 'previous': previous_candidate}
+        if (_voice_experiment() and str(actor) == route['chat'] and not getattr(source, 'is_bot', False)
+                and re.fullmatch('[1-9][0-9]*', str(inbound[1]))):
+            candidate['message_id'] = str(inbound[1])
         action = getattr(source, '_brai_avatar_action', None)
         if action is not None and _voice_experiment() and str(actor) == route['chat']:
             candidate['avatar'] = (str(inbound[1]), action)
@@ -1548,6 +1551,8 @@ def final_text(text, operation, *, final_output=False):
             raise FileError('CONFLICTING_REPLY_MODES')
         effective_mode = (once[0] if once else (candidate['mode'] or candidate.get('current'))
                           if candidate is not None else None)
+        if final_output and candidate is not None:
+            candidate['effective'] = effective_mode
         if effective_mode == 'video_note':
             if limit_speech:
                 text = active_sub(_VOICE_LINE, lambda match: match.group(0).replace(
@@ -2537,6 +2542,44 @@ def validate_telegram(items):
             raise FileError('VIDEO_NOTE_CAPTION_UNSUPPORTED')
 
 
+def automatic_speech(event, plan, text, input_id):
+    """Подготовить один файл только для адресата завершённого личного хода."""
+    from identity.synthesize import reply_audio, spoken_reply
+    route = source_of(event)
+    route['sender'] = str(getattr(event.source, '_brai_actor_id', None) or route['sender'])
+    if (not _voice_experiment() or route != plan['source'] or route['platform'] != 'telegram'
+            or route['sender'] != route['chat'] or plan['message_id'] != str(event.message_id)
+            or plan['mode'] not in ('video_note', 'voice') or 'MEDIA:' in text or 'BRAI_FILES:' in text):
+        return text
+    spoken = spoken_reply(text)
+    if not spoken:
+        return text
+    # Один и тот же допуск после перезапуска обозначает ту же операцию Local AI.
+    operation = str(uuid.UUID(hex=key(['speech', route, input_id, plan['message_id']])[:32], version=4))
+    artifact = reply_audio(spoken, operation)
+    marker = 'audio_as_video_note' if plan['mode'] == 'video_note' else 'audio_as_voice'
+    token = _reply_mode_candidate.set(plan)
+    try:
+        media = _stage_final_text(f'[[{marker}]]\nMEDIA:artifact:{artifact}', operation, limit_speech=True)
+        return text + '\n' + media
+    finally:
+        _reply_mode_candidate.reset(token)
+
+
+def _speech_attempted(messages):
+    """Не повторять синтез текущего хода даже после потери результата."""
+    for row in reversed(messages or []):
+        if not isinstance(row, dict):
+            continue
+        if row.get('role') == 'user':
+            break
+        for call in row.get('tool_calls') or []:
+            if isinstance(call, dict) and (call.get('function') or call).get('name') in (
+                    'text_to_speech', 'local_ai_invoke_synthesize'):
+                return True
+    return False
+
+
 def result_envelope(result, agent=None):
     """CLI/API и дочерний агент получают стабильные IDs и состав, а не один временный path."""
     outcome = getattr(agent, '_brai_attachment_outcome', None)
@@ -2583,6 +2626,14 @@ def result_envelope(result, agent=None):
         result = {**result, 'final_response': response}
     if attachment_failed:
         result = {**result, 'brai_attachment_preparation_failed': True}
+    elif (candidate and candidate.get('message_id') and 'avatar' not in candidate
+          and candidate.get('effective') in ('voice', 'video_note')
+          and response.strip() and 'MEDIA:' not in response and not result.get('guardrail')
+          and result.get('completed') is True
+          and not any(result.get(k) for k in ('failed', 'partial', 'error', 'interrupted', 'silenced'))
+          and not _speech_attempted(result.get('messages'))):
+        result = {**result, '_brai_speech': {'source': candidate['source'],
+                  'message_id': candidate['message_id'], 'mode': candidate['effective']}}
     paths = []
     def found(match):
         paths.append(next(value for value in match.groups() if value is not None))

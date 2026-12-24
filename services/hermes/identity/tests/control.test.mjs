@@ -564,3 +564,18 @@ test('guest worker may submit pinned voice without opening general transcription
   await assert.rejects(control.invokeTool(1001, 'transcription_settings_set', {}, undefined, true), /FORBIDDEN/);
   await assert.rejects(control.invokeTool(1001, 'transcription_result_get', {}), /FORBIDDEN/);
 });
+
+test('personal speech uses the fixed voice port without opening the guest tool catalog', async () => {
+  const name = 'local_ai_invoke_synthesize';
+  const args = {text:'Добрый день!', operationId:'9b70b23f-7682-489c-9589-ebaeb58ee535'};
+  for (const role of ['guest', 'user', 'admin', 'creator']) {
+    const { control } = setup({perUserRuntime:async () => ({
+      listTools: async () => [{name}],
+      callTool: async (tool, input) => ({tool, input}),
+    })}, role);
+    assert.deepEqual(await control.invokeTool(1001, name, args, undefined, true), {tool:name, input:args});
+    if (role === 'guest') await assert.rejects(control.invokeTool(1001, name, args), /FORBIDDEN/);
+    for (const invalid of [{...args, model:'other'}, {...args, text:''}, {...args, operationId:'bad'}])
+      await assert.rejects(control.invokeTool(1001, name, invalid, undefined, true), /FORBIDDEN/);
+  }
+});

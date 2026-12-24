@@ -1050,7 +1050,8 @@
               "transcription_settings_get",
               "transcription_request_submit",
               "transcription_request_get",
-              "transcription_result_get"
+              "transcription_result_get",
+              "local_ai_invoke_synthesize"
             ]
           }
         },

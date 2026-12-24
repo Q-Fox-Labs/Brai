@@ -5,12 +5,80 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import time
 import uuid
 
 from .tool_client import SYNTHESIS_BROKER_TIMEOUT, SYNTHESIS_TOOL, broker_call, synthesis_failure
+
+
+# В запасном пути есть только публичный ответ. Не передавать в синтез команды,
+# коды доступа, адреса, цитаты кода и идентификаторы из технических ответов.
+_PRIVATE = re.compile(
+    r'парол|секрет|токен|\bключ|\bпин\b|пинкод|\bкод\w*|одноразов|реквизит|'
+    r'вход[ауе]?\b|войдите|логин|ввести|введите|авторизац|подтверждени[ея]\s*[:—-]?\s*\d|'
+    r'password|secret|token|bearer|api[-_ ]?key|otp|passcode|pin\b|[a-z]{20,}|[\\/@=`<>]|\[\[|\d{5,}|'
+    r'\d(?:[- ()]*\d){5,}|[a-z]\d|\d[a-z]|[a-z]{2,}[_-][a-z]|\w[.]\w',
+    re.I)
+_UNITS = ('зиро уан ту три фор файв сикс сэвэн эйт найн тэн илэвэн твэлв сёртин фортин '
+          'фифтин сикстин сэвэнтин эйтин найнтин').split()
+_TENS = ('', '', 'твэнти', 'сёрти', 'форти', 'фифти', 'сиксти', 'сэвэнти', 'эйти', 'найнти')
+
+
+def _number(value):
+    if value < len(_UNITS):
+        return _UNITS[value]
+    if value < 100:
+        first, rest = _TENS[value // 10], value % 10
+    elif value < 1000:
+        first, rest = _UNITS[value // 100] + ' хандред', value % 100
+    else:
+        first, rest = _UNITS[value // 1000] + ' таузэнд', value % 1000
+    return first + (' ' + _number(rest) if rest else '')
+
+
+def spoken_reply(text):
+    """Выбрать безопасные фразы из текста, если модель не подготовила озвучку."""
+    if _PRIVATE.search(text):
+        return ''
+    text = re.sub(r'[*#_~]', '', text).replace('%', ' процентов ')
+    text = re.sub(r'\d+', lambda m: _number(int(m[0])), text)
+    terms = {'telegram': 'телеграм', 'brai': 'брай', 'dev': 'дев', 'release': 'релиз',
+             'pdf': 'пи ди эф', 'ai': 'эй ай', 'ok': 'окей'}
+    letters = 'эй би си ди и эф джи эйч ай джей кей эл эм эн оу пи кью ар эс ти ю ви даблъю экс уай зэд'.split()
+    def pronounce(match):
+        word = match[0].lower()
+        return terms.get(word) or ' '.join(letters[ord(ch) - ord('a')] for ch in word)
+    text = re.sub('[a-zA-Z]+', pronounce, text)
+    text = re.sub(r"""[^А-Яа-яЁё.,!?;:—–…«»"'()\s-]""", ' ', text)
+    text = ' '.join(text.split())
+    # Для длинного текста используем фразу из самого ответа без вводного приветствия.
+    if len(text) > 900:
+        sentences = re.split(r'(?<=[.!?…])\s+', text)
+        phrases = [s for s in sentences if re.search('[А-Яа-яЁё]', s)]
+        text = next((s for s in phrases if not re.fullmatch(
+            r'(привет|здравствуй(?:те)?|добры[йе] (день|вечер)|доброе утро|конечно|готово|да|нет)[.!…]*',
+            s, re.I)), phrases[0] if phrases else '')
+        if len(text) > 900:
+            excerpt = text[:900]
+            boundary = max(excerpt.rfind(mark) for mark in (',', ';', ' — '))
+            if boundary < 0:
+                boundary = excerpt.rfind(' ')
+            text = excerpt[:boundary].rstrip() + '…' if boundary > 0 else ''
+    return text if re.search('[А-Яа-яЁё]', text) else ''
+
+
+def reply_audio(text, operation):
+    """Получить ссылку через тот же личный брокер, что и командный TTS."""
+    try:
+        result = broker_call('voice.call', {'name': SYNTHESIS_TOOL,
+            'args': {'text': text, 'operationId': operation}}, timeout=SYNTHESIS_BROKER_TIMEOUT)
+        return str(uuid.UUID(result['audioArtifactId']))
+    except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
+        synthesis_failure(error, operation)
+        raise
 
 
 def synthesize_file(input_path, output_path, *, call=broker_call, timeout=SYNTHESIS_BROKER_TIMEOUT):
@@ -34,7 +102,7 @@ def synthesize_file(input_path, output_path, *, call=broker_call, timeout=SYNTHE
         return call(method, params, timeout=remaining)
     operation = str(uuid.uuid4())
     try:
-        result = invoke('tools.call', {'name': SYNTHESIS_TOOL, 'args': {'text': text, 'operationId': operation}})
+        result = invoke('voice.call', {'name': SYNTHESIS_TOOL, 'args': {'text': text, 'operationId': operation}})
     except (OSError, ValueError) as error:
         synthesis_failure(error, operation)
         raise

@@ -265,7 +265,12 @@ export class Control {
     // Владелец артефакта и область запроса проверяются Transcription.
     if (!voice && name === 'transcription_request_submit' && args.requestedModel?.reportIncident)
       throw new Error('FORBIDDEN');
-    const voiceAllowed = ['transcription_request_get', 'transcription_result_get', 'transcription_settings_get'].includes(name)
+    const synthesis = name === 'local_ai_invoke_synthesize'
+      && Object.keys(args).length === 2 && typeof args.text === 'string'
+      && args.text.trim() && args.text.length <= 900
+      && typeof args.operationId === 'string'
+      && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(args.operationId);
+    const voiceAllowed = synthesis || ['transcription_request_get', 'transcription_result_get', 'transcription_settings_get'].includes(name)
       || name === 'transcription_request_submit' && args.requestedModel?.route === 'groq_first'
         && args.requestedModel.selection === 'required' && args.requestedModel.reportIncident === true
         && ['gigaam-v3-e2e-ctc', 'gigaam-v4-ctc'].includes(args.requestedModel.modelId);
