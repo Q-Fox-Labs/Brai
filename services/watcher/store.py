@@ -22,12 +22,14 @@ def personal_text(text):
     normalized = unicodedata.normalize("NFKC", text).casefold().strip()
     if not re.match(r"(?:я|напомню|напоминаю|вижу|заметил|узнал|увидел|хочу предупредить|предупреждаю)\b", normalized):
         return False
-    compact = re.sub(r"[\W_]+", "", normalized)
+    compact = re.sub(r"[\W_]+", "", normalized).replace("ё", "е")
     return not any(term in compact for term in (
         "наблюдател", "вотчер", "ватчер", "watcher", "timeline", "таймлайн", "таймлан", "таймлаин",
         "memos", "мемос", "hermes", "гермес", "bughunt", "dialogues", "release", "dev", "mcp",
-        "фонов", "служебн", "агент", "находк", "проверк", "проверить", "подтвержд", "подтверд",
-        "неизвестно", "неудалось", "неясно", "записьсоздан", "появиласьзапись", "сбоя", "ошибк",
+        "фонов", "служебн", "агент", "находк", "провер", "сверил", "сверк", "диалог", "вбеседе", "впереписке", "подтвержд", "подтверд",
+        "неизвестно", "неудалось", "неясно", "записьсоздан", "появиласьзапись", "сбо", "ошибк",
+        "неуказан", "нехватает", "нехватаетданных", "несмог", "ненашел", "невижу", "неполучилось",
+        "неподтверд", "неудалос", "немогу", "добавилзапись", "создалзапись", "сохранил", "записал",
         "уведомленияотключены", "недостаточноданных", "http", "asdocument", "media"))
 
 
@@ -151,6 +153,15 @@ class Store:
                 if change.get("layer") != "near" or not change.get("event"):
                     return []
             items.append(item)
+        # Модель может сослаться только на беседу. Проверяем обратные ссылки из календаря.
+        discussions = {item["ref"] for item in items if item["source"] == "dialogues"}
+        if discussions:
+            rows = self.db.execute("""SELECT entry FROM observations WHERE source='timeline'
+                AND seq IN (SELECT MAX(seq) FROM observations WHERE source='timeline' GROUP BY ref)""")
+            for row in rows:
+                change = json.loads(row[0]).get("change", {})
+                if change.get("event", {}).get("ref") in discussions and change.get("layer") != "near":
+                    return []
         if all(item.get("baseline") for item in items):
             return []
         return items
@@ -201,7 +212,12 @@ class Store:
                 self.db.execute("INSERT OR IGNORE INTO retained_refs VALUES(?)", (encoded(list(row)),))
             self.db.executemany("UPDATE observations SET processed=1 WHERE seq=?", ((seq,) for seq in processed))
             for item in findings:
-                ident = hashlib.sha256(encoded([self.instance, sorted(set(item["refs"])), item.get("kind", item["text"])]).encode()).hexdigest()
+                # Старые ID зависели от текста. Не повторять прежнюю передачу при смене формулировки.
+                keys = set(item["refs"])
+                existing = self.db.execute("SELECT payload FROM findings WHERE status IN ('pending','transferring','accepted')")
+                if any(set(json.loads(row[0])["refs"]) == keys for row in existing):
+                    continue
+                ident = hashlib.sha256(encoded([self.instance, sorted(item["refs"]), item["text"]]).encode()).hexdigest()
                 self.db.execute("INSERT OR IGNORE INTO findings VALUES(?,?, 'pending',NULL)",
                                 (ident, encoded(item)))
             self.db.execute("""UPDATE state SET checkpoint=?,history=?,next_check=?,

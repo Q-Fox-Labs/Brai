@@ -96,7 +96,7 @@ class WatcherTest(unittest.TestCase):
             ports = Ports()
             refs = []
             for source,entry in (("timeline",{"change":{"op":"upsert","layer":"season",
-                    "event":{"date":"2027-01-14","title":"Платёж"}}}),("dialogues",{"summary":"сверить дату"})):
+                    "event":{"date":"2027-01-14","title":"Платёж","ref":"1"}}}),("dialogues",{"summary":"сверить дату"})):
                 item = dict(entry,source=source,ref="1",version="v1")
                 ports.batches[source] = {"position":"one","entries":[item]}
                 refs.append(reference(item))
@@ -109,7 +109,8 @@ class WatcherTest(unittest.TestCase):
             with store.db:
                 store.db.execute("UPDATE state SET next_check=1")
             self.assertEqual(observe(store,ports,2,2,"UTC",1)["findings"],0)
-            for item in (candidate,{**candidate,"reviewed":True,"kind":"requested_reminder"}):
+            self.assertFalse(store.evidence({**candidate,"refs":refs[1:]}))
+            for item in (candidate,{**candidate,"reviewed":True,"kind":"requested_reminder","text":"Я напомню о платеже."}):
                 store.complete([],[],"",None,[item],"a",3)
                 self.assertIsNone(store.reserve_candidate(store.ready()[0]["id"]))
                 self.assertFalse(store.ready())
@@ -120,6 +121,9 @@ class WatcherTest(unittest.TestCase):
         for text in ("Наблюдатель увидел", "Я увидел в TimeLine запись", "Я заметил в Таймлайне",
                      "Я увидел в **Time**line", "Я нашёл запись. Пока нельзя подтвердить сумму.",
                      "Я не знаю, устранена ли причина сбоя.", "Я нашёл запись.\\n\\nВнутренний отчёт.",
+                     "Я сверил платёж с беседой. Сумма и дата не указаны.", "Я заметил, что произошёл сбой.",
+                     "Я вижу запись в Диалогах. Уточни сумму.", "Я не нашёл дату и сумму платежа.",
+                     "Я создал запись о платеже.", "Я проверил дату платежа.", "Я вижу, что данных не хватает.",
                      "Я узнал это от Watcher", "Я вижу результат проверки в MemOS"):
             self.assertFalse(personal_text(text.replace("\\n","\n")),text)
         self.assertTrue(personal_text("Напомню, встреча в 15:00."))
@@ -137,6 +141,21 @@ class WatcherTest(unittest.TestCase):
                 ports.analyze = lambda msgs: answer
                 self.assertEqual(confirmed(store,ports,candidate,3600,"UTC"),answer=="SEND")
             store.db.close()
+
+    def test_old_receipt_prevents_rephrased_message(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Store(tmp)
+            old = {"refs":["ref"],"text":"Заседание перенесено"}
+            state.complete([],[],"",None,[old],"window",0)
+            ident = state.ready()[0]["id"]
+            self.assertTrue(state.begin_delivery(ident))
+            for accepted in (False,True):
+                if accepted:
+                    state.receipt(ident,{"accepted":True})
+                state.complete([],[],"",None,[{**old,"kind":"urgent_change","reviewed":True,
+                    "text":"Я заметил, что заседание перенесли."}],"window",1)
+                self.assertFalse(state.ready())
+            state.db.close()
 
     def test_profile_slots(self):
         self.assertEqual([slot_start(1501, i, 10) for i in range(3)], [1500,1650,1800])
