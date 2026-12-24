@@ -1,6 +1,8 @@
 # ABOUTME: Переводит персональные выдачи Диалогов, Timeline и совместимых источников в общий контракт.
 # ABOUTME: Адреса поставщиков и права определяет профильный брокер; модель их не назначает.
 """Адаптеры для одного прохода Наблюдателя."""
+import datetime as dt
+from zoneinfo import ZoneInfo
 import hashlib
 import json
 import re
@@ -23,6 +25,31 @@ def unwrap(response):
         if isinstance(obj, dict) and not obj.get("code"):
             return obj
     raise ValueError("invalid source response")
+
+
+def same_calendar_event(item, detail, now):
+    """Сопоставить полную карточку с ранее одобренным представлением ближайшего слоя."""
+    event = item["change"]["event"]
+    if (item["change"].get("layer") != "near" or event.get("id") != detail.get("event_id")
+            or any(event.get(key) != detail.get(key) for key in ("title", "description", "source_id", "ref"))):
+        return False
+    when = detail["when"]
+    zone = ZoneInfo(item["timezone"])
+    if when["kind"] in ("date", "dates"):
+        first = when.get("date") or when["start"]
+        last = when.get("date") or when["end"]
+        return ("start" not in event and event.get("date") == first and event.get("end_date", first) == last
+                and now.astimezone(zone).date().isoformat() <= last)
+    if when["kind"] not in ("at", "interval") or not event.get("start"):
+        return False
+    start = dt.datetime.fromisoformat(when.get("at") or when["start"])
+    if dt.datetime.fromisoformat(event["date"]+"T"+event["start"]) != start:
+        return False
+    if when["kind"] == "at":
+        return "end" not in event and now <= start
+    end = dt.datetime.fromisoformat(when["end"])
+    return (bool(event.get("end")) and now < end
+            and dt.datetime.fromisoformat(event.get("end_date", event["date"])+"T"+event["end"]) == end)
 
 
 class Sources:

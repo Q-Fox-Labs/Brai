@@ -11,7 +11,7 @@ import uuid
 from unittest.mock import AsyncMock, patch
 
 from services.hermes.identity.watcher_runtime import bind_event, handoff, notice, admit_notice
-from services.watcher.sources import Sources
+from services.watcher.sources import Sources, same_calendar_event
 
 
 class SourceTest(unittest.TestCase):
@@ -30,6 +30,20 @@ class SourceTest(unittest.TestCase):
         finally:
             notice.reset(token)
         self.assertTrue(admit_notice("send",{"content":"Обычный ответ о Timeline"}))
+
+    def test_calendar_changed_between_review_and_topic_creation(self):
+        from datetime import datetime
+        now = datetime.fromisoformat("2027-01-13T21:30:00+00:00")
+        event = {"id":"e","date":"2027-01-14","title":"Встреча","description":"В парке"}
+        item = {"change":{"layer":"near","event":event},"timezone":"Europe/Moscow"}
+        card = {"event_id":"e","title":"Встреча","description":"В парке","when":{"kind":"date","date":"2027-01-14"}}
+        self.assertTrue(same_calendar_event(item,card,now))
+        for patch in ({"event_id":"other"},{"when":{"kind":"date","date":"2027-10-10"}},{"title":"Позднее"}):
+            self.assertFalse(same_calendar_event(item,{**card,**patch},now))
+        event["start"] = "12:00:00.000+03:00"
+        card["when"] = {"kind":"at","at":"2027-01-14T09:00:00Z"}
+        self.assertTrue(same_calendar_event(item,card,now))
+        self.assertFalse(same_calendar_event(item,card,datetime.fromisoformat("2027-01-14T10:00:00Z")))
 
     def test_dialogues_messages_and_original(self):
         calls = []

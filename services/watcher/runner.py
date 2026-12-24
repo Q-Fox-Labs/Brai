@@ -15,7 +15,7 @@ sys.path[:0] = ["/opt/brai-profile/site-packages", "/opt/brai-profile/engine",
 from watcher.context import CONTEXT_LIMIT
 from watcher.model import Model
 from watcher.observe import observe
-from watcher.sources import Sources
+from watcher.sources import Sources, same_calendar_event
 from watcher.store import Store
 
 
@@ -51,13 +51,18 @@ def main():
         transport = Sources(broker_call, store.instance, request["id"])
         for key in finding["refs"]:
             source, ref, version = json.loads(key)
-            latest = store.db.execute("SELECT version FROM observations WHERE source=? AND ref=? ORDER BY seq DESC LIMIT 1",
+            latest = store.db.execute("SELECT version,entry FROM observations WHERE source=? AND ref=? ORDER BY seq DESC LIMIT 1",
                                       (source,ref)).fetchone()
             if source not in lookup or not latest or latest[0] != version:
                 with store.db:
                     store.db.execute("UPDATE findings SET status='withdrawn' WHERE id=? AND status='pending'", (request["id"],))
                 return {"reserved":False}
-            transport.detail(lookup[source], ref)
+            detail = transport.detail(lookup[source], ref)
+            if source == "timeline" and not same_calendar_event(
+                    json.loads(latest[1]), detail, dt.datetime.now(dt.timezone.utc)):
+                with store.db:
+                    store.db.execute("UPDATE findings SET status='withdrawn' WHERE id=? AND status='pending'", (request["id"],))
+                return {"reserved":False}
         return {"reserved":store.begin_delivery(request["id"])}
     if request["operation"] != "tick":
         raise ValueError("invalid operation")
