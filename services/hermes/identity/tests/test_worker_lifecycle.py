@@ -687,14 +687,17 @@ class LifecycleTest(unittest.IsolatedAsyncioTestCase):
     async def test_worker_applies_managed_stt_to_the_runner_config(self):
         from identity import native_policy
 
+        projection = NS(_FAILURE_DESCRIPTOR_KEYS=('failure',))
         for managed_stt in (True, False):
             with self.subTest(managed_stt=managed_stt), patch.dict(
-                    os.environ, {'BRAI_IDENTITY_MODE': 'worker'}), patch.dict(sys.modules), patch.object(
+                    os.environ, {'BRAI_IDENTITY_MODE': 'worker'}), patch.dict(
+                    sys.modules, {'gateway': NS(run_turn_runner=projection)}), patch.object(
                     native_policy, 'install', return_value=managed_stt), patch.object(
                     native_policy, 'revalidate_startup'):
                 worker = await self.worker()
                 try:
                     self.assertIs(getattr(worker.runner.config, 'stt_enabled', False), managed_stt)
+                    self.assertEqual(projection._FAILURE_DESCRIPTOR_KEYS, ('failure', '_brai_reply_mode', '_brai_speech'))
                 finally:
                     await worker.stop_runtime()
 
