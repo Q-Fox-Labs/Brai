@@ -75,7 +75,10 @@ def _measure(n, forms, genitive, feminine=False):
     words = _number(n, feminine)
     if genitive:
         words = ' '.join(_GENITIVE[w] for w in words.split())
-        unit = _form(n, 'копейки' if feminine else forms[1], forms[2], forms[2])
+        singular = forms[1]
+        if feminine:
+            singular = 'копейки' if forms[0] == 'копейка' else forms[0][:-2] + 'ой'
+        unit = _form(n, singular, forms[2], forms[2])
     else:
         unit = _form(n, *forms)
     return words + ' ' + unit
@@ -88,10 +91,10 @@ def _quantity(match):
     if not unit:
         return prefix + _number(n)
     if unit == '%' and part:
-        fraction = _number(int(part), True)
         scale = 'десят' if len(part) == 1 else 'сот'
-        return (prefix + _number(n, True) + _form(n, ' целая ', ' целых ', ' целых ') +
-                fraction + ' ' + scale + _form(int(part), 'ая', 'ых', 'ых') + ' процента')
+        whole = _measure(n, ('целая', 'целых', 'целых'), bool(prep), True)
+        fraction = _measure(int(part), (scale + 'ая', scale + 'ых', scale + 'ых'), bool(prep), True)
+        return prefix + whole + ' ' + fraction + ' процента'
     result = prefix + _measure(n, _UNITS_BY_SYMBOL[unit], bool(prep))
     if part and int(part):
         forms = ('копейка', 'копейки', 'копеек') if unit == '₽' else ('цент', 'цента', 'центов')

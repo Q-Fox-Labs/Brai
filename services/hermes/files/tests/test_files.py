@@ -1848,6 +1848,7 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(spoken_reply('ПИН 2 800.'))
         self.assertFalse(spoken_reply('123 456'))
         self.assertFalse(spoken_reply('123 456'))
+        self.assertEqual(spoken_reply('До 12,3% и от 1,1%.'), 'До двенадцати целых трёх десятых процента и от одной целой одной десятой процента.')
         self.assertEqual(spoken_reply('От 1,01 ₽. Скидка 2,5%.'), 'От одного рубля одной копейки. Скидка две целых пять десятых процента.')
         self.assertEqual(spoken_reply('2 800,50 ₽ и 1 000,00 ₽.'),
                          'две тысячи восемьсот рублей пятьдесят копеек и одна тысяча рублей.')
