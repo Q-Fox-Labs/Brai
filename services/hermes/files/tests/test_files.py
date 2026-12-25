@@ -1806,6 +1806,16 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             event = SimpleNamespace(source=source, message_id='11')
             plan = finish('Ответ')['_brai_speech']
             self.assertEqual(plan['mode'], 'video_note')
+            text = 'Планы на 14 марта, бюджет 2 800 ₽.'
+            for mode, marker in [('voice', 'voice'), ('video_note', 'video_note')]:
+                with patch('identity.synthesize.reply_audio', return_value='audio') as speak, \
+                     patch.object(native, '_stage_final_text', return_value='media') as stage:
+                    actual = native.automatic_speech(event, dict(plan, mode=mode), text, 'id')
+                    self.assertEqual(actual, text + '\nmedia')
+                    speak.assert_called_once()
+                    self.assertEqual(speak.call_args.args[0],
+                                     'Планы на четырнадцатое марта, бюджет две тысячи восемьсот рублей.')
+                    self.assertIn('[[audio_as_' + marker + ']]', stage.call_args.args[0])
             self.assertEqual(finish('[[brai_reply_once:voice]] Ответ')['_brai_speech']['mode'], 'voice')
             self.assertNotIn('_brai_speech', finish('Ответ', message=None))
             for flags in ({'failed':True}, {'interrupted':True}, {'partial':True}, {'completed':False},
@@ -1823,9 +1833,20 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             source.chat_id = '-7'
             self.assertNotIn('_brai_speech', finish('Ответ'))
 
+    def test_russian_speech_keeps_amount_and_pronounces_names(self):
+        from identity.synthesize import spoken_reply
+        for space in (' ', '\u00a0', '\u202f', ''):
+            self.assertEqual(spoken_reply(f'План ABC Infinity — 23 марта, 3{space}421 ₽.'),
+                             'План эй би си инфинити — двадцать третье марта, три тысячи четыреста двадцать один рубль.')
+        self.assertEqual(spoken_reply('До 14 мая, скидка 21%.'), 'До четырнадцатого мая, скидка двадцать один процент.')
+        self.assertEqual(spoken_reply('В 12:05. Цена 11 ₽ или 22 ₽.'),
+                         'В двенадцать ноль пять. Цена одиннадцать рублей или двадцать два рубля.')
+        self.assertEqual(spoken_reply('Fitness Club, casual.'), 'фитнес клуб, кэжуал.')
+        self.assertFalse(spoken_reply('ПИН 2 800.'))
+
     def test_automatic_speech_preserves_public_words(self):
         from identity.synthesize import spoken_reply
-        self.assertEqual(spoken_reply('**Готово!** Осталось 12 мест.'), 'Готово! Осталось твэлв мест.')
+        self.assertEqual(spoken_reply('**Готово!** Осталось 12 мест.'), 'Готово! Осталось двенадцать мест.')
         self.assertEqual(spoken_reply('Встреча отменена. ' + 'Дальше. '*300), 'Встреча отменена.')
         self.assertEqual(spoken_reply('Привет! Встреча перенесена на четверг. ' + 'Подтвердите. '*100),
                          'Встреча перенесена на четверг.')
