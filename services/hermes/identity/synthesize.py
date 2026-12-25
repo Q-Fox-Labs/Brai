@@ -32,7 +32,21 @@ _DAY = ('нулевое первое второе третье четвёрто�
 _DATE = re.compile(
     r'\b(?:(до|с|после|от|к|на|по|в)\s+)?(0?[1-9]|[12]\d|3[01])\s+'
     r'(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)\b', re.I)
-_QUANTITY = re.compile(r'(\d{1,3}[ ]\d{3}(?!\d)|\d+)(?:[ ]*([₽%]))?')
+_QUANTITY = re.compile(
+    r'(?:(?P<prep>\b(?:от|до|около|без|более|менее)) +)?'
+    r'(?P<digits>\d{1,3} \d{3}(?!\d)|\d+)'
+    r'(?:(?:,(?P<part>\d{1,2}))? *(?P<unit>[₽$€%]))?', re.I)
+_UNITS_BY_SYMBOL = {
+    '₽': ('рубль', 'рубля', 'рублей'), '$': ('доллар', 'доллара', 'долларов'),
+    '€': ('евро', 'евро', 'евро'), '%': ('процент', 'процента', 'процентов'),
+}
+_GENITIVE = dict(zip(
+    _UNITS + list(_TENS[2:]) + list(_HUNDREDS[1:]) + ['одна', 'две', 'тысяча', 'тысячи', 'тысяч'],
+    ('нуля одного двух трёх четырёх пяти шести семи восьми девяти десяти одиннадцати двенадцати '
+     'тринадцати четырнадцати пятнадцати шестнадцати семнадцати восемнадцати девятнадцати '
+     'двадцати тридцати сорока пятидесяти шестидесяти семидесяти восьмидесяти девяноста '
+     'ста двухсот трёхсот четырёхсот пятисот шестисот семисот восьмисот девятисот '
+     'одной двух тысячи тысяч тысяч').split(), strict=True))
 
 
 def _form(n, one, few, many):
@@ -57,14 +71,51 @@ def _number(value, feminine=False):
     return first + (' ' + _number(rest, feminine) if rest else '')
 
 
+def _measure(n, forms, genitive, feminine=False):
+    words = _number(n, feminine)
+    if genitive:
+        words = ' '.join(_GENITIVE[w] for w in words.split())
+        unit = _form(n, 'копейки' if feminine else forms[1], forms[2], forms[2])
+    else:
+        unit = _form(n, *forms)
+    return words + ' ' + unit
+
+
 def _quantity(match):
-    digits, unit = match.groups()
-    n = int(''.join(digits.split()))
-    if unit == '₽':
-        return _number(n) + ' ' + _form(n, 'рубль', 'рубля', 'рублей')
-    if unit == '%':
-        return _number(n) + ' ' + _form(n, 'процент', 'процента', 'процентов')
-    return _number(n)
+    prep, digits, part, unit = match.groups()
+    n = int(digits.replace(' ', ''))
+    prefix = prep + ' ' if prep else ''
+    if not unit:
+        return prefix + _number(n)
+    if unit == '%' and part:
+        fraction = _number(int(part), True)
+        scale = 'десят' if len(part) == 1 else 'сот'
+        return (prefix + _number(n, True) + _form(n, ' целая ', ' целых ', ' целых ') +
+                fraction + ' ' + scale + _form(int(part), 'ая', 'ых', 'ых') + ' процента')
+    result = prefix + _measure(n, _UNITS_BY_SYMBOL[unit], bool(prep))
+    if part and int(part):
+        forms = ('копейка', 'копейки', 'копеек') if unit == '₽' else ('цент', 'цента', 'центов')
+        result += ' ' + _measure(int(part.ljust(2, '0')), forms, bool(prep), unit == '₽')
+    return result
+
+
+def _year(match):
+    year = int(match[1])
+    last = year % 100
+    if not last:
+        return 'двухтысячного года' if year == 2000 else 'одна тысяча девятисотого года'
+    if last < 20:
+        ordinal = _DAY[last]
+    elif last % 10:
+        ordinal = _TENS[last // 10] + ' ' + _DAY[last % 10]
+    else:
+        ordinal = ('', '', 'двадцатое', 'тридцатое', 'сороковое', 'пятидесятое', 'шестидесятое',
+                   'семидесятое', 'восьмидесятое', 'девяностое')[last // 10]
+    return _number(year - last) + ' ' + _ordinal_case(ordinal, 'го') + ' года'
+
+
+def _ordinal_case(word, ending):
+    return word[:-1] + ending if word.endswith('ое') else word[:-1] + 'е' + ending
 
 
 def _date(match):
@@ -78,7 +129,7 @@ def _date(match):
         word = _TENS[day // 10] + ' ' + _DAY[day % 10]
     if prep and prep.lower() in ('до', 'с', 'после', 'от', 'к'):
         ending = 'му' if prep.lower() == 'к' else 'го'
-        word = word[:-1] + ending if word.endswith('ое') else word[:-1] + 'е' + ending
+        word = _ordinal_case(word, ending)
     return ' '.join(filter(None, (prep, word, month)))
 
 
@@ -116,11 +167,13 @@ def spoken_reply(text):
     if _PRIVATE.search(text):
         return ''
     text = re.sub(r'[*#_~]', '', text)
-    text = text.replace('\u00a0', ' ').replace('\u202f', ' ')
+    text = re.sub(r'[^\S\r\n]', ' ', text)
     if _PRIVATE.search(text):
         return ''
     text = re.sub(r'(?<!\S)[−-](?=\d)', 'минус ', text)
+    text = re.sub(r'(?<!\d )([€$]) *(\d+(?: \d{3})?(?:,\d{1,2})?)', r'\2 \1', text)
     text = _DATE.sub(_date, text)
+    text = re.sub(r'\b(19\d\d|20\d\d) +года\b', _year, text)
     text = re.sub(r'\b([01]?\d|2[0-3]):([0-5]\d)\b', _time, text)
     text = _QUANTITY.sub(_quantity, text)
     text = re.sub('[a-zA-Z]+', _pronounce, text)

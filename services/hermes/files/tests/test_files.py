@@ -1847,6 +1847,14 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(spoken_reply('−5% и 1 011 ₽.'), 'минус пять процентов и одна тысяча одиннадцать рублей.')
         self.assertFalse(spoken_reply('ПИН 2 800.'))
         self.assertFalse(spoken_reply('123 456'))
+        self.assertFalse(spoken_reply('123 456'))
+        self.assertEqual(spoken_reply('От 1,01 ₽. Скидка 2,5%.'), 'От одного рубля одной копейки. Скидка две целых пять десятых процента.')
+        self.assertEqual(spoken_reply('2 800,50 ₽ и 1 000,00 ₽.'),
+                         'две тысячи восемьсот рублей пятьдесят копеек и одна тысяча рублей.')
+        self.assertEqual(spoken_reply('100 $ и 10 €. Цена $21.'), 'сто долларов и десять евро. Цена двадцать один доллар.')
+        self.assertEqual(spoken_reply('От 2 800 ₽ до 3 500 ₽.'),
+                         'От двух тысяч восьмисот рублей до трёх тысяч пятисот рублей.')
+        self.assertEqual(spoken_reply('14 января 2026 года.'), 'четырнадцатое января две тысячи двадцать шестого года.')
 
     def test_automatic_speech_preserves_public_words(self):
         from identity.synthesize import spoken_reply
