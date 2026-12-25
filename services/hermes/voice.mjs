@@ -48,7 +48,7 @@ if (isMain) {
     await synthesizeFile(config, runtime, args);
   } catch (error) {
     console.error(error.code === 'VOICE_TEXT_REQUIRES_CYRILLIC'
-      ? 'VOICE_TEXT_REQUIRES_CYRILLIC: запишите английские слова и числа кириллицей, раскройте символы словами и повторите синтез.'
+      ? 'VOICE_TEXT_REQUIRES_CYRILLIC: запишите числа по-русски, иностранные слова кириллицей по звучанию, раскройте символы словами и повторите синтез.'
       : /^[A-Z][A-Z0-9_]{0,80}$/.test(error.code) ? error.code : 'HERMES_VOICE_FAILED'); process.exitCode = 1;
   } finally { await runtime?.close(); }
 }

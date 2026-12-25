@@ -1807,7 +1807,7 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             plan = finish('Ответ')['_brai_speech']
             self.assertEqual(plan['mode'], 'video_note')
             text = 'Планы на 14 марта, бюджет 2 800 ₽.'
-            for mode, marker in [('voice', 'voice'), ('video_note', 'video_note')]:
+            for mode in ('voice', 'video_note'):
                 with patch('identity.synthesize.reply_audio', return_value='audio') as speak, \
                      patch.object(native, '_stage_final_text', return_value='media') as stage:
                     actual = native.automatic_speech(event, dict(plan, mode=mode), text, 'id')
@@ -1815,7 +1815,7 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
                     speak.assert_called_once()
                     self.assertEqual(speak.call_args.args[0],
                                      'Планы на четырнадцатое марта, бюджет две тысячи восемьсот рублей.')
-                    self.assertIn('[[audio_as_' + marker + ']]', stage.call_args.args[0])
+                    self.assertIn('[[audio_as_' + mode + ']]', stage.call_args.args[0])
             self.assertEqual(finish('[[brai_reply_once:voice]] Ответ')['_brai_speech']['mode'], 'voice')
             self.assertNotIn('_brai_speech', finish('Ответ', message=None))
             for flags in ({'failed':True}, {'interrupted':True}, {'partial':True}, {'completed':False},
@@ -1842,7 +1842,11 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(spoken_reply('В 12:05. Цена 11 ₽ или 22 ₽.'),
                          'В двенадцать ноль пять. Цена одиннадцать рублей или двадцать два рубля.')
         self.assertEqual(spoken_reply('Fitness Club, casual.'), 'фитнес клуб, кэжуал.')
+        self.assertEqual(spoken_reply('DDX Galaxy, до 3 июля. В 13:00.'),
+                         'ди ди икс галакси, до третьего июля. В тринадцать ровно.')
+        self.assertEqual(spoken_reply('−5% и 1 011 ₽.'), 'минус пять процентов и одна тысяча одиннадцать рублей.')
         self.assertFalse(spoken_reply('ПИН 2 800.'))
+        self.assertFalse(spoken_reply('123 456'))
 
     def test_automatic_speech_preserves_public_words(self):
         from identity.synthesize import spoken_reply

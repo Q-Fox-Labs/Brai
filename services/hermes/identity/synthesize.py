@@ -22,36 +22,108 @@ _PRIVATE = re.compile(
     r'password|secret|token|bearer|api[-_ ]?key|otp|passcode|pin\b|[a-z]{20,}|[\\/@=`<>]|\[\[|\d{5,}|'
     r'\d(?:[- ()]*\d){5,}|[a-z]\d|\d[a-z]|[a-z]{2,}[_-][a-z]|\w[.]\w',
     re.I)
-_UNITS = ('зиро уан ту три фор файв сикс сэвэн эйт найн тэн илэвэн твэлв сёртин фортин '
-          'фифтин сикстин сэвэнтин эйтин найнтин').split()
-_TENS = ('', '', 'твэнти', 'сёрти', 'форти', 'фифти', 'сиксти', 'сэвэнти', 'эйти', 'найнти')
+_UNITS = ('ноль один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать '
+          'тринадцать четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать').split()
+_TENS = ('', '', 'двадцать', 'тридцать', 'сорок', 'пятьдесят', 'шестьдесят', 'семьдесят', 'восемьдесят', 'девяносто')
+_HUNDREDS = ('', 'сто', 'двести', 'триста', 'четыреста', 'пятьсот', 'шестьсот', 'семьсот', 'восемьсот', 'девятьсот')
+_DAY = ('нулевое первое второе третье четвёртое пятое шестое седьмое восьмое девятое десятое '
+        'одиннадцатое двенадцатое тринадцатое четырнадцатое пятнадцатое шестнадцатое '
+        'семнадцатое восемнадцатое девятнадцатое двадцатое').split()
+_DATE = re.compile(
+    r'\b(?:(до|с|после|от|к|на|по|в)\s+)?(0?[1-9]|[12]\d|3[01])\s+'
+    r'(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)\b', re.I)
+_QUANTITY = re.compile(r'(\d{1,3}[ ]\d{3}(?!\d)|\d+)(?:[ ]*([₽%]))?')
 
 
-def _number(value):
-    if value < len(_UNITS):
+def _form(n, one, few, many):
+    if 11 <= n % 100 <= 14:
+        return many
+    return one if n % 10 == 1 else few if 2 <= n % 10 <= 4 else many
+
+
+def _number(value, feminine=False):
+    """Озвучить целое после проверки на коды и длинные цифровые последовательности."""
+    if value < 20:
+        if feminine and value in (1, 2):
+            return 'одна' if value == 1 else 'две'
         return _UNITS[value]
     if value < 100:
         first, rest = _TENS[value // 10], value % 10
     elif value < 1000:
-        first, rest = _UNITS[value // 100] + ' хандред', value % 100
+        first, rest = _HUNDREDS[value // 100], value % 100
     else:
-        first, rest = _UNITS[value // 1000] + ' таузэнд', value % 1000
-    return first + (' ' + _number(rest) if rest else '')
+        thousands, rest = divmod(value, 1000)
+        first = _number(thousands, True) + ' ' + _form(thousands, 'тысяча', 'тысячи', 'тысяч')
+    return first + (' ' + _number(rest, feminine) if rest else '')
+
+
+def _quantity(match):
+    digits, unit = match.groups()
+    n = int(''.join(digits.split()))
+    if unit == '₽':
+        return _number(n) + ' ' + _form(n, 'рубль', 'рубля', 'рублей')
+    if unit == '%':
+        return _number(n) + ' ' + _form(n, 'процент', 'процента', 'процентов')
+    return _number(n)
+
+
+def _date(match):
+    prep, digits, month = match.groups()
+    day = int(digits)
+    if day <= 20:
+        word = _DAY[day]
+    elif day == 30:
+        word = 'тридцатое'
+    else:
+        word = _TENS[day // 10] + ' ' + _DAY[day % 10]
+    if prep and prep.lower() in ('до', 'с', 'после', 'от', 'к'):
+        ending = 'му' if prep.lower() == 'к' else 'го'
+        word = word[:-1] + ending if word.endswith('ое') else word[:-1] + 'е' + ending
+    return ' '.join(filter(None, (prep, word, month)))
+
+
+def _time(match):
+    hour, minute = map(int, match.groups())
+    if minute == 0:
+        return _number(hour) + ' ровно'
+    return _number(hour) + (' ноль ' if minute < 10 else ' ') + _number(minute)
+
+
+_TERMS = {'telegram': 'телеграм', 'brai': 'брай', 'dev': 'дев', 'release': 'релиз',
+          'pdf': 'пи ди эф', 'ai': 'эй ай', 'ok': 'окей', 'casual': 'кэжуал',
+          'fitness': 'фитнес', 'club': 'клуб', 'infinity': 'инфинити', 'online': 'онлайн',
+          'google': 'гугл', 'apple': 'эпл', 'youtube': 'ютуб', 'openai': 'опен эй ай'}
+_LETTERS = 'эй би си ди и эф джи эйч ай джей кей эл эм эн оу пи кью ар эс ти ю ви даблъю икс уай зэд'.split()
+_TRANSLIT = str.maketrans('abcdefghijklmnopqrstuvwxyz', 'абкдефгхийклмнопкрстуввхиз')
+
+
+def _pronounce(match):
+    original = match[0]
+    word = original.lower()
+    if word in _TERMS:
+        return _TERMS[word]
+    if (original.isupper() and len(word) <= 4) or not re.search('[aeiouy]', word):
+        return ' '.join(_LETTERS[ord(ch) - ord('a')] for ch in word)
+    # Неизвестное слово читаем слитно. Неизвестные названия могут требовать уточнения произношения.
+    for letters, sound in (('sh', 'ш'), ('ch', 'ч'), ('ph', 'ф'), ('th', 'т'), ('ck', 'к'),
+                           ('ee', 'и'), ('oo', 'у'), ('qu', 'кв'), ('x', 'кс'), ('j', 'дж')):
+        word = word.replace(letters, sound)
+    return re.sub('c(?=[eiy])', 'с', word).translate(_TRANSLIT)
 
 
 def spoken_reply(text):
     """Выбрать безопасные фразы из текста, если модель не подготовила озвучку."""
     if _PRIVATE.search(text):
         return ''
-    text = re.sub(r'[*#_~]', '', text).replace('%', ' процентов ')
-    text = re.sub(r'\d+', lambda m: _number(int(m[0])), text)
-    terms = {'telegram': 'телеграм', 'brai': 'брай', 'dev': 'дев', 'release': 'релиз',
-             'pdf': 'пи ди эф', 'ai': 'эй ай', 'ok': 'окей'}
-    letters = 'эй би си ди и эф джи эйч ай джей кей эл эм эн оу пи кью ар эс ти ю ви даблъю экс уай зэд'.split()
-    def pronounce(match):
-        word = match[0].lower()
-        return terms.get(word) or ' '.join(letters[ord(ch) - ord('a')] for ch in word)
-    text = re.sub('[a-zA-Z]+', pronounce, text)
+    text = re.sub(r'[*#_~]', '', text)
+    text = text.replace('\u00a0', ' ').replace('\u202f', ' ')
+    if _PRIVATE.search(text):
+        return ''
+    text = re.sub(r'(?<!\S)[−-](?=\d)', 'минус ', text)
+    text = _DATE.sub(_date, text)
+    text = re.sub(r'\b([01]?\d|2[0-3]):([0-5]\d)\b', _time, text)
+    text = _QUANTITY.sub(_quantity, text)
+    text = re.sub('[a-zA-Z]+', _pronounce, text)
     text = re.sub(r"""[^А-Яа-яЁё.,!?;:—–…«»"'()\s-]""", ' ', text)
     text = ' '.join(text.split())
     # Для длинного текста используем фразу из самого ответа без вводного приветствия.

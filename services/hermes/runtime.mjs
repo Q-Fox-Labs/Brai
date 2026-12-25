@@ -225,7 +225,7 @@ export async function createBraiTools(config, ports, readCatalog) {
   if (config.transcription?.enabled === false) endpointTools.delete('transcription');
   const discovered = new Set(), discovering = new Map(), unavailable = new Set();
   for (const definition of natsTools) tools.push(definition === voiceDefinition
-    ? { name: definition.name, description: 'Синтезировать текст локальным голосом. Запиши английские слова и числа кириллицей, раскрой символы словами. При VOICE_TEXT_REQUIRES_CYRILLIC исправь текст и повтори. При неизвестном исходе автоматического повтора нет.', inputSchema: voiceInputSchema }
+    ? { name: definition.name, description: 'Синтезировать текст локальным голосом. Запиши числа по-русски, иностранные слова кириллицей по звучанию, раскрой символы словами. При VOICE_TEXT_REQUIRES_CYRILLIC исправь текст и повтори. При неизвестном исходе автоматического повтора нет.', inputSchema: voiceInputSchema }
     : { name: definition.name, description: definition.description, inputSchema: definition.inputSchema });
   const metadata = new Map(fileMetadataTools.map(tool => [tool.name, compileInput(tool.inputSchema)]));
   tools.push(...fileMetadataTools);

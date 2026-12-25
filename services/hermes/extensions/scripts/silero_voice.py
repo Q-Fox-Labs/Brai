@@ -16,7 +16,7 @@ a = p.parse_args()
 text = Path(a.input).read_text(encoding='utf-8').strip()
 # Fail rather than silently drop numbers, foreign words or meaningful symbols.
 if not text or re.search(r'[^А-Яа-яЁё\s.,!?;:—–\-…«»\"\'()]', text):
-    raise SystemExit('Подготовьте кириллический текст: числа английскими словами в кириллице; иностранные слова переведите или транскрибируйте; символы раскройте словами.')
+    raise SystemExit('Подготовьте кириллический текст: запишите числа по-русски, иностранные слова кириллицей по звучанию. Раскройте символы словами.')
 text = re.sub(r'[«»\"\'()]', '', text)
 out = Path(a.output).expanduser()
 out.parent.mkdir(parents=True, exist_ok=True)
