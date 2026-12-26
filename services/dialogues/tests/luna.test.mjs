@@ -9,7 +9,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createLuna} from '../dist/luna.js';
-import {startTopicSocket} from '../dist/topic-socket.js';
+import {startTopicSocket,suggestTopic} from '../dist/topic-socket.js';
 
 async function fixture(mode='completed'){
  // AIDEV-NOTE: Unix socket должен помещаться в системный sun_path независимо от длины worktree.
@@ -31,7 +31,7 @@ async function fixture(mode='completed'){
    if(mode==='reject'&&turnStarts===1){reject();return;}
    const id='turn-'+turnStarts;
    const summary=mode==='huge'?'Ж😀'.repeat(40000):mode.startsWith('oversize')?'ф'.repeat(5000):'Бюджет 37 рублей, поручение не завершено.';
-   const output=p.params.outputSchema ? JSON.stringify({title:'План отпуска',icon:mode==='bad-icon'?2:1}) : summary;
+   const output=p.params.outputSchema ? JSON.stringify({title:'План отпуска',compact:'Отпуск',icon:mode==='bad-icon'?2:1}) : summary;
    const items=[{id:'native-user-item',type:'userMessage'},{id:'answer',type:'agentMessage',phase:'final_answer',text:output}];
    const turn={id,status:mode==='failed'&&turnStarts===1?'failed':'completed',items};
    if(mode==='tool')items.push({id:'forbidden',type:'mcpToolCall'});
@@ -68,6 +68,47 @@ function suggest(path, input) {
  });
 }
 
+test('Telegram: выбирает целое название из одного ответа, сохраняя ключевое уточнение и значок',async()=>{
+ const input={request:'Тема разговора',icons:['🚌','🏡']};
+ const cases=[
+  ['Аренда жилья в Туле','Аренда в Туле','Аренда в Туле'],
+  ['Абонемент клуба в Омске','Омск — абонемент клуба','Омск — абонемент клуба'],
+  ['Как доехать до Выборга','Проезд до Выборга','Проезд до Выборга'],
+  ['  Москва   —   Нижний Новгород  ','Поезд','Москва — Нижний Новгород'],
+  ['Уход за садом','Сад','Уход за садом'],
+  ['Geely Atlas','Автомобиль','Geely Atlas'],
+  ['Витамин С','Витамины','Витамин С'],
+ ];
+ for(const [title,compact,expected] of cases){
+  let calls=0;
+  const result=await suggestTopic(input,{structured:async()=>{
+   calls++;
+   return JSON.stringify({title,compact,icon:1});
+  }});
+  assert.deepEqual(result,{title:expected,icon:1});
+  assert.equal(calls,1);
+ }
+});
+
+test('Telegram: отбрасывает незаконченные варианты, при отказе не публикует фрагмент',async()=>{
+ const suggest=reply=>suggestTopic({request:'Подбери название',icons:[]},{structured:async()=>JSON.stringify(reply)});
+ for(const title of ['Аренда жилья в','Абонемент клуба в.','Как доехать до','Спорт и','Маршрут —','Road to','Туризм…']){
+  const compact='Поездка в Тулу';
+  assert.deepEqual(await suggest({title,compact,icon:null}),{title:compact,icon:null});
+  await assert.rejects(suggest({title,compact:'Дорога до',icon:null}),/TOPIC_RESULT_INVALID/);
+ }
+ for(const bad of [
+  {title:'Длинный заголовок про дорогу',compact:'Очень длинное название маршрута'},
+  {title:'Путь',compact:'Город',extra:'неизвестное поле'},
+  {title:'Неверный\nзаголовок',compact:'Путь'},
+  {title:'Путь',compact:'я'.repeat(61)},
+  {title:'Путь',compact:null},
+  {title:'Путь',compact:'Город',icon:0},
+ ]){
+  await assert.rejects(suggest({icon:null,...bad}),/TOPIC_RESULT_INVALID/);
+ }
+});
+
 test('Telegram topic socket keeps ephemeral structured requests separate from summaries', async()=>{
  const f=await fixture('early');
  const path=join(f.dir,'topics.sock');
@@ -80,6 +121,7 @@ test('Telegram topic socket keeps ephemeral structured requests separate from su
   assert.equal(summary.completed,true);
   const call=f.calls.find(x=>x.method==='turn/start'&&x.params.outputSchema).params;
   assert.deepEqual(call.outputSchema.properties.icon.enum,[0,1]);
+  assert.ok(call.outputSchema.required.includes('compact'));
   assert.equal(call.effort,'low');
   assert.deepEqual(JSON.parse(call.input[0].text),{request:'Отпуск',icons:['🔧','🏖️']});
   const threads=f.calls.filter(x=>x.method==='thread/start');
