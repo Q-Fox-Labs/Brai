@@ -70,7 +70,6 @@
     "build:bug-hunt": "npm run build --workspace=@brai/bug-hunt",
     "typecheck:bug-hunt": "npm run typecheck --workspace=@brai/bug-hunt",
     "test:bug-hunt": "npm run test --workspace=@brai/bug-hunt",
-    "migrate:bug-hunt": "npm run migrate --workspace=@brai/bug-hunt",
     "health:bug-hunt": "npm run health --workspace=@brai/bug-hunt"
   },
   "engines": {

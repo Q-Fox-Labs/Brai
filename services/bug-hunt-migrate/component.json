@@ -1,0 +1,38 @@
+{
+  "formatVersion": 1,
+  "id": "bug-hunt-migrate",
+  "type": "container",
+  "status": "retired",
+  "environments": [
+    "dev"
+  ],
+  "executableSources": [],
+  "inputs": {
+    "build": [],
+    "runtime": [],
+    "checks": []
+  },
+  "dependencies": [],
+  "commands": {
+    "build": null,
+    "check": null
+  },
+  "delivery": {
+    "kind": "oci-context",
+    "files": [],
+    "entrypoints": [],
+    "smokeImports": [],
+    "systemRequirements": []
+  },
+  "deploy": {
+    "units": [
+      "bug-hunt-migrate"
+    ],
+    "migrations": [],
+    "health": null
+  },
+  "npm": {
+    "workspaces": []
+  },
+  "reason": "Миграции выполняет сервер Bug Hunt в Admin."
+}
