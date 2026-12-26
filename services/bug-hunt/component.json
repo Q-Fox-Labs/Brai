@@ -4,7 +4,8 @@
   "type": "container",
   "status": "active",
   "environments": [
-    "dev"
+    "dev",
+    "prod"
   ],
   "executableSources": [
     "services/bug-hunt/src/main.ts",
@@ -47,7 +48,8 @@
       "services/bug-hunt/tests/contracts.test.mjs",
       "services/bug-hunt/tests/identity.test.mjs",
       "services/bug-hunt/tests/load.test.mjs",
-      "services/bug-hunt/tests/mcp.test.mjs"
+      "services/bug-hunt/tests/mcp.test.mjs",
+      "services/bug-hunt/tests/transport.test.mjs"
     ]
   },
   "dependencies": [],
@@ -58,7 +60,18 @@
   "delivery": {
     "kind": "oci-context",
     "files": [
-      "services/bug-hunt/dist",
+      "services/bug-hunt/dist/config.js",
+      "services/bug-hunt/dist/contracts.js",
+      "services/bug-hunt/dist/health.js",
+      "services/bug-hunt/dist/identity.js",
+      "services/bug-hunt/dist/load.js",
+      "services/bug-hunt/dist/main.js",
+      "services/bug-hunt/dist/mcp.js",
+      "services/bug-hunt/dist/system-contracts.js",
+      "services/bug-hunt/dist/verification-api.js",
+      "services/bug-hunt/dist/investigation-contract.js",
+      "services/bug-hunt/dist/client.js",
+      "services/bug-hunt/dist/transport.js",
       "services/bug-hunt/package.json",
       "services/bug-hunt/schemas",
       "services/bug-hunt/CONTRACT.md",

@@ -4,12 +4,14 @@ services:
   bug-hunt:
     image: ${BRAI_RUNTIME_IMAGE:?accepted runtime image required}
     command: [node, services/bug-hunt/dist/main.js]
+    working_dir: /workspace
     user: "1000:1000"
     read_only: true
     restart: unless-stopped
     environment:
       BRAI_BUG_HUNT_CONFIG: /run/bug-hunt/runtime.json
     volumes:
+      - ${BUG_HUNT_CLIENT_PAYLOAD:?accepted client package required}:/workspace:ro
       # Directory mount observes atomic registry replacements; owner inputs live outside it.
       - ${BUG_HUNT_RUNTIME_INPUTS_DIR:?app-only inputs directory required}:/run/bug-hunt:ro
     ports:

@@ -1,5 +1,6 @@
 // ABOUTME: Передаёт в Admin проверенный локальный контекст и исходный запрос.
 // ABOUTME: После разрыва связи не повторяет запись и не обещает отказ до приёма.
+import {createHash} from "node:crypto";
 import type {Config} from "./config.js";
 import {Fault,limits,type Principal,type ReportInput,validate} from "./contracts.js";
 import type {WorkContext} from "./load.js";
@@ -45,6 +46,12 @@ export function transport(cfg:Config,wire:Wire){
     if(a?.artifactId!==artifactId||a.ownerId!==principal.ownerId||a.status!=="ready")throw new Fault("NOT_FOUND");
    }
    reply=await send(true);
+  }
+  if(op==="report"&&typeof (input as ReportInput)?.request_id==="string"){
+   const conflict=reply.error?.code==="IDEMPOTENCY_CONFLICT"&&/^[a-f0-9]{64}$/.test(reply.contractRef);
+   console.log(JSON.stringify({service:"bug-hunt",operation:op,outcome:reply.error?.code??"accepted",
+    contract_witness:conflict?"request_payload_changed":undefined,contract_ref:conflict?reply.contractRef:undefined,
+    request_id_sha256:createHash("sha256").update((input as ReportInput).request_id).digest("hex")}));
   }
   if(reply.error){
    const {code,outcome}=reply.error;
