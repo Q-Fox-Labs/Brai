@@ -47,7 +47,7 @@ test('topic endpoint authenticates the profile and never returns a revoked propo
    suggestTopic:input=>suggestTopic(input,{structured:async(request,config)=>{
     requests.push({request:JSON.parse(request),schema:config.schema});
     if(requests.length===3)allowed=false;
-    return JSON.stringify({title:'Сезонный план ухода за садом',compact:'Уход за садом',icon:requests.at(-1).request.icons.length?1:null});
+    return JSON.stringify({title:'Уход за садом — сезонный план работ',compact:'Уход за садом',icon:requests.at(-1).request.icons.length?1:null});
    }})}};
  const listener=await startMcp({},cfg),url=new URL('/telegram-topic-suggestion',listener.url);
  cfg.hosts.push(url.host);cfg.origins.push(url.origin);
