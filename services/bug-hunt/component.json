@@ -9,15 +9,7 @@
   "executableSources": [
     "services/bug-hunt/src/main.ts",
     "services/bug-hunt/src/health.ts",
-    "services/bug-hunt/src/migrate.ts",
-    "services/bug-hunt/src/investigate.ts",
-    "services/bug-hunt/src/client.ts",
-    "services/bug-hunt/src/verification-worker.ts",
-    "services/bug-hunt/src/verification-runner.ts",
-    "services/bug-hunt/src/verification-recipes.ts",
-    "services/bug-hunt/owner-rpc/helper.py",
-    "services/bug-hunt/owner-rpc/client.py",
-    "services/bug-hunt/runtime/qualification.mjs"
+    "services/bug-hunt/src/client.ts"
   ],
   "inputs": {
     "build": [
@@ -26,177 +18,39 @@
     "runtime": [
       "services/bug-hunt/src/config.ts",
       "services/bug-hunt/src/contracts.ts",
-      "services/bug-hunt/src/domain.ts",
       "services/bug-hunt/src/health.ts",
       "services/bug-hunt/src/identity.ts",
       "services/bug-hunt/src/load.ts",
       "services/bug-hunt/src/main.ts",
       "services/bug-hunt/src/mcp.ts",
-      "services/bug-hunt/src/migrate.ts",
-      "services/bug-hunt/src/storage.ts",
-      "services/bug-hunt/src/operator.ts",
-      "services/bug-hunt/src/problem-register.ts",
-      "services/bug-hunt/src/source-corrections.ts",
       "services/bug-hunt/schemas/operator.schema.json",
-      "services/bug-hunt/src/transaction.ts",
       "services/bug-hunt/package.json",
-      "services/bug-hunt/migrations/001.sql",
       "services/bug-hunt/schemas/messages.schema.json",
       "services/bug-hunt/CONTRACT.md",
       "services/bug-hunt/DEPLOYMENT.md",
       "deploy/compose.bug-hunt.yml",
       "services/bug-hunt/asyncapi.json",
       "services/bug-hunt/contracts/agent-guide.json",
-      "services/bug-hunt/src/projection.ts",
       "services/bug-hunt/src/system-contracts.ts",
-      "services/bug-hunt/src/system-store.ts",
-      "services/bug-hunt/src/processing.ts",
-      "services/bug-hunt/src/processing-store.ts",
-      "services/bug-hunt/src/model-ports.ts",
-      "services/bug-hunt/migrations/002.sql",
-      "services/bug-hunt/migrations/003.sql",
       "services/bug-hunt/schemas/v2.schema.json",
-      "services/bug-hunt/SYSTEMATIZATION.md",
       "services/bug-hunt/asyncapi-v2.json",
-      "services/bug-hunt/src/processing-api.ts",
       "services/bug-hunt/schemas/processing-v2.schema.json",
-      "services/bug-hunt/src/generations.ts",
-      "services/bug-hunt/migrations/004.sql",
-      "services/bug-hunt/src/verification.ts",
-      "services/bug-hunt/src/verification-store.ts",
       "services/bug-hunt/src/verification-api.ts",
-      "services/bug-hunt/src/verification-sources.ts",
-      "services/bug-hunt/src/verification-models.ts",
-      "services/bug-hunt/src/verification-runner.ts",
-      "services/bug-hunt/src/verification-engine.ts",
-      "services/bug-hunt/src/verification-worker.ts",
-      "services/bug-hunt/src/verification-process.ts",
-      "services/bug-hunt/src/verification-workflows.ts",
-      "services/bug-hunt/src/verification-bundle.ts",
-      "services/bug-hunt/migrations/005.sql",
       "services/bug-hunt/src/investigation-contract.ts",
-      "services/bug-hunt/src/investigation-batch.ts",
-      "services/bug-hunt/src/current-review.ts",
-      "services/bug-hunt/src/functional-review.ts",
-      "services/bug-hunt/src/agent-read-probe.ts",
-      "services/bug-hunt/src/hermes-platform-probe.ts",
-      "services/bug-hunt/src/telegram-input-probe.ts",
-      "services/bug-hunt/src/operator-probe.ts",
-      "services/bug-hunt/src/release-probe.ts",
-      "services/bug-hunt/src/web-replay.ts",
-      "services/bug-hunt/src/operator-replay.ts",
-      "services/bug-hunt/src/task-replay.ts",
-      "services/bug-hunt/src/current-authority.ts",
-      "services/bug-hunt/src/apply-current-check.ts",
-      "services/bug-hunt/src/investigate.ts",
       "services/bug-hunt/src/client.ts",
       "services/bug-hunt/schemas/verification-v3.schema.json",
-      "services/bug-hunt/VERIFICATION.md",
       "services/bug-hunt/asyncapi-v3.json",
-      "services/bug-hunt/runner.openrpc.json",
-      "services/bug-hunt/recipes/dto-contract.mjs",
-      "services/bug-hunt/recipes/regression.mjs",
-      "services/bug-hunt/recipes/lifecycle.mjs",
-      "services/bug-hunt/recipes/manifest.json",
       "services/bug-hunt/README.md",
-      "services/bug-hunt/src/verification-native.ts",
-      "services/bug-hunt/src/verification-recipes.ts",
-      "services/bug-hunt/recipes/reviewer-role.mjs",
-      "services/bug-hunt/owner-rpc/helper.py",
-      "services/bug-hunt/owner-rpc/client.py",
-      "services/bug-hunt/owner-rpc/openrpc.json",
-      "services/bug-hunt/runtime/node-loader.mjs",
-      "services/bug-hunt/runtime/qualification.mjs",
-      "services/bug-hunt/owner-rpc/README.md"
+      "services/bug-hunt/src/transport.ts"
     ],
     "checks": [
       "services/bug-hunt/tests/contracts.test.mjs",
-      "services/bug-hunt/tests/transaction.test.mjs",
-      "services/bug-hunt/tests/domain.test.mjs",
       "services/bug-hunt/tests/identity.test.mjs",
       "services/bug-hunt/tests/load.test.mjs",
-      "services/bug-hunt/tests/integration/init.sql",
-      "services/bug-hunt/tests/integration/storage.test.mjs",
-      "services/bug-hunt/tests/integration/investigation.test.mjs",
-      "services/bug-hunt/tests/investigation-batch.test.mjs",
-      "services/bug-hunt/tests/current-review.test.mjs",
-      "services/bug-hunt/tests/functional-review.test.mjs",
-      "services/bug-hunt/tests/integration/runtime.test.mjs",
-      "services/bug-hunt/tests/integration/fixture.mjs",
-      "services/bug-hunt/tests/integration/browser.test.mjs",
-      "services/bug-hunt/tests/integration/restore.test.mjs",
-      "services/bug-hunt/tests/mcp.test.mjs",
-      "services/bug-hunt/tests/process-group.mjs",
-      "services/bug-hunt/tests/process-group.test.mjs",
-      "services/bug-hunt/tests/projection.test.mjs",
-      "services/bug-hunt/tests/system-contracts.test.mjs",
-      "services/bug-hunt/tests/processing.test.mjs",
-      "services/bug-hunt/tests/processing-config.test.mjs",
-      "services/bug-hunt/tests/integration/system-store.test.mjs",
-      "services/bug-hunt/tests/integration/processing-store.test.mjs",
-      "services/bug-hunt/tests/integration/pending-capacity.test.mjs",
-      "services/bug-hunt/tests/model-preflight.mjs",
-      "services/bug-hunt/tests/model-probe.mjs",
-      "services/bug-hunt/tests/integration/model-quality.mjs",
-      "services/bug-hunt/tests/integration/runtime-models.test.mjs",
-      "services/bug-hunt/tests/integration/load-benchmark.mjs",
-      "services/bug-hunt/tests/processing-api.test.mjs",
-      "services/bug-hunt/tests/integration/generations.test.mjs",
-      "services/bug-hunt/tests/integration/verification-preflight.mjs",
-      "services/bug-hunt/tests/verification.test.mjs",
-      "services/bug-hunt/tests/verification-models.test.mjs",
-      "services/bug-hunt/tests/verification-step-limits.test.mjs",
-      "services/bug-hunt/tests/verification-process.test.mjs",
-      "services/bug-hunt/tests/native-contract-inspect.mjs",
-      "services/bug-hunt/tests/native-server-inspect.mjs",
-      "services/bug-hunt/tests/native-live-qualification.mjs",
-      "services/bug-hunt/tests/integration/verification-store.test.mjs",
-      "services/bug-hunt/tests/integration/verification-temporal.mjs",
-      "services/bug-hunt/tests/integration/verification-runner.mjs",
-      "services/bug-hunt/tests/integration/verification-flow.mjs",
-      "services/bug-hunt/tests/providers-live-qualification.mjs",
-      "services/bug-hunt/tests/integration/verification-restore.mjs",
-      "services/bug-hunt/tests/integration/browser-stage3.mjs",
-      "services/bug-hunt/tests/native-scope-qualification.mjs",
-      "services/bug-hunt/tests/verification-native.test.mjs",
-      "services/bug-hunt/tests/verification-worker.test.mjs",
-      "services/bug-hunt/tests/verification-recipes.test.mjs",
-      "services/bug-hunt/tests/verification-qualification.test.mjs",
-      "services/bug-hunt/owner-rpc/test_credentials.py",
-      "services/bug-hunt/tests/verification-applicability.test.mjs",
-      "services/bug-hunt/tests/verification-git-ownership.test.mjs",
-      "services/bug-hunt/tests/verification-runner-binding.test.mjs",
-      "services/bug-hunt/tests/verification-sources.test.mjs",
-      "services/bug-hunt/tests/verification-node-loader.test.mjs",
-      "services/bug-hunt/tests/verification-close.test.mjs",
-      "services/bug-hunt/tests/integration/verification-flow-config.mjs",
-      "services/bug-hunt/tests/verification-flow-config.test.mjs"
+      "services/bug-hunt/tests/mcp.test.mjs"
     ]
   },
-  "dependencies": [
-    {
-      "id": "local-ai",
-      "inputs": [
-        "services/local-ai/schemas/messages.schema.json"
-      ],
-      "delivery": [
-        "services/local-ai/schemas/messages.schema.json"
-      ]
-    },
-    {
-      "id": "providers",
-      "inputs": [
-        "services/providers/schemas/v1.schema.json",
-        "services/providers/src/index.ts",
-        "services/providers/src/client.ts"
-      ],
-      "delivery": [
-        "services/providers/schemas/v1.schema.json",
-        "services/providers/dist",
-        "services/providers/package.json"
-      ]
-    }
-  ],
+  "dependencies": [],
   "commands": {
     "build": "npm run build",
     "check": "node --test tests/*.test.mjs"
@@ -206,30 +60,18 @@
     "files": [
       "services/bug-hunt/dist",
       "services/bug-hunt/package.json",
-      "services/bug-hunt/migrations",
       "services/bug-hunt/schemas",
       "services/bug-hunt/CONTRACT.md",
       "services/bug-hunt/DEPLOYMENT.md",
       "deploy/compose.bug-hunt.yml",
       "services/bug-hunt/asyncapi.json",
       "services/bug-hunt/contracts",
-      "services/bug-hunt/SYSTEMATIZATION.md",
       "services/bug-hunt/asyncapi-v2.json",
-      "services/bug-hunt/VERIFICATION.md",
-      "services/bug-hunt/asyncapi-v3.json",
-      "services/bug-hunt/runner.openrpc.json",
-      "services/bug-hunt/recipes",
-      "services/bug-hunt/owner-rpc/helper.py",
-      "services/bug-hunt/owner-rpc/client.py",
-      "services/bug-hunt/runtime",
-      "services/bug-hunt/owner-rpc/README.md"
+      "services/bug-hunt/asyncapi-v3.json"
     ],
     "entrypoints": [
       "services/bug-hunt/dist/main.js",
-      "services/bug-hunt/dist/migrate.js",
-      "services/bug-hunt/dist/health.js",
-      "services/bug-hunt/dist/verification-worker.js",
-      "services/bug-hunt/dist/verification-runner.js"
+      "services/bug-hunt/dist/health.js"
     ],
     "smokeImports": [],
     "systemRequirements": [
@@ -238,18 +80,14 @@
   },
   "deploy": {
     "units": [
-      "bug-hunt",
-      "bug-hunt-migrate"
+      "bug-hunt"
     ],
-    "migrations": [
-      "services/bug-hunt/migrations"
-    ],
+    "migrations": [],
     "health": "node services/bug-hunt/dist/health.js"
   },
   "npm": {
     "workspaces": [
-      "services/bug-hunt",
-      "services/providers"
+      "services/bug-hunt"
     ]
   }
 }
