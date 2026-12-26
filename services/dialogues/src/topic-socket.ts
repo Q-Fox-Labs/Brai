@@ -10,7 +10,7 @@ const instructions = `Подбери заголовок темы Telegram на �
 title — естественное название без предлога в конце. Услугу, бренд и город можно уместить с помощью тире.
 compact — ключевые слова без предлогов. Если город из двух слов, напиши его полностью и через тире ОДНО слово о сути.
 Примеры title / compact:
-«Где снять дом в Твери?» → «Аренда в Твери» / «Аренда дома — Тверь»
+«Где снять дом в Твери?» → «Аренда дома — Тверь» / «Тверь — аренда дома»
 «Где жить в Великом Новгороде?» → «Жильё — Великий Новгород» / «Великий Новгород — жильё»
 «Действует ли карта Bonus в Омске?» → «Карта Bonus — Омск» / «Омск — карта Bonus»
 «Как доехать до аэропорта Пулково?» → «Проезд до Пулково» / «Пулково — транспорт»
@@ -25,8 +25,10 @@ type TopicGenerator = Pick<ReturnType<typeof createLuna>, 'structured'>;
 const connectors = new Set([
   'в', 'во', 'на', 'по', 'из', 'из-за', 'из-под', 'к', 'ко', 'от', 'до', 'про', 'для', 'у',
   'о', 'об', 'обо', 'с', 'со', 'за', 'при', 'без', 'под', 'над', 'перед', 'через', 'между',
+  'около', 'возле', 'вблизи', 'вокруг', 'вдоль', 'вместо', 'вне', 'после', 'кроме', 'против',
   'и', 'или', 'а', 'но', 'не', 'либо',
   'a', 'an', 'the', 'in', 'to', 'from', 'of', 'for', 'on', 'at', 'about', 'with', 'and', 'or',
+  'by', 'via', 'near', 'before', 'after', 'between', 'without', 'into', 'around', 'through',
 ]);
 
 function validName(value: unknown): value is string {
@@ -35,12 +37,15 @@ function validName(value: unknown): value is string {
 }
 
 function completeTitle(title: string): boolean {
+  const visible = title.replace(/\p{Default_Ignorable_Code_Point}/gu, '').trim();
   // Тире разделяет пункты маршрута, а дефис остаётся внутри слова.
-  const words = title.split(/[ –—]+/u).filter(word => /[\p{L}\p{N}]/u.test(word));
+  const words = visible.split(/[ –—←→↔]+/u).filter(word => /[\p{L}\p{N}]/u.test(word));
   const last = words.at(-1)?.replace(/^\p{P}+|\p{P}+$/gu, '');
-  if (!last || words.length > 3 || /(?:[-–—:;,·/…]|\.\.\.)$/u.test(title)) return false;
-  // Сохраняем буквенные обозначения, например «План А» и «Витамин С».
-  return !connectors.has(last.toLowerCase()) || (words.length === 2 && /^\p{Lu}$/u.test(last));
+  if (!last || words.length > 3 || /(?:[-–—:;,·/…←→↔]|\.\.\.)$/u.test(visible)) return false;
+  if (!connectors.has(last.toLowerCase())) return true;
+  // Отличаем буквенные обозначения («План А», «Витамин С») от предлогов.
+  return /^\p{Lu}$/u.test(last)
+    && /^(?:план|класс|тип|групп|категори|букв|витамин|plan|class|type)[а-яё]?$/iu.test(words.at(-2) ?? '');
 }
 
 /** Возвращает одно полное название и индекс значка. Без пригодного варианта отклоняет предложение. */
