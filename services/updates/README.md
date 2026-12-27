@@ -45,4 +45,4 @@
 
 ## Проверки
 
-Из корня репозитория выполните `node --test services/updates/tests/*.test.mjs`. Для отдельного прогона NATS задайте BRAI_UPDATES_NATS как путь к тестовому nats-server и запустите `node --test services/updates/tests/integration.mjs`. Сервер слушает только loopback. Сквозной тест центра использует BRAI_UPDATES как абсолютный путь к этому компоненту и запускается у владельца центра.
+Из корня репозитория выполните `node --test services/updates/tests/*.test.mjs`. Для отдельного прогона NATS задайте BRAI_UPDATES_NATS как путь к тестовому nats-server и запустите `node --test services/updates/tests/integration.mjs`. Сервер слушает только loopback. Для сквозного прогона у владельца центра укажите `BRAI_UPDATES` с абсолютным путём к исходникам компонента. С `BRAI_UPDATES_NATS` тот же прогон проверяет отдельный процесс `serve`, установку в фоне и доставку после перезапуска.
