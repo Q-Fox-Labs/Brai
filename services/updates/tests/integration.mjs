@@ -102,7 +102,9 @@ test('NATS Services проверяет доступ, распознаёт оши
     const {body:{text}} = await send(enable);
     assert.match(text,/Решение Brai/);
     const ticket = text.slice(-32);
-    assert.match((await send({op:'confirm',requestId:'2',ticket})).body.text,/Сохранено/);
+    const promptId = '9:0:8';
+    assert.equal((await send({op:'bind',requestId:'1',ticket,promptId})).body.ok,true);
+    assert.match((await send({op:'confirm',requestId:'2',ticket,promptId})).body.text,/Сохранено/);
     const {body:{id}} = await send({op:'pull'});
     assert.match((await send({op:'claim',id})).body.text,/Доступно/);
     assert.equal((await send({op:'ack',id,outcome:'sent',messageId:'19'})).body.ok,true);

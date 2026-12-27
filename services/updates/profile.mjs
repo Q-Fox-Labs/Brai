@@ -3,7 +3,7 @@
 import Ajv from 'ajv';
 import schema from './schemas/messages.schema.json' with {type:'json'};
 import {available,confirm,propose} from './decisions.mjs';
-import {acknowledge,claim,latestNews,problems,pull} from './news.mjs';
+import {acknowledge,claim,latestNews,pending,problems,pull} from './news.mjs';
 import {manager, news, requireUpdate as check} from './policy.mjs';
 import {assertBinding,build} from './state.mjs';
 
@@ -104,6 +104,7 @@ export async function profile(ctx,request) {
     case 'news':
     case 'how': return {text:latestNews(state,user,input.op==='how')};
     case 'status': return {text:status(state,user)};
+    case 'pending': return {pending:pending(state,user)};
     case 'pull': return pull(state,user);
     case 'claim': return claim(state,user,input.id);
     case 'ack': return acknowledge(state,user,input);
@@ -120,6 +121,20 @@ export async function profile(ctx,request) {
     const grant = propose(state,user,id,input.choice,ctx.config.confirmationTtlMs);
     return {text:question(state,user,grant)};
   }
+  if (input.op==='bind') {
+    return state.write(tx=>{
+      const grant = tx.get('tickets',input.ticket);
+      check(grant && grant.epoch===tx.get('epoch') && grant.expires>Date.now(),'EXPIRED_CONFIRMATION');
+      check(grant.actor.owner===user.id && grant.actor.telegramId===user.telegramId &&
+        grant.actor.profileId===user.profileId && grant.actor.generation===user.generation,'FORBIDDEN');
+      check(grant.requestId===id,'WRONG_CONFIRMATION');
+      const old = tx.get('prompts',input.ticket);
+      check(!old || old===input.promptId,'REPLAY_CONFLICT');
+      tx.put('prompts',input.promptId,input.ticket);
+      return {ok:true};
+    });
+  }
+  check(state.get('prompts',input.ticket)===input.promptId,'WRONG_CONFIRMATION');
   const receipt = confirm(state,user,id,input.ticket);
   ctx.wake();
   return {text:receipt.operation ?

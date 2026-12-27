@@ -46,8 +46,8 @@ const slot = (user,key)=>JSON.stringify([user.id,user.profileId,key]);
 
 function nextNotice(tx,user) {
   const profile = recipient(user);
-  const completed = tx.all('completed');
   const cursor = tx.get('newsCursor',profile);
+  const completed = tx.get('latest')?.id===cursor ? [] : tx.all('completed');
   const start = cursor ? completed.findIndex(row=>row.id===cursor)+1 : 0;
   if (start<completed.length) {
     const last = completed.at(-1);
@@ -80,6 +80,13 @@ function nextNotice(tx,user) {
   return {key,kind:'offer',text:[...lines,'Напишите «Обновления», чтобы посмотреть состав.'].join('\n')};
 }
 
+/** Проверка до чтения справочной. Без разрешённых карточек не сдвигать курсор. */
+export function pending(state,user) {
+  const cursor = state.get('newsCursor',recipient(user));
+  if (state.get('latest')?.id!==cursor) return true;
+  return Boolean(manager(user) && nextNotice(state,user));
+}
+
 /** Выдать идентификатор сообщения одной активной привязке. Содержимое ещё не уходит в чат. */
 export function pull(state,user) {
   return state.write(tx=>{
@@ -90,6 +97,7 @@ export function pull(state,user) {
     if (old && old.generation===user.generation && old.role===user.role && old.text===item.text) {
       return {id:old.id};
     }
+    if (old) tx.delete('noticeKeys',old.id);
     const id = randomUUID();
     const message = {...item,id,owner:user.id,profileId:user.profileId,role:user.role,generation:user.generation};
     tx.put('pending',message,recipientKey);

@@ -14,7 +14,7 @@ const ask = (m,role,input,more={})=>{
   return profile(m,{context:{userId:id,profileId,generation,telegramId,capabilities:[],...more},input});
 };
 const change = (action,version)=>({op:'propose',requestId:'31',choice:{action,...(version?{version}:{})}});
-const confirm = ticket=>({op:'confirm',ticket,requestId:'32'});
+const confirm = ticket=>({op:'confirm',ticket,promptId:'5:0:123',requestId:'32'});
 
 test('личный канал сверяет человека, профиль и поколение. Публикацию видит только администратор',async t=>{
   const m = await machine(t);
@@ -44,6 +44,11 @@ test('подтверждение большой версии привязано 
   const question = (await ask(m,'admin',change('upgrade',m.next.version))).text;
   assert.match(question,/Проверить результат/);
   const [,ticket] = question.match(/Решение Brai ([0-9a-f]{32})$/);
+  await assert.rejects(ask(m,'admin',confirm(ticket)),/WRONG_CONFIRMATION/);
+  const bind = {...confirm(ticket),op:'bind',requestId:'31'};
+  await ask(m,'admin',bind);
+  await assert.rejects(ask(m,'admin',{...bind,promptId:'5:0:125'}),/REPLAY_CONFLICT/);
+  await assert.rejects(ask(m,'admin',{...confirm(ticket),promptId:'5:0:125'}),/WRONG_CONFIRMATION/);
   m.credentials.admin.telegramIds.push('22');
   await assert.rejects(ask(m,'admin',confirm(ticket),{telegramId:'22'}),/FORBIDDEN/);
   await assert.rejects(ask(m,'creator',confirm(ticket)),/FORBIDDEN/);

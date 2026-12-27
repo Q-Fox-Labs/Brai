@@ -13,6 +13,7 @@ import { createConnection } from 'node:net';
 import { createTelegramProfiles, telegramAvatarPhoto, telegramPhotoFailure, telegramPhotoDownload } from './telegram-profiles.mjs';
 import { messageColumns, visibleChatMessage, sessionParticipant } from './chat-display.mjs';
 import { createTelegramChatRead } from './telegram-chat-read.mjs';
+import { profileUpdates, updateFailure } from './updates-control.mjs';
 
 import { openCatalogStore, catalogQuery } from './storage-catalog.mjs';
 import { storageDelete } from './storage-delete.mjs';
@@ -865,6 +866,10 @@ export async function startControl(config, adapters = {}) {
     name: 'brai_hermes_identity', timeout: 5000, maxReconnectAttempts: -1 });
   const wire = async (subject, body, options = {}) => {
     const msg = await nc.request(subject, Buffer.from(JSON.stringify(body)), { timeout: 10000, ...options });
+    if (subject === 'brai.updates.v1.profile') {
+      const failure = updateFailure(msg);
+      if (failure) return failure;
+    }
     if (subject === 'brai.artifacts.v1.list' && body.includeStorage === true) {
       const error = ServiceError.toServiceError(msg);
       if (error?.code === 400 && error.message === 'INVALID_ARGUMENT') throw new Error('STORAGE_VIEW_UNSUPPORTED');
@@ -950,6 +955,7 @@ export async function startControl(config, adapters = {}) {
     },
   });
   return { control, authCall, registry, suggestTopic:adapters.suggestTopic,
+    updates:body=>wire('brai.updates.v1.profile',body),
     async stop() { await service.stop(); control.closeMemorySnapshots(); await control.closeStorage?.(); await nc.drain(); } };
 }
 
@@ -957,6 +963,7 @@ export async function startControl(config, adapters = {}) {
 export async function privateCall(runtime, method, params) {
   if (!object(params)) throw new Error('INVALID_ARGUMENT');
   const { control, authCall, registry } = runtime;
+  if (method === 'updates.profile') return profileUpdates(runtime,params,uid=>privateCall(runtime,'authorize',{uid}));
   if(method==='dialogues.topic-suggestion'){
     if(Object.keys(params).sort().join(',')!=='input,profileId,uid'||!Number.isSafeInteger(params.uid)||params.uid<=0||
        !text(params.profileId)||!object(params.input))

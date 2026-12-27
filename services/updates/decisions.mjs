@@ -61,7 +61,7 @@ export function propose(state,user,requestId,choice,lifetimeMs) {
     const ticket = randomBytes(16).toString('hex');
     const expiry = Date.now()+lifetimeMs;
     const expires = path.length ? Math.min(expiry,Date.parse(tx.get('catalogue').expires)) : expiry;
-    const grant = {ticket,actor,source:current.digest,path,epoch:tx.get('epoch'),expires,action,
+    const grant = {ticket,actor,requestId,source:current.digest,path,epoch:tx.get('epoch'),expires,action,
       revision:tx.get('policy').revision,window:window ?? null,operation:active?.id ?? null};
     tx.put('tickets',grant,ticket);
     return grant;

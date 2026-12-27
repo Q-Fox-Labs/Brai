@@ -25,7 +25,7 @@ from .artifact_read import receive_artifact, receive_project_file, transcode_voi
 from .project_file_delivery import ALLOWED_ROLES, ticket_valid
 from .storage_cleanup import human_input
 from .development import original_request
-from . import development_telegram
+from . import development_telegram, updates_telegram
 from .routes import RouteLedger
 from .notifications import NotificationTopics
 from .scope import UNSCOPED, request_scope
@@ -300,6 +300,10 @@ async def admit_update(update, adapter):
                     snapshot['state'] = 'processing_failed'
                 _logger.warning('BRAI_TELEGRAM_JOURNAL_WRITE_FAILED')
                 return False
+        if (private and os.environ.get('BRAI_UPDATES_ENABLED') == '1'
+                and resolver is not None and resolver.journal is not None
+                and await updates_telegram.answer(update, resolver, profile, broker_call, _control_reply)):
+            return False
         if (private and os.environ.get('BRAI_IDENTITY_INSTANCE') == 'dev'
                 and await development_telegram.answer(update, adapter, broker_call, _control_reply,
                     available=profile.get('role') == 'creator' and profile.get('developmentDecisions') is True)):
@@ -450,6 +454,7 @@ class Resolver:
         self.topic_tasks = set()
         self.welcome_tasks = {}
         self.development_delivery = None
+        self.updates_delivery = None
         self.topic_locks = WeakValueDictionary()
         self.welcome_access = welcome_access
 
@@ -745,6 +750,8 @@ class Resolver:
         """Проверить каждого active worker после удержания входного транспорта."""
         blocked = {'operationId': operationId, 'state': 'blocked', 'reason': 'worker_control_unavailable'}
         try:
+            if self.updates_delivery is not None and not self.updates_delivery.done():
+                return {'operationId': operationId, 'state': 'draining', 'reason': 'update_notices'}
             if self.development_delivery is not None and not self.development_delivery.done():
                 return {'operationId': operationId, 'state': 'draining', 'reason': 'development_notices'}
             if self.operator_assignment is not None and (self.operator_assignment.tasks or self.operator_assignment.deliveries):
@@ -812,7 +819,7 @@ class Resolver:
             return
         self.closed = True
         tasks = (*self.topic_tasks, *self.welcome_tasks.values(),
-                 *((self.development_delivery,) if self.development_delivery is not None else ()))
+                 *(task for task in (self.development_delivery, self.updates_delivery) if task is not None))
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -958,6 +965,10 @@ class Resolver:
                         and (self.development_delivery is None or self.development_delivery.done())
                         and any(profile.get('developmentDecisions') is True for profile in profiles)):
                     self.development_delivery = asyncio.create_task(self._development_notices())
+                if (os.environ.get('BRAI_UPDATES_ENABLED') == '1' and self.journal is not None
+                        and getattr(self.release_gate, 'operation', None) is None and not self.closed
+                        and (self.updates_delivery is None or self.updates_delivery.done())):
+                    self.updates_delivery = asyncio.create_task(updates_telegram.deliver(self, broker_call, profiles))
                 await asyncio.gather(*(ready(profile) for profile in profiles))
                 if not self._startup_held():
                     if self.mirror is not None:
