@@ -183,6 +183,7 @@ class Mirror:
         self.pump_lock = asyncio.Lock()
         self.restart_pump_deferred = False
         self.auto_inputs, self.terminal_inputs = set(), set()
+        self.recovered_inputs = {}
         self.input_routes = {}
         self.service_updates = {}
         self.observe_topic_edit = None
@@ -211,6 +212,7 @@ class Mirror:
                 return
             self.pending_snapshots.discard(key)
             self.snapshots.pop(key, None)
+            self.recovered_inputs.pop(key, None)
             self.snapshot_refs.pop(key, None)
             self.auto_inputs.discard(key)
             self.terminal_inputs.discard(key)
@@ -498,7 +500,12 @@ class Mirror:
                         raise ValueError('TRANSPORT_CAPTURE_UNAVAILABLE')
                     filtered = []
                     for (update, snapshot), state in zip(staged,global_states):
-                        if state in ('binding_changed','blocked','unknown','handing_off'):
+                        key = f'{bot_id}:{update.update_id}'
+                        # Транспорт уже сверил payload и привязку. Повтор во время
+                        # передачи принадлежит тому же активному приёму.
+                        active = (self.restartable and state == 'handing_off'
+                                  and snapshot.get('state') == 'known' and self.snapshots.get(key) == snapshot)
+                        if not active and state in ('binding_changed','blocked','unknown','handing_off'):
                             snapshot = {'state':'binding_changed'}
                         filtered.append((update,snapshot))
                     staged = filtered
@@ -736,6 +743,10 @@ class Mirror:
                 await asyncio.to_thread(self.transport.transition, self.bot_id, update_id, 'handing_off','blocked')
             snapshot['state'] = 'binding_changed'
 
+    def recovered_input(self, key, update):
+        """Только объект из проверенной очереди может пройти старую отметку Telegram."""
+        return self.recovered_inputs.get(key) is update
+
     async def duplicate(self, update, key, reason):
         import asyncio
         if reason not in ('seen', 'pending'):
@@ -746,6 +757,8 @@ class Mirror:
                 profile = snapshot['profile']
                 row = await asyncio.to_thread(self.inbox.observe, profile, self.bot_id, update.update_id)
                 if row['state'] == 'captured':
+                    if key in self.recovered_inputs:
+                        return
                     await asyncio.to_thread(self.inbox.disposition, profile, self.bot_id,
                                             update.update_id, 'native_duplicate')
                 elif row['state'] not in ('accepted', 'handled', 'native_duplicate'):

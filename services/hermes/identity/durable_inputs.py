@@ -151,7 +151,11 @@ async def pump(mirror):
                     return
             elif snapshot.get('state') != 'unregistered' or row['state'] != 'captured':
                 return
+            if key in mirror.snapshots:
+                return
             mirror.register_snapshot(key, snapshot)
+            if snapshot.get('state') == 'known' and ordinary(update):
+                mirror.recovered_inputs[key] = update
             await mirror.app.update_queue.put(update)
         groups = {}
         for row in rows:

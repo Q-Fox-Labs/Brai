@@ -1723,6 +1723,13 @@ class PumpTests(unittest.IsolatedAsyncioTestCase):
             mirror.input_ready.return_value = True
             await mirror.pump()
             item = app.update_queue.get_nowait()
+            # Обычная доставка того же ID до обработки очереди не получает
+            # разрешение восстановленного объекта и не портит его состояние.
+            duplicate = update(1)
+            await mirror.capture([duplicate], 123)
+            await app.process_update(duplicate)
+            self.assertEqual(effects, [])
+            self.assertEqual(self.inbox.observe(PROFILE, 123, 1)['state'], 'captured')
             await app.process_update(item)
             self.assertEqual(effects, [1])
             await mirror.capture([item], 123)
@@ -1733,6 +1740,7 @@ class PumpTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.inbox.observe(PROFILE, 123, 1)['state'], 'accepted')
             self.assertEqual(self.transport.observe(123, 1)['state'], 'accepted')
             self.assertFalse(mirror.snapshots)
+            self.assertFalse(mirror.recovered_inputs)
 
     async def test_crash_between_profile_and_transport_claim_is_recoverable(self):
         self.capture()
