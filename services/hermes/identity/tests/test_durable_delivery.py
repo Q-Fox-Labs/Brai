@@ -1690,6 +1690,50 @@ class PumpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.transport.observe(123, 1)['state'], 'captured')
         self.assertIsNone(self.inbox.delivery_for(PROFILE, 123, 1))
 
+    async def test_native_receipt_after_refusal_does_not_block_recovery_or_repeat_work(self):
+        from native_engine import native_module
+        from telegram.ext import ApplicationBuilder, TypeHandler
+        admission = native_module('plugins.platforms.telegram.update_admission')
+        mirror = self.mirror
+        self.handing_off()
+        mirror.reconcile_delivery = AsyncMock(return_value={'state': 'not_received'})
+        adapter = NS(_update_admission=None, _updates_dispatched_total=0,
+                     _seen_update_ids={'123:1': 1}, _inflight_update_ids={},
+                     _brai_identity_preflight=mirror, _brai_identity_disposition=mirror.finish,
+                     _brai_identity_duplicate=mirror.duplicate)
+        app = ApplicationBuilder().bot(self.bot).application_class(
+            admission.TelegramApplication, {'adapter': adapter}).build()
+        app._initialized = True
+        mirror.app = app
+        effects = []
+
+        async def worker(item, context):
+            event = NS(_brai_release_updates=[item.update_id])
+            await mirror.before_delivery(event)
+            effects.append(item.update_id)
+            await mirror.capture([item], 123)
+            await app.process_update(item)
+            await mirror.accepted(event, RECEIPT)
+
+        app.add_handler(TypeHandler(Update, worker))
+        with patch.object(admission, '_load_receipts'), patch.object(admission, '_record_receipt'):
+            mirror.input_ready.return_value = False
+            await mirror.pump()
+            self.assertTrue(app.update_queue.empty())
+            mirror.input_ready.return_value = True
+            await mirror.pump()
+            item = app.update_queue.get_nowait()
+            await app.process_update(item)
+            self.assertEqual(effects, [1])
+            await mirror.capture([item], 123)
+            await app.process_update(item)
+            await mirror.pump()
+            self.assertEqual(effects, [1])
+            self.assertTrue(app.update_queue.empty())
+            self.assertEqual(self.inbox.observe(PROFILE, 123, 1)['state'], 'accepted')
+            self.assertEqual(self.transport.observe(123, 1)['state'], 'accepted')
+            self.assertFalse(mirror.snapshots)
+
     async def test_crash_between_profile_and_transport_claim_is_recoverable(self):
         self.capture()
         self.inbox.bind_delivery(PROFILE, 123, [1])
