@@ -14,6 +14,8 @@ const reasons = {
   GATE_BUSY:'busy',BACKUP_FAILED:'backup',HEALTH_FAILED:'health',PROBE_FAILED:'health',ACTIVATION_FAILED:'health',
   NETWORK:'network',CENTRE_UNAVAILABLE:'network',EXPIRED:'network',AUTH_UNAVAILABLE:'network'
 };
+const interruptedTransfer = new Set(['ABORT_ERR','ECONNABORTED','ECONNREFUSED','ECONNRESET','EHOSTUNREACH',
+  'EAI_AGAIN','ENETUNREACH','ENETDOWN','ENOTFOUND','EPIPE','ETIMEDOUT','ERR_STREAM_PREMATURE_CLOSE']);
 const beforeHold = new Set(['queued','preparing','waiting']);
 const interrupted = new Set(['holding','saved','switching','switched','opening','opened','returning']);
 
@@ -149,7 +151,13 @@ async function step(ctx,job) {
     const target = await verifyGrant(ctx,job);
     if (job.phase==='queued' && !job.index) state.write(tx=>report(tx,job.id,'running'));
     job = advance(state,job,'preparing');
-    const cost = await stage(root,target,source,remote.download);
+    const cost = await stage(root,target,source,async (item,file)=>{
+      try { return await remote.download(item,file); }
+      catch (error) {
+        if (interruptedTransfer.has(error.code) || error.name==='AbortError') check(false,'NETWORK');
+        throw error;
+      }
+    });
     await host('preflight',job,target);
     await verifyGrant(ctx,job);
     job = advance(state,job,'holding',{cost});

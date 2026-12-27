@@ -1,7 +1,9 @@
 # ABOUTME: Принимает личные команды об обновлениях до передачи сообщения модели.
 # ABOUTME: Решение связано с конкретным ответом бота. Неизвестный исход отправки не повторяется.
 import logging
+import math
 import re
+from datetime import timedelta
 
 from .ordinary_admission import message_thread
 
@@ -124,7 +126,12 @@ async def _send(resolver, broker, profile, chat, topic, text):
         if (any(profile[key] != current[key] for key in (*_identity, 'role'))
                 or current['telegramId'] != chat or not _open(resolver, profile, chat, topic)):
             raise PermissionError('Personal route changed')
-        sent = await bot.send_message(**target, text=part, parse_mode=None, disable_web_page_preview=True)
+        try:
+            sent = await bot.send_message(**target, text=part, parse_mode=None, disable_web_page_preview=True)
+        except Exception as error:
+            if sent is not None:
+                raise RuntimeError('Partial update message') from error
+            raise
         verify_telegram_target(sent, target)
         _message_key(bot, topic, sent)
     return sent
@@ -174,11 +181,18 @@ async def deliver(resolver, broker, profiles):
             claimed = await _call(broker, profile, {'op':'claim', **notice}, chat)
             if not claimed.get('text'):
                 continue
+            notice['attempt'] = claimed['attempt']
             try:
                 sent = await _send(resolver, broker, profile, chat, '', claimed['text'])
             except Exception as error:
                 from telegram.error import BadRequest, Forbidden, RetryAfter
-                if not isinstance(error, (BadRequest, Forbidden, RetryAfter)):
+                if isinstance(error, RetryAfter):
+                    delay = error.retry_after
+                    seconds = delay.total_seconds() if isinstance(delay, timedelta) else delay
+                    await _call(broker, profile, {'op':'ack', **notice, 'outcome':'retry',
+                                'retryAfterMs':math.ceil(seconds * 1000)}, chat)
+                    continue
+                if not isinstance(error, (BadRequest, Forbidden)):
                     raise
                 await _call(broker, profile, {'op':'ack', **notice, 'outcome':'rejected'}, chat)
                 continue

@@ -99,7 +99,7 @@ export function pull(state,user) {
     const recipientKey = slot(user,item.key);
     const old = tx.get('pending',recipientKey);
     if (old && old.generation===user.generation && old.role===user.role && old.text===item.text) {
-      return {id:old.id};
+      return {id:old.retryAt>Date.now() ? null : old.id};
     }
     if (old) tx.delete('noticeKeys',old.id);
     const id = randomUUID();
@@ -118,14 +118,18 @@ export function claim(state,user,id) {
     const record = tx.get('pending',key);
     check(record?.id===id && record.owner===user.id && record.profileId===user.profileId &&
       record.generation===user.generation && record.role===user.role,'FORBIDDEN');
+    check(!(record.retryAt>Date.now()),'NOT_AVAILABLE');
     const current = nextNotice(tx,user);
     check(current && record.key===current.key && record.text===current.text,'STALE_DECISION');
     tx.delete('pending',key);
     tx.delete('noticeKeys',id);
     tx.put('consumed',id,key);
+    const previous = tx.get('newsCursor',recipient(user));
     if (record.cursor) tx.put('newsCursor',record.cursor,recipient(user));
-    const at = new Date().toISOString();
-    tx.put('notices',{...record,at,telegramId:user.telegramId,status:'uncertain'},id);
+    const at = new Date().toISOString(), attempt = (record.attempt ?? 0)+1;
+    tx.put('notices',{...record,attempt,previous,at,telegramId:user.telegramId,
+      status:'uncertain',retryAfterMs:undefined,retryAt:undefined},id);
+    if (attempt>1) return {text:record.text,attempt};
     // Уведомление останется в Alerts при последующей смене роли, поэтому в нём нет закрытых подробностей.
     const title = record.kind==='news' ? 'Brai '+build(tx).version+' установлен'
       : record.kind==='attention' ? 'Проверьте обновление Brai' : 'Доступно обновление Brai';
@@ -133,20 +137,38 @@ export function claim(state,user,id) {
       scope_type:'user',scope_id:serviceDataScope(user.profileId),title,occurred_at:at,
       text:record.kind==='news'?'Спросите агента «Что нового?».':'Напишите агенту «Обновления».'};
     tx.put('alerts',{event,owner:user.id,profileId:user.profileId,generation:user.generation,role:user.role},id);
-    return {text:record.text};
+    return {text:record.text,attempt};
   });
 }
 
 /** Зафиксировать только подтверждённый исход Telegram. Отсутствие ответа не считается отказом. */
-export function acknowledge(state,user,{id,outcome,messageId}) {
+export function acknowledge(state,user,{id,outcome,messageId,attempt=1,retryAfterMs}) {
   return state.write(tx=>{
     const record = tx.get('notices',id);
     check(record && record.owner===user.id && record.profileId===user.profileId &&
       record.telegramId===user.telegramId && record.generation===user.generation,'FORBIDDEN');
-    check(outcome==='rejected' && messageId===undefined ||
+    check(record.attempt===attempt,'REPLAY_CONFLICT');
+    check(outcome==='retry' && retryAfterMs>0 && Number.isSafeInteger(Date.now()+retryAfterMs) ||
+      outcome==='rejected' && messageId===undefined ||
       outcome==='sent' && typeof messageId==='string' && /^[1-9]\d*$/.test(messageId));
     if (record.status!=='uncertain') {
-      check(record.status===outcome && record.messageId===messageId,'REPLAY_CONFLICT');
+      check(record.status===outcome && record.messageId===messageId &&
+        record.retryAfterMs===retryAfterMs,'REPLAY_CONFLICT');
+    } else if (outcome==='retry') {
+      // Только явное ограничение Telegram до первого фрагмента. Более свежие выдачи не откатываем.
+      const key = slot(user,record.key);
+      const deferred = {...record,status:outcome,retryAt:Date.now()+retryAfterMs,retryAfterMs};
+      tx.put('notices',deferred,id);
+      if (tx.get('consumed',key)!==id || record.cursor && tx.get('newsCursor',recipient(user))!==record.cursor) {
+        return {ok:true};
+      }
+      if (record.cursor) {
+        if (record.previous) tx.put('newsCursor',record.previous,recipient(user));
+        else tx.delete('newsCursor',recipient(user));
+      }
+      tx.delete('consumed',key);
+      tx.put('pending',deferred,key);
+      tx.put('noticeKeys',key,id);
     } else if (outcome==='rejected') {
       tx.put('notices',{...record,status:'rejected'},id);
     } else tx.put('notices',{...record,status:'sent',messageId},id);

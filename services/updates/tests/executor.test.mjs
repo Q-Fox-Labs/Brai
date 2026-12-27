@@ -62,6 +62,31 @@ test('автоматическая установка двух шагов пер
   assert.equal(m.calls.filter(([a])=>a==='activate').length,3);
 });
 
+test('обрыв файла сохраняет автоматическое решение, повтор сверяет права и начинает загрузку заново',async t=>{
+  const m = await machine(t);
+  m.apply({action:'enable'});
+  const job = automatic(m);
+  const download = m.remote.download;
+  for (const code of ['ECONNRESET','ABORT_ERR','ERR_STREAM_PREMATURE_CLOSE']) {
+    m.remote.download = async (_item,file)=>{
+      writeFileSync(file,'неполный файл',{flag:'wx'});
+      fault(code);
+    };
+    await drive(m);
+    const operation = m.state.get('operation');
+    assert.equal(operation?.phase,'waiting');
+    assert.equal(operation.id,job.id);
+    assert.equal(operation.reason,'network');
+    assert.equal(m.state.get('policy').paused,false);
+    assert.equal(m.calls.length,0);
+    await verifyCurrent(m.root,m.base);
+  }
+  m.remote.download = download;
+  assert.equal((await drive(m)).status,'accepted');
+  await verifyCurrent(m.root,m.stable);
+  assert.equal(m.state.all('completed')[0].id,job.id);
+});
+
 test('отложенная версия, пауза и выключение после постановки не допускают автоматический переход',async t=>{
   const m = await machine(t);
   m.apply({action:'enable'});

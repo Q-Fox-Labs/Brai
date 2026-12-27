@@ -1,6 +1,7 @@
 # ABOUTME: Проверяет личные команды и отправку уведомлений без обращений к настоящим чатам.
 # ABOUTME: Подтверждения связаны с аккаунтом, ботом, темой, поколением профиля и квитанцией отправки.
 import os
+from datetime import timedelta
 from pathlib import Path
 import sys
 from types import SimpleNamespace as NS
@@ -28,10 +29,13 @@ class Updates(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         class Rejected(Exception):
             pass
+        class RetryAfter(Exception):
+            retry_after = timedelta(seconds=3)
         self.rejected = Rejected
+        self.temporary = RetryAfter
         self.enterContext(patch.dict(sys.modules, {
             'telegram.constants':NS(MessageLimit=NS(MAX_TEXT_LENGTH=4096)),
-            'telegram.error':NS(BadRequest=Rejected, Forbidden=Rejected, RetryAfter=Rejected),
+            'telegram.error':NS(BadRequest=Rejected, Forbidden=Rejected, RetryAfter=RetryAfter),
         }))
         self.enterContext(patch.dict(os.environ, {'BRAI_UPDATES_ENABLED':'1'}))
         self.bot = NS(id=5, send_message=AsyncMock(side_effect=lambda **options:NS(
@@ -49,7 +53,7 @@ class Updates(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(params['generation'], 3)
         action = params['input']
         self.actions.append(action)
-        return {'pull':{'id':'notice', 'telegramId':'34'}, 'claim':{'text':'Новость'},
+        return {'pull':{'id':'notice', 'telegramId':'34'}, 'claim':{'text':'Новость','attempt':1},
                 'propose':{'text':_QUESTION}, 'news':{'text':'Новости'}}.get(action['op'], {'ok':True})
 
     def test_full_number_and_window(self):
@@ -93,10 +97,21 @@ class Updates(unittest.IsolatedAsyncioTestCase):
         self.resolver.journal.chat_state.return_value = {'paused':False}
         await updates.deliver(self.resolver, self.broker, [_PROFILE])
         self.assertEqual(self.bot.send_message.call_args.kwargs['chat_id'],34)
-        self.assertEqual(self.actions[-1],{'op':'ack','id':'notice','outcome':'sent','messageId':'22'})
+        self.assertEqual(self.actions[-1],{'op':'ack','id':'notice','attempt':1,'outcome':'sent','messageId':'22'})
         self.resolver.release_gate=NS(operation='install')
         await updates.deliver(self.resolver, self.broker, [_PROFILE])
         self.bot.send_message.assert_awaited_once()
+
+    async def test_retry_only_before_first_part(self):
+        self.bot.send_message.side_effect = self.temporary()
+        await updates.deliver(self.resolver, self.broker, [_PROFILE])
+        self.assertEqual(self.actions[-1],{'op':'ack','id':'notice','attempt':1,'outcome':'retry','retryAfterMs':3000})
+        self.actions.clear()
+        self.bot.send_message.side_effect = [NS(message_id=23,chat_id=34,message_thread_id=None),self.temporary()]
+        with patch.object(updates, '_chunks', return_value=['первая','вторая']):
+            await updates.deliver(self.resolver, self.broker, [_PROFILE])
+        self.assertEqual(self.bot.send_message.await_count,3)
+        self.assertEqual([item['op'] for item in self.actions],['pull','claim'])
 
     async def test_unknown_receipt_is_not_reported_as_sent_or_rejected(self):
         self.bot.send_message.side_effect = TimeoutError('test')

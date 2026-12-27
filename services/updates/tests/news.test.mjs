@@ -92,6 +92,45 @@ test('итог нескольких шагов учитывает доступ �
   assert.equal((await ask(m,'guest',{op:'pull'})).id,null);
 });
 
+test('временный отказ Telegram до первой части сохраняет ID и откладывает повтор без второго Alerts',async t=>{
+  const m = await machine(t);
+  m.apply({action:'install',version:m.stable.version});
+  await drive(m);
+  let time = Date.now();
+  t.mock.method(Date,'now',()=>time);
+  for (const role of ['user','admin']) {
+    const {id} = await ask(m,role,{op:'pull'});
+    const first = await ask(m,role,{op:'claim',id});
+    assert.equal(first.attempt,1);
+    const retry = {op:'ack',id,attempt:1,outcome:'retry',retryAfterMs:5000};
+    await ask(m,role,retry);
+    await ask(m,role,retry);
+    assert.equal((await ask(m,role,{op:'pull'})).id,null);
+    await assert.rejects(ask(m,role,{op:'claim',id}),/NOT_AVAILABLE/);
+    m.state.write(tx=>tx.delete('alerts',id));
+    time+=5000;
+    assert.equal((await ask(m,role,{op:'pull'})).id,id);
+    assert.deepEqual(await ask(m,role,{op:'claim',id}),{text:first.text,attempt:2});
+    assert.equal(m.state.get('alerts',id),undefined);
+    await assert.rejects(ask(m,role,retry),/REPLAY_CONFLICT/);
+    await ask(m,role,{op:'ack',id,attempt:2,outcome:'sent',messageId:'121'});
+    assert.notEqual((await ask(m,role,{op:'pull'})).id,id);
+  }
+});
+
+test('новое предложение после временного отказа повторно проверяет права',async t=>{
+  const m = await machine(t);
+  let time = Date.now();
+  t.mock.method(Date,'now',()=>time);
+  const {id} = await ask(m,'admin',{op:'pull'});
+  const {attempt} = await ask(m,'admin',{op:'claim',id});
+  await ask(m,'admin',{op:'ack',id,outcome:'retry',attempt,retryAfterMs:1000});
+  time+=1000;
+  assert.equal((await ask(m,'admin',{op:'pull'})).id,id);
+  m.credentials.admin.role = 'user';
+  await assert.rejects(ask(m,'admin',{op:'claim',id}),/FORBIDDEN/);
+});
+
 test('рассылка, отчёты и история восстанавливаются по отдельности и не переносят права',async t=>{
   const m = await machine(t);
   m.apply({action:'install',version:m.stable.version});
