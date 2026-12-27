@@ -12,17 +12,18 @@ const seal = (payload,pair)=>{
   const raw = Buffer.from(canonical(payload));
   return {payload:raw.toString('base64'),signature:sign(null,raw,pair.privateKey).toString('base64')};
 };
-const fixtureUser = (role,telegramId)=>({id:role,role,active:true,profileId:'profile-'+role,generation:1,telegramId});
+const fixtureUser = (role,telegramId)=>({id:role,role,active:true,profileId:'profile-'+role,generation:1,telegramId,telegramIds:[telegramId]});
 const pem = pair=>pair.publicKey.export({format:'pem',type:'spki'});
 
 /** Создать каталог с последовательным, пропущенным и отдельным большим переходами. */
-export async function machine(t) {
-  mkdirSync(join(process.cwd(),'tmp'),{recursive:true});
-  const temp = mkdtempSync(join(process.cwd(),'tmp/agent-updates-'));
+export async function machine(t,{executable=false}={}) {
+  const tmp = join(import.meta.dirname,'../../../tmp');
+  mkdirSync(tmp,{recursive:true});
+  const temp = mkdtempSync(join(tmp,'agent-updates-'));
   const journal = join(temp,'journal'), root = join(temp,'programs'), original = join(temp,'seed');
   for (const path of [journal,root,original]) mkdirSync(path,{mode:0o700});
-  const config = {installationId:randomUUID(),channel:'PROD',machineId:randomUUID(),origin:'https://example.invalid',
-    platform:'linux-x64',recipe:'tree-v1',confirmationTtlMs:30000};
+  const config = {programRoot:root,installationId:randomUUID(),channel:'PROD',machineId:randomUUID(),origin:'https://example.invalid',
+    platform:'linux-x64',recipe:'tree-v1',confirmationTtlMs:30000,pollMs:10000};
   const state = openState(journal,{create:true});
   const ctx = {state,config,temp,root,calls:[],traffic:0};
   t.after(()=>{
@@ -36,7 +37,8 @@ export async function machine(t) {
   const at = new Date().toISOString();
   const bodies = new Map();
   function packageFor(version,parent,changes) {
-    const files = [['app',version],['lib/data','Общая библиотека']].map(([path,text])=>{
+    const body = executable ? '#!/bin/sh\nprintf "%s\\n" "' + version + '"\n' : version;
+    const files = [['app',body],['lib/data','Общая библиотека']].map(([path,text])=>{
       const body = Buffer.from(text);
       bodies.set(sha256(body),body);
       return {path,sha256:sha256(body),size:body.length,executable:path==='app'};
@@ -47,10 +49,10 @@ export async function machine(t) {
       changes,fixes:['h1'],summary:'Улучшили поиск',admin:'Проверить результат',requirements:'Свободное место',
       downtime:'Короткая пауза'};
   }
-  const card = (id,roles=['creator','admin','user','guest'])=>({id,summary:'Новость '+id,roles,capability:null});
+  const card = (id,roles=['creator','admin','user','guest'],capability=null)=>({id,summary:'Новость '+id,example:'Попробуйте '+id,roles,capability});
   const base = packageFor('3.4.176h5',null,[card('h1')]);
   const interim = packageFor('3.5.181',base,[...base.changes,card('library'),card('removed')]);
-  const stable = packageFor('3.6.182',interim,[card('h1'),card('library'),card('search'),card('private',['admin'])]);
+  const stable = packageFor('3.6.182',interim,[card('h1'),card('library'),card('search',undefined,'search'),card('private',['admin'])]);
   const next = packageFor('4.0.185',stable,[...stable.changes,card('new')]);
   const builds = [base,interim,stable,next];
   let document;

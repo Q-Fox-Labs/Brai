@@ -1,0 +1,43 @@
+# ABOUTME: Описывает личные обращения доверенного Hermes к клиенту обновлений одной копии.
+# ABOUTME: Команды модели, прямой вызов Web и данные чужих профилей здесь не разрешены.
+asyncapi: 3.0.0
+info:
+  title: Обновления личного профиля Brai
+  version: 1.0.0
+  description: >-
+    NATS Services brai_updates с очередью brai_updates и PING, INFO, STATS.
+    Один запрос Core NATS получает один ответ. При потере ответа повторяют
+    propose и confirm с исходным requestId. Повтор claim запрещён при неизвестном исходе.
+    Доступ ограничен ACL доверенного Hermes identity. Ошибка несёт заголовки
+    Nats-Service-Error и Nats-Service-Error-Code. См. CONTRACT.md.
+channels:
+  profile:
+    address: brai.updates.v1.profile
+    messages:
+      request:
+        payload:
+          $ref: "./schemas/messages.schema.json#/definitions/request"
+  responses:
+    address: null
+    messages:
+      reply:
+        payload:
+          $ref: "./schemas/messages.schema.json#/definitions/reply"
+      failure:
+        payload:
+          $ref: "./schemas/messages.schema.json#/definitions/error"
+operations:
+  profile:
+    action: receive
+    channel:
+      $ref: "#/channels/profile"
+    messages:
+      - $ref: "#/channels/profile/messages/request"
+    reply:
+      address:
+        location: "$message.header#/replyTo"
+      channel:
+        $ref: "#/channels/responses"
+      messages:
+        - $ref: "#/channels/responses/messages/reply"
+        - $ref: "#/channels/responses/messages/failure"

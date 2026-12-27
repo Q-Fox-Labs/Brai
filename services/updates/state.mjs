@@ -82,9 +82,9 @@ export function openState(directory, {create = false} = {}) {
 
 /** Привязать копию к машине, корню доверия и рецепту, сохранив возможность ротации токена. */
 export function binding(config) {
-  const {installationId,channel,root,machineId,origin,platform,recipe} = config;
-  check([installationId,channel,root,machineId,origin,platform,recipe].every(x=>typeof x === 'string' && x.trim()));
-  return {installationId,channel,platform,recipe,origin,machine:sha256(machineId),anchor:sha256(root)};
+  const {installationId,channel,root,machineId,origin,platform,recipe,programRoot} = config;
+  check([installationId,channel,root,machineId,origin,platform,recipe,programRoot].every(x=>typeof x === 'string' && x.trim()));
+  return {installationId,channel,platform,recipe,origin,programRoot,machine:sha256(machineId),anchor:sha256(root)};
 }
 
 /** Не обслуживать клон, неизвестное состояние и заменённые настройки установки. */

@@ -64,7 +64,7 @@ function validateBuild(build, expected) {
   check([build.summary,build.downtime,build.requirements,build.admin].every(s => typeof s === 'string')
     && typeof build.withdrawn === 'boolean' && (!build.withdrawn || text(build.warning)), 'INVALID_BUILD');
   check(Array.isArray(changes) && unique(changes.map(item => item.id))
-    && changes.every(item => text(item.id) && text(item.summary) && unique(item.roles)
+    && changes.every(item => text(item.id) && text(item.summary) && (item.example===undefined || typeof item.example==='string') && unique(item.roles)
       && item.roles.every(role => ['creator','admin','user','guest'].includes(role))
       && (item.capability === null || text(item.capability))), 'INVALID_CHANGES');
 }

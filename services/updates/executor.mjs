@@ -183,6 +183,7 @@ export async function drive(ctx) {
   const {state,config} = ctx;
   return exclusive(state.directory,async()=>{
     assertBinding(state,config);
+    check(ctx.root === config.programRoot,'WRONG_INSTALLATION');
     let result;
     while (true) {
       const job = state.get('operation');
