@@ -1537,6 +1537,26 @@ def validate_params(method, params):
             uuid.UUID(item['artifactId'])
 
 
+def _tool_failure(broker, method, params, code):
+    """Связать сбой вызова с пакетом Control, не раскрывая аргументы и идентификаторы владельца."""
+    if (method != 'tools.call' or not isinstance(params.get('name'), str)
+            or params['name'].startswith('bug_hunt_') or code not in (
+                'INTERNAL', 'DEPENDENCY_UNAVAILABLE', 'DEADLINE_EXCEEDED', 'UPSTREAM_UNAVAILABLE',
+                'INVALID_UPSTREAM_RESPONSE', 'DIALOGUES_UNAVAILABLE', 'OUTCOME_UNKNOWN')):
+        return None
+    command = getattr(broker, 'config', {}).get('controlCommand')
+    if not isinstance(command, list) or len(command) != 3 or not isinstance(command[1], str):
+        return None
+    match = re.fullmatch(r'/opt/brai-components/(dev|release|prod)/hermes/([a-f0-9]{64})/services/hermes/identity/runtime\.mjs', command[1])
+    if not match:
+        return None
+    observation = dict(component_id='hermes', error_code=code, run_id=str(uuid.uuid4()),
+                       deployment_revision=match[1].upper() + '@' + match[2],
+                       client_occurred_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()))
+    sys.stderr.write(json.dumps({'event': 'hermes_tool_failed', **observation}) + '\n')
+    return observation
+
+
 async def rpc_request(broker, uid, request, *, pid=None, single_request=True):
     """Обслужить один JSON-RPC вызов или notification с неизменным peer UID."""
     valid_id = isinstance(request, dict) and ('id' not in request or request['id'] is None or type(request['id']) in (str, int, float))
@@ -1562,6 +1582,18 @@ async def rpc_request(broker, uid, request, *, pid=None, single_request=True):
             try:
                 identity = {'peer_pid': pid} if method == 'browser.lifecycle' else {}
                 result = await broker.call(uid, method, params, **identity)
+                if method == 'tools.call' and isinstance(result, dict) and result.get('isError') is True:
+                    parts = result.get('content')
+                    if isinstance(parts, list) and len(parts) == 1 and isinstance(parts[0], dict):
+                        try:
+                            message = json.loads(parts[0].get('text'))
+                        except (TypeError, ValueError, RecursionError):
+                            message = None
+                        if isinstance(message, dict):
+                            hint = _tool_failure(broker, method, params, message.get('code'))
+                            if hint:
+                                result = {**result, 'content': [{**parts[0], 'text': json.dumps(
+                                    {**message, 'bug_hunt': hint}, ensure_ascii=False)}]}
                 response = {'jsonrpc': '2.0', 'id': identifier, 'result': result}
             except Exception as error:
                 cause = error.__cause__ or error
@@ -1579,6 +1611,9 @@ async def rpc_request(broker, uid, request, *, pid=None, single_request=True):
                         reason=project_ports.failure_reason(error) if method in project_ports.PORTS.values() else
                         'FORBIDDEN' if isinstance(error, PermissionError) else
                         'DEADLINE_EXCEEDED' if isinstance(error, TimeoutError) else 'INTERNAL'))
+                hint = _tool_failure(broker, method, params, response['error']['data']['reason'])
+                if hint:
+                    response['error']['data']['bug_hunt'] = hint
     return None if notification else response
 
 

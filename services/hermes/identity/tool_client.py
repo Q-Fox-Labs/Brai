@@ -128,6 +128,8 @@ def broker_call(method, params, *, path=None, timeout=120):
         # Root broker уже ограничил FailureDiagnostic; stdio CLI не импортирует пакет identity.
         error.diagnostic = ({key: data[key] for key in ('reason', 'stage') if key in data}
             if isinstance(data, dict) else None)
+        if method == 'tools.call' and isinstance(data, dict) and isinstance(data.get('bug_hunt'), dict):
+            error.bug_hunt = data['bug_hunt']
         raise error
     return response['result']
 
@@ -551,6 +553,11 @@ def _one(request):
             except (ValueError, OSError, RuntimeError):
                 pass
             response = {'jsonrpc': '2.0', 'id': ident, 'result': {'isError': True, 'content': [{'type': 'text', 'text': json.dumps(details, ensure_ascii=False)}]}}
+        elif getattr(error, 'bug_hunt', None) and request.get('method') == 'tools/call':
+            details = {'code': reason, 'bug_hunt': error.bug_hunt,
+                       'next_action': 'Вызови bug_hunt_help и перенеси поля bug_hunt в observation. Сначала проверь исход операции перед повтором.'}
+            response = {'jsonrpc': '2.0', 'id': ident, 'result': {'isError': True, 'content': [
+                {'type': 'text', 'text': json.dumps(details, ensure_ascii=False)}]}}
         elif project_call:
             messages = {
                 'BUSY': 'Другая операция с проектом ещё выполняется. Дождитесь её завершения и проверьте состояние.',

@@ -23,6 +23,46 @@ AID = '11111111-1111-4111-8111-111111111111'
 
 
 class DiagnosticTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tool_incident_binds_generated_id_to_control_payload(self):
+        from identity.tool_client import _one
+        class Broker:
+            config = {'controlCommand': ['node', '/opt/brai-components/release/hermes/' + 'a'*64 +
+                                         '/services/hermes/identity/runtime.mjs', '--stdio']}
+            async def call(self, uid, method, params):
+                if params['name'] == 'dialogues_exchange':
+                    return {'isError': True, 'content': [{'type': 'text', 'text': '{"code":"DEADLINE_EXCEEDED"}'}]}
+                raise TimeoutError('private')
+
+        request = {'jsonrpc':'2.0','id':'spoof','method':'tools.call',
+                   'params':{'name':'history_list','args':{'run_id':AID,'text':'private'}}}
+        with contextlib.redirect_stderr(io.StringIO()) as stream:
+            reply = await rpc_request(Broker(), 1001, request)
+        hint = reply['error']['data']['bug_hunt']
+        self.assertNotIn('private', stream.getvalue())
+        self.assertEqual(json.loads(stream.getvalue().splitlines()[-1]), {'event':'hermes_tool_failed', **hint})
+        self.assertEqual(hint['deployment_revision'], 'RELEASE@'+'a'*64)
+        self.assertEqual(hint['error_code'], 'DEADLINE_EXCEEDED')
+        self.assertNotEqual(hint['run_id'], AID)
+        conn = MagicMock()
+        conn.__enter__.return_value = conn
+        conn.getsockopt.return_value = struct.pack('3i', 1, 0, 0)
+        conn.sendall.side_effect = lambda raw: reply.update(id=json.loads(raw)['id'])
+        conn.makefile.return_value.__enter__.return_value.readline.side_effect = lambda size: json.dumps(reply).encode()+b'\n'
+        with patch('identity.tool_client.socket.socket', return_value=conn), patch.dict(
+                'os.environ', {'BRAI_IDENTITY_BROKER':'/fixture.sock'}):
+            result = _one({'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'history_list'}})
+        self.assertEqual(json.loads(result['result']['content'][0]['text'])['bug_hunt'], hint)
+        request['params']['name'] = 'dialogues_exchange'
+        with contextlib.redirect_stderr(io.StringIO()) as stream:
+            reply = await rpc_request(Broker(), 1001, request)
+        self.assertEqual(json.loads(reply['result']['content'][0]['text'])['bug_hunt']['run_id'],
+                         json.loads(stream.getvalue())['run_id'])
+        request['params']['name'] = 'bug_hunt_report'
+        with contextlib.redirect_stderr(io.StringIO()) as stream:
+            reply = await rpc_request(Broker(), 1001, request)
+        self.assertNotIn('bug_hunt', reply['error']['data'])
+        self.assertNotIn('hermes_tool_failed', stream.getvalue())
+
     async def test_control_broker_client_preserve_only_safe_reason(self):
         reader = asyncio.StreamReader()
         reader.feed_data(json.dumps({'jsonrpc':'2.0','id':1,'error':{

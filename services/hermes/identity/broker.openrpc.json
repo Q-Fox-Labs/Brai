@@ -1775,7 +1775,7 @@
     },
     {
       "name": "tools.call",
-      "description": "Worker tool call bound to SO_PEERCRED. publish_file/fetch_file use dedicated bounded files ports.",
+      "description": "Worker tool call bound to SO_PEERCRED. publish_file/fetch_file use dedicated bounded files ports. For runtime failures error.data or MCP error text may include bug_hunt with component_id, run_id, error_code, client_occurred_at and deployment_revision as described in CONTROL.md.",
       "paramStructure": "by-name",
       "params": [
         {
