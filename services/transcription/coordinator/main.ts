@@ -92,7 +92,10 @@ export async function startCoordinator(config: CoordinatorRuntimeConfig) {
     const dependencies = await createDependencyPorts(nc, local.get, config);
     core = createCoordinator({ ports: { helper, local: children.local, external: children.external,
       artifacts: dependencies.artifacts, localCatalog: dependencies.localCatalog },
-      config: config.domain, observe: alerts.observe });
+      config: config.domain, observe: alerts.observe,
+      onExternalIncident: (request_id, error_code) => console.error(JSON.stringify({
+        service: 'transcription', operation: 'groq_first', request_id, error_code,
+      })) });
     recovery = createRecoveryController({ helper, history: dependencies.history, observe: alerts.observe,
       // AIDEV-NOTE: Фоновые проверки могут закрыть эпизод, но только реальная операция открывает его.
       probe: async () => {

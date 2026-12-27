@@ -744,7 +744,8 @@ test('real execution reports dependency failure and retains terminal request met
 for (const scenario of ['success', 'quota', 'network', 'empty', 'wrong-operation', 'no-local', 'both-down']) {
   test('Groq first with pinned fallback: ' + scenario, async () => {
     const groq = { modelId: 'whisper-large-v3-turbo', revision: 'v3', profileId: 'groq' };
-    const requestedModel = { ...request().requestedModel, route: 'groq_first' };
+    const requestedModel = { ...request().requestedModel, route: 'groq_first', reportIncident: true };
+    const incidents = [];
     let current, finish;
     const calls = [];
     const port = async (method, params) => {
@@ -762,7 +763,10 @@ for (const scenario of ['success', 'quota', 'network', 'empty', 'wrong-operation
       const state = start ? 'dispatching' : method === 'attempt.markRunning' ? 'running' : params.outcome;
       if (method === 'attempt.finish') {
         finish = params;
-        if (params.externalFailure) current.externalFailure = params.externalFailure;
+        if (params.externalFailure) {
+          current.externalFailure = params.externalFailure;
+          current.externalIncident = scenario !== 'empty';
+        }
         current.actualModel = params.actualModel;
       }
       current = request({ ...current, taskState: state, revision: current.revision + 1, currentAttemptId: ids.attempt, fenceGeneration: 1 });
@@ -782,7 +786,10 @@ for (const scenario of ['success', 'quota', 'network', 'empty', 'wrong-operation
     const ports = basePorts(port, { external: executor('external'), local: executor('local'),
       ...(['no-local','both-down'].includes(scenario) ? { localCatalog: { list: async () => { throw Error(); } } } : {}) });
     const core = createCoordinator({ ports, now: () => Date.parse(at), uuid: () => ids.attempt,
-      config: config({ dependencyTimeoutMs: 3000 }) });
+      onExternalIncident: (...args) => {
+        incidents.push(args);
+        if (scenario === 'network') throw Error('log unavailable');
+      }, config: config({ dependencyTimeoutMs: 3000 }) });
     await core.invoke('request.submit', { requestedModel, clientIdempotencyKey: ids.key, audioArtifactId: ids.artifact, deadlineAt: null }, principal);
     assert.equal(await core.pumpOnce(), true);
     const success = ['success', 'no-local'].includes(scenario);
@@ -792,6 +799,7 @@ for (const scenario of ['success', 'quota', 'network', 'empty', 'wrong-operation
     assert.equal(finish.outcome, both ? 'failed' : 'succeeded');
     assert.deepEqual(finish.actualModel, both ? null : success ? groq : selector);
     assert.equal(Boolean(finish.externalFailure), !success);
+    assert.deepEqual(incidents, success || scenario === 'empty' ? [] : [[ids.request, finish.externalFailure]]);
     if (calls[1]) assert.ok(calls[0].params.deadlineAt < calls[1].params.deadlineAt);
     assert.equal((await core.invoke('request.get', {requestId:ids.request}, principal)).request.externalFailure, finish.externalFailure);
   });

@@ -145,6 +145,8 @@ export function createCoordinator(options: {
   now?: () => number;
   uuid?: () => string;
   observe?: (key: IncidentKey, available: boolean) => void;
+  /** Только подтверждённый переход Groq в отказ, без входных данных и текста. */
+  onExternalIncident?: (requestId: string, code: string) => void;
 }) {
   const { config } = options;
   const unavailable = new Set(['STORAGE_UNAVAILABLE', 'DEPENDENCY_UNAVAILABLE', 'MODEL_CATALOG_UNAVAILABLE', 'INTERNAL']);
@@ -366,7 +368,7 @@ export function createCoordinator(options: {
   }
 
   async function attemptFinish(claim: any, attemptId: string, expectedRevision: number, fields: any) {
-    return ownerCall(ports.helper, helperMethods, 'attempt.finish', {
+    const { request } = await ownerCall<any>(ports.helper, helperMethods, 'attempt.finish', {
       requestId: claim.request.requestId,
       attemptId,
       claimToken: claim.claimToken,
@@ -383,6 +385,11 @@ export function createCoordinator(options: {
       resultExpiresAt: fields.resultExpiresAt ?? null,
       bufferOwnerInstanceId: fields.bufferOwnerInstanceId ?? null,
     });
+    if (request.externalIncident === true && request.requestId === claim.request.requestId &&
+        fields.externalFailure && request.externalFailure === fields.externalFailure) {
+      // AIDEV-NOTE: helper уже зафиксировал результат. Отказ журнала не должен менять исход попытки.
+      try { options.onExternalIncident?.(request.requestId, request.externalFailure); } catch { /* best effort */ }
+    }
   }
 
   async function executeClaim(claim: any): Promise<boolean> {
