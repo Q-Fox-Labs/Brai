@@ -16,7 +16,7 @@ const fixtureUser = (role,telegramId)=>({id:role,role,active:true,profileId:'pro
 const pem = pair=>pair.publicKey.export({format:'pem',type:'spki'});
 
 /** Создать каталог с последовательным, пропущенным и отдельным большим переходами. */
-export async function machine(t,{executable=false}={}) {
+export async function machine(t,{executable=false,technical=false}={}) {
   const tmp = join(import.meta.dirname,'../../../tmp');
   mkdirSync(tmp,{recursive:true});
   const temp = mkdtempSync(join(tmp,'agent-updates-'));
@@ -46,7 +46,7 @@ export async function machine(t,{executable=false}={}) {
     const core = {version,platform:config.platform,recipe:config.recipe,channel:config.channel,
       sourceSha:sha256(version).slice(0,40),files};
     return {...core,digest:sha256(canonical(core)),from:parent?[parent.digest]:[],withdrawn:false,
-      changes,fixes:['h1'],summary:'Улучшили поиск',admin:'Проверить результат',requirements:'Свободное место',
+      changes:technical?[]:changes,fixes:['h1'],summary:'Улучшили поиск',admin:'Проверить результат',requirements:'Свободное место',
       downtime:'Короткая пауза'};
   }
   const card = (id,roles=['creator','admin','user','guest'],capability=null)=>({id,summary:'Новость '+id,example:'Попробуйте '+id,roles,capability});

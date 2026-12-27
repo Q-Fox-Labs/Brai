@@ -133,3 +133,22 @@ test('планировщик после потери сети догоняет �
   assert.equal(m.state.get('attention').reason,'access');
   await service.stop();
 });
+
+test('итог технической установки получает администратор даже без открытых новостей',async t=>{
+  const m = await machine(t,{technical:true});
+  m.apply({action:'install',version:m.stable.version});
+  await drive(m);
+  for (const role of ['guest','user']) {
+    assert.equal((await ask(m,role,{op:'pull'})).id,null);
+    assert.doesNotMatch((await ask(m,role,{op:'news'})).text,/проверена|проверен|PROD|private/i);
+  }
+  for (const role of ['admin','creator']) {
+    const {id} = await ask(m,role,{op:'pull'});
+    assert.ok(id);
+    const {text} = await ask(m,role,{op:'claim',id});
+    assert.match(text,/Установка проверена.*3\.6\.182/);
+    assert.doesNotMatch(text,/removed|private|search|h1/);
+    const next = await ask(m,role,{op:'pull'});
+    if (next.id) assert.doesNotMatch((await ask(m,role,{op:'claim',id:next.id})).text,/Установка проверена/);
+  }
+});

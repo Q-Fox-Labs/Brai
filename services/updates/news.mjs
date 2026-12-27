@@ -25,12 +25,15 @@ function difference(state,event,user,how=false) {
   const before = build(state,event.before);
   const after = build(state,event.after);
   const list = news(before,after,user);
-  if (!list.length) return '';
+  if (!list.length && !manager(user)) return '';
   const items = list.map(item=>{
     const entry = after.changes.find(change=>change.id===item.id);
     return '• '+item.summary + (how && entry?.example ? '\n  '+entry.example : '');
   });
-  return ['Brai обновился до '+after.version, ...items].join('\n');
+  const outcome = manager(user)
+    ? (event.partial ? 'Переход завершён на промежуточной версии Brai ' : 'Установка проверена. Работает Brai ')
+    : 'Brai обновился до ';
+  return [outcome+after.version, ...items].join('\n');
 }
 
 /** Для чтения офлайн достаточно локальной квитанции. Для роли нужна текущая проверка Auth. */
@@ -51,7 +54,7 @@ function nextNotice(tx,user) {
   const start = cursor ? completed.findIndex(row=>row.id===cursor)+1 : 0;
   if (start<completed.length) {
     const last = completed.at(-1);
-    const text = difference(tx,{before:completed[start].before,after:last.after},user);
+    const text = difference(tx,{before:completed[start].before,after:last.after,partial:last.partial},user);
     if (text) return {key:'news:'+last.id,kind:'news',text,cursor:last.id};
     tx.put('newsCursor',last.id,profile);
   }
