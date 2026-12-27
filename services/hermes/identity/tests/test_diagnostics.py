@@ -57,6 +57,13 @@ class DiagnosticTests(unittest.IsolatedAsyncioTestCase):
             reply = await rpc_request(Broker(), 1001, request)
         self.assertEqual(json.loads(reply['result']['content'][0]['text'])['bug_hunt']['run_id'],
                          json.loads(stream.getvalue())['run_id'])
+        with patch('sys.stderr.write', side_effect=BrokenPipeError):
+            reply = await rpc_request(Broker(), 1001, request)
+            self.assertEqual(json.loads(reply['result']['content'][0]['text']), {'code':'DEADLINE_EXCEEDED'})
+            request['params']['name'] = 'history_list'
+            reply = await rpc_request(Broker(), 1001, request)
+            self.assertEqual(reply['error']['data']['reason'], 'DEADLINE_EXCEEDED')
+            self.assertNotIn('bug_hunt', reply['error']['data'])
         request['params']['name'] = 'bug_hunt_report'
         with contextlib.redirect_stderr(io.StringIO()) as stream:
             reply = await rpc_request(Broker(), 1001, request)

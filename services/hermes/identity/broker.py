@@ -1553,7 +1553,11 @@ def _tool_failure(broker, method, params, code):
     observation = dict(component_id='hermes', error_code=code, run_id=str(uuid.uuid4()),
                        deployment_revision=match[1].upper() + '@' + match[2],
                        client_occurred_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()))
-    sys.stderr.write(json.dumps({'event': 'hermes_tool_failed', **observation}) + '\n')
+    try:
+        sys.stderr.write(json.dumps({'event': 'hermes_tool_failed', **observation}) + '\n')
+    except (OSError, ValueError):
+        # Сохраняем исходный ответ инструмента без ссылки на незаписанное событие.
+        return None
     return observation
 
 
@@ -1602,9 +1606,10 @@ async def rpc_request(broker, uid, request, *, pid=None, single_request=True):
                 details = ingress_failure_details(method, params, error)
                 if method == 'telegram.avatar-photo' and isinstance(data, dict):
                     details.update(safe_failure(**{key: data.get(key) for key in ('reason', 'stage')}))
-                sys.stderr.write(json.dumps({'event': 'identity_request_failed', 'method': method,
-                    'error': type(error).__name__, 'cause': type(cause).__name__,
-                    'errno': getattr(cause, 'errno', None), **details}) + '\n')
+                with contextlib.suppress(OSError, ValueError):
+                    sys.stderr.write(json.dumps({'event': 'identity_request_failed', 'method': method,
+                        'error': type(error).__name__, 'cause': type(cause).__name__,
+                        'errno': getattr(cause, 'errno', None), **details}) + '\n')
                 response = rpc_error(identifier, -32001, 'Request unavailable')
                 response['error']['data'] = (safe_failure(**{k: data.get(k) for k in ('reason', 'stage')})
                     if isinstance(data, dict) else safe_failure(
