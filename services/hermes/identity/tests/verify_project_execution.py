@@ -59,6 +59,13 @@ def main():
             raise ValueError('Prepare requires a fresh synthetic profile')
         if call('personal_project', action='create', project=project) != {'project':project}:
             raise RuntimeError('Project was not created')
+        tool = ['/usr/bin/python3', '-IB', '/opt/brai-profile/skills/research/grounded-citations/scripts/sources.py',
+                '--ledger', 'references.json']
+        url = 'https://example.com/' + args.owner
+        run(project, [*tool, 'add', url], uuid.uuid5(args.run_id, args.owner + ':source'))
+        rendered = run(project, [*tool, 'render'], uuid.uuid5(args.run_id, args.owner + ':render'))
+        if url not in rendered or 'https://example.com/' + other[-1] in rendered:
+            raise RuntimeError('Citation ledger not isolated')
         source = """from pathlib import Path
 import json, os, sys
 from subprocess import run

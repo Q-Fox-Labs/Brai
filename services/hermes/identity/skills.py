@@ -209,13 +209,13 @@ def install_personal_policy(home, utils):
             directory = Path(result['skill_dir'])
             identity = shared_id(directory)
             if identity:
-                if directory == CITATION_PROGRAM.parent.parent:
-                    result['content'] = (
-                        'В Brai запускай скрипт через personal_project, действие run. '
+                if identity == 'bundled:' + CITATION_SCRIPTS.parent.as_posix():
+                    content = result['content'].replace('~/.hermes/skills/' + str(CITATION_SCRIPTS / 'sources.py'),
+                                                        str(CITATION_PROGRAM))
+                    result['content'] = content + (
+                        '\n\nВ Brai запускай скрипт через personal_project, действие run. '
                         f'Передай python3 и {CITATION_PROGRAM} отдельными элементами argv. '
-                        'Для отдельной задачи задай --ledger с путём внутри проекта.\n\n'
-                        + result['content'].replace('~/.hermes/skills/' + str(CITATION_SCRIPTS / 'sources.py'),
-                                                    str(CITATION_PROGRAM)))
+                        'Для отдельной задачи задай --ledger с путём внутри проекта.')
                 relative = system_relative(directory)
                 if relative is not None:
                     program = PROGRAM_SKILL_SCRIPTS / relative

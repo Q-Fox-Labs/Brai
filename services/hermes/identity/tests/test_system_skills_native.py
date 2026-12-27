@@ -164,6 +164,10 @@ home=Path(os.environ['HERMES_HOME']); personal=home/'usercustom/userdata/skills'
 def manage(**kw): return json.loads(manager.skill_manage(**kw))
 def load(name='common'):return json.loads(view._skill_view_with_bump({'name':name},task_id='same-task'))
 if mode=='seed':
+    citations = load('grounded-citations')
+    assert citations['success'] and 'personal_project' in citations['content']
+    assert str(policy.CITATION_PROGRAM) in citations['content']
+    assert '~/.hermes/skills/' not in citations['content']
     before=(root/'stable/current/skills/category/common/SKILL.md').read_bytes()
     for name in ['common','category/common','builtin']:
         for action in ['create','edit','patch','delete','write_file','remove_file']:
@@ -221,6 +225,10 @@ print(mode+'-ok')
             for base, rel in [('stable/.generations/'+'a'*64+'/skills','category/common'), ('bundled','builtin')]:
                 p=root/base/rel/'SKILL.md'; p.parent.mkdir(parents=True)
                 p.write_text('---\nname: '+p.parent.name+'\ndescription: Shared fixture\n---\nBase rule')
+            doc = root / 'bundled/research/grounded-citations/SKILL.md'
+            doc.parent.mkdir(parents=True)
+            doc.write_text('---\nname: grounded-citations\ndescription: Citations\n---\n'
+                           'S=~/.hermes/skills/research/grounded-citations/scripts/sources.py')
             (root/'stable/current').symlink_to('.generations/'+'a'*64)
             (root/'outside.txt').write_text('untouched')
             for name in ['alice','bob']:
