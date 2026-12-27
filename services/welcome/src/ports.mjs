@@ -10,7 +10,7 @@ export async function messaging(config) {
  const login=config.credentials?{authenticator:credsAuthenticator(await readFile(config.credentials))}:
   {user:config.user,pass:config.password};
  if(!config.credentials&&(!login.user||!login.pass))throw Error('WELCOME_NATS_AUTH_REQUIRED');
- const nc=await connect({servers:config.servers,...login,inboxPrefix:config.inbox,maxReconnectAttempts:-1});
+ const nc=await connect({servers:config.servers,...login,inboxPrefix:config.inbox,waitOnFirstConnect:true,maxReconnectAttempts:-1});
  let online=true,access;
  // Не ставим новые команды в буфер на время недоступности брокера.
  void (async()=>{

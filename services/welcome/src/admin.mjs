@@ -69,11 +69,8 @@ export function welcomeAdmin(pool,auth,model) {
      JOIN welcome.visitors v ON v.user_id=a.user_id ORDER BY a.created_at DESC`);
     for(const row of rows)if(row.status==='approving'){
      const status=await auth.operation(headers,'welcome-guest:'+row.id,row.operation_id);
-     if(status?.body?.operation?.state==='succeeded'){
-      await pool.query("UPDATE welcome.applications SET status='approved' WHERE id=$1 AND status='approving'",[row.id]);
-      row.status='approved';
-     }
      row.operation=status?.body?.operation;
+     if(row.operation?.state==='succeeded')row.status='approved';
     }
     return {items:rows};
    }
