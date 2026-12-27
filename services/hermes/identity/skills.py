@@ -30,6 +30,8 @@ def catalog_files(bundled, instructions):
 PUBLIC_SKILL_GENERATION_READER = 1
 SYSTEM_SKILLS = Path('/opt/brai-profile/system-instructions')
 BUNDLED_SKILLS = Path('/opt/brai-profile/skills')
+CITATION_SCRIPTS = Path('research/grounded-citations/scripts')
+CITATION_PROGRAM = BUNDLED_SKILLS / CITATION_SCRIPTS / 'sources.py'
 PROGRAM_SKILL_SCRIPTS = Path('/opt/brai-profile/instructions/skill-scripts')
 
 
@@ -207,6 +209,13 @@ def install_personal_policy(home, utils):
             directory = Path(result['skill_dir'])
             identity = shared_id(directory)
             if identity:
+                if directory == CITATION_PROGRAM.parent.parent:
+                    result['content'] = (
+                        'В Brai запускай скрипт через personal_project, действие run. '
+                        f'Передай python3 и {CITATION_PROGRAM} отдельными элементами argv. '
+                        'Для отдельной задачи задай --ledger с путём внутри проекта.\n\n'
+                        + result['content'].replace('~/.hermes/skills/' + str(CITATION_SCRIPTS / 'sources.py'),
+                                                    str(CITATION_PROGRAM)))
                 relative = system_relative(directory)
                 if relative is not None:
                     program = PROGRAM_SKILL_SCRIPTS / relative

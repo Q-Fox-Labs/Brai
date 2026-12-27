@@ -16,6 +16,7 @@ import uuid
 
 from .ipc import MAX_FRAME, RpcError
 from .project_execution_command import validate
+from .skills import CITATION_PROGRAM, CITATION_SCRIPTS
 
 
 # Выбор фиксирует оператор процесса. Профиль и аргументы инструмента его не меняют.
@@ -118,6 +119,22 @@ def _protected_directory(directory):
         info = parent.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             raise PermissionError('Unprotected project runtime')
+
+
+def citation_mount():
+    """Подключить только пакет проверенных скриптов того же выпуска, что и брокер."""
+    software = Path(__file__).resolve(strict=True).parents[4]
+    source = software / 'skills' / CITATION_SCRIPTS
+    _protected_directory(source)
+    expected = {'sources.py', '_hermes_home.py', 'citation_ledger.py',
+                'citation_provenance.py', 'citation_reports.py'}
+    if {file.name for file in source.iterdir()} != expected:
+        raise PermissionError('Unexpected citation package')
+    for name in expected:
+        info = (source / name).lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise PermissionError('Unprotected citation module')
+    return f'BindReadOnlyPaths={source}:{CITATION_PROGRAM.parent}'
 
 
 def verify_slice(name):
@@ -245,6 +262,8 @@ async def request(broker, uid, profile, params):
         raise ValueError('Unexpected project request ID')
     _, owner = scope(profile)
     prop = await asyncio.to_thread(unit_properties, {**profile, 'uid': uid}, settings)
+    if run and str(CITATION_PROGRAM) in request_data['argv']:
+        prop = [*prop, await asyncio.to_thread(citation_mount)]
     unit = SLICE + '-run-' + owner + '-' + uuid.uuid4().hex + '.service'
     argv = ['/usr/bin/systemd-run', '--quiet', '--collect', '--wait', '--pipe', '--service-type=exec',
             '--unit=' + unit, *('--property=' + item for item in prop), '--',

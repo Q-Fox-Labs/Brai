@@ -24,6 +24,36 @@ VOLUME = '66fc671d-c094-4cd7-ad8b-3f28f1e40b4e'
 
 
 class ProjectStorageTest(unittest.TestCase):
+    def test_citations_only_from_installed_bundle(self):
+        target = '/opt/brai-profile/skills/research/grounded-citations/scripts'
+        with tempfile.TemporaryDirectory() as folder, patch.object(runtime, '__file__',
+                folder + '/runtime/services/hermes/identity/project_execution.py'):
+            module = Path(runtime.__file__)
+            module.parent.mkdir(parents=True)
+            module.touch()
+            source = Path(folder) / 'skills/research/grounded-citations/scripts'
+            source.mkdir(parents=True)
+            for name in ('sources.py', '_hermes_home.py', 'citation_ledger.py',
+                         'citation_reports.py', 'citation_provenance.py'):
+                (source / name).touch(mode=0o444)
+            with self.assertRaises(PermissionError):
+                runtime.citation_mount()
+            real = Path.lstat
+            def installed(path):
+                info = real(path)
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=0)
+            with patch.object(runtime, '_protected_directory') as protect, patch.object(Path, 'lstat', installed):
+                self.assertEqual(runtime.citation_mount(), f'BindReadOnlyPaths={source}:{target}')
+                protect.assert_called_once_with(source)
+                (source / 'extra').touch()
+                with self.assertRaises(PermissionError):
+                    runtime.citation_mount()
+                (source / 'extra').unlink()
+                (source / 'sources.py').unlink()
+                (source / 'sources.py').symlink_to(module)
+                with self.assertRaises(PermissionError):
+                    runtime.citation_mount()
+
     def test_release_process_isolates_project_roots_accounts_and_units(self):
         script = """
 from services.hermes.identity import project_execution as e, project_compose as c, project_publication as p
@@ -206,6 +236,7 @@ class ProjectRunTest(unittest.IsolatedAsyncioTestCase):
             return await self.spawn('/usr/bin/true', **kwargs)
         self.assertEqual(args[0], '/usr/bin/systemd-run')
         self.assertEqual(args[-1], '/project_command.py')
+        self.last_args = args
         self.launches += 1
         # Separate unprivileged subprocess with ordinary pipe framing. No system manager or network calls.
         source = ('import json,sys;from pathlib import Path;from services.hermes.identity.project_execution_command import operate;'
@@ -215,6 +246,16 @@ class ProjectRunTest(unittest.IsolatedAsyncioTestCase):
 
     async def request(self, params):
         return await runtime.request(self.broker, os.getuid(), dict(OWNER), params)
+
+    async def test_only_explicit_citation_script_requests_get_the_readonly_mount(self):
+        source = '/opt/brai-profile/skills/research/grounded-citations/scripts/sources.py'
+        with patch.object(runtime, 'citation_mount', return_value='BindReadOnlyPaths=/fixed:/skill') as mount:
+            await self.request({'action':'create', 'project':'demo'})
+            for path in (source + '.bak', '/tmp/sources.py', source):
+                await self.request({'action':'run', 'project':'demo', 'requestId':str(uuid.uuid4()),
+                                    'argv':['/usr/bin/true', path]})
+                self.assertEqual('--property=BindReadOnlyPaths=/fixed:/skill' in self.last_args, path == source)
+            mount.assert_called_once_with()
 
     async def test_run_preserves_state_and_has_one_receipt_across_reopen(self):
         create = {'action':'create','project':'demo'}
