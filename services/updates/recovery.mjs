@@ -2,7 +2,7 @@
 // ABOUTME: После восстановления не возобновляет старые подтверждения, автоматические решения и рассылки.
 import {randomUUID} from 'node:crypto';
 import {constants} from 'node:fs';
-import {copyFile,cp,mkdir} from 'node:fs/promises';
+import {chmod,copyFile,cp,mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {requireUpdate as check} from './policy.mjs';
 import {assertBinding,binding,build,exclusive,history,manual,openState} from './state.mjs';
@@ -52,6 +52,7 @@ export async function restoreClient(config,input) {
     await trustedDirectory(config.journal);
     await copyFile(join(input,'updates.sqlite'),join(config.journal,'updates.sqlite'),constants.COPYFILE_EXCL);
     await mkdir(config.programRoot,{mode:0o755});
+    await chmod(config.programRoot,0o755);
     await seed(config.programRoot,program,current);
     return {recovery:true,version:current.version};
   } finally {copy.close();}

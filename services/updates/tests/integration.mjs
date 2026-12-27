@@ -7,6 +7,7 @@ import {JSONCodec,RetentionPolicy,StorageType,headers} from 'nats';
 import Ajv from 'ajv';
 import {dependencies,connectUpdates,serveProfiles} from '../ports.mjs';
 import {flush} from '../news.mjs';
+import {serviceDataScope} from '../../auth/contracts/service-data-scope.mjs';
 import {machine} from './machine.mjs';
 import common from '../../history/schemas/common.schema.json' with {type:'json'};
 import history from '../../history/schemas/messages.schema.json' with {type:'json'};
@@ -70,7 +71,7 @@ test('NATS Services проверяет доступ, распознаёт оши
     assert.equal((await streams.info(name)).state.messages,1);
     const notice = json.decode((await streams.getMessage(name,{seq:1})).data);
     assert.equal(notice.id,id);
-    assert.equal(notice.scope_id,'admin');
+    assert.equal(notice.scope_id,serviceDataScope(m.credentials.admin.profileId));
     assert.ok(ajv.validate(alerts.$id+'#/definitions/ingest',notice),ajv.errorsText());
   } finally {
     await stop();

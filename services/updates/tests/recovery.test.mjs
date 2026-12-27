@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
-import {chmodSync,readFileSync,readdirSync,renameSync,writeFileSync} from 'node:fs';
+import {chmodSync,readFileSync,readdirSync,renameSync,statSync,writeFileSync} from 'node:fs';
 import {machine} from './machine.mjs';
 import {confirm} from '../decisions.mjs';
 import {drive} from '../executor.mjs';
@@ -57,6 +57,33 @@ test('копия сохраняет точные программы и исто�
   assert.equal(pull(m.state,user).id,null);
   assert.equal(pull(m.state,m.credentials.guest).id,null);
   assert.equal(readFileSync(m.data,'utf8'),'Запись до обновления');
+});
+
+test('при служебной umask отдельный пользователь читает программу, но не журнал и копию',async t=>{
+  const mask = process.umask(0o077);
+  try {
+    const m = await machine(t,{executable:true});
+    const mode = (...parts)=>statSync(join(...parts)).mode & 0o777;
+    const path = join(m.temp,'backup');
+    const files = ()=>{
+      assert.equal(mode(m.root,'releases'),0o755);
+      assert.equal(mode(m.root,'current'),0o755);
+      assert.equal(mode(m.root,'current','lib'),0o755);
+      assert.equal(mode(m.root,'current','lib/data'),0o444);
+      assert.equal(mode(m.root,'current','app'),0o555);
+    };
+    files();
+    await backupClient(m,path);
+    isolate(m);
+    await restoreClient(m.config,path);
+    assert.equal(mode(m.root),0o755);
+    files();
+    assert.equal(mode(m.config.journal),0o700);
+    assert.equal(mode(m.config.journal,'updates.sqlite'),0o600);
+    assert.equal(mode(path),0o700);
+  } finally {
+    process.umask(mask);
+  }
 });
 
 test('резерв до отключения автоматики и потери связи не снимает запрет обслуживания',async t=>{

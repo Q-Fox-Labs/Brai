@@ -96,6 +96,8 @@ export async function stage(root,target,source,download) {
   const store = join(root,'releases');
   await mkdir(store,{recursive:true,mode:0o755});
   await trustedDirectory(store);
+  // Служба запускается с umask 0077. Доступ к готовым программам нужен и их владельцам.
+  await chmod(store,0o755);
   validateFiles(target.files);
   const destination = join(root,name(target.digest));
   if (source) await verifyCurrent(root,source);

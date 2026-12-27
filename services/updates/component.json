@@ -40,9 +40,12 @@
     {
       "id": "auth",
       "inputs": [
-        "services/auth/schemas/**"
+        "services/auth/schemas/**",
+        "services/auth/contracts/service-data-scope.mjs"
       ],
-      "delivery": []
+      "delivery": [
+        "services/auth/contracts/service-data-scope.mjs"
+      ]
     },
     {
       "id": "alerts",

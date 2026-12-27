@@ -2,6 +2,7 @@
 // ABOUTME: Проверяет работу расписания независимо от диалога и при восстановлении связи.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {serviceDataScope} from '../../auth/contracts/service-data-scope.mjs';
 import {machine} from './machine.mjs';
 import {profile} from '../profile.mjs';
 import {agent} from '../agent.mjs';
@@ -111,6 +112,22 @@ test('рассылка, отчёты и история восстанавлив�
   assert.ok(events.length>1);
   assert.equal(alerts.length,0);
   assert.equal(m.state.get('notices',id).status,'uncertain');
+});
+
+test('уведомление видит только свой профиль, Auth проверяется по каноническому аккаунту',async t=>{
+  const m = await machine(t);
+  const {admin,user} = m.credentials;
+  const {id} = await ask(m,'admin',{op:'pull'});
+  await ask(m,'admin',{op:'claim',id});
+  const events = [], checked = [];
+  const principal = async key=>{checked.push(key);return m.credentials[key];};
+  assert.deepEqual(await flush({...m,principal,alert:alert=>events.push(alert),remote:{report:async()=>{}}}),[]);
+  assert.deepEqual(checked,[admin.id]);
+  const visible = profile=>events.filter(event=>event.scope_type==='user' &&
+    event.scope_id===serviceDataScope(profile.profileId));
+  assert.deepEqual(visible(user),[]);
+  assert.deepEqual(visible(admin).map(item=>item.id),[id]);
+  assert.ok(!JSON.stringify(events).includes(admin.profileId));
 });
 
 test('планировщик после потери сети догоняет только свою линию. При смене прав ждёт нового решения',async t=>{

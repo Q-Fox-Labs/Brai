@@ -1,6 +1,7 @@
 // ABOUTME: Собирает личные сводки только из подтверждённых установок и разрешённых пользователю карточек.
 // ABOUTME: Уведомление Alerts, отправка в личный чат и прочтение имеют разные подтверждения.
 import {randomUUID} from 'node:crypto';
+import {serviceDataScope} from '../auth/contracts/service-data-scope.mjs';
 import {available} from './decisions.mjs';
 import {manager, news, requireUpdate as check} from './policy.mjs';
 import {build} from './state.mjs';
@@ -129,9 +130,9 @@ export function claim(state,user,id) {
     const title = record.kind==='news' ? 'Brai '+build(tx).version+' установлен'
       : record.kind==='attention' ? 'Проверьте обновление Brai' : 'Доступно обновление Brai';
     const event = {id,service_id:'service_updates',type_id:record.kind==='attention'?3:6,
-      scope_type:'user',scope_id:user.id,title,occurred_at:at,
+      scope_type:'user',scope_id:serviceDataScope(user.profileId),title,occurred_at:at,
       text:record.kind==='news'?'Спросите агента «Что нового?».':'Напишите агенту «Обновления».'};
-    tx.put('alerts',{event,profileId:user.profileId,generation:user.generation,role:user.role},id);
+    tx.put('alerts',{event,owner:user.id,profileId:user.profileId,generation:user.generation,role:user.role},id);
     return {text:record.text};
   });
 }
@@ -160,9 +161,10 @@ export async function flush({state,remote,append,alert,principal}) {
     reports:event=>remote.report(event),
     history:event=>append(event),
     alerts:async record=>{
-      const user = await principal(record.event.scope_id);
-      if (user?.active && user.profileId===record.profileId && user.generation===record.generation &&
-        user.role===record.role) await alert(record.event);
+      const user = await principal(record.owner);
+      if (user?.active && user.id===record.owner && user.profileId===record.profileId &&
+          user.generation===record.generation && user.role===record.role &&
+          record.event.scope_id===serviceDataScope(user.profileId)) await alert(record.event);
     }
   };
   const waiting = [];
