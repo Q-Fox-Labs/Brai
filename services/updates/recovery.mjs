@@ -70,6 +70,7 @@ export async function resumeClient({state,config,host,remote},expected) {
     return state.write(tx=>{
       check(tx.get('recovery') && state.checkpoint()===expected,'RECONCILIATION_REQUIRED');
       tx.put('catalogue',catalog);
+      tx.put('connection',{offline:false,at:new Date().toISOString()});
       tx.put('epoch',randomUUID());
       const old = tx.get('policy');
       tx.put('policy',{...manual(old.revision+1),window:old.window,deferred:old.deferred});

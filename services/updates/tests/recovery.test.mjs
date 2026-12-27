@@ -30,6 +30,7 @@ test('копия сохраняет точные программы и исто�
   const id = pull(m.state,user).id;
   claim(m.state,user,id);
   const checkpoint = m.state.checkpoint();
+  m.state.write(tx=>tx.put('connection',{offline:true,at:new Date().toISOString()}));
   const receipt = await backupClient(m,path);
   assert.equal(checkpoint,receipt.checkpoint);
   assert.deepEqual(readdirSync(path).sort(),['program','updates.sqlite']);
@@ -46,6 +47,7 @@ test('копия сохраняет точные программы и исто�
   await resumeClient(m,checkpoint);
   assertBinding(m.state,m.config);
   assert.equal(m.state.get('policy').enabled,false);
+  assert.equal(m.state.get('connection').offline,false);
   assert.throws(()=>confirm(m.state,admin,randomUUID(),ticket),/EXPIRED_CONFIRMATION/);
   await verifyCurrent(m.root,m.stable);
   assert.equal(m.state.get('notices',id).status,'uncertain');

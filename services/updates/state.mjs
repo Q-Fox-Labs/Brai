@@ -77,7 +77,8 @@ export function openState(directory, {create = false} = {}) {
     },
     checkpoint() {
       const digest = createHash('sha256');
-      const items = db.prepare("SELECT kind,id,value FROM journal WHERE kind!='recovery' ORDER BY kind,id");
+      // Время опроса само по себе не меняет приёмку, доверие, согласие или состояние доставки.
+      const items = db.prepare("SELECT kind,id,value FROM journal WHERE kind NOT IN ('recovery','connection') ORDER BY kind,id");
       for (const row of items.iterate()) digest.update(canonical([row.kind,row.id,row.value])+'\n');
       return digest.digest('hex');
     },
