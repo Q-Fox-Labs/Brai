@@ -754,11 +754,15 @@ class Mirror:
         snapshot = self.snapshot(key)
         try:
             if reason == 'seen' and snapshot.get('state') == 'known':
+                if self.restartable and self.transport is not None:
+                    from .durable_inputs import ordinary
+                    # Во время паузы, ожидания другой темы или RPC именно
+                    # supervisor сверяет оба журнала и квитанцию исполнителя.
+                    if ordinary(update):
+                        return
                 profile = snapshot['profile']
                 row = await asyncio.to_thread(self.inbox.observe, profile, self.bot_id, update.update_id)
                 if row['state'] == 'captured':
-                    if key in self.recovered_inputs:
-                        return
                     await asyncio.to_thread(self.inbox.disposition, profile, self.bot_id,
                                             update.update_id, 'native_duplicate')
                 elif row['state'] not in ('accepted', 'handled', 'native_duplicate'):

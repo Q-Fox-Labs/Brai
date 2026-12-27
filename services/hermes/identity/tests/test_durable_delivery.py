@@ -1634,6 +1634,11 @@ class PumpTests(unittest.IsolatedAsyncioTestCase):
         batch.take_held([event])
         batch.adapter._held_inbound_events.clear()
         await self.mirror.before_delivery(event)
+        # Пачка ещё ждёт worker, хотя PTB уже освободил исходный приём.
+        again = update(1)
+        await self.mirror.capture([again], 123)
+        await self.mirror.duplicate(again, '123:1', 'seen')
+        self.assertEqual(self.inbox.observe(PROFILE, 123, 1)['state'], 'handing_off')
         await self.mirror.accepted(event, RECEIPT)
         batch.finish_held(event)
         self.assertEqual(self.transport.observe(123, 1)['state'], 'accepted')
@@ -1720,6 +1725,10 @@ class PumpTests(unittest.IsolatedAsyncioTestCase):
             mirror.input_ready.return_value = False
             await mirror.pump()
             self.assertTrue(app.update_queue.empty())
+            redelivery = update(1)
+            await mirror.capture([redelivery], 123)
+            await app.process_update(redelivery)
+            self.assertEqual(self.inbox.observe(PROFILE, 123, 1)['state'], 'captured')
             mirror.input_ready.return_value = True
             await mirror.pump()
             item = app.update_queue.get_nowait()
