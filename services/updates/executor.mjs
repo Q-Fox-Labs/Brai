@@ -197,3 +197,18 @@ export async function drive(ctx) {
     }
   });
 }
+
+/** Закрыть состояние помощи, когда оператор уже вернул и проверил последний принятый состав. */
+export async function reconcile({state,host,config},operation) {
+  return exclusive(state.directory,async()=>{
+    assertBinding(state,config);
+    const job = state.get('operation');
+    check(job?.phase==='help' && job.id===operation,'OPERATION_CHANGED');
+    const current = build(state);
+    await verifyCurrent(config.programRoot,current);
+    await host('health',job,current);
+    await host('probe',job,current);
+    await verifyCurrent(config.programRoot,current);
+    return stop(state,job,'recovery','stopped');
+  });
+}

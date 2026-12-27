@@ -646,6 +646,13 @@
       "delivery": [
         "services/timeline/contracts/tools.json"
       ]
+    },
+    {
+      "id": "updates",
+      "inputs": [
+        "services/updates/schemas/messages.schema.json"
+      ],
+      "delivery": []
     }
   ],
   "commands": {

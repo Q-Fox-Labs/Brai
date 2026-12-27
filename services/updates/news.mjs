@@ -46,7 +46,7 @@ const slot = (user,key)=>JSON.stringify([user.id,user.profileId,key]);
 
 function nextNotice(tx,user) {
   const profile = recipient(user);
-  const cursor = tx.get('newsCursor',profile);
+  const cursor = tx.get('newsCursor',profile) ?? tx.get('newsFloor');
   const completed = tx.get('latest')?.id===cursor ? [] : tx.all('completed');
   const start = cursor ? completed.findIndex(row=>row.id===cursor)+1 : 0;
   if (start<completed.length) {
@@ -82,7 +82,7 @@ function nextNotice(tx,user) {
 
 /** Проверка до чтения справочной. Без разрешённых карточек не сдвигать курсор. */
 export function pending(state,user) {
-  const cursor = state.get('newsCursor',recipient(user));
+  const cursor = state.get('newsCursor',recipient(user)) ?? state.get('newsFloor');
   if (state.get('latest')?.id!==cursor) return true;
   return Boolean(manager(user) && nextNotice(state,user));
 }

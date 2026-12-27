@@ -1,6 +1,6 @@
 // ABOUTME: Сохраняет привязку машины, разрешения, журнал шагов и исходящие сообщения за пределами выпуска.
 // ABOUTME: SQLite атомарно фиксирует переход и намерение сообщить о нём. Сеть внутри транзакции не вызывается.
-import {randomUUID} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {chmodSync, existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {DatabaseSync, backup} from 'node:sqlite';
@@ -43,6 +43,10 @@ export function openState(directory, {create = false} = {}) {
   };
   const writer = {
     ...read,
+    clear(kind) {
+      check(db.isTransaction,'WRITE_OUTSIDE_TRANSACTION');
+      db.prepare('DELETE FROM journal WHERE kind=?').run(kind);
+    },
     put(kind,value,id='state') {
       check(db.isTransaction,'WRITE_OUTSIDE_TRANSACTION');
       save.run(kind,String(id),JSON.stringify(value));
@@ -71,12 +75,18 @@ export function openState(directory, {create = false} = {}) {
     verify() {
       check(db.prepare('PRAGMA integrity_check').all().every(row=>row.integrity_check==='ok'),'CORRUPT_STATE');
     },
+    checkpoint() {
+      const digest = createHash('sha256');
+      const items = db.prepare("SELECT kind,id,value FROM journal WHERE kind!='recovery' ORDER BY kind,id");
+      for (const row of items.iterate()) digest.update(canonical([row.kind,row.id,row.value])+'\n');
+      return digest.digest('hex');
+    },
     async snapshot(destination) {
       check(!existsSync(destination),'BACKUP_EXISTS');
       await backup(db,destination);
       chmodSync(destination,0o600);
     },
-    close() {db.close();}
+    close() {if (db.isOpen) db.close();}
   };
 }
 
