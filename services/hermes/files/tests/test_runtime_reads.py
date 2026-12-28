@@ -242,12 +242,14 @@ class RuntimeReadsTest(unittest.TestCase):
             os=os, logger=logger, SPILLOVER_SUBDIR='cache/spillover', _prune_spillover_once=lambda: None)
         web = functions('tools/web_tools_truncate.py', ['_store_full_text'],
             logger=logger, MAX_STORED_TEXT_CHARS=2000000)
+        def local_cache_path(path, **kwargs):
+            return str(path)
         execute = functions('tools/code_execution_tool.py', ['_spill_full_stdout'],
             logger=logger, MAX_SPILLED_STDOUT_BYTES=5000000, _sanitize_output_text=lambda text: text,
-            to_agent_visible_cache_path=lambda path, *a, **kw: str(path))
+            to_agent_visible_cache_path=local_cache_path)
         delegate = functions('agent/subagents/results.py', ['_spill_summary_to_file'], logger=logger)
         hook = functions('agent/hook_output_spill.py', ['_resolve_spill_dir', 'spill_if_oversized'],
-            Path=Path, os=os, re=re, uuid=uuid, logger=logger, get_hermes_home=lambda: self.home)
+            Path=Path, os=os, re=re, uuid=uuid, logger=logger, to_agent_visible_cache_path=local_cache_path)
         terminal = functions('terminal_backends/environment_output.py', ['_BoundedOutputCollector'],
             deque=deque, threading=threading)
         slug = types.ModuleType('tools.web_result_cache')
@@ -269,8 +271,12 @@ class RuntimeReadsTest(unittest.TestCase):
             collector = terminal._BoundedOutputCollector(100, self.home / 'cache/terminal-output/out-fixture.log')
             collector.append(text)
             paths.append(collector.close_spill())
-            hook.spill_if_oversized(text, session_id='session', config={'enabled': True, 'max_chars': 1, 'directory': None})
-            paths += list((self.home / 'hook_outputs').rglob('*.txt'))
+            preview = hook.spill_if_oversized(text, session_id='session',
+                config={'enabled': True, 'max_chars': 1, 'directory': None})
+            saved, = (self.home / 'hook_outputs').rglob('*.txt')
+            self.assertIn(str(saved), preview)
+            self.assertEqual(saved.read_text(), text)
+            paths.append(saved)
             self.assertEqual(len(paths), 7)
             for path in paths:
                 self.assertIsNotNone(path)
