@@ -30,8 +30,6 @@ def catalog_files(bundled, instructions):
 PUBLIC_SKILL_GENERATION_READER = 1
 SYSTEM_SKILLS = Path('/opt/brai-profile/system-instructions')
 BUNDLED_SKILLS = Path('/opt/brai-profile/skills')
-CITATION_SCRIPTS = Path('research/grounded-citations/scripts')
-CITATION_PROGRAM = BUNDLED_SKILLS / CITATION_SCRIPTS / 'sources.py'
 PROGRAM_SKILL_SCRIPTS = Path('/opt/brai-profile/instructions/skill-scripts')
 
 
@@ -155,6 +153,7 @@ def _personal_path(home, relative, *, directory=False):
 
 def install_personal_policy(home, utils):
     """One native dispatch boundary for foreground, review, batch and staged writes."""
+    from .project_execution_command import CITATION_PROGRAM, CITATION_SCRIPTS
     import hashlib
     import json
     import os

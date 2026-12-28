@@ -10,6 +10,8 @@ import sys
 
 PROJECT_NAME = re.compile(r'[a-z0-9][a-z0-9_-]*')
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+CITATION_SCRIPTS = Path('research/grounded-citations/scripts')
+CITATION_PROGRAM = Path('/opt/brai-profile/skills') / CITATION_SCRIPTS / 'sources.py'
 
 
 def validate(request):

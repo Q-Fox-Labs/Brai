@@ -166,7 +166,7 @@ def load(name='common'):return json.loads(view._skill_view_with_bump({'name':nam
 if mode=='seed':
     citations = load('grounded-citations')
     assert citations['success'] and 'personal_project' in citations['content']
-    assert str(policy.CITATION_PROGRAM) in citations['content']
+    assert '/opt/brai-profile/skills/research/grounded-citations/scripts/sources.py' in citations['content']
     assert '~/.hermes/skills/' not in citations['content']
     before=(root/'stable/current/skills/category/common/SKILL.md').read_bytes()
     for name in ['common','category/common','builtin']:

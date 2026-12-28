@@ -15,8 +15,7 @@ import subprocess
 import uuid
 
 from .ipc import MAX_FRAME, RpcError
-from .project_execution_command import validate
-from .skills import CITATION_PROGRAM, CITATION_SCRIPTS
+from .project_execution_command import CITATION_PROGRAM, CITATION_SCRIPTS, validate
 
 
 # Выбор фиксирует оператор процесса. Профиль и аргументы инструмента его не меняют.
