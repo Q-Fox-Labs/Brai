@@ -66,6 +66,24 @@ class RelayShutdownTests(unittest.IsolatedAsyncioTestCase):
 
 
 class NetworkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shutdown_releases_idle_relay_and_egress_clients(self):
+        """Открытый клиент не обязан первым закрыть соединение при остановке служб."""
+        for server in (self.relay, self.server):
+            with self.subTest(socket=server.sockets[0].family):
+                self.auth_requests.clear()
+                reader, writer = (await asyncio.open_connection("127.0.0.1", self.port)
+                                  if server is self.relay else await asyncio.open_unix_connection(self.path))
+                try:
+                    async with asyncio.timeout(3):
+                        while not self.auth_requests:
+                            await asyncio.sleep(.01)
+                        await network.close_relay(server)
+                        self.assertEqual(await reader.read(), b'')
+                        self.assertFalse(server.active_connections)
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = os.path.join(self.tmp.name, "egress.sock")

@@ -388,6 +388,57 @@ class NativeFactoryTest(unittest.IsolatedAsyncioTestCase):
 
 
 class WorkerSocketTest(unittest.IsolatedAsyncioTestCase):
+    async def test_shutdown_drains_worker_before_closing_idle_peer(self):
+        await self._stop_with_client(cancel=False)
+
+    async def test_cancel_closes_idle_peer_without_stop_event(self):
+        await self._stop_with_client(cancel=True)
+
+    async def _stop_with_client(self, *, cancel):
+        from identity.worker import serve
+        connected, stop = asyncio.Event(), asyncio.Event()
+        events = []
+        class Worker:
+            async def serve_connection(self, reader, writer):
+                connected.set()
+                try:
+                    await reader.read()
+                finally:
+                    events.append('closed')
+                    writer.close()
+            async def stop_runtime(self):
+                events.append('drain')
+                await asyncio.sleep(0)
+                events.append('drained')
+        with tempfile.TemporaryDirectory() as root:
+            path = root + '/worker.sock'
+            task = asyncio.create_task(serve(path, Worker(), None if cancel else stop))
+            try:
+                async with asyncio.timeout(3):
+                    while not Path(path).exists():
+                        await asyncio.sleep(.01)
+                    reader, writer = await asyncio.open_unix_connection(path)
+                    try:
+                        await connected.wait()
+                        if cancel:
+                            task.cancel()
+                            with self.assertRaises(asyncio.CancelledError):
+                                await asyncio.shield(task)
+                            self.assertEqual(events, ['closed'])
+                        else:
+                            stop.set()
+                            await asyncio.shield(task)
+                            self.assertEqual(events, ['drain', 'drained', 'closed'])
+                        self.assertEqual(await reader.read(), b'')
+                        self.assertFalse(Path(path).exists())
+                    finally:
+                        writer.close()
+                        await writer.wait_closed()
+            finally:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
     async def test_socket_permissions_and_graceful_cleanup(self):
         import asyncio
         import stat

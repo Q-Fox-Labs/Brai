@@ -858,7 +858,6 @@ async def start_server(socket_path, registry_loader, config_loader, authorize, d
                        resolve_provider=None, *, public_only=False):
     """Открыть UDS; доступ к каждому потоку регулярно подтверждает Auth."""
     semaphore = asyncio.Semaphore(MAX_CONNECTIONS)
-    active = set()
     searching = set()
     search_slots = asyncio.Semaphore(SEARCH_CONCURRENCY)
     async def search(uid, config, body):
@@ -875,8 +874,6 @@ async def start_server(socket_path, registry_loader, config_loader, authorize, d
     authorize = _shared_authorization(authorize)
 
     async def handle(reader, writer):
-        task = asyncio.current_task()
-        active.add(task)
         connection_id = uuid.uuid4().hex
         started = time.monotonic()
         operation = watcher = None
@@ -909,12 +906,12 @@ async def start_server(socket_path, registry_loader, config_loader, authorize, d
                     child.cancel()
             await asyncio.gather(*(child for child in (operation, watcher) if child is not None),
                                  return_exceptions=True)
-            writer.close()
-            active.discard(task)
 
-    server = await asyncio.start_unix_server(handle, path=socket_path, limit=HEADER_LIMIT)
+    connections = network.Connections(handle)
+    server = await asyncio.start_unix_server(connections, path=socket_path, limit=HEADER_LIMIT)
     os.chmod(socket_path, 0o666)
-    server.active_connections = active
+    server._brai_connections = connections
+    server.active_connections = connections.active
     return server
 
 
@@ -975,14 +972,7 @@ async def _main():
         _notify_ready()
         await stopped.wait()
     finally:
-        for server in servers:
-            server.close()
-        for server in servers:
-            await server.wait_closed()
-        tasks = [task for server in servers for task in server.active_connections]
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*(network.close_relay(server) for server in servers))
 
 
 if __name__ == "__main__":
