@@ -268,14 +268,15 @@ class _StopDispatch(BaseException):
 
 
 def _blocked_response(layer, name, failure):
-    if getattr(_forward, 'target', None) == (layer, name):
+    target = getattr(_forward, 'target', None)
+    if target is not None and name == target[0] and layer in target[1]:
         raise _StopDispatch(failure) from None
     return failure.response()
 
 
-def _call_sdk(layer, name, send):
+def _call_sdk(name, send, *layers):
     previous = getattr(_forward, 'target', None)
-    _forward.target = (layer, name)
+    _forward.target = (name, layers)
     try:
         return send()
     except _StopDispatch as stop:
@@ -565,7 +566,8 @@ def install_executor_guard():
             tool_token = _tool_invocation.set(ref.name)
             try:
                 def send():
-                    return _call_sdk('invoke', ref.name, lambda: execute(*args, **kwargs))
+                    # Последовательный executor идёт прямо в registry, пакетный — через invoke.
+                    return _call_sdk(ref.name, lambda: execute(*args, **kwargs), 'invoke', 'registry')
                 result = dispatch(agent, ref.name, args[0] if args else getattr(ref, 'args', {}), send)
             finally:
                 _tool_invocation.reset(tool_token)
@@ -589,8 +591,9 @@ def install_executor_guard():
             token = invocation.set(before)
             try:
                 def send():
-                    return _call_sdk('registry', function_name,
-                                     lambda: invoke(agent, function_name, function_args, *args, **kwargs))
+                    return _call_sdk(function_name,
+                                     lambda: invoke(agent, function_name, function_args, *args, **kwargs),
+                                     'registry')
                 result = dispatch(agent, function_name, function_args, send)
                 _check_result(before)
                 return result

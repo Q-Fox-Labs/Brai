@@ -219,9 +219,11 @@ class InlineExecutorTests(unittest.TestCase):
         from unittest.mock import patch
         from threading import Lock
         with patch.dict(sys.modules), patch.object(sys, 'path', [str(ROOT / 'services/hermes'), *sys.path]):
-            for after in (False, True):
-                grants = [ALLOW] * 3 + [ALLOW if after else TimeoutError()]
-                snapshots = [USER] * (4 if after else 3) + [TimeoutError()]
+            from itertools import product
+            for through_invoke, after in product((True, False), repeat=2):
+                count = 3 if through_invoke else 2
+                grants = [ALLOW] * count + [ALLOW if after else TimeoutError()]
+                snapshots = [USER] * (count + int(after)) + [TimeoutError()]
                 registry, calls = NativeGuardTests.load_policy(self, grants, snapshots)
                 common, direct, hooks = self.policy([], [], registry=registry)
                 name, args = 'mcp__brai__dialogues_exchange', {'action': 'finish'}
@@ -229,7 +231,8 @@ class InlineExecutorTests(unittest.TestCase):
                                               _pending_steer_lock=Lock(), _pending_steer=None)
                 state, ref = types.SimpleNamespace(blocked=False), types.SimpleNamespace(name=name, args=args)
                 result = common._dispatch_authorized_once(agent, state, ref,
-                    execute=lambda: direct.invoke_tool(agent, name, args), scope_block=None, display_index=0,
+                    execute=lambda: direct.invoke_tool(agent, name, args) if through_invoke else registry.dispatch(name, args),
+                    scope_block=None, display_index=0,
                     begin_execution=lambda: None, authorization_gate=None)
                 self.assertIn('Результат скрыт' if after else 'не запущено', json.loads(result)['error'])
                 self.assertEqual(agent._brai_steer_closed, after)
