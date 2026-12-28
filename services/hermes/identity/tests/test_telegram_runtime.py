@@ -25,6 +25,11 @@ def profile():
     return {'uid': 101, 'userId':'owner', 'telegramId':'123', 'workerSocket':'/tmp/worker'}
 
 
+def known_sender():
+    return {'state': 'known', 'profile': {**profile(), 'profileId': 'p1', 'role': 'user',
+                                         'authorTelegramId': '123', 'generation': 1}}
+
+
 def event():
     return NS(source=NS(chat_id='123', thread_id=None, chat_type='dm'), text='hello', user_name='test',
               message_id='55', message_type=NS(value='photo'), timestamp=None, reply_expected=True,
@@ -1171,13 +1176,58 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_registered_private_user_is_admitted(self):
         update = NS(effective_message=NS(sender_chat=None, business_connection_id=None),
                     effective_user=NS(id=123, is_bot=False), effective_chat=NS(id=123, type='private'))
-        with patch.object(runtime, 'broker_call', AsyncMock(return_value=profile())) as broker:
+        with patch.object(runtime, 'broker_call', AsyncMock(return_value=known_sender())) as broker:
             self.assertTrue(await runtime.admit_update(update, NS()))
-        broker.assert_awaited_once_with('identity.resolve', {'telegramId': '123'})
+        broker.assert_awaited_once_with('ingress.resolve-known', {'telegramId': '123'})
+
+    async def test_unknown_sender_status_never_starts_registration(self):
+        for result in (ConnectionError('offline'), PermissionError('Profile unavailable'), TimeoutError(),
+                       None, {}, {'state': 'known', 'profile': {}}, {'state': 'unregistered', 'profile': {}},
+                       {'state': 'unregistered', 'welcomePending': 1}, {'state': 'unavailable'}):
+            for text in ('hello', '/start invite_abcdefghijklmnop'):
+                with self.subTest(result=result, text=text):
+                    update = NS(effective_user=NS(id=123), effective_chat=NS(id=123, type='private'),
+                                effective_message=NS(text=text, message_thread_id=73))
+                    adapter = NS(send=AsyncMock(return_value={'success': True}))
+                    with patch.dict(runtime._notices, {}, clear=True), \
+                            patch.object(runtime, 'broker_call', AsyncMock(side_effect=[result])) as broker, \
+                            patch.object(runtime, 'dispatch_welcome', AsyncMock()) as welcome:
+                        self.assertFalse(await runtime.admit_update(update, adapter))
+                    broker.assert_awaited_once_with('ingress.resolve-known', {'telegramId': '123'})
+                    welcome.assert_not_awaited()
+                    adapter.send.assert_awaited_once_with('123', 'Не удалось проверить доступ. Попробуйте позже.',
+                                                         metadata={'message_thread_id': 73})
+
+    async def test_forbidden_or_unconfirmed_group_does_not_announce_membership(self):
+        for chat, result in [(NS(type='private', id=123), {'state': 'forbidden'}),
+                             (NS(type='group', id=-10), ConnectionError()),
+                             (NS(type='group', id=-10), {'state': 'unregistered'})]:
+            with self.subTest(chat=chat, result=result):
+                update = NS(effective_user=NS(id=123), effective_chat=chat, effective_message=NS(text='hello'))
+                adapter = NS(send=AsyncMock())
+                with patch.object(runtime, 'broker_call', AsyncMock(side_effect=[result])) as broker, \
+                        patch.object(runtime, 'dispatch_welcome', AsyncMock()) as welcome:
+                    self.assertFalse(await runtime.admit_update(update, adapter))
+                broker.assert_awaited_once()
+                welcome.assert_not_awaited()
+                adapter.send.assert_not_awaited()
+
+    async def test_pending_guest_without_snapshot_cannot_activate_invitation(self):
+        update = NS(effective_user=NS(id=123), effective_chat=NS(id=123, type='private'),
+                    effective_message=NS(text='/start invite_abcdefghijklmnop'))
+        adapter = NS(send=AsyncMock(return_value={'success': True}))
+        pending = {'state': 'unregistered', 'welcomePending': True}
+        with patch.object(runtime, 'broker_call', AsyncMock(return_value=pending)) as broker, \
+                patch.object(runtime, 'welcome_enabled', return_value=True), \
+                patch.object(runtime, 'dispatch_welcome', AsyncMock(side_effect=ConnectionError())) as welcome:
+            self.assertFalse(await runtime.admit_update(update, adapter))
+        broker.assert_awaited_once()
+        welcome.assert_awaited_once_with(update, adapter, runtime._control_reply, pending_guest=True)
+        adapter.send.assert_awaited_once()
 
     async def test_preack_binding_change_is_blocked_before_any_command(self):
         from unittest.mock import Mock
-        before={'uid':101,'userId':'owner','profileId':'p1','telegramId':'123','authorTelegramId':'123'}
+        before=known_sender()['profile']
         after={**before,'uid':202,'profileId':'p2'}
         snapshot={'state':'known','profile':before}
         blocked=Mock()
@@ -1201,7 +1251,7 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
         update=NS(update_id=8,effective_message=NS(sender_chat=None,business_connection_id=None,text='hello'),
                   effective_user=NS(id=123,is_bot=False),effective_chat=NS(id=123,type='private'))
         with patch.dict(runtime._resolvers,{id(adapter):resolver}), \
-                patch.object(runtime,'broker_call',AsyncMock(return_value={'state':'known','profile':profile()})) as broker, \
+                patch.object(runtime,'broker_call',AsyncMock(return_value=known_sender())) as broker, \
                 patch.object(runtime,'_notice',AsyncMock()):
             self.assertFalse(await runtime.admit_update(update,adapter))
         broker.assert_awaited_once_with('ingress.resolve-known',{'telegramId':'123'},timeout=None)
@@ -1283,6 +1333,8 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
         resolver = runtime.Resolver(adapter)
         self.addCleanup(resolver.ledger.close)
         async def root(method, params):
+            if method == 'ingress.resolve-known':
+                return {'state':'known','profile':profiles[params['telegramId']]} if params['telegramId'] in profiles else {'state':'unregistered'}
             if method == 'identity.resolve':
                 return profiles[params['telegramId']]
             if method == 'ingress.admit':
@@ -1697,10 +1749,10 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
         adapter = NS(send=AsyncMock(return_value={'success': True}))
         update = NS(effective_message=NS(sender_chat=None,business_connection_id=None,text='/start bad'),
                     effective_user=NS(id=123,is_bot=False,full_name='User'), effective_chat=NS(id=123,type='private'))
-        broker = AsyncMock(side_effect=PermissionError('denied'))
+        broker = AsyncMock(return_value={'state':'unregistered'})
         with patch.object(runtime, 'broker_call', broker), patch.object(runtime, '_notice', AsyncMock()):
             self.assertFalse(await runtime.admit_update(update, adapter))
-        self.assertEqual([call.args[0] for call in broker.await_args_list], ['identity.resolve'])
+        self.assertEqual([call.args[0] for call in broker.await_args_list], ['ingress.resolve-known'])
 
     async def test_new_user_start_and_invite_do_not_require_worker(self):
         token = 'ref_' + 'a' * 39
@@ -1713,15 +1765,15 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
                     effective_user=NS(id=123, is_bot=False, full_name='Fixture'),
                     effective_chat=NS(id=123, type='private'))
                 async def broker(method, params, **kwargs):
-                    if method == 'identity.resolve':
-                        raise PermissionError('Unregistered fixture')
+                    if method == 'ingress.resolve-known':
+                        return {'state':'unregistered'}
                     self.assertEqual(method, 'identity.invite-redeem')
                     self.assertEqual(params['code'], code)
                     return {}
                 with patch.object(runtime, 'broker_call', AsyncMock(side_effect=broker)) as call, \
                         patch.object(runtime, '_control_reply', AsyncMock()) as notice:
                     self.assertFalse(await runtime.admit_update(update, adapter))
-                    expected_calls = ['identity.resolve'] + (['identity.invite-redeem'] if code else [])
+                    expected_calls = ['ingress.resolve-known'] + (['identity.invite-redeem'] if code else [])
                     self.assertEqual([c.args[0] for c in call.await_args_list], expected_calls)
                     notice.assert_awaited_once()
 
@@ -1763,7 +1815,7 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
         adapter = NS(send=AsyncMock(return_value={'success': True, 'message_id': '700'}))
         with patch.dict(runtime._resolvers, {}, clear=True), \
                 patch.dict(runtime._notices, {('123', '9'): time.monotonic()}), \
-                patch.object(runtime, 'broker_call', AsyncMock(return_value=profile())) as broker:
+                patch.object(runtime, 'broker_call', AsyncMock(return_value=known_sender())) as broker:
             for ident in [10, 11]:
                 update = NS(effective_message=NS(sender_chat=None, business_connection_id=None,
                     text='/start', message_id=ident, message_thread_id=9),
@@ -1773,11 +1825,11 @@ class TelegramRuntimeTest(unittest.IsolatedAsyncioTestCase):
         for call in adapter.send.await_args_list:
             self.assertEqual(call.kwargs['metadata']['message_thread_id'], 9)
             self.assertTrue(call.args[1])
-        self.assertTrue(all(c.args[0] == 'identity.resolve' for c in broker.await_args_list))
+        self.assertTrue(all(c.args[0] == 'ingress.resolve-known' for c in broker.await_args_list))
 
     async def test_normal_text_and_absolute_paths_remain_admitted(self):
         with patch.dict(runtime._resolvers, {}, clear=True), \
-                patch.object(runtime, 'broker_call', AsyncMock(return_value=profile())):
+                patch.object(runtime, 'broker_call', AsyncMock(return_value=known_sender())):
             for text in ['Помоги с файлом', '/home/user/document.txt', '/tmp/a.pdf']:
                 update = NS(effective_message=NS(sender_chat=None, business_connection_id=None, text=text),
                     effective_user=NS(id=123, is_bot=False), effective_chat=NS(id=123, type='private'))

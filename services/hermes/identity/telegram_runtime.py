@@ -173,6 +173,26 @@ def _linked_accounts_text(accounts):
     return 'Сейчас подключены:\n' + '\n'.join(labels)
 
 
+async def _sender_status(telegram, *, captured):
+    """Отличить подтверждённое отсутствие регистрации от недоступности Auth."""
+    options = {'timeout': None} if captured else {}
+    result = await broker_call('ingress.resolve-known', {'telegramId': telegram}, **options)
+    if result in ({'state': 'unregistered'}, {'state': 'forbidden'}):
+        return result
+    if isinstance(result, dict) and result.get('state') == 'unregistered':
+        if set(result) == {'state', 'welcomePending'} and result['welcomePending'] is True:
+            return result
+    if isinstance(result, dict) and set(result) == {'state', 'profile'} and result['state'] == 'known':
+        profile = result['profile']
+        if (isinstance(profile, dict) and profile.get('telegramId') == telegram
+                and type(profile.get('uid')) is int and profile['uid'] > 0
+                and type(profile.get('generation')) is int and profile['generation'] >= 0
+                and all(isinstance(profile.get(k), str) and profile[k]
+                        for k in ('userId', 'profileId', 'authorTelegramId', 'role'))):
+            return result
+    raise ValueError('Invalid sender status')
+
+
 async def admit_update(update, adapter):
     """Проверить подлинного отправителя до загрузки вложений штатным адаптером."""
     message = getattr(update, 'effective_message', None)
@@ -193,16 +213,17 @@ async def admit_update(update, adapter):
     resolver = _resolvers.get(id(adapter))
     mirror = getattr(resolver, 'mirror', None)
     snapshot = mirror.snapshot(f'{adapter._bot.id}:{update.update_id}') if mirror is not None else None
-    pending_guest = False
     welcome_service_event = private and welcome_enabled() and not welcome_has_content(message)
     if snapshot is not None and snapshot.get('state') in ('outside', 'forbidden'):
         return False
-    if snapshot is not None:
+    raw = (getattr(message, 'text', '') or '').strip()
+    link = re.fullmatch(r'/start(?:@[A-Za-z0-9_]+)?\s+link_(.*)', raw, flags=re.DOTALL)
+    latest = None
+    if snapshot is not None or not link:
         try:
-            latest = await broker_call('ingress.resolve-known', {'telegramId': telegram}, timeout=None)
-            same = isinstance(latest, dict) and latest.get('state') == snapshot.get('state')
-            pending_guest = same and latest.get('welcomePending') is True
-            if same and snapshot.get('state') == 'known':
+            latest = await _sender_status(telegram, captured=snapshot is not None)
+            same = snapshot is None or latest['state'] == snapshot.get('state')
+            if same and snapshot is not None and snapshot.get('state') == 'known':
                 before, after = snapshot['profile'], latest.get('profile')
                 same = isinstance(after, dict) and all(before.get(key) == after.get(key)
                     for key in ('uid','profileId','userId','telegramId','authorTelegramId','role','generation'))
@@ -220,7 +241,10 @@ async def admit_update(update, adapter):
                     await _notice(adapter, telegram, message, 'Состояние доступа изменилось. Отправьте сообщение ещё раз после проверки доступа.')
                 return False
         except Exception:
-            if snapshot.get('state') == 'known':
+            if snapshot is None:
+                if private and not welcome_service_event:
+                    await _notice(adapter, telegram, message, 'Не удалось проверить доступ. Попробуйте позже.')
+            elif snapshot.get('state') == 'known':
                 try:
                     await asyncio.to_thread(mirror.inbox.markblocked, snapshot['profile'], adapter._bot.id, update.update_id)
                 except Exception:
@@ -231,18 +255,19 @@ async def admit_update(update, adapter):
                 if not welcome_service_event:
                     await _notice(adapter, telegram, message, 'Не удалось проверить доступ. Отправьте сообщение ещё раз.')
             return False
-    if pending_guest:
+        if latest['state'] == 'forbidden':
+            return False
+    if latest is not None and latest.get('welcomePending') is True:
         if private and welcome_enabled() and not welcome_service_event:
             try:
                 handled = await dispatch_welcome(update, adapter, _control_reply, pending_guest=True)
                 if not handled:
                     await _notice(adapter, telegram, message, 'Состояние доступа изменилось. Отправьте сообщение ещё раз.')
             except Exception:
-                snapshot['state'] = 'outcome_unknown'
+                if snapshot is not None:
+                    snapshot['state'] = 'outcome_unknown'
                 await _control_reply(adapter, telegram, message, 'Справочная временно недоступна. Попробуйте позже.')
         return False
-    raw = (getattr(message, 'text', '') or '').strip()
-    link = re.fullmatch(r'/start(?:@[A-Za-z0-9_]+)?\s+link_(.*)', raw, flags=re.DOTALL)
     if link:
         if not re.fullmatch(r'[A-Za-z0-9_-]{43}', link[1]):
             await _control_reply(adapter, telegram, message, 'Команда привязки неполная или неверная. Попросите агента подключить второй аккаунт и получите новую команду.')
@@ -267,14 +292,14 @@ async def admit_update(update, adapter):
             text = 'Результат привязки не подтверждён. Напишите обычное сообщение, чтобы проверить доступ.'
         await _control_reply(adapter, telegram, message, text)
         return False
-    try:
-        if snapshot is not None and snapshot.get('state') == 'unregistered':
-            # После проверки исходный outsider проходит только onboarding.
-            raise PermissionError('Snapshot was unregistered')
-        if snapshot is not None and snapshot.get('state') != 'known':
+    if latest['state'] == 'unregistered':
+        if not private:
             return False
-        profile = await broker_call('identity.resolve', {'telegramId': telegram})
+        return await _admit_visitor(update, adapter, resolver, snapshot, welcome_service_event)
+    try:
+        profile = latest['profile']
         if snapshot is not None:
+            profile = await broker_call('identity.resolve', {'telegramId': telegram})
             before = snapshot['profile']
             if any(profile.get(key) != before.get(key) for key in ('uid','profileId','userId','telegramId','authorTelegramId','role','generation')):
                 await asyncio.to_thread(mirror.inbox.markblocked, before, adapter._bot.id, update.update_id)
@@ -314,9 +339,13 @@ async def admit_update(update, adapter):
                 _logger.warning('BRAI_TELEGRAM_TOPIC_ADMISSION_FAILED error=%s', type(error).__name__)
         return True
     except Exception:
-        if snapshot is not None and snapshot.get('state') != 'unregistered':
-            return False
-    # Приглашение принимается только из личного сообщения самого нового пользователя.
+        return False
+
+
+async def _admit_visitor(update, adapter, resolver, snapshot, welcome_service_event):
+    """Обработать только личное сообщение подтверждённого посетителя."""
+    message, user = update.effective_message, update.effective_user
+    telegram = str(user.id)
     raw = getattr(message, 'text', '') or ''
     argument = re.fullmatch(r'/start(?:@[A-Za-z0-9_]+)?\s+([A-Za-z0-9_-]{16,135})', raw.strip())
     code = argument[1] if argument else ''
@@ -324,7 +353,7 @@ async def admit_update(update, adapter):
         code = code.removeprefix('invite_')
     elif re.fullmatch(r'ref_[A-Za-z0-9_-]{24}', code):
         code = ''
-    if private and 16 <= len(code) <= 128:
+    if 16 <= len(code) <= 128:
         try:
             invited_profile = await broker_call('identity.invite-redeem', {'telegramId': telegram, 'code': code,
                 'name': str(getattr(user, 'full_name', '') or 'Пользователь')[:120]}, timeout=700)
@@ -340,26 +369,26 @@ async def admit_update(update, adapter):
                 snapshot['state'] = 'outcome_unknown'
             await _control_reply(adapter, telegram, message, 'Приглашение не удалось активировать. Проверьте его или обратитесь к владельцу.')
         return False
-    if private:
-        try:
-            topic_input = None
-            if welcome_enabled() and resolver is not None:
-                if resolver.observe_welcome_topic(update):
-                    return False
-                topic_input = resolver.welcome_topic_input
-            if welcome_service_event:
+    try:
+        topic_input = None
+        if welcome_enabled() and resolver is not None:
+            if resolver.observe_welcome_topic(update):
                 return False
-            if await dispatch_welcome(update, adapter, _control_reply, on_topic_input=topic_input):
-                return False
-        except Exception:
-            if snapshot is not None:
-                snapshot['state'] = 'outcome_unknown'
-            if not welcome_service_event:
-                await _control_reply(adapter, telegram, message, 'Справочная временно недоступна. Попробуйте позже.')
+            topic_input = resolver.welcome_topic_input
+        if welcome_service_event:
             return False
-        reply = _control_reply if starting else _notice
-        await reply(adapter, telegram, message, 'Здравствуйте! Для доступа нужно приглашение владельца. Попросите прислать приглашение и отправьте полученную команду в этот чат.')
+        if await dispatch_welcome(update, adapter, _control_reply, on_topic_input=topic_input):
+            return False
+    except Exception:
+        if snapshot is not None:
+            snapshot['state'] = 'outcome_unknown'
+        if not welcome_service_event:
+            await _control_reply(adapter, telegram, message, 'Справочная временно недоступна. Попробуйте позже.')
+        return False
+    reply = _control_reply if start_command(raw) else _notice
+    await reply(adapter, telegram, message, 'Здравствуйте! Для доступа нужно приглашение владельца. Попросите прислать приглашение и отправьте полученную команду в этот чат.')
     return False
+
 
 def _receipt(value):
     if isinstance(value, dict):
