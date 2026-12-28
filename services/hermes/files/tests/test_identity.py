@@ -599,6 +599,32 @@ class FileIdentityTest(unittest.IsolatedAsyncioTestCase):
         finally:
             native._store = previous
 
+    def test_generated_pair_reuses_artifacts_in_requested_album_order(self):
+        self.addCleanup(setattr, native, '_store', native._store)
+        backend = Backend(self.home / 'results')
+        native.configure({'ownerId': 'owner', 'account': 'test', 'stateRoot': str(self.home / 'workspace/files'),
+            'resultRoot': str(self.home / 'results'), 'readRoots': [str(self.home / 'workspace')]}, backend)
+        root = self.home / 'cache/generated/images'
+        root.mkdir(parents=True, mode=0o700)
+        ids = []
+        with patch.dict(sys.modules, {'hermes_constants': SimpleNamespace(get_hermes_home=lambda: self.home)}):
+            for name in ('first', 'second'):
+                image = root / (name + '.png')
+                image.write_bytes(name.encode())
+                result = native.after_tool('image_generate', {}, {'success': True, 'image': str(image)},
+                                           session_id='session', tool_call_id=name)
+                ids.append(result['artifactId'])
+                image.unlink()
+        backend.fail_publish = True
+        marker = {'mode': 'album', 'items': [{'artifactId': aid} for aid in reversed(ids)]}
+        text = native.final_text('BRAI_FILES:' + json.dumps(marker), 'turn')
+        paths = [json.loads(line.removeprefix('MEDIA:')) for line in text.splitlines()]
+        items, mode = native.output_items(paths)
+        self.assertEqual(mode, 'album')
+        self.assertEqual([item['file']['artifactId'] for item in items], ids[::-1])
+        self.assertEqual([Path(path).read_bytes() for path in paths], [b'second', b'first'])
+        self.assertEqual(sum(method == 'files.publish' for method, _ in backend.calls), 2)
+
     def test_cache_cleanup_and_snapshot_cleanup_do_not_hide_confirmed_result(self):
         """После подтверждения все aliases сохраняются даже при удалении кеша и ошибке уборки."""
         previous = native._store

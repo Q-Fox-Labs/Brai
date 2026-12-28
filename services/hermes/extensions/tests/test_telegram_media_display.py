@@ -141,10 +141,11 @@ class EgressTests(unittest.IsolatedAsyncioTestCase):
         await self.adapter.send_draft('100001',1,VOICE)
         self.adapter._bot.send_message_draft.assert_not_awaited()
 
-    async def test_plain_parse_fallback_is_also_clean(self):
-        self.adapter._bot.edit_message_text.side_effect=[ValueError("Can't parse entities"),None]
+    async def test_rejected_edit_hides_directives_without_resending(self):
+        self.adapter._bot.edit_message_text.side_effect=ValueError("Can't parse entities")
         result=await self.adapter.edit_message('-100001','101','Ответ\n'+VOICE,finalize=True)
-        self.assertTrue(result.success)
+        self.assertFalse(result.success)
+        self.adapter._bot.edit_message_text.assert_awaited_once()
         self.assertEqual(self.adapter._bot.edit_message_text.call_args.kwargs['text'],'Ответ')
 
     async def test_control_buttons_and_callback_plain_fallback_keep_only_text(self):

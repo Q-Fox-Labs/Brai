@@ -303,6 +303,17 @@ class SystemTests(unittest.TestCase):
         self.assertEqual(calls[1]['threshold'], 200000)
         self.assertNotIn('threshold', calls[2])
 
+    def test_generated_files_are_reused_in_the_installed_prompt(self):
+        source = Path(__file__).resolve().parents[4] / 'docs/user-agent/instructions'
+        installed = self.root / 'installed'
+        shutil.copytree(source / 'hermes', installed)
+        shutil.copyfile(source / 'context.md', installed / 'context.md')
+        context = instructions.read_context(installed)
+        self.assertIn('Если генератор вернул artifactId, файл уже сохранён', context)
+        self.assertIn('artifactId в files_prepare в нужном порядке', context)
+        self.assertIn('Не вызывай publish_file повторно', context)
+        self.assertIn('deliveryMarker отдельной строкой', context)
+
     def test_short_bug_hunt_reminder_is_loaded_without_the_detailed_guide(self):
         repository = Path(__file__).resolve().parents[4]
         source = repository / 'docs/user-agent/instructions'
