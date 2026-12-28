@@ -61,6 +61,9 @@ async def pump(mirror):
                         if blocked:
                             await asyncio.to_thread(mirror.transport.transition, row['bot_id'], row['update_id'], row['state'], 'blocked')
                         return
+                    # Транспорт хранит только привязку. Повтор из Telegram приходит
+                    # с полным профилем того же владельца, как при обычном приёме.
+                    snapshot = dict(fresh)
                     profile = current
                     from .update_inbox import ignored_reaction
                     if row['state'] == 'captured' and ignored_reaction(update.to_dict()):

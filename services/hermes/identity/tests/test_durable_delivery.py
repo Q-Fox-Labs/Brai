@@ -1431,7 +1431,7 @@ class PumpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.transport.observe(123, 41)['state'], 'handled')
 
     async def run_start(self, item, *, after_claim=None, auth=None, on_send=None, duplicate=False,
-                        expected='handled'):
+                        restored=False, expected='handled'):
         from identity import telegram_runtime
         calls = []
         async def send(*args, **kwargs):
@@ -1454,7 +1454,8 @@ class PumpTests(unittest.IsolatedAsyncioTestCase):
             return {**PROFILE, 'generation': PROFILE['generation'] + 1} if auth == 'changed' else PROFILE
         ident = item.update_id
         key = f'123:{ident}'
-        await self.mirror.capture([item], 123)
+        if not restored:
+            await self.mirror.capture([item], 123)
         ticket = self.mirror.enter(key, item)
         self.assertFalse(await self.mirror.classify(ticket, item))
         if after_claim:
@@ -1481,6 +1482,20 @@ class PumpTests(unittest.IsolatedAsyncioTestCase):
         self.inbox.journal.set_chat_pause(PROFILE, ('42', ''), True)
         _, replies, videos = await self.run_start(update(1, '/start'), duplicate=True)
         self.assertEqual((replies, videos), (1, 0))
+
+    async def test_restored_paused_start_accepts_same_binding_with_full_broker_profile(self):
+        self.inbox.journal.set_chat_pause(PROFILE, ('42', ''), True)
+        self.resolve.return_value = {'state': 'known', 'profile': {**PROFILE, 'status': 'active'}}
+        item = update(1, '/start')
+        await self.mirror.capture([item], 123)
+        self.mirror = self.new_mirror()
+        await self.mirror.pump()
+        restored = self.mirror.app.update_queue.get_nowait()
+        await self.mirror.capture([item], 123)
+        await self.mirror.duplicate(item, '123:1', 'pending')
+        _, replies, videos = await self.run_start(restored, duplicate=True, restored=True)
+        self.assertEqual((replies, videos), (1, 0))
+        self.assertTrue(self.mirror.app.update_queue.empty())
 
     async def test_edited_text_cannot_trigger_start_or_account_link_including_replay(self):
         from identity import telegram_runtime
@@ -1932,6 +1947,7 @@ class PumpTests(unittest.IsolatedAsyncioTestCase):
         from native_engine import native_module
         from telegram.ext import ApplicationBuilder, TypeHandler
         admission = native_module('plugins.platforms.telegram.update_admission')
+        self.resolve.return_value = {'state': 'known', 'profile': {**PROFILE, 'status': 'active'}}
         mirror = self.mirror
         self.handing_off()
         mirror.reconcile_delivery = AsyncMock(return_value={'state': 'not_received'})
