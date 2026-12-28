@@ -85,7 +85,17 @@ export async function run(command,path,arg) {
     state.verify();
     const ctx = {state,config,root:config.programRoot,remote,host:hostAdapter(state,config)};
     if (command==='enroll') return await enroll(ctx,receipt(arg));
-    if (command==='status') return status(state,config);
+    if (command==='status') {
+      if (!arg) return status(state,config);
+      check(arg==='--online');
+      return await exclusive(state.directory,async()=>{
+        assertBinding(state,config);
+        check(!state.get('operation'),'BUSY');
+        await verifyCurrent(config.programRoot,build(state));
+        const catalogue = verifyCatalogue(await remote.catalogue(),config,state.get('catalogue'));
+        return {...status(state,config),centreRevision:catalogue.revision};
+      });
+    }
     if (command==='resume') return await resumeClient(ctx,receipt(arg).checkpoint);
     assertBinding(state,config);
     if (command==='backup') return await backupClient(ctx,arg);
