@@ -137,18 +137,24 @@ class Connections:
             await self.handler(reader, writer)
         finally:
             writer.close()
-            self.active.pop(task, None)
+            # После возврата обработчика транспорт ещё может дописывать ответ.
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
+            finally:
+                self.active.pop(task, None)
 
     async def close(self, *, cancel):
         self.stopping = True
         tasks = list(self.active)
         for task in tasks:
             writer = self.active[task]
+            # У worker к этому моменту уже завершён штатный drain. Клиент,
+            # переставший читать, не должен удерживать остановленный процесс.
+            writer.transport.abort()
             if cancel:
-                writer.transport.abort()
                 task.cancel()
-            else:
-                writer.close()
         await asyncio.gather(*tasks, return_exceptions=True)
 
 

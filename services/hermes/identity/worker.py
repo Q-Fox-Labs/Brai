@@ -205,8 +205,9 @@ class Worker:
                     self.operational.clear()
                     self.adapter = self.runner = self.peer = None
                     self.peer_released.set()
-            elif not reading.done():
-                reading.cancel()
+            else:
+                if not reading.done():
+                    reading.cancel()
                 await asyncio.gather(reading, return_exceptions=True)
 
     async def start(self, peer):

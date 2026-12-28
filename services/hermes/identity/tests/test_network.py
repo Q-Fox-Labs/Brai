@@ -43,6 +43,32 @@ class TimeoutPolicyTests(unittest.TestCase):
 
 
 class RelayShutdownTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stop_after_handler_returns_with_buffered_tail(self):
+        finished = asyncio.Event()
+
+        async def send(reader, writer):
+            writer.get_extra_info('socket').setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)
+            writer.write(b'x' * 60000)
+            await writer.drain()
+            finished.set()
+
+        with tempfile.TemporaryDirectory() as root:
+            path = root + '/buffer.sock'
+            connections = network.Connections(send)
+            server = await asyncio.start_unix_server(connections, path)
+            server._brai_connections = connections
+            _, client = await asyncio.open_unix_connection(path)
+            client.transport.pause_reading()
+            try:
+                async with asyncio.timeout(3):
+                    await finished.wait()
+                    self.assertTrue(connections.active)
+                    await network.close_relay(server)
+                    self.assertFalse(connections.active)
+            finally:
+                client.transport.abort()
+                await network.close_relay(server)
+
     async def test_shutdown_closes_keep_alive_clients_before_waiting_for_server(self):
         """Поведение Python 3.13+: ожидание сервера не должно удерживать завершённый worker."""
         events = []

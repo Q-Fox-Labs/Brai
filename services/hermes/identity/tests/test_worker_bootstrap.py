@@ -388,6 +388,46 @@ class NativeFactoryTest(unittest.IsolatedAsyncioTestCase):
 
 
 class WorkerSocketTest(unittest.IsolatedAsyncioTestCase):
+    async def test_stalled_health_reader_cannot_hold_stopped_worker(self):
+        import socket
+        from identity.worker import MAX_FRAME, Worker, serve
+        stop = asyncio.Event()
+        worker = Worker(os.getuid() + 1, 'test', '123', None)
+        worker.ingress_uid = os.getuid()
+        writers = []
+        handle = worker.serve_connection
+
+        async def capture(reader, writer):
+            writer.get_extra_info('socket').setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)
+            writers.append(writer)
+            await handle(reader, writer)
+
+        worker.serve_connection = capture
+        with tempfile.TemporaryDirectory() as root:
+            path = root + '/worker.sock'
+            task = asyncio.create_task(serve(path, worker, stop))
+            client = None
+            try:
+                async with asyncio.timeout(3):
+                    while not Path(path).exists():
+                        await asyncio.sleep(.01)
+                    _, client = await asyncio.open_unix_connection(path)
+                    client.transport.pause_reading()
+                    request = {'jsonrpc': '2.0', 'method': 'health', 'id': 'x' * (MAX_FRAME // 2)}
+                    client.write(json.dumps(request).encode() + b'\n')
+                    await client.drain()
+                    while not writers or not writers[0].transport.get_write_buffer_size():
+                        await asyncio.sleep(.01)
+                    stop.set()
+                    await asyncio.shield(task)
+                    self.assertTrue(worker.runtime_stopped)
+                    self.assertFalse(Path(path).exists())
+            finally:
+                if client:
+                    client.transport.abort()
+                stop.set()
+                await asyncio.gather(task, return_exceptions=True)
+
     async def test_shutdown_drains_worker_before_closing_idle_peer(self):
         await self._stop_with_client(cancel=False)
 
