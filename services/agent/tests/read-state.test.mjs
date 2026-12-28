@@ -84,6 +84,19 @@ test('two OS processes commit to the same SQLite state without replacing other c
   await Promise.all([worker('dev-'), worker('prod-')]);
   assert.equal(Object.keys((await f.store.read('owner')).marks).length, 24);
 });
+test('opening an existing reader while a writer is active sees only committed marks', async t => {
+  const f = await fixture(t);
+  await f.store.mark(mark('persisted', 1));
+  const writer = new DatabaseSync(f.path);
+  try {
+    writer.exec('BEGIN IMMEDIATE; DELETE FROM read_marks');
+    const reader = await openReadState(f.path);
+    t.after(() => reader.close());
+    assert.deepEqual(await reader.read('owner'), { marks: { 'p:t': ['persisted'] } });
+    writer.exec('COMMIT');
+    assert.deepEqual(await reader.read('owner'), { marks: {} });
+  } finally { writer.close(); }
+});
 test('locked storage has a bounded failure, keeps state and allows a later retry', async t => {
   const f = await fixture(t);
   await f.store.mark(mark('persisted', 1));

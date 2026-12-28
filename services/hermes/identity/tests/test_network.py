@@ -43,6 +43,32 @@ class TimeoutPolicyTests(unittest.TestCase):
 
 
 class RelayShutdownTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stop_after_handler_returns_with_buffered_tail(self):
+        finished = asyncio.Event()
+
+        async def send(reader, writer):
+            writer.get_extra_info('socket').setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)
+            writer.write(b'x' * 60000)
+            await writer.drain()
+            finished.set()
+
+        with tempfile.TemporaryDirectory() as root:
+            path = root + '/buffer.sock'
+            connections = network.Connections(send)
+            server = await asyncio.start_unix_server(connections, path)
+            server._brai_connections = connections
+            _, client = await asyncio.open_unix_connection(path)
+            client.transport.pause_reading()
+            try:
+                async with asyncio.timeout(3):
+                    await finished.wait()
+                    self.assertTrue(connections.active)
+                    await network.close_relay(server)
+                    self.assertFalse(connections.active)
+            finally:
+                client.transport.abort()
+                await network.close_relay(server)
+
     async def test_shutdown_closes_keep_alive_clients_before_waiting_for_server(self):
         """Поведение Python 3.13+: ожидание сервера не должно удерживать завершённый worker."""
         events = []
@@ -66,6 +92,24 @@ class RelayShutdownTests(unittest.IsolatedAsyncioTestCase):
 
 
 class NetworkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shutdown_releases_idle_relay_and_egress_clients(self):
+        """Открытый клиент не обязан первым закрыть соединение при остановке служб."""
+        for server in (self.relay, self.server):
+            with self.subTest(socket=server.sockets[0].family):
+                self.auth_requests.clear()
+                reader, writer = (await asyncio.open_connection("127.0.0.1", self.port)
+                                  if server is self.relay else await asyncio.open_unix_connection(self.path))
+                try:
+                    async with asyncio.timeout(3):
+                        while not self.auth_requests:
+                            await asyncio.sleep(.01)
+                        await network.close_relay(server)
+                        self.assertEqual(await reader.read(), b'')
+                        self.assertFalse(server.active_connections)
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = os.path.join(self.tmp.name, "egress.sock")

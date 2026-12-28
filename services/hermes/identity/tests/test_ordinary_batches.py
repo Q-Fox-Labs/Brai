@@ -101,7 +101,7 @@ class PatchedFixture(unittest.IsolatedAsyncioTestCase):
 
     async def test_native_flush_tracks_popped_event_until_receipt(self):
         method=native_method('plugins/platforms/telegram/adapter.py', '_flush_buffered')
-        unit=ast.fix_missing_locations(ast.Module(body=[method],type_ignores=[]))
+        unit=ast.fix_missing_locations(ast.Module(body=[ast.ImportFrom(module='__future__',names=[ast.alias(name='annotations')],level=0),method],type_ignores=[]))
         scope={'asyncio':asyncio};exec(compile(unit,'TelegramAdapter','exec'),scope)
         started,finish=asyncio.Event(),asyncio.Event()
         async def handle(value): started.set();await finish.wait()

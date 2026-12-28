@@ -84,6 +84,55 @@ test('CLI keeps build and check logs out of its JSON result', t => {
  assert.match(result.stderr,/fixture build log/);
  assert.match(result.stderr,/fixture check log/);
 });
+for(const grouped of [false,true]) test('nested checks pin the base commit and invalidate receipts on movement, groups='+grouped,async t=>{
+ const root=fixture(t),d=add(root,'probe');d.commands.build=null;
+ d.commands.check='sh tests.mjs';d.commands.checkTools=['sh'];
+ if(grouped)d.commands.checkGroups=[{id:'checked',command:d.commands.check,tools:['sh'],excludedInputs:[],extraInputs:[]}];
+ save(root,'probe',d);
+ put(root,'services/probe/tests.mjs','echo "$BRAI_COMPONENT_CHECK_BASE" >> ../../tmp/bases\n');
+ const git=(...args)=>execFileSync('git',['-C',root,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{encoding:'utf8'}).trim();
+ const expected=[];
+ for(const name of ['dev','release']) {
+  git('commit','--allow-empty','-qm',name);
+  expected.push(git('rev-parse','HEAD'));
+  git('update-ref','refs/remotes/origin/release','HEAD');
+  const check=()=>execute(root,'check',['probe'],{base:'refs/remotes/origin/release'});
+  assert.equal((await check())[0].checkProof,'executed');
+  assert.equal((await check())[0].checkProof,'cached');
+ }
+ assert.deepEqual(readFileSync(join(root,'tmp/bases'),'utf8').trim().split('\n'),expected);
+});
+test('CLI uses the PR target and passes an explicit base to nested packaging',t=>{
+ const root=fixture(t),cli=join(repository,'deploy/components/cli.mjs');
+ const git=(...args)=>execFileSync('git',['-C',root,...args],{stdio:'pipe'});
+ const saveBranch=name=>{
+  git('add','.');
+  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm',name);
+  git('update-ref','refs/remotes/origin/'+name,'HEAD');
+ };
+ add(root,'probe');
+ put(root,'services/probe/tests.mjs',`import {execFileSync} from 'node:child_process';
+   execFileSync('git',['update-ref','refs/remotes/origin/release','refs/remotes/origin/dev']);
+   execFileSync(process.execPath,[${JSON.stringify(cli)},'package','probe','--only','--root','../..']);`);
+ saveBranch('release');
+ add(root,'dev-only');
+ saveBranch('dev');
+ git('checkout','-q','--detach','refs/remotes/origin/release');
+ function run(target,...args) {
+  const env={...process.env,GITHUB_BASE_REF:target};
+  delete env.BRAI_COMPONENT_CHECK_BASE;
+  git('update-ref','refs/remotes/origin/release','HEAD');
+  return spawnSync(process.execPath,[cli,'check','probe','--root',root,...args],{encoding:'utf8',env});
+ }
+ const release=run('release');
+ assert.equal(release.status,0,release.stderr);
+ const explicit=run('dev','--base','refs/remotes/origin/release');
+ assert.equal(explicit.status,0,explicit.stderr);
+ for(const result of [run(''),run('release','--base','refs/remotes/origin/dev')]) {
+  assert.notEqual(result.status,0);
+  assert.match(result.stderr,/COMPONENT_REMOVED_WITHOUT_RETIREMENT: dev-only/);
+ }
+});
 test('new described component enters pipeline without workflow editing; build once across build/check/package',async t=>{
  const root=fixture(t);add(root,'probe');
  assert.deepEqual(discover(root).order,['probe']);

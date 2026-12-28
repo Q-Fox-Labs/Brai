@@ -15,7 +15,7 @@ import subprocess
 import uuid
 
 from .ipc import MAX_FRAME, RpcError
-from .project_execution_command import validate
+from .project_execution_command import CITATION_PROGRAM, CITATION_SCRIPTS, validate
 
 
 # Выбор фиксирует оператор процесса. Профиль и аргументы инструмента его не меняют.
@@ -120,6 +120,22 @@ def _protected_directory(directory):
             raise PermissionError('Unprotected project runtime')
 
 
+def citation_mount(command):
+    """Подключить только пакет проверенных скриптов того же выпуска, что и брокер."""
+    software = command.parents[4]
+    source = software / 'skills' / CITATION_SCRIPTS
+    _protected_directory(source)
+    expected = {'sources.py', '_hermes_home.py', 'citation_ledger.py',
+                'citation_provenance.py', 'citation_reports.py'}
+    if {file.name for file in source.iterdir()} != expected:
+        raise PermissionError('Unexpected citation package')
+    for name in expected:
+        info = (source / name).lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise PermissionError('Unprotected citation module')
+    return f'BindReadOnlyPaths={source}:{CITATION_PROGRAM.parent}'
+
+
 def verify_slice(name):
     properties = subprocess.check_output(
         ['/usr/bin/systemctl', 'show', '--property=LoadState,CPUQuotaPerSecUSec,MemoryMax', name], text=True)
@@ -129,7 +145,7 @@ def verify_slice(name):
         raise PermissionError('Shared project CPU and memory policy unavailable')
 
 
-def unit_properties(profile, settings):
+def unit_properties(profile, settings, *, citations=False):
     account, key = scope(profile)
     owner = pwd.getpwnam(account)
     slice_name = SLICE + '-' + key + '.slice'
@@ -155,6 +171,7 @@ def unit_properties(profile, settings):
         'RootDirectory=' + str(SANDBOX), 'WorkingDirectory=/projects',
         'BindReadOnlyPaths=/usr/bin /usr/lib /usr/lib64 /usr/share /usr/include /usr/libexec/gcc ' + str(command) + ':/project_command.py',
         *(['BindReadOnlyPaths=' + settings['nodeRoot'] + ':/opt/project-node'] if 'nodeRoot' in settings else []),
+        *([citation_mount(command)] if citations else []),
         'BindPaths=' + str(directory) + ':/projects', 'ReadWritePaths=/projects',
         'MountAPIVFS=yes', 'ProtectSystem=strict', 'PrivateNetwork=yes', 'PrivateDevices=yes',
         'PrivateUsers=yes', 'PrivateIPC=yes', 'ProtectProc=invisible', 'ProcSubset=pid', 'ProtectControlGroups=yes',
@@ -244,7 +261,8 @@ async def request(broker, uid, profile, params):
     elif 'requestId' in params:
         raise ValueError('Unexpected project request ID')
     _, owner = scope(profile)
-    prop = await asyncio.to_thread(unit_properties, {**profile, 'uid': uid}, settings)
+    citations = run and str(CITATION_PROGRAM) in request_data['argv']
+    prop = await asyncio.to_thread(unit_properties, {**profile, 'uid': uid}, settings, citations=citations)
     unit = SLICE + '-run-' + owner + '-' + uuid.uuid4().hex + '.service'
     argv = ['/usr/bin/systemd-run', '--quiet', '--collect', '--wait', '--pipe', '--service-type=exec',
             '--unit=' + unit, *('--property=' + item for item in prop), '--',

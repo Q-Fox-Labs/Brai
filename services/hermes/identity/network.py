@@ -102,6 +102,8 @@ async def _relay(reader, writer, socket_path):
         reason = 'connect' if stage == 'connect' else 'peer_error'
     except asyncio.CancelledError:
         reason = 'cancel'
+        if upstream is not None:
+            upstream.transport.abort()
         raise
     finally:
         LOGGER.info('connection=%s stage=%s elapsed=%.3f reason=%s',
@@ -117,6 +119,45 @@ async def _relay(reader, writer, socket_path):
                     pass
 
 
+class Connections:
+    """Учитывать обработчики даже на Python без Server.abort_clients()."""
+    def __init__(self, handler):
+        self.handler = handler
+        self.active = {}
+        self.stopping = False
+
+    async def __call__(self, reader, writer):
+        # accept мог завершиться до close(), а обработчик ещё не получил управление.
+        if self.stopping:
+            writer.close()
+            return
+        task = asyncio.current_task()
+        self.active[task] = writer
+        try:
+            await self.handler(reader, writer)
+        finally:
+            writer.close()
+            # После возврата обработчика транспорт ещё может дописывать ответ.
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
+            finally:
+                self.active.pop(task, None)
+
+    async def close(self, *, cancel):
+        self.stopping = True
+        tasks = list(self.active)
+        for task in tasks:
+            writer = self.active[task]
+            # У worker к этому моменту уже завершён штатный drain. Клиент,
+            # переставший читать, не должен удерживать остановленный процесс.
+            writer.transport.abort()
+            if cancel:
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def start_relay(socket_path, port=18080):
     """Открыть loopback-прокси; вызывающий закрывает возвращённый сервер."""
     semaphore = asyncio.Semaphore(MAX_CONNECTIONS)
@@ -126,16 +167,19 @@ async def start_relay(socket_path, port=18080):
             return
         async with semaphore:
             await _relay(reader, writer, socket_path)
-    return await asyncio.start_server(handle, "127.0.0.1", port, limit=BUFFER_SIZE)
+    connections = Connections(handle)
+    server = await asyncio.start_server(connections, "127.0.0.1", port, limit=BUFFER_SIZE)
+    server._brai_connections = connections
+    server.active_connections = connections.active
+    return server
 
 
 async def close_relay(server):
-    """Закрыть relay вместе с оставшимися клиентами после остановки native runtime.
-
-    Python 3.13+ ждёт клиентов в Server.wait_closed; незакрытый keep-alive
-    иначе удерживает уже завершившийся worker и скрывает его код ошибки.
-    """
+    """Остановить приём и текущие потоки до ожидания отключения клиентов."""
     server.close()
+    connections = getattr(server, '_brai_connections', None)
+    if connections is not None:
+        await connections.close(cancel=True)
     abort_clients = getattr(server, 'abort_clients', None)
     if abort_clients is not None:
         abort_clients()
@@ -149,8 +193,10 @@ async def _main():
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     server = await start_relay(args.socket, args.port)
-    async with server:
-        await server.serve_forever()
+    try:
+        await asyncio.Future()
+    finally:
+        await close_relay(server)
 
 
 if __name__ == "__main__":

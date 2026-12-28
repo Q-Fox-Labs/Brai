@@ -24,6 +24,35 @@ VOLUME = '66fc671d-c094-4cd7-ad8b-3f28f1e40b4e'
 
 
 class ProjectStorageTest(unittest.TestCase):
+    def test_citations_only_from_installed_bundle(self):
+        target = '/opt/brai-profile/skills/research/grounded-citations/scripts'
+        with tempfile.TemporaryDirectory() as folder:
+            module = Path(folder) / 'runtime/services/hermes/identity/project_execution_command.py'
+            module.parent.mkdir(parents=True)
+            module.touch()
+            source = Path(folder) / 'skills/research/grounded-citations/scripts'
+            source.mkdir(parents=True)
+            for name in ('sources.py', '_hermes_home.py', 'citation_ledger.py',
+                         'citation_reports.py', 'citation_provenance.py'):
+                (source / name).touch(mode=0o444)
+            with self.assertRaises(PermissionError):
+                runtime.citation_mount(module)
+            real = Path.lstat
+            def installed(path):
+                info = real(path)
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=0)
+            with patch.object(runtime, '_protected_directory') as protect, patch.object(Path, 'lstat', installed):
+                self.assertEqual(runtime.citation_mount(module), f'BindReadOnlyPaths={source}:{target}')
+                protect.assert_called_once_with(source)
+                (source / 'extra').touch()
+                with self.assertRaises(PermissionError):
+                    runtime.citation_mount(module)
+                (source / 'extra').unlink()
+                (source / 'sources.py').unlink()
+                (source / 'sources.py').symlink_to(module)
+                with self.assertRaises(PermissionError):
+                    runtime.citation_mount(module)
+
     def test_release_process_isolates_project_roots_accounts_and_units(self):
         script = """
 from services.hermes.identity import project_execution as e, project_compose as c, project_publication as p
@@ -183,6 +212,8 @@ print(e.scope(%r)[0], identity_key('synthetic-owner','one'), e.SLICE)
 
 
 class ProjectRunTest(unittest.IsolatedAsyncioTestCase):
+    real_properties = staticmethod(runtime.unit_properties)
+
     def setUp(self):
         self.context = ExitStack()
         self.addCleanup(self.context.close)
@@ -206,6 +237,7 @@ class ProjectRunTest(unittest.IsolatedAsyncioTestCase):
             return await self.spawn('/usr/bin/true', **kwargs)
         self.assertEqual(args[0], '/usr/bin/systemd-run')
         self.assertEqual(args[-1], '/project_command.py')
+        self.last_args = args
         self.launches += 1
         # Separate unprivileged subprocess with ordinary pipe framing. No system manager or network calls.
         source = ('import json,sys;from pathlib import Path;from services.hermes.identity.project_execution_command import operate;'
@@ -215,6 +247,34 @@ class ProjectRunTest(unittest.IsolatedAsyncioTestCase):
 
     async def request(self, params):
         return await runtime.request(self.broker, os.getuid(), dict(OWNER), params)
+
+    async def test_only_explicit_citation_script_requests_get_the_readonly_mount(self):
+        source = '/opt/brai-profile/skills/research/grounded-citations/scripts/sources.py'
+        helper = Path(runtime.__file__).resolve().with_name('project_execution_command.py')
+        owner = SimpleNamespace(pw_uid=43210, pw_gid=43210)
+        directory = runtime.STORAGE / 'projects' / runtime.scope(OWNER)[1]
+        real_lstat = Path.lstat
+
+        def metadata(path):
+            if path == directory:
+                return SimpleNamespace(st_uid=43210, st_gid=43210, st_mode=0o040700)
+            if path == helper:
+                return SimpleNamespace(st_uid=0, st_mode=0o100444)
+            return real_lstat(path)
+
+        with (patch.object(runtime, 'citation_mount', return_value='BindReadOnlyPaths=/fixed:/skill') as mount,
+              patch.object(runtime, 'unit_properties', self.real_properties),
+              patch.object(runtime, 'load_settings', return_value={'volumeUuid': VOLUME}),
+              patch.object(runtime, 'verify_slice'), patch.object(runtime, 'verify_volume'),
+              patch.object(runtime, '_protected_directory'), patch.object(Path, 'lstat', metadata),
+              patch.object(runtime.pwd, 'getpwnam', return_value=owner),
+              patch.object(runtime.os, 'getgrouplist', return_value=[43210])):
+            await self.request({'action':'create', 'project':'demo'})
+            for path in (source + '.bak', '/tmp/sources.py', source):
+                await self.request({'action':'run', 'project':'demo', 'requestId':str(uuid.uuid4()),
+                                    'argv':['/usr/bin/true', path]})
+                self.assertEqual('--property=BindReadOnlyPaths=/fixed:/skill' in self.last_args, path == source)
+            mount.assert_called_once_with(helper)
 
     async def test_run_preserves_state_and_has_one_receipt_across_reopen(self):
         create = {'action':'create','project':'demo'}
