@@ -77,9 +77,18 @@ try{
   const result=await lifecycleWorker(identity,'complete',{operationId:operation.id,leaseToken:operation.leaseToken,success:true});
   assert.equal(result.accepted,true);
  }
+ const snapshots=async()=> (await welcome.query('SELECT xmin::text AS version,* FROM welcome.applications ORDER BY id')).rows;
+ const completed=await snapshots();
+ assert.deepEqual(completed.map(row=>row.status),['approving','approving']);
  assert.equal((await run({action:'applications'})).applications.length,0);
+ assert.deepEqual(await snapshots(),completed,'Просмотр не должен менять даже версию строки анкеты');
+ const promotion=await run({action:'grant',profile:'@UserDemo',role:'guest'},'100','after-completed');
+ assert.equal(promotion.role,'guest');
+ assert.equal((await snapshots()).find(row=>row.user_id===people['300'].id).status,'approved');
+ const changed=(await lifecycleWorker(identity,'claim',{workerId:'fixture',rolePolicyVersion:1})).operation;
+ assert.equal((await lifecycleWorker(identity,'complete',{operationId:changed.id,leaseToken:changed.leaseToken,success:true})).accepted,true);
  await identity.query('INSERT INTO sys_telegram_account(telegram_id,user_id) VALUES($1,$2)',['201',people['200'].id]);
- const users=(await run({action:'users'})).users;assert.equal(users.length,3);assert.equal(users.find(u=>u.role==='guest').accounts.length,2);
+ const users=(await run({action:'users'})).users;assert.equal(users.length,3);assert.ok(users.some(u=>u.role==='guest'&&u.accounts.length===2));
  assert.equal(JSON.stringify(users).includes(people['200'].id),false);
  const initialNoop=await run({action:'grant',profile:'@SecondDemo',role:'guest'},'100','old-noop');
  assert.equal(initialNoop.status,'active');

@@ -10,4 +10,25 @@
 
 Оператор подключает локальный снимок [каталога](../hermes/capabilities/README.md) через `WELCOME_CAPABILITIES_ROOT`. Описание доступно до одобрения заявки. Набор действий Welcome определяет сервер. Справочная получает [системную инструкцию](src/prompt.md) и [тексты справки](src/help.md) из поставки.
 
-Сквозная проверка Telegram-доступа находится в `tests/integration/telegram-access.mjs`. Она использует пустые тестовые базы `brai_auth_test` и `brai_welcome_test` после миграций Auth и Welcome. Укажите private Unix-сокет и порт PostgreSQL через PGHOST и PGPORT, а адрес отдельного локального NATS — через ACCESS_FIXTURE_NATS. В NATS нужны тестовые principals Auth, Welcome и Identity Control с правами, указанными в [контракте](CONTRACT.md). Прогон использует только синтетические профили и подменяет получение метаданных у Telegram.
+## Проверка списка и восстановления связи
+
+Соберите Auth и Диалоги. Из корня проекта от обычного пользователя запустите
+`bash services/welcome/tests/integration/run-disposable.sh`. Нужны Linux, Bubblewrap, Python 3.11 или новее,
+PostgreSQL с `pg_c_utf8` и `nats-server`. При необходимости укажите каталог
+программ PostgreSQL в `WELCOME_FIXTURE_PG_BIN`, каталог его библиотек в
+`WELCOME_FIXTURE_PG_LIB` и путь к серверу NATS в `WELCOME_FIXTURE_NATS_BIN`.
+
+Стенд создаёт отдельную сеть и временные базы. Он проверяет первоначальное
+подключение, дубли подтверждений, пустой список и две заявки по разные стороны
+длительного отключения NATS. Список читает создатель через личный ход Hermes и Identity Control. Для группы проверяется отказ. Системный сокет брокера и данные реестра заменены тестовыми.
+Участники вымышлены. Telegram и модель заменены локальными обработчиками.
+Проверка не требует действующих ключей. После завершения сеть и базы удаляются.
+
+Для проверки ролей и выдачи доступа отдельно запустите
+`tests/integration/telegram-access.mjs` с пустыми тестовыми базами
+`brai_auth_test` и `brai_welcome_test` после миграций Auth и Welcome.
+Укажите закрытый Unix-сокет и порт PostgreSQL через PGHOST и PGPORT, а адрес
+отдельного локального NATS через ACCESS_FIXTURE_NATS. Тестовые права приведены
+в [конфигурации](tests/integration/access.conf). Прогон проверяет сохранность
+строк при чтении, смену роли и постраничную выдачу длинных анкет. Данные
+профилей Telegram вымышлены.

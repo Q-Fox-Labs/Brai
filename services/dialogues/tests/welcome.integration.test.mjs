@@ -292,6 +292,7 @@ test('Welcome: два личных MCP, тот же владелец и исто
  const startWelcomeGateway=async()=>{
  const gateway=welcomeOwner({owner:dialoguesOwner,administrator:root,ownerRole:owner,rolePrefix:'brai_dev_welcome_guest_',
   databaseURL:url('welcome_dialogues_fixture',owner),publicOrigin,grantToken,secret:'welcome-fixture-owner-only-secret',
+  checkMessaging:()=>nc.rtt(),
   authorize:async userId=>(await request('identity-get',{userId})).body.user
  });
  await new Promise((done,reject)=>gateway.server.once('error',reject).listen(listenPort,'127.0.0.1',done));
@@ -299,6 +300,8 @@ test('Welcome: два личных MCP, тот же владелец и исто
  return gateway;
  };
  const gateway=await startWelcomeGateway();
+ assert.equal((await fetch(publicOrigin+'/health')).status,401);
+ assert.equal((await fetch(publicOrigin+'/health',{headers:{authorization:'Bearer '+grantToken}})).status,200);
  const welcomeAuth=authPort({async request(topic,value){
   const reply=await nc.request(topic,Buffer.from(JSON.stringify(value)),{timeout:3000});
   if(reply.headers?.get('Nats-Service-Error-Code'))throw Error('fixture RPC rejected');
@@ -467,7 +470,13 @@ test('Welcome: два личных MCP, тот же владелец и исто
  listeners.splice(listeners.indexOf(gateway),1);
  await startWelcomeGateway();
  assert.deepEqual(await fetchEndpoint('/existing-endpoint'),exactEndpoint);
+ const storedDecision=async()=> (await welcomeDb.query('SELECT xmin::text AS version,status FROM welcome.applications WHERE id=$1',[application.id])).rows[0];
+ const snapshot=await storedDecision();
+ assert.equal(snapshot.status,'approving');
  assert.equal((await operator('applications',{},headers)).items[0].status,'approved');
+ assert.deepEqual(await storedDecision(),snapshot,'Чтение списка не должно записывать решение');
+ assert.equal((await operator('decision',{applicationId:application.id,decision:'approve'},headers)).status,'approved');
+ assert.equal((await storedDecision()).status,'approved');
  assert.deepEqual(await send(null,'pending'),{pass:true});
  assert.deepEqual(await send('Продолжим'),{pass:true});
  const guestEndpoint=await client({...exactEndpoint,ownerId:before.id});

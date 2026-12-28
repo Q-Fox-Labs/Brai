@@ -11,7 +11,8 @@ import {startMcp} from './mcp.js';
 type Identity={id:string;profileId:string;role:string;status:string};
 type Binding={userId:string;profileId:string};
 type Dependency={owner:Pool;administrator:Pool;ownerRole:string;databaseURL:string;rolePrefix?:string;
- authorize:(userId:string)=>Promise<Identity|null>; secret:string; grantToken:string; publicOrigin:string};
+ authorize:(userId:string)=>Promise<Identity|null>; checkMessaging:()=>Promise<number>;
+ secret:string; grantToken:string; publicOrigin:string};
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const quote=(value:string)=>'"'+value.replaceAll('"','""')+'"';
 const allowed=(user:Identity|null,binding:Binding)=>user?.id===binding.userId&&user.profileId===binding.profileId&&
@@ -81,6 +82,12 @@ export function welcomeOwner(dependency:Dependency) {
  }
  const server=createServer(async(req,res)=>{
   try{
+   if(req.method==='GET'&&req.url==='/health'){
+    if(!matches(req.headers.authorization,dependency.grantToken)){res.writeHead(401).end();return;}
+    await Promise.all([dependency.checkMessaging(),dependency.owner.query('SELECT 1 FROM dialogues_access.sys_owner_bindings LIMIT 1')]);
+    res.writeHead(200,{'cache-control':'no-store'}).end('ok');
+    return;
+   }
    if(req.method==='POST'&&(req.url==='/endpoint'||req.url==='/existing-endpoint')){
     if(!matches(req.headers.authorization,dependency.grantToken)){res.writeHead(401).end();return;}
     const raw=[] as Buffer[];let bytes=0;

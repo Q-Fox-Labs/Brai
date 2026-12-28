@@ -8,7 +8,7 @@
   "inputs": {
     "build": [],
     "runtime": ["services/welcome/package.json", "services/welcome/src/*", "services/welcome/migrations/*.sql", "services/welcome/deploy/*.service", "services/welcome/CONTRACT.md", "docs/user-agent/instructions/hermes/policies/LOCAL_VOICE.md"],
-    "checks": ["services/welcome/tests/*.test.mjs", "services/welcome/tests/integration/telegram-access.mjs"]
+    "checks": ["services/welcome/tests/*.test.mjs", "services/welcome/tests/integration/*.mjs", "services/welcome/tests/integration/access.conf", "services/welcome/tests/integration/private_access.py", "services/welcome/tests/integration/run-disposable.sh"]
   },
   "dependencies": [{
     "id": "dialogues",
