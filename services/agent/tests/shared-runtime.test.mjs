@@ -19,7 +19,7 @@ async function bounded(promise) {
   try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Fixture resource did not close within five seconds')), 5000); })]); }
   finally { clearTimeout(timer); }
 }
-async function until(predicate) { for (let i = 0; i < 200; i++) { if (predicate()) return; await tick(); } throw new Error('Fixture did not recover within five seconds'); }
+async function until(predicate) { for (let i = 0; i < 200; i++) { if (await predicate()) return; await tick(); } throw new Error('Fixture did not recover within five seconds'); }
 
 test('real two-broker Agent reserve, native lost ACK, dependencies and artifacts reconnect', { skip: !firstUrl || !secondUrl, timeout: 30000 }, async () => {
   for (const [value, port] of [[firstUrl, '24621'], [secondUrl, '24622']]) {
@@ -47,6 +47,11 @@ test('real two-broker Agent reserve, native lost ACK, dependencies and artifacts
       else if (method === 'turn/start' || method === 'turn/steer') {
         calls.push({ method, params }); turnStatus = 'inProgress';
         history.push({ turnId: 'turn', item: { id: 'native-' + history.length, type: 'userMessage', clientId: params.clientUserMessageId, content: params.input } });
+        // AIDEV-NOTE: У уже открытой второй сессии состояние хода меняется по уведомлению.
+        if (method === 'turn/start') {
+          const params = { threadId: thread.id, turn: { id: 'turn', status: turnStatus, items: [] } };
+          for (const client of sockets) client.send(JSON.stringify({ method: 'turn/started', params }));
+        }
         if (lostAck) { lostAck = false; socket.terminate(); return; }
         result = method === 'turn/start' ? { turn: { id: 'turn', status: 'inProgress', items: [] } } : { turnId: 'turn' };
       } else throw new Error(method);
@@ -90,6 +95,8 @@ test('real two-broker Agent reserve, native lost ACK, dependencies and artifacts
       const result = JSON.parse(Buffer.from(reply.data).toString()); if (reply.headers?.get(ServiceErrorHeader)) throw Object.assign(new Error(result.code), result); return result;
     };
     await rpc(na, a, { action: 'create', operationId: 'create', threadId: undefined, ownerId: undefined });
+    const view = (nc, agent) => rpc(nc, agent, { action: 'open', generation: undefined });
+    assert.equal((await view(nb, b)).turn.status, 'completed');
     const start = { action: 'start', operationId: 'same-text', text: 'Shared' };
     const concurrent = await Promise.allSettled([rpc(na, a, start), rpc(nb, b, start)]);
     assert.ok(concurrent.some(result => result.status === 'fulfilled')); assert.equal(calls.length, 1);
@@ -104,11 +111,14 @@ test('real two-broker Agent reserve, native lost ACK, dependencies and artifacts
     const question = { id: 'runtime-question', type: 'agentMessage', delivery: 'async', phase: 'final_answer', text: 'Continue?', questions: [{ title: 'Continue?', options: ['Yes', 'No'] }] };
     history.push({ turnId: 'turn', item: question });
     for (const socket of sockets) socket.send(JSON.stringify({ method: 'item/completed', params: { threadId: thread.id, turnId: 'turn', item: question, completedAtMs: Date.now() } }));
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await until(async () => (await Promise.all([view(na, a), view(nb, b)])).every(snapshot =>
+      snapshot.turn?.id === 'turn' && snapshot.turn.status === 'inProgress'
+      && snapshot.requests.some(request => request.requestId === 'async:' + question.id)));
     const answers = { [JSON.stringify(['request_user_input_async', question.id, 0])]: { answers: ['Yes'] } };
     const asyncCommand = { action: 'answer', requestId: 'async:' + question.id, answer: { answers } };
     const responses = await Promise.allSettled([rpc(na, a, { ...asyncCommand, operationId: 'ui-a' }), rpc(nb, b, { ...asyncCommand, operationId: 'ui-b' })]);
-    assert.ok(responses.some(value => value.status === 'fulfilled')); assert.equal(calls.length, 3);
+    assert.ok(responses.some(value => value.status === 'fulfilled'));
+    assert.deepEqual(calls.map(call => call.method), ['turn/start', 'turn/steer', 'turn/steer']);
     lostReserve = true;
     const reserveAck = { ...steer, operationId: 'lost-reserve' };
     await assert.rejects(rpc(nb, b, reserveAck), error => error.outcome === 'unknown');
