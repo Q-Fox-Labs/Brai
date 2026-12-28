@@ -19,7 +19,8 @@
 - `create`: `{user_id,elements:[{id?,revision?,kind,parent_id?,title,description?,fields?,initial_resources?:[{id?,title,content,metadata?}]}],moves:[{id?,element_id,target_element_id?,previous_move_id?,kind,purpose?,title,instructions?,fields?,conditions?}]}`. Пакет атомарен. Родители и предшественники создаются до зависимых записей. Создание с уже занятым ID возвращает CONFLICT без частичных изменений.
 - MCP также создаёт отдельный Элемент или Ход с теми же полями. `game_core_structure_create` публикует для `elements[].items` и `moves[].items` те же схемы, что standalone create: обязательные поля, UUID, enum и запрет неизвестных полей видны в каталоге/describe. Element требует kind/title; Move — element_id/kind/title/instructions/result_schema. Для связей внутри batch вызывающий заранее задаёт UUID `id` создаваемых записей и повторяет их в ссылках; родители и предшественники стоят раньше. Ссылки на существующие записи используют их реальные UUID. Подтверждение плана создаётся как kind=action,purpose=confirm; executor_kind, stage и status не являются полями create. Owner по-прежнему фиксирует MCP, а семантику связей и атомарность проверяет game-core.
 - `revise`: `{user_id,element_id,revision_id,title,description?,fields?}`. `revision_id` — ключ безопасного повтора. Повтор той же версии возвращает её; другая сущность или заголовок с тем же ID — CONFLICT. Завершённые Элементы не редактируются.
-- `activate`: `{user_id,element_id,cancel?}`. Без cancel активирует черновик. `cancel:true` отменяет незавершённую ветку, её ненужные Ходы и активные попытки без ожидания приёмки. Завершённые результаты сохраняются.
+- `element` принимает только `user_id` и `element_id`. Оба поля обязательны. При ошибке ввода сервис возвращает `INVALID_ARGUMENT`. Если у владельца нет такой записи, сервис возвращает `NOT_FOUND`.
+- `activate` принимает `user_id`, `element_id` и необязательные `cancel`, `revision_id`, `feedback`. Без `cancel` или при `cancel:false` сервис активирует черновик. `cancel:true` отменяет незавершённую ветку, её ненужные Ходы и активные попытки без ожидания приёмки. Завершённые результаты сохраняются.
 - `claim`: `{user_id,move_id,idempotency_key,executor_kind,input_resource_ids:UUID[],target_input_resource_ids?:UUID[],executor_id?,attempt_id?}`. Operation исполняет agent/system; Action — human. Повтор ключа с прежними исполнителем и списками возвращает первоначальную попытку; изменённые списки дают CONFLICT. Входы выбирает вызывающий из доступных целевому контексту; только они записываются в attempt_resources. Старое поле input отвергается. Предшественник проверяет порядок и успешную попытку, но не передаёт ресурсы. Последующие изменения не переписывают снимок.
 - `complete`: `{user_id,attempt_id,result:{resources:[{id?,title,content,metadata?,artifact_ids?}]}}`. Создаёт текстовые выходы и завершает попытку атомарно. Повтор успешной попытки возвращает прежний результат без новых ресурсов. Файлы остаются в Artifacts: каждый artifact ID проверяется через его get-контракт, ownerId и ready; байты здесь не хранятся.
 - `fail`: `{user_id,attempt_id,error_code}`. Сохраняет технический сбой и возвращает тот же Ход в planned. Новый ключ claim создаёт новую попытку; история сохраняется.
@@ -29,7 +30,17 @@
 
 Рабочие Ходы Задачи и start ребёнка ждут подтверждения актуальной постановки владельца. Accept и finish всегда ждут финального решения именно по целевому Элементу. Finish дополнительно ждёт завершения или отмены детей. Accept сам закрывает ребёнка и связывает созданные итоги как output; закрытие не является отдельным ресурсом. Start фиксирует только явно выбранный target_input_resource_ids, являющийся подмножеством входов попытки. Этот список может быть пустым; он не наследует подтверждение или все материалы родителя. План и внутренние Ходы создаёт вызывающий через API; автономный планировщик не добавлен.
 
-`graph` принимает `{user_id}` и возвращает полную личную карту BoardData: `elements` (id,kind,parentId,status,revision,title,description,fields,provenance,input,output), `moves` (id,ownerId как UUID Элемента,targetId,previousId,kind,purpose,title,status,attemptId,executor,instructions,fields,conditions,input,output), `resources` (id,attemptId,title,content,metadata,artifactIds), `attempts`, `revisions`, `links:[]`. Чужие записи не входят в ответ. `element` выбирает запись по element_id; `moves` — доступные Ходы; `timeline` — до 100 последних попыток, без курсора. NATS-запрос graph может явно задать `response_encoding: "gzip-base64"`: полный ответ упаковывается без изменения полей в `{encoding,size,data}`; предел распакованных данных — 8 МиБ, предел ответа транспорта сохраняется. Обычный graph и MCP сохраняют прежний формат. Дальнейшую пагинацию не обещаем.
+`graph` принимает `{user_id}` и возвращает полную личную карту BoardData: `elements` (id,kind,parentId,status,revision,title,description,fields,provenance,input,output), `moves` (id,ownerId как UUID Элемента,targetId,previousId,kind,purpose,title,status,attemptId,executor,instructions,fields,conditions,input,output), `resources` (id,attemptId,title,content,metadata,artifactIds), `attempts`, `revisions`, `links:[]`. Чужие записи не входят в ответ. `element` выбирает запись по `element_id`. Через NATS можно запросить карту с `response_encoding: "gzip-base64"`. Сервис упакует тот же ответ в `{encoding,size,data}`. Распакованные данные могут занимать до 8 МиБ. Предел ответа транспорта сохраняется. Обычный `graph` и MCP сохраняют прежний формат. Карта возвращается целиком.
+
+### История и доступные ходы
+
+`timeline` принимает `{user_id,element_id?,limit?,cursor?}`. Сервис возвращает попытки в `items` от новых к старым по `recorded_at`. При совпадении времени первым идёт больший `id`. Карта выбирает последнюю попытку хода и её ресурсы в том же порядке. Каждая запись истории содержит поля попытки напрямую, включая `id`, `move_id`, `status` и `result`.
+
+Без `limit` в ответе до 50 попыток. Можно запросить от 1 до 100. Для продолжения передайте `next_cursor` в `cursor` с тем же владельцем и тем же фильтром по элементу. Размер страницы можно изменить. Новые попытки перед границей страницы появятся при чтении с начала. На последней странице и при пустой истории `next_cursor` равен `null`. Неверный курсор, смена фильтра или владельца дают `INVALID_ARGUMENT`.
+
+Страница может быть короче заданного размера. Сервис учитывает предел ответа NATS в 524 288 байт вместе с курсором. Продолжайте чтение, пока есть `next_cursor`. Сервис сохраняет каждую попытку целиком. Если одна попытка с обёрткой превышает этот предел, получить её можно через MCP по HTTP.
+
+`moves` принимает `{user_id,element_id?,limit?}`. Сервис возвращает в `items` доступные ходы по возрастанию `id`. Без `limit` возвращает все доступные ходы. Если задано число от 1 до 100, сервис применяет ограничение после проверки готовности и входных ресурсов.
 
 ## Гарантии и ограничения
 
@@ -92,8 +103,11 @@ Web `/api/game-core/workflow`: POST сохраняет только исходн
 
 ### Текстовое решение и отмена ветки
 
-`game_core_element_activate` при cancel=true принимает необязательные revision_id
-и feedback={id,content,source}. Для feedback revision_id обязателен. Проверка
+`game_core_element_activate` проверяет указанную `revision_id` при запуске и при отмене.
+Устаревшая ревизия даёт `CONFLICT`. Сообщение `feedback={id,content,source}`
+допустимо только с `cancel:true` и `revision_id`. Строка или число в поле
+`cancel`, лишние поля команды и неполное сообщение дают `INVALID_ARGUMENT`
+без смены состояния и записи события. Проверка
 актуальной ревизии, сохранение исходного сообщения и отмена дерева атомарны.
 Повтор feedback.id с прежним payload возвращает прежний результат; иной payload
 с тем же ID отклоняется. Статусы cancelled получают только невыполненные Ходы

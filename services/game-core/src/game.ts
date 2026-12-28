@@ -5,7 +5,7 @@ import { assemble, baseline, digest, planningFiles, planningId } from './plannin
 import type { Pool, PoolClient } from 'pg';
 import { GameCoreFault } from './domain.js';
 import type { GameCoreHandlers } from './domain.js';
-import type { OperationContext } from './contracts.js';
+import { limits, validate, type OperationContext } from './contracts.js';
 
 type Value = Record<string, any>;
 const fail = (code: 'INVALID_ARGUMENT'|'INVALID_STATE'|'NOT_FOUND'|'CONFLICT'|'FORBIDDEN') => { throw new GameCoreFault(code); };
@@ -14,9 +14,12 @@ const text = (v: any, max = 20000): string => typeof v === 'string' && v.trim().
 const object = (v: any): Value => v && typeof v === 'object' && !Array.isArray(v) ? v : fail('INVALID_ARGUMENT');
 const list = (v: any): any[] => Array.isArray(v) && v.length <= 500 ? v : fail('INVALID_ARGUMENT');
 const json = (v: any) => JSON.stringify(v);
-async function one(c: PoolClient, owner: string, table: string, id: any): Promise<Value> {
- const r = (await c.query(`SELECT * FROM game_core.${table} WHERE owner_id=$1 AND id=$2`, [owner,uuid(id)])).rows[0];
+async function findOwned(c: PoolClient, owner: string, table: string, id: string): Promise<Value> {
+ const r = (await c.query(`SELECT * FROM game_core.${table} WHERE owner_id=$1 AND id=$2`, [owner,id])).rows[0];
  return r ?? fail('NOT_FOUND');
+}
+function one(c: PoolClient, owner: string, table: string, id: unknown): Promise<Value> {
+ return findOwned(c,owner,table,uuid(id));
 }
 async function event(c: PoolClient, owner: string, type: string, id: string, data: Value, audit?: {id:string;kind:"element"|"move";actor:string}) {
  const eventId=audit?.id??randomUUID();
@@ -108,11 +111,85 @@ function publicFields(fields:Value):Value{
 }
 function publicMoveFields(fields:Value):Value{const {id,owner,target,previous,status,purpose,instruction,title,...visible}=fields;return visible;}
 function publicResult(result:Value|null,resourceIds:string[]):Value|null{if(!result)return result;const {resources,...visible}=result;const p=result.planning;return {...visible,...(resources?{resource_ids:resourceIds}:{}),...(p?{planning:{source_revision:p.source_revision,candidate_sha256:p.candidate_sha256,applied:p.applied,...(typeof p.candidate?.approval_required==='boolean'?{approval_required:p.candidate.approval_required}:{})}}:{})};}
+// Только после проверки формата Ajv. В старых снимках есть UUID без номера версии.
+const canonicalId = (id: string): string => id.toLowerCase().replace(/^urn:uuid:/,'');
+const queryElement = (v: Value): string | null => v.element_id===undefined?null:canonicalId(v.element_id);
+
+// Дату границы читаем из PostgreSQL без округления микросекунд до Date в JavaScript.
+async function timeline(c: PoolClient, owner: string, v: Value) {
+ if (!validate('timeline', v)) return fail('INVALID_ARGUMENT');
+ const element = queryElement(v);
+ const scope = element ?? 'all';
+ const limit = v.limit ?? 50;
+ const source = `FROM game_core.move_attempts a
+   JOIN game_core.moves m ON (m.owner_id,m.id)=(a.owner_id,a.move_id)
+   WHERE a.owner_id=$1 AND ($2::uuid IS NULL OR m.element_id=$2)`;
+ let stamp = null;
+ let anchor = null;
+ if (v.cursor !== undefined) {
+  const parts = v.cursor.split(':');
+  if (parts.length !== 2 || parts[0] !== scope ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(parts[1])) {
+   return fail('INVALID_ARGUMENT');
+  }
+  anchor = parts[1];
+  const boundary = await c.query(`SELECT a.recorded_at::text AS stamp ${source} AND a.id=$3`,
+   [owner, element, anchor]);
+  if (!boundary.rowCount) return fail('INVALID_ARGUMENT');
+  stamp = boundary.rows[0].stamp;
+ }
+ const { rows } = await c.query(`SELECT a.* ${source}
+   AND ($3::timestamptz IS NULL OR (a.recorded_at,a.id)<($3::timestamptz,$4::uuid))
+   ORDER BY a.recorded_at DESC,a.id DESC LIMIT $5`, [owner, element, stamp, anchor, limit + 1]);
+ // Учитываем размер JSON с запятыми и курсором в байтах UTF-8. Попытка неделима.
+ // Одиночную запись сверх предела по-прежнему можно получить по HTTP.
+ const items = [];
+ let contentBytes = 0;
+ let next_cursor = null;
+ for (const row of rows) {
+  if (items.length === limit) break;
+  const cursor = items.length + 1 < rows.length ? `${scope}:${row.id}` : null;
+  const bytes = contentBytes + (items.length ? 1 : 0) + Buffer.byteLength(json(row));
+  const envelope = Buffer.byteLength(json({items: [], next_cursor: cursor}));
+  if (items.length && bytes + envelope > limits.maxResponseBytes) break;
+  items.push(row);
+  contentBytes = bytes;
+  next_cursor = cursor;
+ }
+ return {items, next_cursor};
+}
+
+async function availableMoves(c: PoolClient, owner: string, v: Value) {
+ if (!validate('moves', v)) return fail('INVALID_ARGUMENT');
+ const { rows } = await c.query(`SELECT * FROM game_core.moves
+   WHERE owner_id=$1 AND status='planned' AND ($2::uuid IS NULL OR element_id=$2)
+   ORDER BY id`, [owner, queryElement(v)]);
+ const items = [];
+ for (const move of rows) {
+  try {
+   const available = await ready(c, owner, move);
+   const required = await minimalInputs(c, owner, move, available);
+   items.push({...move, available_resource_ids: available, required_resource_ids: required});
+   if (items.length === v.limit) break;
+  } catch (error) {
+   if (!(error instanceof GameCoreFault)) throw error;
+  }
+ }
+ return {items};
+}
+
 async function graph(c: PoolClient, owner: string): Promise<Value> {
- const rows=async(table:string)=>(await c.query(`SELECT * FROM game_core.${table} WHERE owner_id=$1`,[owner])).rows;
+ const rows=async(table:string)=>{
+  const order = table === 'move_attempts' ? ' ORDER BY recorded_at DESC,id DESC' : '';
+  return (await c.query(`SELECT * FROM game_core.${table} WHERE owner_id=$1${order}`,[owner])).rows;
+ };
  const [els,revs,mvs,ats,res,ars,ers]=await Promise.all(['elements','element_revisions','moves','move_attempts','resources','attempt_resources','element_resources'].map(rows));
+ const latest = new Map<string,Value>();
+ for (const attempt of ats!) {
+  if (!latest.has(attempt.move_id)) latest.set(attempt.move_id,attempt);
+ }
  const elements=els!.map(e=>{const r=revs!.find(r=>r.id===e.current_revision_id)!; return {id:e.id,kind:e.kind,parentId:e.parent_id,status:e.status,revision:r.id,title:r.title,description:r.description,fields:publicFields(r.fields),provenance:e.provenance,input:ers!.filter(x=>x.element_id===e.id&&x.role==='input').map(x=>x.resource_id),output:ers!.filter(x=>x.element_id===e.id&&x.role==='output').map(x=>x.resource_id)};});
- const moves=mvs!.map(m=>{const a=ats!.filter(a=>a.move_id===m.id).sort((a,b)=>String(b.recorded_at).localeCompare(String(a.recorded_at)))[0]; return {id:m.id,ownerId:m.element_id,targetId:m.target_element_id,previousId:m.previous_move_id,kind:m.kind,title:m.title,status:m.status,attemptId:a?.id??'',executor:a?.executor_kind??(m.kind==='action'?'human':'agent'),instructions:m.instructions,conditions:m.conditions,fields:publicMoveFields(m.fields),purpose:m.purpose,input:a?ars!.filter(x=>x.attempt_id===a.id).map(x=>x.resource_id):[],output:a?res!.filter(x=>x.created_by_attempt_id===a.id).map(x=>x.id):[]};});
+ const moves=mvs!.map(m=>{const a=latest.get(m.id); return {id:m.id,ownerId:m.element_id,targetId:m.target_element_id,previousId:m.previous_move_id,kind:m.kind,title:m.title,status:m.status,attemptId:a?.id??'',executor:a?.executor_kind??(m.kind==='action'?'human':'agent'),instructions:m.instructions,conditions:m.conditions,fields:publicMoveFields(m.fields),purpose:m.purpose,input:a?ars!.filter(x=>x.attempt_id===a.id).map(x=>x.resource_id):[],output:a?res!.filter(x=>x.created_by_attempt_id===a.id).map(x=>x.id):[]};});
  return {elements,moves,resources:res!.map(r=>({id:r.id,attemptId:r.created_by_attempt_id,title:r.title,content:r.content,metadata:r.metadata,artifactIds:r.artifact_ids})),attempts:ats!.map(a=>({id:a.id,moveId:a.move_id,status:a.status,result:publicResult(a.result,res!.filter(r=>r.created_by_attempt_id===a.id).map(r=>r.id)),errorCode:a.error_code,startedAt:a.started_at,finishedAt:a.finished_at})),revisions:revs!.map(r=>({...r,fields:publicFields(r.fields)})),links:[]};
 }
 async function createElement(c:PoolClient,owner:string,v:Value) {
@@ -164,6 +241,7 @@ export function createGameHandlers(pool:Pool, verifyArtifact?: (owner:string,id:
  async function run(operation:string,value:unknown,context?:OperationContext):Promise<any> {
   const v=object(value), owner=text(v.user_id,255);
   if(Buffer.byteLength(json(v))>262144) return fail('INVALID_ARGUMENT');
+  if((operation==='element'||operation==='activate'||operation==='graph')&&!validate(operation,v))return fail('INVALID_ARGUMENT');
   const c=await pool.connect();
   try {
    await c.query('BEGIN');
@@ -173,9 +251,13 @@ export function createGameHandlers(pool:Pool, verifyArtifact?: (owner:string,id:
    if(context?.signal.aborted) throw new GameCoreFault('DEADLINE_EXCEEDED');
    let result:any;
    if(operation==='graph') result=await graph(c,owner);
-   else if(operation==='element') {const g=await graph(c,owner);result=g.elements.find((x:Value)=>x.id===v.element_id)??fail('NOT_FOUND');}
-   else if(operation==='timeline') {const q=await c.query('SELECT a.* FROM game_core.move_attempts a JOIN game_core.moves m ON m.id=a.move_id WHERE a.owner_id=$1 AND ($2::uuid IS NULL OR m.element_id=$2) ORDER BY a.recorded_at DESC LIMIT $3',[owner,v.element_id??null,Math.min(100,v.limit??50)]);result={items:q.rows,next_cursor:null};}
-   else if(operation==='available') {const all=(await c.query("SELECT * FROM game_core.moves WHERE owner_id=$1 AND status='planned' AND ($2::uuid IS NULL OR element_id=$2)",[owner,v.element_id??null])).rows;const items=[];for(const m of all){try{const available=await ready(c,owner,m);items.push({...m,available_resource_ids:available,required_resource_ids:await minimalInputs(c,owner,m,available)});}catch(e){if(!(e instanceof GameCoreFault))throw e;}}result={items};}
+   else if(operation==='element') {
+    const id=canonicalId(v.element_id);
+    const g=await graph(c,owner);
+    result=g.elements.find((x:Value)=>x.id===id)??fail('NOT_FOUND');
+   }
+   else if(operation==='timeline') result=await timeline(c,owner,v);
+   else if(operation==='available') result=await availableMoves(c,owner,v);
    else if(operation==='reclassify') {
     const el=await one(c,owner,'elements',v.element_id),key=text(v.idempotency_key,255),kind=text(v.target_kind,10),reason=text(v.reason,4000);
     const prior=el.provenance?.classification;
@@ -370,18 +452,15 @@ export function createGameHandlers(pool:Pool, verifyArtifact?: (owner:string,id:
     await c.query('INSERT INTO game_core.element_revisions(id,owner_id,element_id,revision,title,description,fields) VALUES($1,$2,$3,$4,$5,$6,$7)',[id,owner,el.id,prev.revision+1,text(v.title,1000),v.description??'',v.fields??v.result_spec??{}]);
     await c.query('UPDATE game_core.elements SET current_revision_id=$1 WHERE id=$2',[id,el.id]);result={id,element_id:el.id};await event(c,owner,'element.revised',el.id,{revision_id:id});
    } else if(operation==='activate' && v.cancel===true) {
-    const el=await one(c,owner,'elements',v.element_id);
+    const el=await findOwned(c,owner,'elements',canonicalId(v.element_id));
     const feedback=v.feedback===undefined?null:object(v.feedback);
-    const requestId=feedback?uuid(feedback.id):null;
+    const requestId=feedback?canonicalId(feedback.id):null;
+    // Сохранённый ключ повтора зависит от исходных значений отзыва и ревизии.
     const requestDigest=feedback?digest({element_id:el.id,revision_id:v.revision_id,feedback}):null;
     const prior=requestId?(await c.query('SELECT payload FROM game_core.outbox WHERE owner_id=$1 AND id=$2',[owner,requestId])).rows[0]?.payload:null;
     if(prior){if(prior.event_type!=='element.cancelled'||prior.aggregate.id!==el.id||prior.data.request_digest!==requestDigest)return fail('CONFLICT');await c.query('COMMIT');return prior.data.result;}
     if(el.status==='completed')return fail('INVALID_STATE');
-    if(v.revision_id!==undefined&&uuid(v.revision_id)!==el.current_revision_id)return fail('CONFLICT');
-    if(feedback){
-     if(!v.revision_id)return fail('INVALID_ARGUMENT');
-     text(feedback.content,16000);object(feedback.source);
-    }
+    if(v.revision_id!==undefined&&canonicalId(v.revision_id)!==el.current_revision_id)return fail('CONFLICT');
     const descendants=(await c.query('WITH RECURSIVE tree AS (SELECT id FROM game_core.elements WHERE owner_id=$1 AND id=$2 UNION ALL SELECT e.id FROM game_core.elements e JOIN tree t ON e.parent_id=t.id WHERE e.owner_id=$1) SELECT id FROM tree',[owner,el.id])).rows.map(r=>r.id);
     await c.query("UPDATE game_core.elements SET status='cancelled',outcome='cancelled' WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND status!='completed'",[owner,descendants]);
     await c.query("UPDATE game_core.move_attempts SET status='failed',error_code='CANCELLED',finished_at=now() WHERE owner_id=$1 AND status='running' AND move_id IN (SELECT id FROM game_core.moves WHERE owner_id=$1 AND (element_id=ANY($2::uuid[]) OR target_element_id=ANY($2::uuid[])))",[owner,descendants]);
@@ -392,7 +471,14 @@ export function createGameHandlers(pool:Pool, verifyArtifact?: (owner:string,id:
      await c.query("INSERT INTO game_core.element_resources VALUES($1,$2,$3,'input')",[owner,el.id,requestId]);
     }
     await event(c,owner,'element.cancelled',el.id,{request_digest:requestDigest,result},feedback?{id:requestId!,kind:'element',actor:owner}:undefined);
-   } else if(operation==='activate') {const el=await one(c,owner,'elements',v.element_id);if(el.status!=='draft')return fail('INVALID_STATE');await c.query("UPDATE game_core.elements SET status='active' WHERE id=$1",[el.id]);result={id:el.id,status:'active'};await event(c,owner,'element.activated',el.id,{});}
+   } else if(operation==='activate') {
+    const el=await findOwned(c,owner,'elements',canonicalId(v.element_id));
+    if(v.revision_id!==undefined&&canonicalId(v.revision_id)!==el.current_revision_id)return fail('CONFLICT');
+    if(el.status!=='draft')return fail('INVALID_STATE');
+    await c.query("UPDATE game_core.elements SET status='active' WHERE id=$1",[el.id]);
+    result={id:el.id,status:'active'};
+    await event(c,owner,'element.activated',el.id,{});
+   }
    else if(operation==='claim') {
     const m=await one(c,owner,'moves',v.move_id),key=text(v.idempotency_key,255);
     if(v.input!==undefined||!Array.isArray(v.input_resource_ids))return fail('INVALID_ARGUMENT');

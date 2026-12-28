@@ -21,6 +21,30 @@ HINT = ('Для своего кода, сборки и исполняемого 
         'проекта, argv и requestId. В текущем профиле доступны установленные программы навыков.')
 
 
+def _gif_arguments(args):
+    """Привязать настройку к владельцу Telegram. Указание движка доступно только вне worker."""
+    from gateway.session_context import bound_session_env
+    owner = os.environ.get('BRAI_IDENTITY_TELEGRAM_ID', '')
+    # В ходе с сообщениями разных авторов остаётся владелец, но нет единственного отправителя.
+    if (not owner.isascii() or not owner.isdecimal() or int(owner) <= 0 or
+            bound_session_env('HERMES_SESSION_PLATFORM') != 'telegram' or
+            bound_session_env('HERMES_SESSION_USER_ID') != owner or
+            bound_session_env('HERMES_SESSION_ACTOR_ID') != owner):
+        raise ValueError('Не удалось подтвердить собеседника Telegram для GIF.')
+    scope = 'telegram:user:' + owner
+    if len(args) not in (3, 5) or args[0] not in ('status', 'rare', 'off', 'once', 'auto'):
+        raise ValueError('Проверьте команду GIF и укажите --scope current.')
+    generate = args[0] in ('once', 'auto')
+    options = dict(zip(args[1::2], args[2::2]))
+    if (len(args) != (5 if generate else 3) or options.get('--scope') not in ('current', scope)
+            or (generate and '--prompt' not in options)):
+        raise ValueError('Укажите --scope current и добавьте --prompt только для создания GIF.')
+    result = [args[0], '--scope', scope]
+    if generate:
+        result.append('--prompt=' + options['--prompt'])
+    return result
+
+
 def product_command(args):
     if not isinstance(args, dict) or set(args) - {'command', 'workdir', 'timeout', 'background', 'notify_on_complete'}:
         raise ValueError(HINT)
@@ -38,10 +62,18 @@ def product_command(args):
     if (len(argv) < 2 or argv[0] not in ('python', 'python3', '/usr/bin/python3', '/opt/brai-profile/python/bin/python3')
             or any('\x00' in value for value in argv)):
         raise ValueError(HINT)
-    path = argv[1].replace('${HERMESCUSTOM_ROOT}/skill-scripts/', str(ROOT) + '/', 1)
-    if path not in {str(ROOT / filename) for filename in SCRIPTS}:
+    path = argv[1]
+    for prefix in ('${HERMESCUSTOM_ROOT}/', '$HERMESCUSTOM_ROOT/'):
+        if path.startswith(prefix):
+            path = str(ROOT.parent) + '/' + path.removeprefix(prefix)
+            break
+    options = argv[2:]
+    if path == str(ROOT.parent / 'scripts/context_gif.py'):
+        options = _gif_arguments(options)
+    elif (path != str(ROOT.parent / 'scripts/instagram_content.py') and
+          path not in {str(ROOT / filename) for filename in SCRIPTS}):
         raise ValueError(HINT)
-    return [sys.executable, '-I', '-B', path, *argv[2:]]
+    return [sys.executable, '-I', '-B', path, *options]
 
 
 def _environment():
@@ -87,8 +119,11 @@ def _background(argv, directory, task_id, notify):
     from tools.process_registry import process_registry
     from tools.terminal_tool_background import _stamp_gateway_routing, _register_completion_watcher
     key = session_key(task_id)
+    # AIDEV-NOTE: Hermes читает поток через stdout.buffer.read1 и декодирует UTF-8
+    # по частям. Без текстовой обёртки в журнал попадают bytes вместо строк.
     child = subprocess.Popen(argv, cwd=directory, env=_environment(), start_new_session=True,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             encoding='utf-8', errors='replace')
     try:
         session = process_registry.adopt_local(child, command='Brai product skill', cwd=str(directory),
             task_id=task_id or '', owner_task_id=task_id or '', session_key=key, notify_on_complete=notify)

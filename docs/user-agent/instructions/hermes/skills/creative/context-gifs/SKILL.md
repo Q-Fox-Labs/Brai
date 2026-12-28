@@ -17,14 +17,14 @@ description: Уместные GIF в разговоре, объясняющие 
 
 ## Настройка обычными словами
 
-Получай scope из доверенной идентичности текущего собеседника: например, telegram:user:<user_id>. Для одного пользователя сохраняй один scope в разных сессиях. Если идентичность неизвестна, не генерируй автоматически и не меняй чужую настройку.
+В личном профиле Telegram передавай `--scope current`. Исполнитель подставит подтверждённого пользователя текущей беседы. Запускай каждую команду отдельно через `terminal`. Если собеседник неизвестен, не генерируй автоматически и не меняй настройки. В отдельном окружении замени `current` на постоянный идентификатор собеседника из доверенного источника.
 
 Используй общий scripts/context_gif.py из HERMESCUSTOM_ROOT. В личном профиле отсутствие собственного скрипта или context-gifs.json не означает, что GIF недоступны: скрипт и маршрут общие, предпочтения собеседника личные. status, off и rare работают без движка и генератора:
 
 ```sh
-python3 "$HERMESCUSTOM_ROOT/scripts/context_gif.py" status --scope '<scope>'
-python3 "$HERMESCUSTOM_ROOT/scripts/context_gif.py" off --scope '<scope>'
-python3 "$HERMESCUSTOM_ROOT/scripts/context_gif.py" rare --scope '<scope>'
+python3 "$HERMESCUSTOM_ROOT/scripts/context_gif.py" status --scope current
+python3 "$HERMESCUSTOM_ROOT/scripts/context_gif.py" off --scope current
+python3 "$HERMESCUSTOM_ROOT/scripts/context_gif.py" rare --scope current
 ```
 
 - «Выключи гифки», «без мемов и анимаций» → off. Подтверди после успешной записи. Это запрет самостоятельных GIF, не запрет явно запрошенных.
@@ -37,7 +37,7 @@ python3 "$HERMESCUSTOM_ROOT/scripts/context_gif.py" rare --scope '<scope>'
 В личном Unix-профиле используй системный Python: API-ветке не нужны SDK или Python движка. Не выбирай `project_python` и не ищи venv:
 
 ```sh
-python3 "$HERMESCUSTOM_ROOT/scripts/context_gif.py" once --scope '<scope>' --prompt 'Кот радуется завершённой задаче; мягкая короткая петля'
+python3 "$HERMESCUSTOM_ROOT/scripts/context_gif.py" once --scope current --prompt 'Кот радуется завершённой задаче. Мягкая короткая петля'
 ```
 
 Для одиночного экземпляра вне личного Unix-профиля выбери Python установленного движка Hermes и фактический engine-root по его конфигурации. Не угадывай путь и не читай .env/credentials. Передай действующий HERMES_HOME. Пример с заполнителями:

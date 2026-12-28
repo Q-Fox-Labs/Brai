@@ -14,6 +14,120 @@ from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name('video_workflow.py')
 
+
+def module_at(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class SelectedVideoTests(unittest.TestCase):
+    def setUp(self):
+        self.workflow = module_at(SCRIPT)
+        self.captions = module_at(SCRIPT.with_name('fetch_transcript.py'))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.workflow.download_root = lambda: Path(tmp.name)
+
+    def test_two_helpers_follow_only_the_selected_id(self):
+        selected = 'Lo-4_yVxYWs'
+        self.assertEqual(self.captions.extract_video_id(selected), selected)
+        for url in ('https://youtu.be/' + selected + '?t=4',
+                    'https://www.youtube.com/watch?prev=classroom03&v=' + selected + '&list=demo',
+                    'https://m.youtube.com/shorts/' + selected,
+                    'https://youtube.com/embed/' + selected + '?start=2',
+                    'https://youtube.com/live/' + selected + '/'):
+            with self.subTest(url=url), patch.object(self.workflow, 'run_command',
+                                                     return_value=json.dumps({'id': selected})) as call:
+                self.assertEqual(self.captions.extract_video_id(url), selected)
+                self.assertEqual(self.workflow.info(url)['id'], selected)
+                self.assertEqual(call.call_args.args[0][-1], 'https://www.youtube.com/watch?v=' + selected)
+
+    def test_wrong_ambiguous_and_collection_links_stop_before_network(self):
+        for link in ('https://example.org/watch?v=classroom01', 'https://youtube.com/@classroom',
+                     'https://www.youtube.com/playlist?list=classroom01',
+                     'https://www.youtube.com/embed/videoseries?list=PLclassroom01',
+                     'https://www.youtube.com/embed/live_stream/?channel=UCclassroom01',
+                     'https://youtu.be/classroom01/other', 'https://youtu.be/classroom01?v=classroom02',
+                     'https://youtube.com/watch?prev=classroom01',
+                     'https://youtube.com/watch?v=classroom01&v=classroom02',
+                     'https://youtube.com/watch?v=classroom01&v=',
+                     'https://youtube.com/watch?v=classroom01a', 'https://youtu.be/classroom0',
+                     'https://@youtube.com/watch?v=classroom01', 'https://youtu.be/classroom\t01'):
+            with self.subTest(link=link), patch.object(self.workflow, 'run_command') as run:
+                with self.assertRaises(ValueError):
+                    self.captions.extract_video_id(link)
+                with self.assertRaises(ValueError):
+                    self.workflow.fetch(link, 'video')
+                run.assert_not_called()
+
+    def test_wrong_response_cannot_start_download(self):
+        for response in ({'id': 'classroom02'}, {'id': 'classroom01', '_type': 'playlist'},
+                         {'id': 'classroom01', 'entries': []}):
+            with self.subTest(response=response), patch.object(self.workflow, 'run_command',
+                                                               return_value=json.dumps(response)) as run:
+                with self.assertRaises(ValueError):
+                    self.workflow.fetch('https://youtu.be/classroom01', 'video')
+                self.assertEqual(run.call_count, 1)
+                self.assertIn('--skip-download', run.call_args.args[0])
+
+    def test_empty_unfinished_or_other_video_files_are_never_delivered(self):
+        def receive(argv, timeout):
+            self.assertEqual(argv[-1], 'https://www.youtube.com/watch?v=classroom01')
+            job = self.workflow.download_root() / Path(argv[argv.index('-o')+1]).parent.name
+            (job/'media-classroom01.mp4').touch()
+            (job/'media-classroom02.mp4').write_bytes(b'other')
+            (job/'media-classroom01.mp4.part').write_bytes(b'partial')
+
+        with patch.object(self.workflow, 'info', return_value={'id': 'classroom01'}), \
+                patch.object(self.workflow, 'run_command', receive):
+            with self.assertRaisesRegex(ValueError, 'No video files'):
+                self.workflow.fetch('https://youtu.be/classroom01?list=another', 'video')
+
+    def test_caption_cli_language_and_segments_are_from_the_selected_response(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from types import SimpleNamespace as Row
+        class Record(list):
+            language_code = 'ru'
+            video_id = 'classroom01'
+        rows = Record([Row(text='Запад', start=0.4, duration=1.1), Row(text='Восток', start=3722, duration=2)])
+        calls = []
+        class API:
+            def fetch(self, video_id, languages):
+                calls.append((video_id, languages))
+                return rows
+        argv = ['fetch_transcript.py', 'https://youtube.com/watch?prev=classroom05&v=classroom01',
+                '--language', 'tr, ru', '--timestamps']
+        def run(*extra, ok=True):
+            stream = StringIO()
+            with patch.dict(sys.modules, youtube_transcript_api=Row(YouTubeTranscriptApi=API)), \
+                    patch.object(sys, 'argv', [*argv, *extra]), redirect_stdout(stream):
+                if ok:
+                    self.captions.main()
+                else:
+                    with self.assertRaises(SystemExit):
+                        self.captions.main()
+            return stream.getvalue().strip()
+        result = json.loads(run())
+        self.assertEqual(calls, [('classroom01', ['tr', 'ru'])])
+        self.assertEqual(result['language'], 'ru')
+        self.assertEqual(result['segments'], [vars(row) for row in rows])
+        self.assertEqual(result['full_text'], 'Запад Восток')
+        self.assertEqual(result['duration'], '1:02:04')
+        self.assertEqual(run('--text-only'), '0:00 Запад\n1:02:02 Восток')
+        for key, value in (('start', float('nan')), ('start', True), ('duration', None),
+                           ('duration', -0.1), ('duration', float('inf')), ('text', None)):
+            with self.subTest(key=key, value=value), patch.object(rows[0], key, value):
+                self.assertEqual(set(json.loads(run(ok=False))), {'error'})
+        rows.video_id = 'classroom05'
+        self.assertEqual(set(json.loads(run(ok=False))), {'error'})
+        rows.video_id = '-9-yY_7Mp00'
+        argv = ['fetch_transcript.py', '--language', 'ru', '--', rows.video_id]
+        self.assertEqual(json.loads(run())['video_id'], rows.video_id)
+
+
 @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'),
                      'Media integration requires operator-provided ffmpeg and ffprobe')
 class WorkflowTests(unittest.TestCase):
@@ -42,10 +156,7 @@ class WorkflowTests(unittest.TestCase):
         return p
 
     def module(self):
-        spec = importlib.util.spec_from_file_location('workflow', SCRIPT)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
+        return module_at(SCRIPT)
 
     def test_links_deduplicate_youtube_only(self):
         source = self.root / 'links.md'

@@ -31,6 +31,79 @@ def _blocked_reason(error):
     return 'native_state_unavailable'
 
 
+def _local_task_running(task):
+    if not isinstance(task, asyncio.Future):
+        raise RuntimeError('NATIVE_TASKS_UNAVAILABLE')
+    done = task.done()
+    if type(done) is not bool:
+        raise RuntimeError('NATIVE_TASKS_UNAVAILABLE')
+    return not done
+
+
+def _local_work(runner, telegram):
+    """Проверить единственный внутренний канал, создаваемый для cron и прежних бесед."""
+    from collections import deque
+    from types import GeneratorType
+    from gateway.config import Platform
+    from gateway.session_authorities import all_authorities
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from gateway.session_local import LocalSessionAdapter
+    from gateway.session_runtime_workers import owner_threads, physical_workers, uncounted_runtime_work
+
+    adapters = runner.adapters
+    local = adapters.get(Platform.LOCAL)
+    if (len(adapters) != 2 or adapters.get(Platform.TELEGRAM) is not telegram or local is telegram
+            or type(local) is not LocalSessionAdapter or local.platform is not Platform.LOCAL
+            or local.gateway_runner is not runner or local._running is not False
+            or local._message_handler is not None):
+        raise RuntimeError('NATIVE_ADAPTER_SET_CHANGED')
+    owner = local.authority
+    authorities = all_authorities(runner)
+    if (type(owner) is not SessionAuthority or owner.runner is not runner
+            or type(authorities) is not list or len(authorities) != 1 or authorities[0] is not owner
+            or owner.retired is not False or owner.retiring is not False or owner._stopping is not False):
+        raise RuntimeError('NATIVE_ADAPTER_SET_CHANGED')
+
+    # Источники и политики сохраняются между ходами. Работу определяем по очередям и живым задачам.
+    for queue in (local._pending_messages, local._active_sessions, local._pending_text_batches,
+                  local._text_debounce, local._post_delivery_callbacks, owner.executing,
+                  owner.detached_resume_slots, owner.detached_hold_slots, owner._detached_hold_checks,
+                  owner.pending_results, owner.pending_deliveries, owner.pending_closes, owner.orphan_closes):
+        if type(queue) is not dict:
+            raise RuntimeError('NATIVE_QUEUE_UNAVAILABLE')
+        if queue:
+            return True
+    for tasks in (local._session_tasks, local._pending_text_batch_tasks):
+        if type(tasks) is not dict:
+            raise RuntimeError('NATIVE_TASKS_UNAVAILABLE')
+        if any(_local_task_running(task) for task in tasks.values()):
+            return True
+    for tasks in (local._background_tasks, local._detached_fatal_tasks, owner._pending_retry_tasks):
+        if type(tasks) is not set:
+            raise RuntimeError('NATIVE_BACKGROUND_UNAVAILABLE')
+        if any(_local_task_running(task) for task in tasks):
+            return True
+    if type(owner.queued_closes) is not deque or type(owner.sessions) is not dict:
+        raise RuntimeError('NATIVE_QUEUE_UNAVAILABLE')
+    if owner.queued_closes or (owner.close_worker is not None and _local_task_running(owner.close_worker)):
+        return True
+    for live in owner.sessions.values():
+        if (type(live) is not LiveSession or type(live.settling) is not dict
+                or type(live.shown) is not dict or type(live.pending_retry_scheduled) is not bool):
+            raise RuntimeError('NATIVE_READER_INVALID')
+        if (live.task is not None and _local_task_running(live.task)) or live.settling or live.shown or live.pending_retry_scheduled:
+            return True
+    for count in (uncounted_runtime_work(runner), runner._active_work_count()):
+        if type(count) is not int or count < 0:
+            raise RuntimeError('NATIVE_READER_INVALID')
+        if count:
+            return True
+    threads, workers = owner_threads(owner), physical_workers(owner)
+    if type(threads) is not list or type(workers) is not GeneratorType:
+        raise RuntimeError('NATIVE_READER_INVALID')
+    return bool(threads or list(workers))
+
+
 class NativeRelease:
     """Сериализовать один release; готовность означает отсутствие живой работы."""
 
@@ -324,10 +397,13 @@ class NativeRelease:
             raise RuntimeError('NATIVE_READER_INVALID')
         if jobs or agents or running or watchers or not empty:
             return True
-        # Worker поддерживает ровно один Telegram adapter; новый API listener запрещает proof.
-        if len(runner.adapters) != 1 or next(iter(runner.adapters.values())) is not adapter:
-            raise RuntimeError('NATIVE_ADAPTER_SET_CHANGED')
-        return False
+        # У единственного внешнего транспорта должна сохраниться привязка к Telegram.
+        if len(runner.adapters) == 1:
+            platform, current = next(iter(runner.adapters.items()))
+            if current is not adapter or getattr(platform, 'value', platform) != 'telegram':
+                raise RuntimeError('NATIVE_ADAPTER_SET_CHANGED')
+            return False
+        return _local_work(runner, adapter)
 
     async def status(self, operationId):
         """Не выдавать idle по недоступному reader, несовместимому hook или startup."""

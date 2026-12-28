@@ -7,7 +7,7 @@ import { test } from "node:test";
 import ts from "typescript";
 import { serviceDataScope } from "../../../services/auth/contracts/service-data-scope.mjs";
 let deny = "", selectedId = "target", profileId: string | null = "verified-profile", dataCalls: unknown[][] = [];
-let calls: { subject: string; body: any }[] = [];
+let calls: { subject: string; body: unknown }[] = [];
 class GatewayError extends Error {
  status: number;
  code: string;
@@ -21,7 +21,8 @@ const imports: Record<string, unknown> = {
 };
 const source = readFileSync(resolve(import.meta.dirname, "../server/admin-personal.ts"), "utf8");
 const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-const module = { exports: {} as { readAdminPersonal: (...args: any[]) => Promise<any> } };
+type Result = ReturnType<typeof import("../server/admin-personal.ts").readAdminPersonal>;
+const module = { exports: {} as { readAdminPersonal: (port: typeof nc, auth: typeof headers, input: object) => Result } };
 new Function("require", "module", "exports", output)((name: string) => imports[name], module, module.exports);
 const nc = { request: async (subject: string, raw: Uint8Array) => {
  const body = JSON.parse(Buffer.from(raw).toString()); calls.push({ subject, body });

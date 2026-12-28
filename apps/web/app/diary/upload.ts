@@ -3,6 +3,7 @@
 export type UploadState = {offset: number; totalBytes: number | null; chain: string; chunkBytes: number; ready: boolean};
 type Ports = {
   read: () => Promise<UploadState>;
+  verifyWhole?: () => Promise<void>;
   send: (part: Blob, offset: number, chain: string) => Promise<void>;
   progress: (loaded: number, total: number) => void;
   waiting: () => void;
@@ -34,9 +35,17 @@ export async function resumeUpload(file: File, ports: Ports): Promise<void> {
     try {
       const state = await ports.read();
       if (state.totalBytes !== null && state.totalBytes !== file.size) throw fail("Размер отличается. Выберите исходный файл.");
-      if (state.chunkBytes !== 1048576 || !Number.isSafeInteger(state.offset) || state.offset < 0 || state.offset > file.size
+      if (typeof state.ready !== "boolean" || (state.ready && state.offset !== file.size)
+        || state.chunkBytes !== 1048576 || !Number.isSafeInteger(state.offset) || state.offset < 0 || state.offset > file.size
         || (!state.ready && state.offset % state.chunkBytes !== 0) || !/^[0-9a-f]{64}$/.test(state.chain)) throw fail("Не удалось проверить сохранённую часть файла.");
       if (!state.ready && state.offset === file.size) throw fail("Сервер ещё не подтвердил сохранение файла. Выберите его снова позже.");
+      // Оригиналы, загруженные одним PUT, не имеют цепочки частей.
+      if (state.ready && state.chain === emptyChain) {
+        if (!ports.verifyWhole) throw fail("Не удалось проверить сохранённый файл.");
+        await ports.verifyWhole();
+        ports.progress(file.size, file.size);
+        return;
+      }
       // AIDEV-NOTE: Имя/mtime не доказывают равенство содержимого. Сверяем все уже принятые байты локально.
       for (let offset = 0; offset < state.offset; offset += state.chunkBytes) {
         ports.signal.throwIfAborted();

@@ -4,6 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
+import { readFileSync } from 'node:fs';
+import { validate } from '../dist/contracts.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { startMcp, toolInputs, toolNames } from '../dist/mcp.js';
@@ -47,6 +49,43 @@ test('MCP публикует полный набор инструментов Ga
     assert.equal(schema.type, 'object');
     assert.equal(schema.additionalProperties, false);
     assert.equal(Object.hasOwn(schema.properties ?? {}, 'user_id'), false);
+  }
+});
+
+test('NATS и MCP одинаково отличают запуск от отмены с отзывом', () => {
+  const doc = JSON.parse(readFileSync(new URL('../schemas/messages.schema.json', import.meta.url), 'utf8'));
+  const api = readFileSync(new URL('../asyncapi.yaml', import.meta.url), 'utf8');
+  const ajv = new Ajv({strict:false});
+  addFormats(ajv);
+  const check = route => {
+    const ref = api.split('brai.game-core.v1.' + route + ':')[1].split('#/definitions/')[1].split("'")[0];
+    return ajv.compile({definitions:doc.definitions, $ref:'#/definitions/' + ref});
+  };
+  const user_id='fixture', element_id=elementId, revision_id=moveId;
+  const element=check('query.element'), graph=check('query.graph');
+  assert.ok(element({user_id,element_id}));
+  assert.ok(!element({user_id}));
+  assert.ok(!element({user_id,element_id,depth:1}));
+  assert.ok(graph({user_id,response_encoding:'gzip-base64'}));
+  assert.ok(!graph({user_id,response_encoding:'other'}));
+  const command=check('command.activate');
+  const tool=ajv.compile(toolInputs.game_core_element_activate);
+  const feedback={id:moveId,content:'Остановить эту задачу',source:{}};
+  for(const [allowed,forms] of [
+    [true,[{},{cancel:false,revision_id},{cancel:true},{cancel:true,revision_id,feedback},
+      {cancel:true,revision_id:'urn:uuid:'+revision_id,feedback:{...feedback,id:'urn:uuid:'+moveId,content:'🦊'.repeat(16000)}}]],
+    [false,[{cancel:1},{cancel:'true'},{cancel:null},{cancelled:true},{feedback,revision_id},
+      {feedback,cancel:true},{feedback,revision_id,cancel:false},
+      {feedback:{...feedback,content:'  '},revision_id,cancel:true},
+      {feedback:{...feedback,content:'🦊'.repeat(16001)},revision_id,cancel:true},
+      {feedback:{...feedback,source:null},revision_id,cancel:true}]]
+  ]) {
+    for (const form of forms) {
+      const input={user_id,element_id,...form};
+      assert.equal(tool({element_id,...form}),allowed);
+      assert.equal(command(input),allowed);
+      assert.equal(validate('activate',input),allowed);
+    }
   }
 });
 

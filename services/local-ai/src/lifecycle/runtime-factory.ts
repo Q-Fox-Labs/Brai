@@ -297,6 +297,11 @@ class ChildRuntime implements RuntimePort {
     this.#stop = stop;
     this.#audioPath = audioPath;
     child.stdout!.on('data', (chunk: Buffer) => this.#onStdout(chunk));
+    // Ошибка записи приходит от потока даже при ещё работающем процессе.
+    child.stdin!.on('error', () => {
+      this.#rejectWaiters(serviceError('ENGINE_UNAVAILABLE'));
+      void this.close().catch(() => undefined);
+    });
     child.on('error', () => this.#rejectWaiters(serviceError('ENGINE_UNAVAILABLE')));
     child.on('close', () => this.#rejectWaiters(serviceError('ENGINE_UNAVAILABLE')));
   }
@@ -375,7 +380,8 @@ class ChildRuntime implements RuntimePort {
 
   async #rpc(method: string, params: Record<string, unknown>, context: OperationContext): Promise<unknown> {
     checkContext(context);
-    if (!this.#child.stdin || this.#child.stdin.destroyed) throw serviceError('ENGINE_UNAVAILABLE');
+    const input = this.#child.stdin;
+    if (this.#closePromise || !input?.writable) throw serviceError('ENGINE_UNAVAILABLE');
     const id = String(++this.#nextId);
     const line = `${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`;
     if (Buffer.byteLength(line, 'utf8') > this.#config.maxLineBytes) throw serviceError('INPUT_TOO_LARGE');
@@ -396,8 +402,7 @@ class ChildRuntime implements RuntimePort {
       const waiter = { resolve, reject, timer, signal: context.signal, abort, method, startedAt: Date.now() };
       this.#waiters.set(id, waiter);
       context.signal.addEventListener('abort', abort, { once: true });
-      const ok = this.#child.stdin!.write(line);
-      if (!ok) this.#child.stdin!.once('drain', () => undefined);
+      input.write(line);
     });
     return reply;
   }

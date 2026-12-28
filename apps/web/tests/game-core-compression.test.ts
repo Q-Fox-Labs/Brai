@@ -9,7 +9,7 @@ class GatewayError extends Error { status:number;code:string;constructor(status:
 const id='00000000-0000-4000-8000-000000000001';
 const graph={elements:[{id,parentId:null,revision:id,kind:'goal',status:'active',title:'Test',description:'x'.repeat(600000),input:[],output:[]}],moves:[],resources:[]};
 function fixture() {
- let raw=Buffer.from(JSON.stringify(graph)); let reply:unknown={encoding:'gzip-base64',size:raw.length,data:gzipSync(raw).toString('base64')}; const calls:{subject:string;body:unknown}[]=[];
+ const raw=Buffer.from(JSON.stringify(graph)); let reply:unknown={encoding:'gzip-base64',size:raw.length,data:gzipSync(raw).toString('base64')}; const calls:{subject:string;body:unknown}[]=[];
  let mode:'compressed'|'reject'|'ignore'='compressed';
  const nc={isClosed:()=>false,isDraining:()=>false,request:async(subject:string,data:Buffer)=>{
   const body=JSON.parse(data.toString());calls.push({subject,body});

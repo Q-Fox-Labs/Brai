@@ -74,6 +74,44 @@ test('GigaAM adapter uses newline JSON-RPC, matches IDs, and maps segment field 
   }
 });
 
+test('closed runner input fails the request without crashing Local AI or leaving a live child', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'local-ai-closed-pipe-'));
+  const original = process.env.TMPDIR;
+  process.env.TMPDIR = root;
+  t.after(async () => {
+    if (original === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = original;
+    await rm(root, { recursive: true, force: true });
+  });
+  const source = `
+    const fs = require('node:fs');
+    const request = Buffer.alloc(1024);
+    const {id} = JSON.parse(request.toString('utf8', 0, fs.readSync(0, request)));
+    fs.closeSync(0);
+    const result = {ready:true, model_id:'gigaam-v4-ctc', revision:'r', vad_revision:'r'};
+    console.log(JSON.stringify({jsonrpc:'2.0', id, result}));
+    setTimeout(() => {
+      fs.writeFileSync(process.argv[1], 'child was never stopped');
+      process.exit(1);
+    }, 5000);
+  `;
+  const factory = createProfileRuntimeFactory({ profiles: {
+    gigaam_pytorch: { ...common(process.execPath, ['-e', source, join(root, 'timeout')]), vadModelPath: root, vadRevision: 'r',
+      threads: 1, longformMaximumSeconds: 40, audioDecodeTimeoutSeconds: 15 },
+  } });
+  const model = { modelId: 'gigaam-v4-ctc', revision: 'r', profileId: 'gigaam_pytorch' };
+  const installation = { ...model, directory: root, files: [{ path: 'config.json', sizeBytes: 5, sha256: '0'.repeat(64) }],
+    installedAt: new Date().toISOString() };
+  const runtime = await factory.open({ model, installation }, context());
+  try {
+    const send = () => runtime.transcribe({ model, audioPath: '/tmp/synthetic.wav' }, context());
+    await Promise.all([send(), send()].map(call => assert.rejects(call, { code: 'ENGINE_UNAVAILABLE' })));
+    await assert.rejects(send(), { code: 'ENGINE_UNAVAILABLE' });
+    await runtime.exited;
+  } finally { await runtime.close(); }
+  assert.deepEqual(await readdir(root), []);
+});
+
 test('native diagnostics preserve a safe runner stage and exclude sentinel payload and stderr', async () => {
   const root = await mkdtemp(join(tmpdir(), 'local-ai-diagnostics-'));
   const originalTmpdir = process.env.TMPDIR;

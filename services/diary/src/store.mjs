@@ -23,7 +23,16 @@ export function createStore(app,worker,{timelineEnabled=true}={}){
  return {create,get,async list(owner,offset=0,profileId=null){return scoped(owner,async c=>{const rows=await c.query("SELECT document-'editor'-'timelineLinks'-'rawText'-'correctedText'-'correction'-'audioInput'-'audioProcessing' AS document FROM diary.entries WHERE owner_id=$1 AND ($3::text IS NULL OR document->>'profileId'=$3) ORDER BY COALESCE(document->>'eventDate',document->>'createdAt') DESC,id DESC LIMIT 50 OFFSET $2",[owner,offset,profileId]);return {entries:rows.rows.map(r=>r.document)};});},
  /** Планирует явный повтор своей записи через app-роль с transaction-local RLS. */
  async retry(owner,profileId,key,retryId,ports){const c=await app.connect();try{return await retryTranscription(c,ports,{entryId:key,retryId,mode:'apply',ownerId:owner,profileId});}finally{c.release();}},
- async uploaded(owner,key){return scoped(owner,async c=>{await c.query("UPDATE diary.entries SET state='awaiting_upload',document=jsonb_set(jsonb_set(document,'{state}',to_jsonb('awaiting_upload'::text)),'{errorCode}','null'::jsonb),available_at=now(),updated_at=now() WHERE owner_id=$1 AND id=$2 AND (state='awaiting_upload' OR (state='needs_attention' AND document->>'errorCode'='UPLOAD_INTERRUPTED'))",[owner,key]);});},
+ /** Сохраняет подтверждённый оригинал до первого шага worker, не откатывая начатую обработку. */
+ async uploaded(owner,key,artifactId){
+  return scoped(owner,async c=>{
+   await c.query(`UPDATE diary.entries SET state='awaiting_upload',
+     document=document || jsonb_build_object('state','awaiting_upload','errorCode',NULL,'audioArtifactId',$3::text),
+     available_at=now(),updated_at=now()
+     WHERE owner_id=$1 AND id=$2 AND (state='awaiting_upload'
+       OR (state='needs_attention' AND document->>'errorCode'='UPLOAD_INTERRUPTED'))`,[owner,key,artifactId]);
+  });
+ },
  async next(fn){
   const c=await worker.connect();let key;
   try{
@@ -50,7 +59,13 @@ export function createStore(app,worker,{timelineEnabled=true}={}){
      }
     }
     const terminal=code.startsWith('LUNA_')||['AUDIO_TOO_LONG','AUDIO_INVALID','AUDIO_INCOMPLETE','AUDIO_PREPARATION_FAILED','AUDIO_CONFIG_INVALID','AUDIO_STORAGE_FULL','ORIGINAL_CHANGED','TRANSCRIPT_TOO_LARGE','UPLOAD_INTERRUPTED','AUDIO_UNAVAILABLE','TRANSCRIPT_LOST','TRANSCRIPTION_FAILED','LUNA_INVALID_JSON','LUNA_INVALID_DATE','INVALID_DATE','INVALID_ARGUMENT','USER_REVOKED','ARTIFACT_OWNER_MISMATCH'].includes(code);
-    await c.query("UPDATE diary.entries SET state=CASE WHEN $2 THEN 'needs_attention' ELSE state END,document=jsonb_set(jsonb_set(document,'{errorCode}',to_jsonb($3::text)),'{state}',to_jsonb(CASE WHEN $2 THEN 'needs_attention' ELSE state END)),available_at=now()+interval '30 seconds',updated_at=now() WHERE id=$1",[key,terminal,code]);
+    // Подтверждение файла могло прийти после проверки незавершённой загрузки.
+    await c.query(`UPDATE diary.entries SET state=CASE WHEN $2 THEN 'needs_attention' ELSE state END,
+      document=jsonb_set(jsonb_set(document,'{errorCode}',to_jsonb($3::text)),'{state}',
+        to_jsonb(CASE WHEN $2 THEN 'needs_attention' ELSE state END)),
+      available_at=now()+interval '30 seconds',updated_at=now()
+      WHERE id=$1 AND ($3<>'UPLOAD_INTERRUPTED' OR document->>'audioArtifactId' IS NULL)`,
+      [key,terminal,code]);
    }
    return true;
   }finally{let discard;if(key)try{await c.query('SELECT pg_advisory_unlock(hashtextextended($1,0))',[key]);}catch(error){discard=error;}c.release(discard);}

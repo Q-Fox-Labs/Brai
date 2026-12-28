@@ -308,6 +308,29 @@ class Client:
         rows = list(self.iter_memory(body, deadline, remaining=remaining))
         return {'code': 200, 'data': {'text_mem': [{'cube_id': body['mem_cube_id'], 'memories': rows}]}}
 
+    def _open_memory_stream(self, request, deadline, remaining):
+        """Дождаться свободного файла проверки в пределах исходного срока чтения."""
+        while remaining > 0:
+            try:
+                return self.opener.open(request, timeout=remaining)
+            except urllib.error.HTTPError as exc:
+                # AIDEV-NOTE: Только локальный шлюз сообщает, что ещё не начал чтение.
+                # После открытия потока повтор мог бы продублировать выданные записи.
+                with exc:
+                    if not self.unix_socket or exc.code != 503:
+                        raise
+                    try:
+                        busy = json.load(exc) == {'error': 'SPOOL_BUSY'}
+                    except ValueError:
+                        busy = False
+                    if not busy:
+                        raise
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(0.05, remaining))
+                remaining = deadline - time.monotonic()
+        raise MemOSError('MemOS memory read timed out')
+
     def iter_memory(self, body, deadline, *, remaining=None):
         """Передать проверенные записи потока; полная проверка требует дочитать iterator."""
         if remaining is None:
@@ -323,7 +346,7 @@ class Client:
         count, ids = 0, set()
         header = ended = False
         try:
-            with self.opener.open(request, timeout=remaining) as response:
+            with self._open_memory_stream(request, deadline, remaining) as response:
                 if response.headers.get_content_type() != 'application/x-ndjson':
                     raise MemOSError('MemOS memory stream has invalid content type')
                 for raw in self._stream_lines(response, deadline):

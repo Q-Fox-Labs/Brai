@@ -8,8 +8,9 @@ import socket
 import threading
 import time
 import unittest
+from urllib.error import HTTPError
 
-from services.hermes.identity.memory_gateway import Boundary, Denied, Server, VerifiedSpool
+from services.hermes.identity.memory_gateway import Boundary, Denied, Server, VerifiedSpool, client_type
 
 
 TEMP_ROOT = Path(os.environ["BRAI_MEMORY_GATEWAY_TMP"])
@@ -328,6 +329,42 @@ class MemoryGatewayBoundaryTests(unittest.TestCase):
                 response = self._request(path, '/product/get_memory', {'mem_cube_id':'main', 'filter':{}})
                 self.assertIn(b' 200 ', response.splitlines()[0])
                 slots.pop().close()
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+            server.server_close()
+
+    def test_personal_client_waits_for_a_free_verified_spool(self):
+        """Воспроизвести конкуренцию за два файла через настоящий личный сокет."""
+        path = str(TEMP_ROOT / ('spool-client-' + str(os.getpid()) + '.sock'))
+        FakeClient.rows_by_cube = {'profile-a__main': [row('stored')]}
+        client = client_type()({'socket_path': path, 'user_id': 'user-a', 'cube_id': 'main'})
+        original = client.opener.open
+        busy = []
+
+        def request(*args, **kwargs):
+            try:
+                return original(*args, **kwargs)
+            except HTTPError as error:
+                busy.append(error.code)
+                first.close()
+                raise
+
+        server = Server(path, self.boundary, admin=False)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            with patch('services.hermes.identity.memory_gateway.SPOOL_SLOTS', threading.BoundedSemaphore(2)):
+                first = VerifiedSpool(TEMP_ROOT)
+                second = VerifiedSpool(TEMP_ROOT)
+                try:
+                    with patch.object(client.opener, 'open', request):
+                        results = client.get({'id': 'stored'})
+                    self.assertEqual(busy, [503])
+                    self.assertEqual([r['id'] for r in results], ['stored'])
+                finally:
+                    first.close()
+                    second.close()
         finally:
             server.shutdown()
             worker.join(timeout=5)

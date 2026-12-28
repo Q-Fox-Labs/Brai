@@ -9,6 +9,7 @@ import type { Config } from "./config.js";
 import type { GameCoreHandlers } from "./domain.js";
 import type { LoadGate } from "./load.js";
 import { PlanningFault } from './planning.js';
+import { activationInput } from './contracts.js';
 
 export const toolNames = ["game_core_structure_create", "game_core_element_create", "game_core_element_revise", "game_core_element_reclassify", "game_core_move_create", "game_core_move_link", "game_core_element_activate", "game_core_graph_get", "game_core_timeline_get", "game_core_moves_available", "game_core_move_claim", "game_core_move_complete", "game_core_move_fail", "game_core_planning_packet", "game_core_planning_bind", "game_core_planning_build", "game_core_planning_apply", "game_core_planning_expand_repeat", "game_core_result_review_skip"] as const;
 type ToolName = typeof toolNames[number];
@@ -30,7 +31,7 @@ export const toolInputs: Record<ToolName, Tool["inputSchema"]> = {
   game_core_element_revise: { type: "object", additionalProperties: false, properties: { fields: { type: "object" }, revision_id: uuid, element_id: uuid, title: { type: "string" }, description: { type: "string" }, result_spec: { type: "object" } }, required: ["element_id", "revision_id", "title"] },
   game_core_move_create: moveCreateInput,
   game_core_move_link: { type: "object", additionalProperties: false, properties: { after_move_id: uuid, before_move_id: uuid, moves: { type: "array", minItems: 2, maxItems: 2, items: { type: "object" } } }, required: ["after_move_id", "before_move_id", "moves"] },
-  game_core_element_activate: { type: "object", additionalProperties: false, properties: { element_id: uuid, cancel: { type: "boolean" }, revision_id: uuid, feedback: { type: "object", additionalProperties: false, required: ["id","content","source"], properties: { id: uuid, content: { type: "string", minLength: 1, maxLength: 16000 }, source: { type: "object" } } } }, required: ["element_id"] },
+  game_core_element_activate: activationInput,
   game_core_graph_get: { type: "object", additionalProperties: false, properties: { root_id: uuid, depth: { type: "integer", minimum: 0, maximum: 20 } } },
   game_core_timeline_get: { type: "object", additionalProperties: false, properties: { element_id: uuid, limit: { type: "integer", minimum: 1, maximum: 100 }, cursor: { type: "string" } } },
   game_core_moves_available: { type: "object", additionalProperties: false, properties: { element_id: uuid, limit: { type: "integer", minimum: 1, maximum: 100 } } },

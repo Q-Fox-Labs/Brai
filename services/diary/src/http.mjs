@@ -77,7 +77,14 @@ export function createDiaryServer(cfg,store,ports){
    if(url.pathname==='/v1/audio'&&req.method==='POST'){
     const entry=await store.create(user.id,user.profileId,await body(req),true);
     const prepared=await ports.prepared(entry);
-    send(res,201,{entry,ready:prepared.artifact.status==='ready'});return;
+    const ready=prepared.artifact.status==='ready';
+    // Artifacts мог успеть принять последнюю часть до потери ответа.
+    if(ready&&!entry.audioArtifactId&&(entry.state==='awaiting_upload'||
+       (entry.state==='needs_attention'&&entry.errorCode==='UPLOAD_INTERRUPTED'))){
+     await store.uploaded(user.id,entry.id,id(prepared.artifact.artifactId));
+     send(res,201,{entry:await store.get(user.id,entry.id,user.profileId),ready});return;
+    }
+    send(res,201,{entry,ready});return;
    }
    const match=/^\/v1\/(entry|upload|file|retry)\/([a-f0-9-]+)$/.exec(url.pathname);
    if(!match)throw new DiaryFault('NOT_FOUND',404);
@@ -110,7 +117,8 @@ export function createDiaryServer(cfg,store,ports){
       if(!result.ok)throw new DiaryFault(result.status===409?'UPLOAD_CONFLICT':'UPLOAD_UNCONFIRMED',result.status===409?409:503);
       const offset=Number(result.headers.get('upload-offset')),total=result.headers.get('upload-length'),chain=result.headers.get('upload-chain'),chunkBytes=Number(result.headers.get('upload-chunk-size')),ready=result.headers.get('upload-complete')==='true';
       if(!result.headers.has('upload-offset')||!Number.isSafeInteger(offset)||offset<0||!chain||!/^[0-9a-f]{64}$/.test(chain)||chunkBytes!==1048576||(total!==''&&(!Number.isSafeInteger(Number(total))||Number(total)<offset)))throw new DiaryFault('BAD_REPLY',502);
-      if(ready&&req.method==='PATCH')await store.uploaded(user.id,entry.id);
+      if(ready&&(!offset||Number(total)!==offset))throw new DiaryFault('BAD_REPLY',502);
+      if(ready&&req.method==='PATCH')await store.uploaded(user.id,entry.id,id(prepared.artifact.artifactId));
       send(res,200,{entryId:entry.id,offset,totalBytes:total===''?null:Number(total),chain,chunkBytes,ready});return;
     }finally{req.off('aborted',interrupted);}
    }
@@ -136,7 +144,7 @@ export function createDiaryServer(cfg,store,ports){
    if(size!==declared)throw new DiaryFault('INCOMPLETE_FILE');
    const saved=(await ports.prepared(entry)).artifact;
    if(saved.status!=='ready'||saved.sizeBytes!==size||saved.sha256!==hash.digest('hex'))throw new DiaryFault('CONTENT_CONFLICT',409);
-   await store.uploaded(user.id,entry.id);send(res,202,{entryId:entry.id,status:'accepted'});
+   await store.uploaded(user.id,entry.id,id(saved.artifactId));send(res,202,{entryId:entry.id,status:'accepted'});
   }catch(error){send(res,error instanceof DiaryFault?error.status:503,{code:error instanceof DiaryFault?error.code:'UNAVAILABLE'});}
   finally{active--;}
  });

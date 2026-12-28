@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUTME: Получает субтитры одного выбранного ролика и проверяет ответ источника.
+# ABOUTME: В личном профиле использует готовую библиотеку из каталога только для чтения.
 """
 Fetch a YouTube video transcript and output it as structured JSON.
 
@@ -19,22 +21,23 @@ Use the isolated helper interpreter prepared by this skill's PM setup recipe.
 
 import argparse
 import json
+import math
+import os
+from pathlib import Path
 import re
+import runpy
 import sys
 
 
 def extract_video_id(url_or_id: str) -> str:
     """Extract the 11-character video ID from various YouTube URL formats."""
     url_or_id = url_or_id.strip()
-    patterns = [
-        r'(?:v=|youtu\.be/|shorts/|embed/|live/)([a-zA-Z0-9_-]{11})',
-        r'^([a-zA-Z0-9_-]{11})$',
-    ]
-    for pattern in patterns:
-        match = re.search(pattern, url_or_id)
-        if match:
-            return match.group(1)
-    return url_or_id
+    if re.fullmatch(r'[a-zA-Z0-9_-]{11}', url_or_id):
+        return url_or_id
+    # AIDEV-NOTE: При python -I нет импорта соседних модулей. Загружаем ровно
+    # поставленный обработчик, не добавляя рабочий каталог в путь импорта.
+    workflow = runpy.run_path(str(Path(__file__).resolve().with_name('video_workflow.py')))
+    return workflow['video_id'](url_or_id)
 
 
 def format_timestamp(seconds: float) -> str:
@@ -47,17 +50,15 @@ def format_timestamp(seconds: float) -> str:
     return f"{m}:{s:02d}"
 
 
-def fetch_transcript(video_id: str, languages: list = None):
-    """Fetch transcript segments from YouTube.
-
-    Returns a list of dicts with 'text', 'start', and 'duration' keys.
-    Compatible with youtube-transcript-api v1.x.
-    """
+def _load_transcript(video_id, languages):
+    if os.environ.get('BRAI_IDENTITY_MODE') == 'worker':
+        sdk = '/opt/brai-profile/site-packages'
+        if sdk not in sys.path:
+            sys.path.append(sdk)
     try:
         from youtube_transcript_api import YouTubeTranscriptApi
     except ImportError:
-        print("Error: youtube-transcript-api not installed. Use the isolated PM helper environment described in youtube-content/SKILL.md.",
-              file=sys.stderr)
+        print("Error: youtube-transcript-api unavailable in the selected environment.", file=sys.stderr)
         sys.exit(1)
 
     api = YouTubeTranscriptApi()
@@ -66,29 +67,40 @@ def fetch_transcript(video_id: str, languages: list = None):
     else:
         result = api.fetch(video_id)
 
-    # v1.x returns FetchedTranscriptSnippet objects; normalize to dicts
-    return [
-        {"text": seg.text, "start": seg.start, "duration": seg.duration}
-        for seg in result
-    ]
+    if result.video_id != video_id:
+        raise ValueError('Source returned captions for another video')
+    if not isinstance(result.language_code, str) or not result.language_code.strip():
+        raise ValueError('Missing subtitle language')
+    segments = []
+    for seg in result:
+        if (not isinstance(seg.text, str) or
+                any(type(t) not in (int, float) or not math.isfinite(t) or t < 0
+                    for t in (seg.start, seg.duration)) or not math.isfinite(seg.start + seg.duration)):
+            raise ValueError('Invalid subtitle segment')
+        segments.append({"text": seg.text, "start": seg.start, "duration": seg.duration})
+    return result.language_code, segments
+
+
+def fetch_transcript(video_id: str, languages: list = None):
+    """Return normalized segments to callers that only need the text and timing."""
+    return _load_transcript(video_id, languages)[1]
 
 
 def main():
     parser = argparse.ArgumentParser(description="Fetch YouTube transcript as JSON")
     parser.add_argument("url", help="YouTube URL or video ID")
     parser.add_argument("--language", "-l", default=None,
-                        help="Comma-separated language codes (e.g. en,tr). Default: auto")
+                        help="Comma-separated language codes (e.g. en,tr). Default: en")
     parser.add_argument("--timestamps", "-t", action="store_true",
                         help="Include timestamped text in output")
     parser.add_argument("--text-only", action="store_true",
                         help="Output plain text instead of JSON")
     args = parser.parse_args()
 
-    video_id = extract_video_id(args.url)
-    languages = [l.strip() for l in args.language.split(",")] if args.language else None
-
     try:
-        segments = fetch_transcript(video_id, languages)
+        video_id = extract_video_id(args.url)
+        languages = [lang.strip() for lang in args.language.split(",")] if args.language else None
+        language, segments = _load_transcript(video_id, languages)
     except Exception as e:
         error_msg = str(e)
         if "disabled" in error_msg.lower():
@@ -110,6 +122,8 @@ def main():
 
     result = {
         "video_id": video_id,
+        "language": language,
+        "segments": segments,
         "segment_count": len(segments),
         "duration": format_timestamp(segments[-1]["start"] + segments[-1]["duration"]) if segments else "0:00",
         "full_text": full_text,

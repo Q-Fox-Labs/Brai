@@ -460,6 +460,57 @@ class RoutingTests(unittest.TestCase):
         self.send()
         self.assertEqual(self.backend.add_count, count)
 
+    def test_read_rejects_earlier_match_if_concurrent_cube_fails(self):
+        runtime = self.provider.routing
+        module = importlib.import_module(type(runtime).__module__)
+        runtime.api.unix_socket = True
+        calls = []
+
+        def fetch(cube, query):
+            calls.append(cube)
+            if cube == 'main':
+                return [{'id': 'stored', 'metadata': {'info': {}}}]
+            raise module.MemOSError('Access revoked', status=403)
+
+        with patch.object(runtime, 'scoped_rows', fetch):
+            with self.assertRaisesRegex(module.MemOSError, 'Access revoked'):
+                runtime.read('stored')
+        self.assertCountEqual(calls, runtime.catalog.cubes[:2])
+
+    def test_read_stops_after_first_complete_matching_batch(self):
+        runtime = self.provider.routing
+        runtime.api.unix_socket = True
+        calls = []
+
+        def fetch(cube, query):
+            calls.append(cube)
+            return [{'id': 'found', 'metadata': {'info': {}}}] if cube == 'main' else []
+
+        with patch.object(runtime, 'scoped_rows', fetch):
+            self.assertEqual(runtime.read('found')['id'], 'found')
+        self.assertCountEqual(calls, runtime.catalog.cubes[:2])
+
+    def test_lookup_by_physical_and_logical_id_shares_the_read_deadline(self):
+        runtime = self.provider.routing
+        client = importlib.import_module(type(runtime.api).__module__)
+        runtime.api.timeout = 1
+        clock = [0.0]
+        remaining = []
+
+        def fetch(cube, query):
+            if 'id' in query:
+                clock[0] = 0.75
+            elif cube == 'main':
+                remaining.append(client.remaining_timeout(runtime.api.timeout))
+                clock[0] = 1.1
+            return []
+
+        with patch.object(runtime, 'scoped_rows', fetch), \
+             patch.object(client.time, 'monotonic', lambda: clock[0]):
+            with self.assertRaisesRegex(client.MemOSError, 'deadline'):
+                runtime.read('missing')
+        self.assertEqual(remaining, [0.25])
+
 
     def test_admin_handoff_freezes_cleans_rotates_epoch_and_fences_old_session_replay(self):
         self.assertTrue(hasattr(self.provider.routing, 'admin'), 'provider must expose a checked admin entrypoint')

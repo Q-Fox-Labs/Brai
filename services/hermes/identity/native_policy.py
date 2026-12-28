@@ -784,7 +784,16 @@ def revalidate_startup():
 def catalog_permitted(name):
     """Разрешить только discovery подготовленного каталога; это не grant исполнения."""
     try:
-        return broker_call('native.catalog', native_params(name, catalog=True)).get('allowed') is True
+        if broker_call('native.catalog', native_params(name, catalog=True)).get('allowed') is not True:
+            return False
+        if name != 'web_extract':
+            return True
+        # AIDEV-NOTE: Общую проверку SDK проходит и codex-cli с одним поиском.
+        # Для чтения страниц повторяем выбор провайдера из web_extract_tool.
+        from tools import web_tools
+        web_tools._ensure_web_plugins_loaded()
+        provider, error = web_tools._resolve_extract_provider(web_tools._get_extract_backend())
+        return error is None and provider is not None and web_tools._provider_is_ready(provider)
     except Exception:
         return False
 

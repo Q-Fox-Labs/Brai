@@ -1430,6 +1430,239 @@ class PumpTests(unittest.IsolatedAsyncioTestCase):
         self.mirror.finish(ticket, {'completed': True})
         self.assertEqual(self.transport.observe(123, 41)['state'], 'handled')
 
+    async def run_start(self, item, *, after_claim=None, auth=None, on_send=None, duplicate=False,
+                        expected='handled'):
+        from identity import telegram_runtime
+        calls = []
+        async def send(*args, **kwargs):
+            if on_send:
+                on_send()
+            return {'success': True}
+        adapter = NS(_bot=self.bot, send=AsyncMock(side_effect=send))
+        resolver = NS(mirror=self.mirror, journal=self.inbox.journal, schedule_welcome=Mock())
+        async def call(method, params, **kwargs):
+            calls.append(method)
+            if method == 'ingress.resolve-known':
+                if auth == 'timeout':
+                    raise TimeoutError
+                return {'state': 'known', 'profile': PROFILE}
+            if method == 'identity.link-redeem':
+                if auth == 'unknown':
+                    raise TimeoutError
+                return {}
+            self.assertEqual(method, 'identity.resolve')
+            return {**PROFILE, 'generation': PROFILE['generation'] + 1} if auth == 'changed' else PROFILE
+        ident = item.update_id
+        key = f'123:{ident}'
+        await self.mirror.capture([item], 123)
+        ticket = self.mirror.enter(key, item)
+        self.assertFalse(await self.mirror.classify(ticket, item))
+        if after_claim:
+            after_claim()
+        if duplicate:
+            await self.mirror.capture([item], 123)
+            await self.mirror.duplicate(item, key, 'pending')
+        with patch.dict(telegram_runtime._resolvers, {id(adapter): resolver}), \
+                patch.object(telegram_runtime, 'broker_call', call):
+            self.assertFalse(await telegram_runtime.admit_update(item, adapter))
+        await self.mirror.handled(item)
+        if duplicate:
+            await self.mirror.capture([item], 123)
+            await self.mirror.duplicate(item, key, 'seen')
+        self.mirror.finish(ticket, {'completed': True})
+        self.assertEqual(self.transport.observe(123, ident)['state'], expected)
+        self.assertEqual(self.inbox.observe(PROFILE, 123, ident)['state'], expected)
+        self.assertNotIn(key, self.mirror.tracker.tickets)
+        self.assertNotIn(key, self.mirror.snapshots)
+        self.assertFalse(self.mirror.pending)
+        return calls, adapter.send.await_count, resolver.schedule_welcome.call_count
+
+    async def test_duplicate_paused_start_does_not_replace_binding_or_repeat_delivery(self):
+        self.inbox.journal.set_chat_pause(PROFILE, ('42', ''), True)
+        _, replies, videos = await self.run_start(update(1, '/start'), duplicate=True)
+        self.assertEqual((replies, videos), (1, 0))
+
+    async def test_edited_text_cannot_trigger_start_or_account_link_including_replay(self):
+        from identity import telegram_runtime
+        adapter = NS(_bot=self.bot, send=AsyncMock())
+        for ident, text in enumerate(('/start', '/start link_' + 'a' * 43, '/start@fixture_bot'), 1):
+            if ident == 3:
+                self.inbox.journal.set_chat_pause(PROFILE, ('42', ''), True)
+            raw = update(ident, text).to_dict()
+            raw['edited_message'] = {**raw.pop('message'), 'edit_date': 2}
+            item = Update.de_json(raw, self.bot)
+            await self.mirror.capture([item], 123)
+            ticket = self.mirror.enter(f'123:{ident}', item)
+            self.assertFalse(await self.mirror.classify(ticket, item))
+            with patch.object(telegram_runtime, 'broker_call', AsyncMock()) as broker:
+                self.assertFalse(await telegram_runtime.admit_update(item, adapter))
+                broker.assert_not_awaited()
+            await self.mirror.handled(item)
+            self.mirror.finish(ticket, {'completed': True})
+            self.assertEqual(self.transport.observe(123, ident)['state'], 'ignored')
+        adapter.send.assert_not_awaited()
+        self.resolve.assert_not_awaited()
+        raw['update_id'] = 4
+        old = Update.de_json(raw, self.bot)
+        self.transport.capture_batch([(old, {'state': 'known', 'profile': PROFILE})], 123)
+        self.inbox.capture(PROFILE, old, 123)
+        await self.mirror.pump()
+        self.assertTrue(self.mirror.app.update_queue.empty())
+        self.assertEqual(self.inbox.observe(PROFILE, 123, 4)['state'], 'blocked')
+        self.assertEqual(self.transport.observe(123, 4)['state'], 'blocked')
+        self.assertFalse(self.mirror.tracker.tickets)
+
+    async def test_start_changed_identity_before_classification_leaves_no_live_claim(self):
+        item = update(1, '/start')
+        await self.mirror.capture([item], 123)
+        self.resolve.return_value = {'state': 'known', 'profile': {**PROFILE, 'generation': 2}}
+        ticket = self.mirror.enter('123:1', item)
+        self.assertTrue(await self.mirror.classify(ticket, item))
+        self.mirror.finish(ticket, {'deferred': True})
+        self.assertFalse(self.mirror.tracker.tickets)
+        self.assertFalse(self.mirror.snapshots)
+        self.assertEqual(self.inbox.observe(PROFILE, 123, 1)['state'], 'blocked')
+        self.assertEqual(self.transport.observe(123, 1)['state'], 'blocked')
+
+    async def test_interrupted_start_claim_cannot_repeat_after_restart(self):
+        for ident in (1, 2):
+            item = update(ident, '/start')
+            self.transport.capture_batch([(item, {'state': 'known', 'profile': PROFILE})], 123)
+            self.inbox.capture(PROFILE, item, 123)
+            self.inbox.claim_status_start(PROFILE, 123, item)
+            if ident == 2:
+                self.transport.transition(123, ident, 'captured', 'handing_off')
+                self.inbox.markhandled(PROFILE, 123, ident)
+        for _ in range(2):
+            restored = self.new_mirror()
+            restored.inventory = AsyncMock(return_value={'profiles': [PROFILE]})
+            await restored._restart_inputs(defer_recovery=False)
+            self.assertTrue(restored.app.update_queue.empty())
+            for ident, state in ((1, 'unknown'), (2, 'handled')):
+                self.assertEqual(self.inbox.observe(PROFILE, 123, ident)['state'], state)
+                self.assertEqual(self.transport.observe(123, ident)['state'], state)
+
+    async def test_start_rechecks_pause_and_age_before_link_and_greeting(self):
+        journal = self.inbox.journal
+        def pause():
+            journal.set_chat_pause(PROFILE, ('42', ''), True)
+        def resume():
+            journal.set_chat_pause(PROFILE, ('42', ''), False)
+        link = '/start link_' + 'a' * 43
+        effects = [await self.run_start(update(1, link), after_claim=pause),
+                   await self.run_start(update(2, '/start'), after_claim=resume),
+                   await self.run_start(update(3, link)),
+                   await self.run_start(update(4, '/start'))]
+        for calls, replies, videos in effects:
+            self.assertNotIn('identity.link-redeem', calls)
+            self.assertEqual((replies, videos), (0, 0))
+
+    async def test_pause_while_sending_start_skips_video(self):
+        def pause():
+            self.inbox.journal.set_chat_pause(PROFILE, ('42', ''), True)
+        _, replies, videos = await self.run_start(update(1, '/start'), on_send=pause)
+        self.assertEqual((replies, videos), (1, 0))
+
+    async def test_start_auth_failures_end_with_consistent_receipts(self):
+        for ident, failure in enumerate(('changed', 'timeout'), 1):
+            _, replies, videos = await self.run_start(update(ident, '/start'), auth=failure, expected='blocked')
+            self.assertEqual((replies, videos), (0, 0))
+        link = '/start link_' + 'a' * 43
+        calls, replies, videos = await self.run_start(update(3, link), auth='unknown', expected='unknown')
+        self.assertEqual((calls.count('identity.link-redeem'), replies, videos), (1, 1, 0))
+
+    async def test_pause_race_before_claim_never_moves_transport_without_inbox(self):
+        journal = self.inbox.journal
+        journal.set_chat_pause(PROFILE, ('42', ''), True)
+        item = update(1, '/start')
+        await self.mirror.capture([item], 123)
+        ticket = self.mirror.enter('123:1', item)
+        original = self.inbox.claim_status_start
+        def resume(*args, **kwargs):
+            journal.set_chat_pause(PROFILE, ('42', ''), False)
+            return original(*args, **kwargs)
+        with patch.object(self.inbox, 'claim_status_start', resume):
+            self.assertTrue(await self.mirror.classify(ticket, item))
+        self.mirror.finish(ticket, {'deferred': True})
+        self.assertEqual(self.transport.observe(123, 1)['state'], 'captured')
+        self.assertEqual(self.inbox.observe(PROFILE, 123, 1)['state'], 'captured')
+        self.assertFalse(self.mirror.tracker.tickets)
+
+    async def test_paused_start_is_a_status_reply_only(self):
+        from identity import telegram_runtime
+        route = ('42', '')
+        journal = self.inbox.journal
+        state = journal.set_chat_pause(PROFILE, route, True)
+        adapter = NS(_bot=self.bot, send=AsyncMock(return_value={'success': True}))
+        resolver = NS(mirror=self.mirror, journal=journal, schedule_welcome=Mock())
+        async def resolve(method, params, **kwargs):
+            self.assertEqual(params, {'telegramId': '42'})
+            if method == 'ingress.resolve-known':
+                return {'state': 'known', 'profile': PROFILE}
+            self.assertEqual(method, 'identity.resolve')
+            return PROFILE
+
+        for ident, text in enumerate(('/start', '/start@fixture_bot'), 1):
+            item = update(ident, text)
+            await self.mirror.capture([item], 123)
+            ticket = self.mirror.enter(f'123:{ident}', item)
+            self.assertFalse(await self.mirror.classify(ticket, item))
+            with patch.dict(telegram_runtime._resolvers, {id(adapter): resolver}), \
+                    patch.object(telegram_runtime, 'broker_call', resolve):
+                self.assertFalse(await telegram_runtime.admit_update(item, adapter))
+            await self.mirror.handled(item)
+            self.mirror.finish(ticket, {'completed': True})
+            self.assertEqual(adapter.send.await_count, ident)
+            self.assertIn('приостановлены', adapter.send.await_args.args[1])
+            self.assertEqual(self.transport.observe(123, ident)['state'], 'handled')
+            self.assertEqual(self.inbox.observe(PROFILE, 123, ident)['state'], 'handled')
+            self.assertEqual(journal.chat_state(PROFILE, route), state)
+        resolver.schedule_welcome.assert_not_called()
+        self.mirror.input_ready.assert_not_awaited()
+
+    async def test_paused_status_cannot_redeem_codes_or_replace_captured_text(self):
+        self.inbox.journal.set_chat_pause(PROFILE, ('42', ''), True)
+        for ident, text in enumerate(('/start link_' + 'a' * 43, '/start invite_' + 'b' * 24,
+                                      '/start ref_' + 'c' * 24, '/start extra', 'Привет'), 1):
+            item = update(ident, text)
+            await self.mirror.capture([item], 123)
+            ticket = self.mirror.enter(f'123:{ident}', item)
+            self.assertTrue(await self.mirror.classify(ticket, item))
+            self.mirror.finish(ticket, {'deferred': True})
+            with self.assertRaisesRegex(PermissionError, 'INBOX_STATUS_START_REQUIRED'):
+                self.inbox.claim_status_start(PROFILE, 123, item)
+            with self.assertRaisesRegex(PermissionError, 'INBOX_STATUS_START_CHANGED'):
+                self.inbox.claim_status_start(PROFILE, 123, update(ident, '/start'))
+            self.assertEqual(self.inbox.observe(PROFILE, 123, ident)['state'], 'captured')
+            self.assertEqual(self.transport.observe(123, ident)['state'], 'captured')
+        self.inbox.journal.set_chat_pause(PROFILE, ('42', ''), False)
+        await self.mirror.pump()
+        self.assertTrue(self.mirror.app.update_queue.empty())
+
+    async def test_unclaimed_status_survives_restart_only_in_the_same_pause(self):
+        journal = self.inbox.journal
+        journal.set_chat_pause(PROFILE, ('42', ''), True)
+        item = update(1, '/start')
+        self.transport.capture_batch([(item, {'state': 'known', 'profile': PROFILE})], 123)
+        self.inbox.capture(PROFILE, item, 123)
+        with self.assertRaisesRegex(PermissionError, 'INBOX_CONSENT_CHANGED'):
+            self.inbox.claim_for_delivery(PROFILE, 123, item.update_id)
+        restored = self.new_mirror()
+        restored.input_ready.return_value = False
+        await restored.pump()
+        pending = restored.app.update_queue.get_nowait()
+        self.assertEqual(pending.to_dict(), item.to_dict())
+        journal.set_chat_pause(PROFILE, ('42', ''), False)
+        journal.set_chat_pause(PROFILE, ('42', ''), True)
+        ticket = restored.enter('123:1', pending)
+        self.assertTrue(await restored.classify(ticket, pending))
+        restored.finish(ticket, {'deferred': True})
+        with self.assertRaisesRegex(PermissionError, 'INBOX_CONSENT_CHANGED'):
+            self.inbox.claim_status_start(PROFILE, 123, item)
+        await restored.pump()
+        self.assertTrue(restored.app.update_queue.empty())
+        self.assertEqual(self.transport.observe(123, 1)['state'], 'captured')
+
     async def test_saved_disabled_command_is_blocked_without_replay_and_text_still_runs(self):
         item = update(42, '/help')
         self.transport.capture_batch([(item, {'state': 'known', 'profile': PROFILE})], 123)

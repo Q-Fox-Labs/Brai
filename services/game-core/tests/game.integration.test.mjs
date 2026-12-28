@@ -8,6 +8,112 @@ import {createGameHandlers} from '../dist/game.js';
 import {migrate} from '../dist/migrate.js';
 import {importSnapshot} from '../dist/import-snapshot.js';
 
+/** Проверяет отказ до записи состояния и события в очередь. */
+async function checkActivation(admin,h,owner,cancellation) {
+  const req=fields=>({user_id:owner,...fields});
+  const changeStatus=fields=>h.elementActivate(req({element_id:cancellation.id,...fields}));
+  const feedback={id:randomUUID(),content:'Отмена синтетической задачи',source:{}};
+  const eventCount=async()=>Number((await admin.query(
+    'SELECT COUNT(*) AS n FROM game_core.outbox WHERE owner_id=$1',[owner])).rows[0].n);
+  const beforeInvalid=await eventCount();
+  for(const query of [{},{element_id:'invalid'},{element_id:cancellation.id,unknown:true}]){
+   await assert.rejects(()=>h.elementGet(req(query)),/INVALID_ARGUMENT/);
+  }
+  for(const fields of [{cancel:'true'},{cancel:1},{cancel:null},{cancelled:true},
+   {feedback,revision_id:cancellation.revision},{feedback,cancel:false,revision_id:cancellation.revision},
+   {feedback,cancel:true},{feedback:{...feedback,extra:true},cancel:true,revision_id:cancellation.revision}]){
+   await assert.rejects(()=>changeStatus(fields),/INVALID_ARGUMENT/);
+  }
+  await assert.rejects(()=>changeStatus({cancel:false,revision_id:randomUUID()}),/CONFLICT/);
+  assert.equal((await h.elementGet(req({element_id:cancellation.id}))).status,'draft');
+  assert.equal(await eventCount(),beforeInvalid);
+  const urn=value=>'urn:uuid:'+value.toUpperCase();
+  assert.equal((await changeStatus({element_id:urn(cancellation.id),cancel:false,revision_id:urn(cancellation.revision)})).status,'active');
+
+  const task=await h.elementCreate(req({kind:'task',title:'Отзыв с эмодзи'}));
+  const input=req({cancel:true,element_id:urn(task.id),revision_id:urn(task.revision),
+    feedback:{id:urn(feedback.id),content:'🦊'.repeat(16000),source:{}}});
+  for(const content of ['   ',input.feedback.content+'а']){
+    await assert.rejects(()=>h.elementActivate({...input,feedback:{...input.feedback,content}}),/INVALID_ARGUMENT/);
+  }
+  const cancelled=await h.elementActivate(input);
+  assert.equal(cancelled.status,'cancelled');
+  assert.deepEqual(await h.elementActivate(input),cancelled);
+  const saved=await admin.query('SELECT content FROM game_core.resources WHERE id=$1 AND owner_id=$2',[feedback.id,owner]);
+  assert.deepEqual(saved.rows,[{content:input.feedback.content}]);
+}
+
+async function checkTimeline(admin, h, owner, element, move, failed, succeeded) {
+  // Одинаковая секунда и даже миллисекунда. Остальные попытки записаны одновременно.
+  await admin.query(`UPDATE game_core.move_attempts SET recorded_at=date_trunc('second',now()) + CASE id
+    WHEN $2 THEN interval '1 microsecond' WHEN $3 THEN interval '2 microseconds'
+    ELSE interval '0' END WHERE owner_id=$1`, [owner, failed, succeeded]);
+  const latest = (await h.graphGet({user_id:owner})).moves.find(item=>item.id===move);
+  assert.equal(latest.attemptId, succeeded);
+  assert.ok(latest.output.length>0);
+
+  for (const filter of [{}, {element_id:element}]) {
+    const base={user_id:owner,...filter};
+    const expected=(await admin.query(`SELECT a.id FROM game_core.move_attempts a
+      JOIN game_core.moves m ON (a.owner_id,a.move_id)=(m.owner_id,m.id)
+      WHERE a.owner_id=$1 AND ($2::uuid IS NULL OR m.element_id=$2)
+      ORDER BY a.recorded_at DESC,a.id DESC`, [owner,filter.element_id??null])).rows.map(r=>r.id);
+    assert.deepEqual(expected.slice(0,2),[succeeded,failed]);
+    for (const size of [1,2,expected.length,100]) {
+      const actual=[];
+      let params={...base,limit:size};
+      do {
+        const page=await h.timelineGet(params);
+        assert.deepEqual(page.items.map(row=>row.id),expected.slice(actual.length,actual.length+size));
+        assert.ok(page.items.length);
+        actual.push(...page.items.map(row=>row.id));
+        if (actual.length===expected.length) {
+          assert.equal(page.next_cursor,null);
+          break;
+        }
+        assert.ok(page.next_cursor);
+        params={...base,limit:size,cursor:page.next_cursor};
+      } while (actual.length<expected.length);
+      assert.deepEqual(actual,expected);
+    }
+  }
+  const base={user_id:owner,element_id:element,limit:1};
+  const {next_cursor:cursor}=await h.timelineGet(base);
+  const again=await h.timelineGet({...base,cursor,limit:2});
+  assert.equal(again.items[0].id,failed);
+  assert.deepEqual(await h.timelineGet({...base,cursor,limit:2}),again);
+  assert.deepEqual(await h.timelineGet({...base,element_id:'urn:uuid:'+element.toUpperCase(),cursor,limit:2}),again);
+  assert.deepEqual(await h.timelineGet({user_id:owner+'-other'}), {items:[],next_cursor:null});
+  for (const invalid of [{cursor,user_id:owner+'-other'},{cursor,element_id:randomUUID()},
+                        {cursor,element_id:undefined},{cursor:cursor+':extra'},{cursor:element+':'+randomUUID()},
+                        {cursor:'bad'},{cursor:''},{limit:0},{limit:101}]) {
+    await assert.rejects(()=>h.timelineGet({...base,...invalid}),/INVALID_ARGUMENT/);
+  }
+}
+
+async function checkAvailableMoves(h, owner) {
+  const tasks=[randomUUID(),randomUUID()];
+  for (const id of tasks) {
+    await h.structureCreate({user_id:owner,elements:[{id,kind:'task',title:'Проверить заявку'}],
+      moves:[{id:randomUUID(),element_id:id,kind:'action',purpose:'confirm',title:'Подтвердить',instructions:'Тест'}]});
+  }
+  const req={user_id:owner};
+  const all=(await h.movesAvailable(req)).items;
+  assert.ok(all.length>=tasks.length);
+  const page=await h.movesAvailable({...req,limit:1});
+  assert.deepEqual(page.items,all.slice(0,1));
+  assert.deepEqual(await h.movesAvailable({...req,limit:1}),page);
+  for(const id of tasks) {
+    const filtered=await h.movesAvailable({...req,element_id:id,limit:1});
+    assert.equal(filtered.items.length,1);
+    assert.equal(filtered.items[0].element_id,id);
+    assert.deepEqual(await h.movesAvailable({...req,element_id:'urn:uuid:'+id,limit:1}),filtered);
+  }
+  for (const limit of [0,101,'2',null]) {
+    await assert.rejects(()=>h.movesAvailable({...req,limit}),/INVALID_ARGUMENT/);
+  }
+}
+
 test('game-core PostgreSQL: цепочка, ресурсы, повторы, замечания, приватность и отмена',{skip:!process.env.GAME_CORE_OWNER_DATABASE_URL||!process.env.GAME_CORE_DATABASE_URL},async()=>{
  const admin=new Pool({connectionString:process.env.GAME_CORE_OWNER_DATABASE_URL});
  const app=new Pool({connectionString:process.env.GAME_CORE_DATABASE_URL});
@@ -39,7 +145,12 @@ test('game-core PostgreSQL: цепочка, ресурсы, повторы, за
   const retry=await claim(work,'work-retry');assert.notEqual(retry.id,first.id);
   await assert.rejects(()=>complete(retry,{element_id:task,stage:'final',outcome:'success'}),/FORBIDDEN/);
   await complete(retry);
+  await checkTimeline(admin,h,owner,task,work,first.id,retry.id);
+  const beforeNotes=await h.timelineGet(req({limit:1}));
   const notes=await claim(review);await complete(notes,{element_id:task,stage:'review',outcome:'changes'});
+  const continued=await h.timelineGet(req({cursor:beforeNotes.next_cursor,limit:1}));
+  assert.equal(continued.items[0].id,first.id);
+  assert.equal((await h.timelineGet(req({limit:1}))).items[0].id,notes.id);
   await assert.rejects(()=>claim(accept),/INVALID_STATE/);
   const fix=id(),reconsider=id();
   await h.moveLink(req({after_move_id:review,before_move_id:accept,moves:[make(fix,task,task,review,'operation','work'),make(reconsider,task,task,fix,'action','final')]}));
@@ -60,6 +171,7 @@ test('game-core PostgreSQL: цепочка, ресурсы, повторы, за
   assert.equal(acceptance.input.length,6);
   assert.ok(graph.moves.find(x=>x.id===final).input.includes(result.output[0]));
   const cancellation=await h.elementCreate(req({kind:'task',title:'synthetic cancel'}));
+  await checkActivation(admin,h,owner,cancellation);
   const waiting=await h.moveCreate(req(make(id(),cancellation.id,cancellation.id,null,'operation','work')));
   await h.elementActivate(req({element_id:cancellation.id,cancel:true}));
   assert.equal((await h.graphGet(req({}))).moves.find(x=>x.id===waiting.id).status,'cancelled');
@@ -122,9 +234,16 @@ test('game-core PostgreSQL: цепочка, ресурсы, повторы, за
   await assert.rejects(()=>h.moveClaim({user_id:owner+'-other',move_id:siblingConfirm,idempotency_key:id(),executor_kind:'human',input_resource_ids:[accepted]}),/NOT_FOUND/);
   await assert.rejects(()=>h.elementCreate(req({kind:'goal',title:'forged decision',initial_resources:[{title:'fake',content:'fake',metadata:{stage:'planning'}}]})),/FORBIDDEN/);
   // Снимок проверяем на отдельном синтетическом наборе, без частной истории.
-  const snapOwner=owner+'-snapshot',e=id(),r=id();const snap={elements:[{id:e,kind:'goal',parentId:null,revision:r,status:'completed',input:[],output:[]}],revisions:[{id:r,element_id:e,revision:1,title:'synthetic snapshot'}],moves:[],resources:[],attempts:[]};
+  // UUID из старого снимка проходит формат схемы без проверки номера версии.
+  const snapshotId=id();
+  const snapOwner=owner+'-snapshot',e=snapshotId.slice(0,14)+'0'+snapshotId.slice(15),r=id();
+  const snap={elements:[{id:e,kind:'goal',parentId:null,revision:r,status:'completed',input:[],output:[]}],revisions:[{id:r,element_id:e,revision:1,title:'synthetic snapshot'}],moves:[],resources:[],attempts:[]};
   assert.equal((await importSnapshot(admin,snapOwner,snap)).imported,true);
   assert.equal((await importSnapshot(admin,snapOwner,snap)).imported,false);
+  for (const element_id of [e,'URN:UUID:'+e.toUpperCase()]) {
+   assert.equal((await h.elementGet({user_id:snapOwner,element_id})).id,e);
+   await assert.rejects(()=>h.elementGet(req({element_id})),/NOT_FOUND/);
+  }
   await assert.rejects(()=>importSnapshot(admin,owner+'-foreign',snap),/SNAPSHOT_CONFLICT/);
   const dev=createGameHandlers(app,undefined,true);
   const manual=id(),next=id();await h.moveCreate(req(make(manual,editable.id,editable.id,null,'operation','work')));await h.moveCreate(req(make(next,editable.id,editable.id,manual,'operation','work')));
@@ -138,6 +257,7 @@ test('game-core PostgreSQL: цепочка, ресурсы, повторы, за
   assert.deepEqual(await counts(),initialCounts);
   await dev.devStatus(req({kind:'element',id:editable.id,status:'active',request_id:id()}));await dev.devStatus(req({kind:'move',id:manual,status:'succeeded',request_id:id()}));await assert.rejects(()=>h.moveClaim(req({move_id:next,idempotency_key:id(),executor_kind:'agent',input_resource_ids:[]})),/INVALID_STATE/);
   await assert.rejects(()=>dev.devStatus(req({kind:'move',id:manual,status:'failed',request_id:id()})),/INVALID_ARGUMENT/);
+  await checkAvailableMoves(h,owner);
   console.log('game-core integrity, cross-owner chains, retry, rework, acceptance, cancellation, replay and isolation passed');
  }finally{
   const c=await admin.connect();try{await c.query('BEGIN');await c.query('SET CONSTRAINTS ALL DEFERRED');for(const o of [owner,owner+'-snapshot']){for(const table of ['outbox','element_resources','attempt_resources','resources','move_attempts','moves','element_revisions','elements'])await c.query(`DELETE FROM game_core.${table} WHERE owner_id=$1`,[o]);}await c.query('COMMIT');}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();await app.end();await admin.end();}

@@ -2,7 +2,7 @@
 // ABOUTME: Сторона модели возвращает только предложение. Сервис проверяет и применяет операции.
 import {randomUUID} from 'node:crypto';
 import {APPLY_INTRO, applicationClarification, applicationQuestion, charges, COPIED_EXAMPLE, decision, DISABLED, GREETING, hasApplicationAnswer, nextQuestion, nextSlot, QUESTIONNAIRE_VERSION,
- QUESTIONS, quotaNotice, referralCode, REJECT_AUDIO, REJECT_FILE, withoutRepeatedGreeting} from './domain.mjs';
+ AUDIO_SECONDS, AUDIO_TOO_LONG, QUESTIONS, quotaNotice, referralCode, REJECT_AUDIO, REJECT_FILE, UNREADABLE_AUDIO, withoutRepeatedGreeting} from './domain.mjs';
 import {capture, copiedApplicationExample, saveDraft, submitApplication, usage, withVisitor} from './storage.mjs';
 import {speechParts} from './speech.mjs';
 
@@ -61,8 +61,9 @@ export function createWelcome(ports) {
    }
    case 'question': {
     if(!parsed.valid) return answer(applicationClarification(question,parsed.text,input),voice);
-    const draft=question==='occupation'?{version:QUESTIONNAIRE_VERSION,token:visitor.questionnaire.token}:visitor.questionnaire;
-    await saveDraft(db,visitor,{...draft,[question]:input.trim()});
+    const draft=question==='occupation'?{version:QUESTIONNAIRE_VERSION}:visitor.questionnaire;
+    // AIDEV-NOTE: После уточнения старая кнопка не может подтверждать изменённые ответы.
+    await saveDraft(db,visitor,{...draft,[question]:input.trim(),token:randomUUID()});
     const field=nextQuestion(visitor.questionnaire);
     if(field) return answer(applicationQuestion(field),voice);
     return confirmation(visitor);
@@ -196,7 +197,7 @@ export function createWelcome(ports) {
    const settings=(await pool.query('SELECT * FROM welcome.settings WHERE singleton')).rows[0];
    if(!settings.enabled && event.kind!=='pending') return answer(DISABLED,false);
    if(event.kind==='file') return answer(REJECT_FILE,false);
-   if(event.kind==='audio' && (!Number.isFinite(event.duration)||event.duration<=0||event.duration>600)) return answer(REJECT_AUDIO,false);
+   if(event.kind==='audio' && (!Number.isFinite(event.duration)||event.duration<=0||event.duration>AUDIO_SECONDS)) return answer(REJECT_AUDIO,false);
    const existing=await auth.resolve(event.telegramId);
    if(['guest','user'].includes(existing?.role)&&existing.status==='provisioning'){
     const application=await pool.query(`SELECT 1 FROM welcome.applications WHERE user_id=$1 AND status='approving'`,[existing.id]);
@@ -210,7 +211,8 @@ export function createWelcome(ports) {
    return withVisitor(pool,identity,{id:event.telegramId,name:event.name,username:event.username??null,avatarFileId:event.avatarFileId??null},referralCode(event.text),async (db,visitor)=>{
     const remembered=(await db.query('SELECT input_text FROM welcome.turns WHERE bot_id=$1 AND update_id=$2',[event.botId,event.updateId])).rows[0];
     const input=remembered?.input_text??(event.kind==='audio'?await transcribe(event,identity):event.action==='submit'?'Подтверждаю отправку заявки':event.text);
-    if(input===null&&event.kind==='audio') return answer(REJECT_AUDIO,false);
+    if(input===AUDIO_TOO_LONG)return answer(REJECT_AUDIO,false);
+    if(input===null&&event.kind==='audio')return answer(UNREADABLE_AUDIO,false);
     if(typeof input!=='string'||!input.trim()) return answer('Не удалось получить текст сообщения. Попробуйте написать его.',false);
     return runTurn(db,visitor,event,settings,input);
    });

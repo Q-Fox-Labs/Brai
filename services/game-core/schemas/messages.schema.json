@@ -345,21 +345,52 @@
         "cancel": {
           "type": "boolean"
         },
+        "revision_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "feedback": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "content", "source"],
+          "properties": {
+            "id": {"type": "string", "format": "uuid"},
+            "content": {"type": "string", "minLength": 1, "maxLength": 16000, "pattern": "\\S"},
+            "source": {"type": "object"}
+          }
+        },
         "user_id": {
           "type": "string",
           "minLength": 1,
           "maxLength": 255
         }
       },
+      "if": {"required": ["feedback"]},
+      "then": {
+        "required": ["cancel", "revision_id"],
+        "properties": {"cancel": {"const": true}}
+      },
       "required": [
         "element_id",
         "user_id"
       ]
     },
+    "game_core_element_get": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "user_id": {"type": "string", "minLength": 1, "maxLength": 255},
+        "element_id": {"type": "string", "format": "uuid"}
+      },
+      "required": ["user_id", "element_id"]
+    },
     "game_core_graph_get": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "response_encoding": {
+          "const": "gzip-base64"
+        },
         "root_id": {
           "type": "string",
           "format": "uuid"

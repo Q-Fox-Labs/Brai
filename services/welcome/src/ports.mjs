@@ -15,7 +15,11 @@ export async function messaging(config) {
  // Не ставим новые команды в буфер на время недоступности брокера.
  void (async()=>{
   for await(const event of nc.status()){
-   if(event.type===Events.Disconnect)online=false;
+   if(event.type===Events.Disconnect){
+    online=false;
+    // AIDEV-NOTE: При остановке некому подтвердить отписку, если брокер исчез во время drain.
+    if(nc.isDraining())await nc.close();
+   }
    if(event.type===Events.Reconnect)online=true;
   }
  })();
@@ -41,7 +45,10 @@ export async function messaging(config) {
     msg.respond(Buffer.from(JSON.stringify(result)));
    }});
   },
-  close:()=>online&&!nc.isClosed()?nc.drain():nc.close()
+  async close(){
+   if(online&&!nc.isClosed())await Promise.race([nc.drain(),nc.closed()]);
+   if(!nc.isClosed())await nc.close();
+  }
  };
 }
 

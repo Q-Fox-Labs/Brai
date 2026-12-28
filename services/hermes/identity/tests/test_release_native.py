@@ -45,8 +45,10 @@ class NativeReleaseTest(unittest.IsolatedAsyncioTestCase):
             'cron.scheduler': module('cron.scheduler', get_running_job_ids=frozenset),
             'tools': module('tools'),
             'agent.subagents.background': module('agent.subagents.background', active_count=lambda: 0),
+            'terminal_backends.process_registry': module('terminal_backends.process_registry', process_registry=self.registry),
             'tools.process_registry': module('tools.process_registry', process_registry=self.registry),
         }
+        packages['agent.subagents.background'].restore_undelivered_completions = lambda queue: None
         self.modules = patch.dict('sys.modules', packages)
         self.modules.start()
         self.addCleanup(self.modules.stop)
@@ -75,7 +77,7 @@ class NativeReleaseTest(unittest.IsolatedAsyncioTestCase):
         unit = ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[]))
         import logging
         logger = SimpleNamespace(info=lambda *args: None, warning=lambda *args: None)
-        scope = {'os': os, 'logging': logging, 'logger': logger,
+        scope = {'asyncio': asyncio, 'os': os, 'logging': logging, 'logger': logger,
                  '_log_suppressed': lambda *args, **kwargs: nullcontext()}
         exec(compile(unit, str(path), 'exec'), scope)
         operation = str(uuid.uuid4())
@@ -96,6 +98,8 @@ class NativeReleaseTest(unittest.IsolatedAsyncioTestCase):
         self.runner._subscribe_plugin_rewire = lambda manager: None
         self.runner._rewire_plugin_handlers = lambda: None
         self.runner.hooks = SimpleNamespace(discover_and_load=lambda: None)
+        self.runner._start_relay_provision_retry = lambda: None
+        self.runner._recover_process_checkpoints = lambda registry: 0
         self.runner._recover_secondary_process_checkpoints = lambda registry: 0
         recovery_started, recovery_finish = asyncio.Event(), asyncio.Event()
         durable_queue = ['preserved']
@@ -125,7 +129,14 @@ class NativeReleaseTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await self.release.resume(str(uuid.uuid4()))
             first_wait = asyncio.create_task(self.release.resume(operation))
-            await recovery_started.wait()
+            started = asyncio.create_task(recovery_started.wait())
+            await asyncio.wait({task, started, first_wait}, return_when=asyncio.FIRST_COMPLETED)
+            if not started.done():
+                started.cancel()
+                await asyncio.gather(started, return_exceptions=True)
+                await (task if task.done() else first_wait)
+                self.fail('Восстановление завершилось до входа в обработчик')
+            await started
             self.assertEqual((await self.release.status(operation))['reason'], 'native_recovery')
             self.assertFalse(self.retirement.acquire())
             self.assertFalse(self.release.open.is_set())
@@ -321,14 +332,24 @@ subprocess.check_call([sys.executable, '-B', '-c', 'import os; assert all(k not 
 
     async def test_actual_disabled_guest_cron_is_a_supported_empty_source(self):
         import threading
-        spec = importlib.util.spec_from_file_location('_test_release_disabled_cron', _FIXTURE / 'gateway/run.py')
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        module.os, module.threading = os, threading
+        import ast
+        path = _FIXTURE / 'gateway/run_bootstrap.py'
+        if not path.is_file():
+            path = _FIXTURE / 'gateway/run.py'
+        name = '_start_gateway_start_cron_and_housekeeping'
+        function, = (node for node in ast.parse(path.read_text()).body
+                     if isinstance(node, ast.FunctionDef) and node.name == name)
+        unit = ast.Module(body=[function], type_ignores=[])
+        scope = {'os': os, 'threading': threading}
+        exec(compile(unit, str(path), 'exec'), scope)
         policy = ModuleType('identity.native_policy')
         policy.guest_mode = lambda: True
-        with patch.dict(os.environ, {'BRAI_IDENTITY_MODE': 'worker'}), patch.dict('sys.modules', {'identity.native_policy': policy}):
-            stop, provider, cron_thread, housekeeping_thread = module._start_gateway_start_cron_and_housekeeping(self.runner)
+        gateway = SimpleNamespace(Platform=None, _cron_tick_profile_homes=None, _start_gateway_housekeeping=None,
+                                  asyncio=asyncio, logger=None, os=os, threading=threading)
+        modules = {'identity.native_policy': policy, 'gateway.run': gateway}
+        self.runner._brai_release_cron_supported = False
+        with patch.dict(os.environ, {'BRAI_IDENTITY_MODE': 'worker'}), patch.dict(sys.modules, modules):
+            stop, provider, cron_thread, housekeeping_thread = scope[name](self.runner)
         try:
             self.assertTrue(self.runner._brai_release_cron_supported)
             self.assertEqual(type(provider).__name__, '_DisabledCron')
@@ -360,8 +381,13 @@ subprocess.check_call([sys.executable, '-B', '-c', 'import os; assert all(k not 
             spec.loader.exec_module(module)
         state = module.SessionState()
         holder = SimpleNamespace(_sessions={'session': state})
-        for field in ('_running_agents', '_queued_events'):
-            setattr(self.runner, field, module.SessionFieldView(holder, module.LEGACY_FIELD_SPECS[field]))
+        fields = module.LEGACY_FIELD_SPECS
+        self.runner._running_agents = module.SessionFieldView(holder, fields['_running_agents'])
+        if '_queued_events' in fields:
+            self.runner._queued_events = module.SessionFieldView(holder, fields['_queued_events'])
+        else:
+            del self.runner._queued_events
+            self.runner._sessions_map = lambda: holder._sessions
         self.assertNotIsInstance(self.runner._running_agents, dict)
         self.assertEqual((await self.release.begin('op'))['state'], 'ready')
         state.turn.agent = object()
@@ -429,6 +455,100 @@ subprocess.check_call([sys.executable, '-B', '-c', 'import os; assert all(k not 
             self.assertEqual((await self.release.status('op'))['state'], 'ready')
         finally:
             await self.release.resume('op')
+
+    def local_delivery(self):
+        """Один внутренний получатель прежних бесед без сети и обработчика сообщений."""
+        from collections import deque
+        class Authority:
+            pass
+        class LocalSessionAdapter:
+            pass
+        owner = Authority()
+        owner.runner, owner.sessions = self.runner, {}
+        owner.retired = owner.retiring = owner._stopping = False
+        owner.executing, owner.detached_resume_slots, owner.detached_hold_slots = {}, {}, {}
+        owner._detached_hold_checks, owner.pending_results, owner.pending_deliveries = {}, {}, {}
+        owner.pending_closes, owner.orphan_closes, owner.queued_closes = {}, {}, deque()
+        owner.close_worker, owner._pending_retry_tasks = None, set()
+        local = LocalSessionAdapter()
+        local.authority, local.platform, local.gateway_runner = owner, 'local', self.runner
+        local._running, local._message_handler = False, None
+        local._pending_messages, local._active_sessions, local._pending_text_batches = {}, {}, {}
+        local._text_debounce, local._session_tasks, local._pending_text_batch_tasks = {}, {}, {}
+        local._post_delivery_callbacks, local._background_tasks, local._detached_fatal_tasks = {}, set(), set()
+        local.sources = {'closed': object()}
+        self.runner.adapters['local'] = local
+        self.runner._active_work_count = lambda: 0
+        readers = SimpleNamespace(uncounted_runtime_work=lambda runner: 0,
+                                  owner_threads=lambda authority: [], physical_workers=lambda authority: (job for job in ()))
+        self.enterContext(patch.dict('sys.modules', {
+            'gateway': ModuleType('gateway'),
+            'gateway.config': SimpleNamespace(Platform=SimpleNamespace(LOCAL=local.platform, TELEGRAM='telegram')),
+            'gateway.session_authorities': SimpleNamespace(all_authorities=lambda runner: [owner]),
+            'gateway.session_authority': SimpleNamespace(SessionAuthority=Authority, LiveSession=SimpleNamespace),
+            'gateway.session_local': SimpleNamespace(LocalSessionAdapter=LocalSessionAdapter),
+            'gateway.session_runtime_workers': readers,
+        }))
+        return local, readers
+
+    async def test_retained_local_delivery_waits_for_work_and_preserves_sources(self):
+        local, readers = self.local_delivery()
+        retained = local.sources['closed']
+        task = asyncio.get_running_loop().create_future()
+        local._session_tasks['cron'] = task
+        self.assertEqual((await self.release.begin('op'))['state'], 'draining')
+        task.set_result(None)
+        for target, field, value in (
+                (local, '_pending_messages', {'old': object()}), (local, '_background_tasks', {asyncio.Future()}),
+                (local.authority, 'detached_resume_slots', {'old': object()}),
+                (local.authority, 'pending_deliveries', {'old': object()}),
+                (local.authority, 'orphan_closes', {'old': object()}),
+                (local.authority, 'queued_closes', type(local.authority.queued_closes)(['old'])),
+                (readers, 'uncounted_runtime_work', lambda runner: 1),
+                (readers, 'owner_threads', lambda owner: [object()]),
+                (readers, 'physical_workers', lambda owner: (job for job in [object()])),
+                (self.runner, '_active_work_count', lambda: 1)):
+            with self.subTest(field=field), patch.object(target, field, value):
+                self.assertEqual((await self.release.status('op'))['state'], 'draining')
+        self.assertEqual((await self.release.status('op'))['state'], 'ready')
+        self.assertFalse(self.retirement.acquire())
+        self.assertEqual((await self.release.resume('op'))['state'], 'resumed')
+        self.assertIs(self.runner.adapters['local'], local)
+        self.assertIs(local.sources['closed'], retained)
+        local.sources.clear()
+        self.assertEqual((await self.release.begin('next'))['state'], 'ready')
+        await self.release.resume('next')
+
+    async def test_foreign_listener_or_unprovable_local_work_never_admits_a_release(self):
+        local, readers = self.local_delivery()
+        for target, field, value in (
+                (local, '_running', True), (local, '_message_handler', object()), (local, 'authority', object()),
+                (local, 'gateway_runner', object()), (local.authority, 'retiring', True),
+                (local, '_session_tasks', None), (local, '_pending_messages', None),
+                (local, '_background_tasks', []), (readers, 'uncounted_runtime_work', lambda runner: False),
+                (local.authority, 'queued_closes', None),
+                (local.authority, 'sessions', {'bad': SimpleNamespace(
+                    task=None, settling={}, shown={}, pending_retry_scheduled=None)}),
+                (local, '_session_tasks', {'job': SimpleNamespace(done=lambda: 'unknown')}),
+                (readers, 'owner_threads', lambda owner: None),
+                (readers, 'physical_workers', lambda owner: ''),
+                (self.runner, '_active_work_count', lambda: -1),
+                (self.runner, 'adapters', {'other': self.adapter}),
+                (self.runner, 'adapters', {'telegram': self.adapter, 'other': local}),
+                (self.runner, 'adapters', {'telegram': self.adapter, 'local': object()}),
+                (self.runner, 'adapters', {'telegram': object(), 'local': local}),
+                (self.runner, 'adapters', {'telegram': self.adapter, 'local': local, 'api': object()})):
+            with self.subTest(field=field), patch.object(target, field, value):
+                release = NativeRelease(self.worker)
+                self.assertEqual((await release.begin('op'))['state'], 'blocked')
+                self.assertIsNone(release.fence)
+                await release.resume('op')
+                profile = str(uuid.uuid4())
+                with patch.dict(os.environ, {'BRAI_IDENTITY_PROFILE_ID': profile}):
+                    result = await release.try_hold(str(uuid.uuid4()), str(uuid.uuid4()), profile, 'a' * 64,
+                        os.getpid(), Path('/proc/self/stat').read_text().rsplit(')', 1)[1].split()[19])
+                self.assertEqual(result['state'], 'blocked')
+                self.assertIsNone(release.fence)
 
     async def test_unknown_native_values_block_both_operations(self):
         profile = str(uuid.uuid4())
