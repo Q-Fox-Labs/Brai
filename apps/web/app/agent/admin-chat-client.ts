@@ -83,13 +83,18 @@ export async function readAdminOwners<T>(owners: T[], signal: AbortSignal, read:
   }));
 }
 
-/** Собирает одну отсортированную выдачу. Сбой профиля сохраняет его прежние чаты. */
-export async function loadAdminChats(previous: AdminChat[], signal: AbortSignal, count = ADMIN_CHAT_PAGE_SIZE): Promise<AdminChatList> {
+/** При первом открытии показывает готовые страницы. Обновление заменяет список целиком. */
+export async function loadAdminChats(previous: AdminChat[], signal: AbortSignal, count = ADMIN_CHAT_PAGE_SIZE,
+  onPreview?: (chats: AdminChat[]) => void): Promise<AdminChatList> {
   const { users } = await chatQuery<{ users: ChatOwner[] }>("users-list", {}, signal);
   const owners = users.filter(user => user.profileId);
   // AIDEV-NOTE: Hermes Control связывает курсор с limit и принимает до 100 строк.
   const limit = String(Math.min(count, 100));
   const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+  const recent = (a: AdminChat, b: AdminChat) =>
+    compare(b.updatedAt, a.updatedAt) || compare(a.owner.id, b.owner.id) || compare(a.id, b.id);
+  let preview: AdminChat[] = [];
+  let denied = false;
   const results = new Map<string, { chats: AdminChat[]; more: boolean; unavailable?: boolean }>();
   await readAdminOwners(owners, signal, async owner => {
     const items = new Map<string, AdminChat>();
@@ -101,17 +106,25 @@ export async function loadAdminChats(previous: AdminChat[], signal: AbortSignal,
           userId: owner.id, source: "telegram", limit, ...(cursor ? { cursor } : {}),
         }, signal);
         unavailable ||= page.metadataUnavailable === true;
+        const added: AdminChat[] = [];
         for (const item of page.items) {
           if (items.has(item.id)) continue;
           const profile = page.profiles?.find(profile => profile.telegramId === item.participant?.telegramId);
-          items.set(item.id, { ...item, owner, participant: profile ? { ...item.participant, ...profile, name: profile.name || item.participant?.name || "" } : item.participant });
+          const chat = { ...item, owner, participant: profile ? { ...item.participant, ...profile, name: profile.name || item.participant?.name || "" } : item.participant };
+          items.set(item.id, chat);
+          added.push(chat);
         }
         cursor = page.nextCursor;
         if (cursor && visited.has(cursor)) throw new AdminChatError(503);
         if (cursor) visited.add(cursor);
+        if (onPreview && !previous.length && added.length && !denied && !signal.aborted) {
+          preview = preview.concat(added).sort(recent).slice(0, count);
+          onPreview(preview);
+        }
       } while (cursor && items.size < count);
     } catch (error) {
-      if (signal.aborted || error instanceof AdminChatError && [401, 403].includes(error.status)) throw error;
+      if (error instanceof AdminChatError && [401, 403].includes(error.status)) denied = true;
+      if (signal.aborted || denied) throw error;
       unavailable = true;
       cursor = null;
     }
@@ -125,8 +138,7 @@ export async function loadAdminChats(previous: AdminChat[], signal: AbortSignal,
     }
     results.set(owner.id, { chats: [...items.values()], more: !!cursor, unavailable });
   });
-  const chats = [...results.values()].flatMap(result => result.chats)
-    .sort((a, b) => compare(b.updatedAt, a.updatedAt) || compare(a.owner.id, b.owner.id) || compare(a.id, b.id));
+  const chats = [...results.values()].flatMap(result => result.chats).sort(recent);
   return {
     chats: chats.slice(0, count),
     unavailable: owners.filter(owner => results.get(owner.id)?.unavailable),

@@ -166,7 +166,13 @@ export default function AdminChats({ userId, active, onUnauthorized, source, emb
     };
     const refresh = async () => {
       try {
-        accept(await (source?.list(chatsRef.current, controller.signal) ?? loadAdminChats(chatsRef.current, controller.signal, listSize)));
+        accept(await (source?.list(chatsRef.current, controller.signal) ?? loadAdminChats(chatsRef.current, controller.signal, listSize, rows => {
+          if (controller.signal.aborted || deniedRef.current) return;
+          // Открывать чат автоматически можно только после общей сортировки всех профилей.
+          setChats(rows);
+          setListReady(true);
+          setListError("");
+        })));
       } catch (error) {
         if (!controller.signal.aborted) {
           if (reject(error)) controller.abort();
