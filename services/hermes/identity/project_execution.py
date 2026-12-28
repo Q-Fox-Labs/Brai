@@ -121,9 +121,9 @@ def _protected_directory(directory):
             raise PermissionError('Unprotected project runtime')
 
 
-def citation_mount():
+def citation_mount(command):
     """Подключить только пакет проверенных скриптов того же выпуска, что и брокер."""
-    software = Path(__file__).resolve(strict=True).parents[4]
+    software = command.parents[4]
     source = software / 'skills' / CITATION_SCRIPTS
     _protected_directory(source)
     expected = {'sources.py', '_hermes_home.py', 'citation_ledger.py',
@@ -146,7 +146,7 @@ def verify_slice(name):
         raise PermissionError('Shared project CPU and memory policy unavailable')
 
 
-def unit_properties(profile, settings):
+def unit_properties(profile, settings, *, citations=False):
     account, key = scope(profile)
     owner = pwd.getpwnam(account)
     slice_name = SLICE + '-' + key + '.slice'
@@ -172,6 +172,7 @@ def unit_properties(profile, settings):
         'RootDirectory=' + str(SANDBOX), 'WorkingDirectory=/projects',
         'BindReadOnlyPaths=/usr/bin /usr/lib /usr/lib64 /usr/share /usr/include /usr/libexec/gcc ' + str(command) + ':/project_command.py',
         *(['BindReadOnlyPaths=' + settings['nodeRoot'] + ':/opt/project-node'] if 'nodeRoot' in settings else []),
+        *([citation_mount(command)] if citations else []),
         'BindPaths=' + str(directory) + ':/projects', 'ReadWritePaths=/projects',
         'MountAPIVFS=yes', 'ProtectSystem=strict', 'PrivateNetwork=yes', 'PrivateDevices=yes',
         'PrivateUsers=yes', 'PrivateIPC=yes', 'ProtectProc=invisible', 'ProcSubset=pid', 'ProtectControlGroups=yes',
@@ -261,9 +262,8 @@ async def request(broker, uid, profile, params):
     elif 'requestId' in params:
         raise ValueError('Unexpected project request ID')
     _, owner = scope(profile)
-    prop = await asyncio.to_thread(unit_properties, {**profile, 'uid': uid}, settings)
-    if run and str(CITATION_PROGRAM) in request_data['argv']:
-        prop = [*prop, await asyncio.to_thread(citation_mount)]
+    citations = run and str(CITATION_PROGRAM) in request_data['argv']
+    prop = await asyncio.to_thread(unit_properties, {**profile, 'uid': uid}, settings, citations=citations)
     unit = SLICE + '-run-' + owner + '-' + uuid.uuid4().hex + '.service'
     argv = ['/usr/bin/systemd-run', '--quiet', '--collect', '--wait', '--pipe', '--service-type=exec',
             '--unit=' + unit, *('--property=' + item for item in prop), '--',
