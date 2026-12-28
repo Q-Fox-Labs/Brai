@@ -336,13 +336,17 @@ export async function execute(root, action, ids=[], {base,includeDependencies=tr
 }
 export async function main(args=process.argv.slice(2)) {
   const action=args.shift()??'validate';
-  let base="refs/remotes/origin/dev",root=defaultRoot,includeDependencies=true; const ids=[];
+  let base=process.env.BRAI_COMPONENT_BASE_REF || 'refs/remotes/origin/'+(process.env.GITHUB_BASE_REF || 'dev');
+  let root=defaultRoot,includeDependencies=true; const ids=[];
   for (let i=0;i<args.length;i++) {
     if (args[i]==='--base') {base=args[++i];if(!base)throw Error('BASE_REF_REQUIRED');}
     else if(args[i]==='--root') {root=resolve(args[++i]);}
     else if(args[i]==='--only') {includeDependencies=false;}
     else ids.push(args[i]);
   }
+  if(base.startsWith('-'))throw Error('INVALID_BASE_REF');
+  // Вложенная упаковка из проверки компонента должна сверять тот же состав.
+  if(isCommandLine)process.env.BRAI_COMPONENT_BASE_REF=base;
   console.log(JSON.stringify(await execute(root,action,ids,{base,includeDependencies}),null,2));
 }
 if (isCommandLine) main().catch(error=>{console.error(error.message);process.exitCode=1;});
