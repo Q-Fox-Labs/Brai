@@ -140,7 +140,24 @@ services:
     command:
       - node
       - -e
-      - "const f=require('node:fs/promises'); const root='/var/lib/brai-artifacts'; (async()=>{await f.mkdir(root,{recursive:true}); const files=root+'/files'; await f.mkdir(files,{recursive:true}); await f.mkdir(root+'/tmp',{recursive:true}); await f.writeFile(files+'/11111111-1111-4111-8111-111111111111',Buffer.from('artifact fixture bytes\n')); await f.chown(root,1000,1000); await f.chmod(root,0o750); await f.chown(files,1000,1000); await f.chmod(files,0o750); await f.chown(root+'/tmp',1000,1000); await f.chmod(root+'/tmp',0o700); await f.chown(files+'/11111111-1111-4111-8111-111111111111',1000,1000); await f.chmod(files+'/11111111-1111-4111-8111-111111111111',0o640); })().catch(()=>process.exit(1));"
+      - |
+        const fs = require('node:fs/promises');
+        const root = '/var/lib/brai-artifacts';
+        const files = root + '/files';
+        const tmp = root + '/tmp';
+        const fixture = files + '/11111111-1111-4111-8111-111111111111';
+        (async () => {
+          await fs.mkdir(files, {recursive: true});
+          await fs.mkdir(tmp, {recursive: true});
+          await fs.writeFile(fixture, 'artifact fixture bytes\n');
+          for (const [path, mode] of [[root, 0o750], [files, 0o750], [tmp, 0o700], [fixture, 0o640]]) {
+            await fs.chown(path, 1000, 1000);
+            await fs.chmod(path, mode);
+          }
+        })().catch(error => {
+          console.error(error);
+          process.exitCode = 1;
+        });
     volumes:
       - type: volume
         source: artifacts_data
