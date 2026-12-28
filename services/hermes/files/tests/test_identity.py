@@ -501,21 +501,19 @@ class FileIdentityTest(unittest.IsolatedAsyncioTestCase):
             Path=Path, uuid=uuid, datetime=datetime, base64=base64)
         video = functions('agent/video_gen_provider.py', ['save_bytes_video', 'success_response'],
             provider_media=media, _GENERATED_VIDEO_KIND='generated/videos')
-        tts = functions('tools/tts_tool.py', ['_get_default_output_dir', '_resolve_output_base', '_media_tag', '_text_to_speech_single'],
+        tts = functions('tools/tts_tool.py', ['_default_output_dir', '_resolve_output_base', '_media_tag', '_text_to_speech_single'],
             Path=Path, datetime=datetime, os=os, json=json, logger=SimpleNamespace(info=lambda *a: None),
             _get_command_tts_output_format=lambda config: config['output_format'],
             _repair_ogg_container=lambda path: path,
             _finalize_voice_delivery=lambda path, *a: (path, True),
             _generate_command_tts=lambda text, path, *a: (Path(path).write_bytes(b'OggS-native-command'), path)[1])
-        tts._default_output_dir = tts._get_default_output_dir
+        tts.get_hermes_dir = constants.get_hermes_dir
         vision = functions('tools/vision_tools.py', ['_build_native_vision_tool_result'])
         vision._EMBED_MAX_DIMENSION = 1024
         vision._resize_image_for_vision = lambda *a, **k: 'data:image/png;base64,AA=='
-        browser_vision = functions('tools/browser_tool_vision.py', ['_native_vision_result'])
-        browser = functions('tools/browser_tool.py', ['_capture_vision_screenshot'], Path=Path,
-            _session=SimpleNamespace(sandbox_screenshot_path=lambda path: None,
-                _run_browser_command=lambda task, command, args, **kwargs: (Path(args[-1]).write_bytes(b'png-native-capture'),
-                    {'success': True, 'data': {'path': args[-1]}})[1]))
+        vision._should_use_native_vision_fast_path = lambda: True
+        browser_vision = functions('tools/browser_use_cli.py', ['_native_screenshot_result'], Path=Path, json=json)
+        browser = functions('tools/browser_use_shot.py', ['_write_shot'])
         computer = functions('tools/computer_use/tool.py', ['_secure_dir_policy', '_write_private_bytes',
             '_cache_file', '_write_cache_file', '_persist_capture_image'],
             contextlib=contextlib, uuid=uuid, base64=base64, _MAX_CAPTURE_FILES=20,
@@ -531,9 +529,9 @@ class FileIdentityTest(unittest.IsolatedAsyncioTestCase):
                 command_provider_config={'output_format': 'ogg'}, want_opus=True, instructions=None)
             shot = constants.get_hermes_dir('cache/screenshots', 'browser_screenshots') / 'native-capture.png'
             shot.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            result, actual, error = browser._capture_vision_screenshot('task', False, shot, False)
-            self.assertIsNone(error)
-            screenshot = browser_vision._native_vision_result(actual, 'page', False, result, None)
+            browser._write_shot(b'png-native-capture', str(shot), 'png')
+            screenshot = browser_vision._native_screenshot_result({'success': True}, str(shot))
+            self.assertEqual(screenshot['meta']['screenshot_path'], str(shot))
             computer_shot = computer._persist_capture_image(SimpleNamespace(png_b64=base64.b64encode(b'png-native-computer').decode()))
             self.assertIsNotNone(computer_shot)
         await self.check_generator_outputs([
