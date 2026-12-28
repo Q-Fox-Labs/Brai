@@ -11,7 +11,7 @@ export async function withVisitor(pool, identity, profile, ref, run) {
   await db.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", ['welcome:'+identity.id]);
   const code = randomBytes(18).toString('base64url');
   const result = await db.query(`INSERT INTO welcome.visitors(user_id,profile_id,telegram_id,name,username,referral_code,inviter_id,avatar_file_id)
-   VALUES($1,$2,$3,$4,$5,$6,(SELECT user_id FROM welcome.visitors WHERE referral_code=$7),$8)
+   VALUES($1,$2,$3,$4,$5,$6,(SELECT user_id FROM welcome.visitors WHERE referral_code=$7 AND user_id<>$1),$8)
    ON CONFLICT(user_id) DO UPDATE SET name=EXCLUDED.name,username=EXCLUDED.username,
     avatar_file_id=COALESCE(EXCLUDED.avatar_file_id,welcome.visitors.avatar_file_id)
    WHERE welcome.visitors.profile_id=EXCLUDED.profile_id AND welcome.visitors.telegram_id=EXCLUDED.telegram_id

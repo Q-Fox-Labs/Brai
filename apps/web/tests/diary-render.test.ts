@@ -29,6 +29,16 @@ test("historical event date is distinct from upload date and both transcript ver
   assert.match(html, /Основание даты/);
   assert.match(html, /account=owner-a/);
 });
+test("a confirmed original can be played while waiting for the worker", () => {
+  const waiting = {...base, state: "awaiting_upload" as const, correctedText: null, rawText: null};
+  const unconfirmed = render({...waiting, audioArtifactId: null});
+  assert.match(unconfirmed, /Ожидает загрузки/);
+  assert.doesNotMatch(unconfirmed, /<audio|Файл принят/);
+  const accepted = render(waiting);
+  assert.match(accepted, /Ожидает обработки/);
+  assert.match(accepted, /<audio/);
+  assert.doesNotMatch(accepted, /Ожидает загрузки|ещё загружается|выберите его снова/);
+});
 test("uncertain dates do not inherit the upload day and diary text stays escaped", () => {
   const html = render({...base, eventDate: null, dateStatus: "needs_clarification", correctedText: "<script>bad()</script>", source: "text", audioArtifactId: null});
   assert.match(html, /Дата не определена/);

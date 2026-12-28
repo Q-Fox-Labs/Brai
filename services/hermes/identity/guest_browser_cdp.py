@@ -74,10 +74,37 @@ def _public_page(call):
     return frame['loaderId']
 
 
+def _field_descendants(nodes):
+    # Chrome повторяет value в именах дочерних StaticText и InlineTextBox.
+    # Между полем и текстом бывают игнорируемые узлы. Порядок обхода CDP не важен.
+    children, fields = {}, []
+    for node in nodes:
+        key = node.get('nodeId')
+        if key is None:
+            continue
+        if 'parentId' in node:
+            children.setdefault(node['parentId'], set()).add(key)
+        children.setdefault(key, set()).update(node.get('childIds', ()))
+        role = node.get('role', {}).get('value')
+        if role in ('textbox', 'searchbox', 'spinbutton') or any(
+                prop['name'] == 'editable' for prop in node.get('properties', ())):
+            fields.append(key)
+
+    hidden = set()
+    while fields:
+        for child in children.get(fields.pop(), ()):
+            if child not in hidden:
+                hidden.add(child)
+                fields.append(child)
+    return hidden
+
+
 def _snapshot(call, full):
     rows, refs = [], {}
-    for node in call('Accessibility.getFullAXTree')['nodes']:
-        if node.get('ignored'):
+    nodes = call('Accessibility.getFullAXTree')['nodes']
+    hidden = _field_descendants(nodes)
+    for node in nodes:
+        if node.get('ignored') or node.get('nodeId') in hidden:
             continue
         role = node.get('role', {}).get('value')
         name = node.get('name', {}).get('value', '')

@@ -2,7 +2,13 @@
 
 The remaining preparation and transformation guidance applies only after the user has chosen a transcript-based task.
 
-## Setup
+## Personal Telegram profile
+
+Run the supplied `fetch_transcript.py` command below through `terminal`. In a personal
+profile the helper uses the installed read-only SDK. Skip the development setup.
+Do not activate a virtual environment, install a package or run shell probes in this profile.
+
+## Standalone development setup
 
 Use `terminal` with the Python from a PM-prepared Hermes source checkout. The
 `youtube` extra declares the helper's dependency; do not install packages into
@@ -26,7 +32,12 @@ below with the interpreter whose import check succeeded.
 
 ## Helper Script
 
-`SKILL_DIR` is the directory containing this SKILL.md file. The script accepts any standard YouTube URL format, short links (youtu.be), shorts, embeds, live links, or a raw 11-character video ID.
+Pass a single HTTPS video link on youtube.com, www.youtube.com, m.youtube.com or
+youtu.be (watch, short, embed or live link), or the exact 11-character video ID.
+Ask for the specific video if the user supplied a channel, a playlist without
+a selected video or conflicting IDs. Do not guess or truncate an ID.
+For a raw ID starting with a hyphen put all options before `--`, then pass the ID
+as the last argument (for example `--timestamps -- -9-yY_7Mp00`).
 
 ```bash
 # JSON output with metadata
@@ -65,8 +76,12 @@ After fetching the transcript, format it based on what the user asks for:
 
 ## Workflow
 
-1. **Fetch** the transcript using `terminal` and the prepared Python with `--text-only --timestamps`.
-2. **Validate**: confirm the output is non-empty and in the expected language. If empty, retry without `--language` to get any available transcript. If still empty, tell the user the video likely has transcripts disabled.
+1. **Fetch** the transcript through `terminal` with `--timestamps` and the requested language.
+   Use JSON for verification. Use `--text-only` only if you already verified the source and language.
+2. **Validate** the video ID, actual language and timestamps in the JSON result. Without
+   `--language` the helper requests English. Empty or truncated output does not prove that
+   captions are disabled. Check the available languages with `video_workflow.py info`.
+   Use the selected subtitle file via `fetch --kind subs` if the terminal cut off the text.
 3. **Chunk if needed**: if the transcript exceeds ~50K characters, split into overlapping chunks (~40K with 2K overlap) and summarize each chunk before merging.
 4. **Transform** into the requested output format. If the user did not specify a format, default to a summary.
 5. **Verify**: re-read the transformed output to check for coherence, correct timestamps, and completeness before presenting.
@@ -75,5 +90,7 @@ After fetching the transcript, format it based on what the user asks for:
 
 - **Transcript disabled**: tell the user; suggest they check if subtitles are available on the video page.
 - **Private/unavailable video**: relay the error and ask the user to verify the URL.
-- **No matching language**: retry without `--language` to fetch any available transcript, then note the actual language to the user.
-- **Dependency missing**: repeat PM preparation and reactivation above, then verify the helper uses that Python. Do not repair the selected generation with pip.
+- **No matching language**: check the available languages. Follow the user's fallback order or ask which alternative to use. State which language you actually used.
+- **Dependency missing**: in a personal profile, report that the installed helper is unavailable.
+  In a standalone development checkout repeat PM preparation and reactivation above, then
+  verify that the helper uses that Python. Do not repair the selected generation with pip.

@@ -12,6 +12,7 @@ import { loadCoordinatorConfig } from '../../dist/coordinator/config.js';
 import { methodMap, validateDto } from '../../contracts/index.mjs';
 import { subjects as artifactSubjects, validateRequest as artifactRequest, validateResponse as artifactResponse } from '../../../artifacts/contracts/index.mjs';
 import { subjects as localAiSubjects, validateRequest as localAiRequest, validateResponse as localAiResponse } from '../../../local-ai/contracts/index.mjs';
+import gigaam from '../../../local-ai/profiles/gigaam_pytorch.json' with { type: 'json' };
 import historyCommon from '../../../history/schemas/common.schema.json' with { type: 'json' };
 import historyMessages from '../../../history/schemas/messages.schema.json' with { type: 'json' };
 import Ajv from 'ajv';
@@ -251,11 +252,12 @@ test('guarded real local route: short and long Russian speech, volatile results 
 
   const localAiClient = await open(config.localAi);
   const modelsReply = await natsRequest(localAiClient, localAiSubjects.modelsList, {
-    filter: { modelId: 'gigaam-v3-e2e-ctc', operation: 'transcribe', inputKind: 'audio_artifact', outputKind: 'transcription' },
+    filter: { modelId: gigaam.modelId, operation: 'transcribe', inputKind: 'audio_artifact', outputKind: 'transcription' },
     page: { limit: 100 },
   });
   assert.ok(!modelsReply.headers?.get('Nats-Service-Error') && localAiResponse(localAiSubjects.modelsList, modelsReply.value));
-  const available = modelsReply.value.items.filter(item => item.modelId === 'gigaam-v3-e2e-ctc' && item.profileId === 'gigaam_pytorch' && item.supported &&
+  const available = modelsReply.value.items.filter(item => item.modelId === gigaam.modelId && item.profileId === gigaam.profileId &&
+    item.revision === gigaam.source.revision && item.supported &&
     item.installationState === 'installed' && [null, 'unloaded', 'error', 'ready'].includes(item.runtimeState)).map(item => ({
       selector: { modelId: item.modelId, revision: item.revision, profileId: item.profileId }, ready: item.runtimeState === 'ready' }));
   assert.equal(available.length, 1, 'one actual installed GigaAM model with no transitioning runtime required');
@@ -357,8 +359,8 @@ test('guarded real local route: short and long Russian speech, volatile results 
     'coordinator catalog observes the automatically loaded model');
   const longRun = await transcribe(longFixture, 'long');
   const emptyRun = await transcribe(silenceWave(1), 'silence', false);
-  assert.ok(emptyRun.result.state === 'available' && typeof emptyRun.result.result.text === 'string',
-    'a valid empty transcript, if returned for silence, remains an accepted result');
+  assert.equal(emptyRun.result.state, 'available');
+  assert.equal(emptyRun.result.result.text, '', 'digital silence must not produce text');
   assert.ok(shortRun.durationSeconds < 25 && longRun.durationSeconds > 25, 'both audio boundaries exercised');
 
   const wrongOwner = await rawApi('request.submit', { clientIdempotencyKey: randomUUID(), audioArtifactId: shortRun.artifactId,

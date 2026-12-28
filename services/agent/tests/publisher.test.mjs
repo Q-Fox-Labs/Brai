@@ -7,13 +7,16 @@ import { mkdir, mkdtemp, readFile, writeFile, rm, readdir, symlink, open, unlink
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+import { connect } from 'nats';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createPublisher, streamPublisherFile, publisherMaxBytes } from '../dist/publisher.js';
-import { createPublisherPort, createPublisherMcpServer, validatePublisherConfig, publisherTools } from '../dist/publisher-mcp.js';
+import { createPublisherPort, createPublisherMcpServer, startPublisherMcp, validatePublisherConfig, publisherTools } from '../dist/publisher-mcp.js';
 import { publisherFetch } from '../dist/publisher-http.js';
 import { subjects, validateRequest, validateResponse } from '../../artifacts/contracts/index.mjs';
 import { transcribeFile } from '../../hermes/transcribe.mjs';
@@ -211,12 +214,102 @@ test('configuration requires canonical trusted owner and tools never accept mode
   await assert.rejects(f.publisher.fetchFile({ artifactId: randomUUID(), ownerId: 'foreign' }), error => error.code === 'INVALID_ARGUMENT');
 });
 
+test('publisher keeps its owner and resumes reads after the default NATS retries run out', {
+  skip: !process.env.NATS_EXE && 'Set NATS_EXE to an isolated nats-server binary',
+}, async t => {
+  const f = await fixture(t);
+  const path = join(f.input, 'speech.txt');
+  await writeFile(path, 'Запись для проверки выдачи файлов');
+  const stored = await f.publisher.publishFile({ path, requestId: 'before' });
+  let port, broker, service, witness, publisher, child;
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'publisher-reconnect', version: '1' });
+  const stop = async () => {
+    if (!broker || broker.exitCode !== null || broker.signalCode !== null) return;
+    const exit = once(broker, 'exit');
+    broker.kill('SIGTERM');
+    await exit;
+  };
+  t.after(async () => {
+    if (child?.exitCode === null && child.signalCode === null) {
+      const exit = once(child, 'exit');
+      child.kill('SIGTERM');
+      await exit;
+    }
+    await client.close();
+    await publisher?.close();
+    await witness?.close();
+    await service?.close();
+    await stop();
+  });
+  const start = async () => {
+    broker = spawn(process.env.NATS_EXE, ['-a', '127.0.0.1', '-p', String(port ?? -1)], {
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let log = '';
+    for await (const data of broker.stderr.iterator({ destroyOnReturn: false })) {
+      log += data;
+      const listen = /Listening for client connections on 127\.0\.0\.1:(\d+)/.exec(log);
+      if (listen && log.includes('Server is ready')) {
+        port = Number(listen[1]);
+        broker.stderr.resume();
+        return 'nats://127.0.0.1:' + port;
+      }
+    }
+    throw new Error('Disposable NATS server did not start');
+  };
+  const url = await start();
+  f.config.artifacts.nats.servers = [url];
+  service = await connect({ servers: url, maxReconnectAttempts: -1 });
+  const reads = [];
+  service.subscribe(subjects.get, { callback(err, msg) {
+    assert.ifError(err);
+    reads.push(JSON.parse(msg.string()).artifactId);
+    msg.respond(Buffer.from(JSON.stringify(f.records.get(stored.artifactId))));
+  } });
+  await service.flush();
+  publisher = await startPublisherMcp(f.config, f.config.ownerId, serverTransport);
+  await client.connect(clientTransport);
+  const fetchStored = () => client.callTool({ name: 'fetch_file', arguments: { artifactId: stored.artifactId } });
+  assert.deepEqual((await fetchStored()).structuredContent, stored);
+  const config = join(f.dir, 'stdio.json');
+  await writeFile(config, JSON.stringify(f.config));
+  child = spawn(process.execPath, [fileURLToPath(new URL('../dist/publisher-mcp.js', import.meta.url))], {
+    env: { BRAI_AGENT_PUBLISHER_CONFIG: config, BRAI_AGENT_OWNER_ID: f.config.ownerId },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const output = createInterface({ input: child.stdout });
+  const ready = once(output, 'line');
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) + '\n');
+  const [first] = await Promise.race([ready, once(child, 'exit').then(() => { throw new Error('Early stdio exit'); })]);
+  assert.ok(JSON.parse(first).result.tools.some(tool => tool.name === 'publish_file'));
+  witness = await connect({ servers: url });
+  await stop();
+  child.stdin.end();
+  await witness.closed();
+  assert.equal(child.exitCode, 0, 'publisher must stop reconnecting when its parent closes stdin');
+  const offline = await client.callTool({ name: 'publish_file', arguments: { path, requestId: 'offline' } });
+  assert.equal(offline.isError, true);
+  assert.equal(offline.content[0].text, 'ARTIFACTS_UNAVAILABLE');
+  assert.equal(await start(), url);
+  const deadline = Date.now() + f.config.artifacts.timeoutMs;
+  let response;
+  do {
+    await delay(100);
+    response = await fetchStored();
+  } while (response.isError && Date.now() < deadline);
+  assert.deepEqual(response.structuredContent, stored);
+  assert.deepEqual(reads, [stored.artifactId, stored.artifactId]);
+  assert.deepEqual(await readFile(stored.localPath), await readFile(path));
+});
+
 test('NATS adapter validates errors, contract payloads, invalid responses and cancellation', async () => {
   const request = { artifactId: randomUUID() }, controller = new AbortController();
+  const connected = { isClosed: () => false, async *status() {} };
   const errorHeaders = new Map([['Nats-Service-Error', 'CONFLICT'], ['Nats-Service-Error-Code', '409']]);
-  await assert.rejects(createPublisherPort({ request: async () => ({ headers: errorHeaders, data: Buffer.alloc(0) }) }).request(subjects.get, request, controller.signal), error => error.code === 'OPERATION_CONFLICT');
-  await assert.rejects(createPublisherPort({ request: async () => ({ data: Buffer.from('{}') }) }).request(subjects.get, request, controller.signal), error => error.code === 'INVALID_ARTIFACT_RESPONSE');
-  const port = createPublisherPort({ request: async () => new Promise(() => {}) }); const pending = port.request(subjects.get, request, controller.signal); controller.abort(); await assert.rejects(pending);
+  await assert.rejects(createPublisherPort({ ...connected, request: async () => ({ headers: errorHeaders, data: Buffer.alloc(0) }) }).request(subjects.get, request, controller.signal), error => error.code === 'OPERATION_CONFLICT');
+  await assert.rejects(createPublisherPort({ ...connected, request: async () => ({ data: Buffer.from('{}') }) }).request(subjects.get, request, controller.signal), error => error.code === 'INVALID_ARTIFACT_RESPONSE');
+  const port = createPublisherPort({ ...connected, request: async () => new Promise(() => {}) }); const pending = port.request(subjects.get, request, controller.signal); controller.abort(); await assert.rejects(pending);
 });
 
 test('real HTTP streams PUT/GET and lost ready ACK without resending bytes', async t => {

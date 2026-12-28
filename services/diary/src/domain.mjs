@@ -46,7 +46,8 @@ export async function advance(entry,ports,save){
  if(e.state==='awaiting_upload'){
   const a=await ports.artifact(e);
   if(['deleted','deleting','failed'].includes(a.status))throw new DiaryFault(a.status==='failed'?'UPLOAD_INTERRUPTED':'AUDIO_UNAVAILABLE',409);
-  if(a.status!=='ready'){await update({});return e;}
+  // next сам переносит проверку. Старый снимок не должен затереть подтверждение загрузки.
+  if(a.status!=='ready')return e;
   if(a.ownerId!==e.ownerId||a.source!=='diary'||a.kind!=='original')throw new DiaryFault('ARTIFACT_OWNER_MISMATCH',403);
   await update({audioArtifactId:a.artifactId,audioSha256:a.sha256,audioSizeBytes:a.sizeBytes,state:'transcribing'});
  }

@@ -3,7 +3,7 @@
 import asyncio
 import json
 
-from .ordinary_admission import message_thread
+from .ordinary_admission import edited_start, message_thread, private_status_start
 
 
 def ordinary(update):
@@ -33,7 +33,7 @@ async def pump(mirror):
             if row['bot_id'] != str(mirror.app.bot.id):
                 raise ValueError('TRANSPORT_BOT_CHANGED')
             from .ordinary_admission import disabled_command
-            if disabled_command(getattr(getattr(update, 'message', None), 'text', None)):
+            if edited_start(update) or disabled_command(getattr(getattr(update, 'message', None), 'text', None)):
                 if snapshot.get('state') == 'known':
                     profile = snapshot['profile']
                     await asyncio.to_thread(mirror.inbox.capture, profile, update, mirror.app.bot.id)
@@ -61,6 +61,9 @@ async def pump(mirror):
                         if blocked:
                             await asyncio.to_thread(mirror.transport.transition, row['bot_id'], row['update_id'], row['state'], 'blocked')
                         return
+                    # Транспорт хранит только привязку. Повтор из Telegram приходит
+                    # с полным профилем того же владельца, как при обычном приёме.
+                    snapshot = dict(fresh)
                     profile = current
                     from .update_inbox import ignored_reaction
                     if row['state'] == 'captured' and ignored_reaction(update.to_dict()):
@@ -143,9 +146,10 @@ async def pump(mirror):
                     route = (observed['chat'], message_thread(update.effective_chat, update.effective_message))
                     state = await asyncio.to_thread(mirror.inbox.journal.chat_state, profile,
                                                     (observed['chat'], observed['thread']))
-                    if state['paused'] or state['generation'] != observed['chat_generation']:
+                    status_start = private_status_start(update)
+                    if state['generation'] != observed['chat_generation'] or state['paused'] and not status_start:
                         return
-                    if mirror.input_ready is not None and not await mirror.input_ready(profile, route):
+                    if not status_start and mirror.input_ready is not None and not await mirror.input_ready(profile, route):
                         return
                 except (ConnectionError, TimeoutError, OSError):
                     return

@@ -8,8 +8,7 @@ const effortLabels: Record<string, [string, string]> = {
   minimal: ["Min", "Minimal"], low: ["Low", "Low"], medium: ["Med", "Medium"],
   high: ["Hgh", "High"], xhigh: ["XHi", "Extra high"], max: ["Max", "Maximum"], ultra: ["Ult", "Ultra"],
 };
-const modelOrder = ["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra"];
-const modelLabels: Record<string, string> = { "gpt-6-luna": "Lun", "gpt-6.1-sol": "Sol", "gpt-6-astra": "Ast" };
+const modelLabels = new Map([["gpt-6-luna", "Lun"], ["gpt-6.1-sol", "Sol"], ["gpt-6-astra", "Ast"]]);
 const modes: AgentMode[] = ["default", "plan", "goal"];
 const modeLabels = { default: "Обычный", plan: "План", goal: "Цель" };
 const permissions: PermissionMode[] = ["ask", "auto", "full"];
@@ -54,13 +53,15 @@ function SettingSlider({ label, options, value, disabled, choose }: { label: str
 /** Активный steer сохраняет настройки исполняемого хода. */
 export default function ModelSettings({ models, model, effort, permissionMode, disabled, chooseModel, chooseEffort, choosePermissions, contextUsage }: { contextUsage?: ContextUsage | null; models: ModelChoice[]; model: string; effort: string; permissionMode: PermissionMode; choosePermissions: (value: PermissionMode) => void; disabled: boolean; chooseModel: (value: string) => void; chooseEffort: (value: string) => void }) {
   const selected = models.find(value => value.model === model);
-  const ordered = modelOrder.flatMap(id => models.filter(value => value.model === id));
+  // AIDEV-NOTE: Agent задаёт доступные модели. Порядок знакомых подписей не должен скрывать выбранную модель.
+  const ordered = [...modelLabels.keys()].flatMap(id => models.filter(value => value.model === id))
+    .concat(models.filter(value => !modelLabels.has(value.model)));
   const permissionLabel = `Разрешения: ${permissionLabels[permissionMode]}`;
   return <>
     <Button type="button" variant="outline" size="icon-sm" className="agent-composer-icon" title={permissionLabel} aria-label={permissionLabel} disabled={disabled} onClick={() => choosePermissions(permissions[(permissions.indexOf(permissionMode) + 1) % permissions.length])}><ComposerIcon kind={permissionMode} /></Button>
     <ContextWindow usage={contextUsage} />
     <div className="agent-model-settings">
-      <SettingSlider label="Модель" options={ordered.map(value => ({ value: value.model, short: modelLabels[value.model], title: value.name }))} value={model} disabled={disabled} choose={chooseModel} />
+      <SettingSlider label="Модель" options={ordered.map((value, index) => ({ value: value.model, short: modelLabels.get(value.model) ?? `#${index + 1}`, title: value.name || value.model }))} value={model} disabled={disabled} choose={chooseModel} />
       <SettingSlider label="Рассуждение" options={(selected?.efforts ?? []).map(value => ({ value, short: effortLabels[value]?.[0] ?? value.slice(0, 3), title: effortLabels[value]?.[1] ?? value }))} value={effort} disabled={disabled || !selected} choose={chooseEffort} />
     </div>
   </>;

@@ -240,6 +240,39 @@ class WatcherTest(unittest.TestCase):
             self.assertFalse(personal_text(text.replace("\\n","\n")),text)
         self.assertTrue(personal_text("Напомню, встреча в 15:00."))
 
+    def test_gathering_place_reaches_review_but_failure_reports_do_not(self):
+        from services.watcher.observe import confirmed
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            self.addCleanup(store.db.close)
+            item = {"source":"timeline", "ref":"club", "version":"new",
+                    "change":{"layer":"near", "event":{"title":"Тренировку перенесли на 10:45"}}}
+            store.ingest("timeline", None, {"position":1, "entries":[item]})
+            key = reference(item)
+            ports, reviews = Ports(), []
+            def review(messages):
+                self.assertEqual(messages[0]["content"], REVIEW)
+                reviews.append(json.loads(messages[1]["content"])["text"])
+                return "SEND"
+            ports.analyze = review
+
+            def allowed(text):
+                finding = {"kind":"urgent_change", "why_now":"выходить сейчас", "refs":[key], "text":text}
+                return confirmed(store, ports, finding, 3600, "UTC", {key})
+
+            good = ["Я заметил, что сбор теперь у северного входа.",
+                    "Напоминаю, до сбора команды осталось пять минут.",
+                    "Напоминаю, через час сбор болельщиков у северного входа.",
+                    "Напоминаю, сейчас сбор боксёров.",
+                    "Я заметил, что вход в зал теперь с боковой улицы."]
+            for text in good:
+                self.assertTrue(allowed(text), text)
+            for word in ("сбой", "сбоя", "сбою", "сбоем", "сбое", "сбои", "сбоев", "сбоях", "сбоит", "С.Б.О.Й",
+                         "сбо\u0065в", "сбо\u3164ев", "сбо1й", "сбо\u045d", "сбо"):
+                self.assertFalse(allowed("Я заметил " + word + "."), word)
+            self.assertFalse(allowed("Я заметил сбой в сообщении о сборе."))
+            self.assertEqual(reviews, good)
+
     def test_reverse_link_adds_calendar_to_mandatory_detail_reads(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Store(tmp)

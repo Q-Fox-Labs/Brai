@@ -44,7 +44,8 @@ test('реферальный параметр отделён от приглаш
 });
 
 test('анкета отклоняет пустые реплики и принимает короткие ответы по делу',()=>{
- for(const input of ['Ничем, сплю!','...', 'хз','просто','Студент','Я студент','Учусь'])assert.equal(hasApplicationAnswer('occupation',input),false);
+ for(const input of ['Ничем, сплю!','Я ничем не занимаюсь, сплю','Я сплю','...', 'хз','просто','Студент','Я студент','Учусь'])assert.equal(hasApplicationAnswer('occupation',input),false);
+ assert.equal(hasApplicationAnswer('occupation','Я студент медицинского колледжа'),true);
  for(const input of ['просто','Просто так!','интересно','42','Для учёбы','Планирование'])assert.equal(hasApplicationAnswer('purpose',input),false);
  assert.equal(hasApplicationAnswer('occupation','Учусь на архитектора и делаю курсовой проект'),true);
  assert.equal(hasApplicationAnswer('purpose','Хочу разбирать рабочие письма'),true);

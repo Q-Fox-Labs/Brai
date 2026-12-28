@@ -18,7 +18,7 @@ channels:
   brai.game-core.v1.query.element:
     publish:
       message:
-        payload: { $ref: './schemas/messages.schema.json#/definitions/game_core_graph_get' }
+        payload: { $ref: './schemas/messages.schema.json#/definitions/game_core_element_get' }
   brai.game-core.v1.query.moves:
     publish:
       message:

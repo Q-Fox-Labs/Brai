@@ -26,6 +26,30 @@ test("reselecting resumes saved prefix and rejects different content with same n
   await assert.rejects(resumeUpload(changed, ports), /отличается/); assert.deepEqual(sent, []);
   await resumeUpload(file, ports); assert.deepEqual(sent, [MB]);
 });
+test("a ready recording still has to match every byte of the selected file", async () => {
+  const original = new File([new Uint8Array(MB), "A"], "same.wav", {lastModified: 1});
+  const changed = new File([new Uint8Array(MB), "B"], original.name, {lastModified: original.lastModified});
+  const first = await nextChain(zero, original.slice(0, MB));
+  const state = {ready: true, offset: original.size, totalBytes: original.size, chain: await nextChain(first, original.slice(MB)), chunkBytes: MB};
+  const ports = {signal: new AbortController().signal, read: async () => state, progress() {},
+    async send() {assert.fail("must not overwrite a ready file");}, waiting() {assert.fail("must not retry");}};
+  await resumeUpload(original, ports);
+  await assert.rejects(resumeUpload(changed, ports), /отличается/);
+  await assert.rejects(resumeUpload(original, {...ports, read: async () => ({...state, chain: first, offset: MB})}), /проверить/);
+});
+test("an original without a chunk chain requires a verified full upload", async () => {
+  const file = new File(["ABC"], "legacy.wav");
+  let verified = 0;
+  const ports = {signal: new AbortController().signal, progress() {},
+    read: async () => ({offset: file.size, totalBytes: file.size, chain: zero, ready: true, chunkBytes: MB}),
+    async send() {assert.fail("must not append data");}, waiting() {assert.fail("must not retry");}};
+  await assert.rejects(resumeUpload(file, ports), /проверить/);
+  await resumeUpload(file, {...ports, async verifyWhole() {verified++;}});
+  assert.equal(verified, 1);
+  await assert.rejects(resumeUpload(file, {...ports, async verifyWhole() {
+    throw Object.assign(Error("conflict"), {status: 400});
+  }}), /conflict/);
+});
 test("cancel during network backoff stops requests; permission errors are not retried", async () => {
   const controller = new AbortController(), file = new File(["audio"], "test.wav");
   let calls = 0;

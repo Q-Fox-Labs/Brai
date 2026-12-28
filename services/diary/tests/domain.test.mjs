@@ -11,11 +11,12 @@ test('raw persists before Luna; explicit historical date never equals upload dat
  const result=await advance(entry(),{async artifact(){return artifact;},async transcribe(){return {text:'Первого ноября 2026 года я гулял.',provenance:{actualModel:'fixture'}};},async correct(e){calls++;assert.equal(snapshots.at(-1).state,'correcting');assert.equal(e.rawText,'Первого ноября 2026 года я гулял.');return JSON.stringify({correctedText:e.rawText,eventDate:'2026-11-01',dateStatus:'identified',dateEvidence:'Первого ноября 2026 года'});}},async e=>snapshots.push(structuredClone(e)));
  assert.equal(result.eventDate,'2026-11-01');assert.equal(result.correction.model,'gpt-6-luna');assert.equal(calls,1);assert.equal(result.rawText,result.correctedText);
 });
-test('pending A yields with saved schedule; later ready B can progress',async()=>{
+test('pending A does not overwrite a concurrent upload receipt and ready B can progress',async()=>{
  const rows=[entry(),{...entry(),id:'00000000-0000-4000-8000-000000000002'}],saved=[];
  const ports={async artifact(e){return {...artifact,status:e.id===id?'pending':'ready'};},async transcribe(){return {text:'Событие без даты.',provenance:{}};},async correct(e){return JSON.stringify({correctedText:e.rawText,eventDate:null,dateStatus:'needs_clarification',dateEvidence:''});}};
  for(const e of rows)await advance(e,ports,async value=>saved.push(value));
- assert.equal(saved[0].state,'awaiting_upload');assert.equal(saved.at(-1).state,'ready');assert.equal(saved.at(-1).eventDate,null);
+ assert.equal(saved.some(e=>e.id===id),false);
+ assert.equal(saved.at(-1).state,'ready');assert.equal(saved.at(-1).eventDate,null);
 });
 test('failed and deleted artifacts require attention instead of endless waiting',async()=>{for(const status of ['failed','deleted'])await assert.rejects(advance(entry(),{async artifact(){return {...artifact,status};}},async()=>{}),{code:status==='failed'?'UPLOAD_INTERRUPTED':'AUDIO_UNAVAILABLE'});});
 test('unknown date and invalid calendars cannot be silently replaced',()=>{

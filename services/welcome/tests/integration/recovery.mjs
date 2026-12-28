@@ -7,7 +7,7 @@ import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import {readlink,writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
-import {createServer as listenTCP} from 'node:net';
+import {connect as connectTCP,createServer as listenTCP} from 'node:net';
 import {setTimeout as delay} from 'node:timers/promises';
 import {connect} from 'nats';
 import pg from 'pg';
@@ -15,7 +15,8 @@ import {runNats} from '../../../auth/dist/nats.js';
 import {migrate} from '../../../dialogues/dist/migrate.js';
 import {migrateIsolation} from '../../../dialogues/dist/isolation.js';
 import {Control, handlePrivateRpc} from '../../../hermes/identity/control.mjs';
-import {GREETING} from '../../src/domain.mjs';
+import {GREETING,QUESTIONNAIRE_VERSION} from '../../src/domain.mjs';
+import {messaging} from '../../src/ports.mjs';
 const base='http://127.0.0.1:15342',origin='http://127.0.0.1:15343';
 const servers=['nats://127.0.0.1:14568'];
 assert.match(process.env.NET_OUTER??'',/^net:\[\d+\]$/u);
@@ -72,6 +73,32 @@ async function startBroker(){
  return proc;
 }
 const query=async(path,params)=>fetch(base+path,{...params,headers:{Authorization:'Bearer '+bearer}});
+// Прерываем реальное соединение в момент отписки, пока клиент ещё считает брокер доступным.
+async function disconnectOnDrain(){
+ let armed=false,interrupted=false;
+ const proxy=listenTCP(peer=>{
+  const upstream=connectTCP(14568,'127.0.0.1');
+  const drop=()=>{peer.destroy();upstream.destroy();};
+  peer.on('error',drop).on('close',drop);
+  upstream.on('error',drop).on('close',drop).pipe(peer);
+  peer.on('data',chunk=>{
+   if(armed){armed=false;interrupted=true;drop();}
+   else upstream.write(chunk);
+  });
+ });
+ proxy.listen(0,'127.0.0.1');
+ await once(proxy,'listening');
+ try{
+  const bus=await messaging({servers:['nats://127.0.0.1:'+proxy.address().port],
+   user:'welcome_dev',password:'fixture-welcome',inbox:'_INBOX.welcome_dev'});
+  bus.serveAccess(()=>assert.fail('Во время остановки не ожидался запрос'));
+  await bus.ready();
+  armed=true;
+  await bus.close();
+  assert.ok(interrupted);
+  await bus.closed();
+ }finally{proxy.close();}
+}
 const access=async()=>query('/telegram-access?telegramId=100');
 let sequence=0;
 async function send(telegramId,body){
@@ -81,14 +108,23 @@ async function send(telegramId,body){
  assert.equal(r.status,200,JSON.stringify(val));
  return val;
 }
-async function submission(telegramId){
+async function submission(telegramId,oldButton){
  assert.equal((await send(telegramId,{text:'/start'})).text,GREETING);
  await send(telegramId,{text:'Только текст'});
  assert.match((await send(telegramId,{text:'Хочу гостевой доступ'})).text,/Чем вы занимаетесь/);
+ assert.match((await send(telegramId,{text:'Я ничем не занимаюсь, сплю'})).text,/Что именно делаете/);
  assert.match((await send(telegramId,{text:'Преподаю историю'})).text,/Для чего/);
  const approval=await send(telegramId,{text:'Подготовка учебных материалов'});
  assert.equal(approval.button,'submit');
  const submit={kind:'callback',action:'submit',formToken:approval.formToken};
+ if(oldButton){
+  const stale=await send(telegramId,{...submit,formToken:oldButton});
+  assert.match(stale.text,/Кнопка устарела/);
+  assert.notEqual(approval.formToken,oldButton);
+  assert.equal((await welcomeDB.query('SELECT id FROM welcome.applications')).rowCount,0);
+  const again=await send(telegramId,{text:'Хочу гостевой доступ'});
+  assert.equal(again.formToken,approval.formToken);
+ }
  assert.match((await send(telegramId,submit)).text,/Заявка отправлена/);
  assert.match((await send(telegramId,submit)).text,/Заявка отправлена/);
 }
@@ -152,7 +188,26 @@ try {
  await until(async()=>{alive();return (await fetch(origin+'/health')).status===401&&(await query('/health')).ok;});
  assert.deepEqual(await (await access()).json(),{state:'known'});
  assert.deepEqual(await list(),[]);
- await submission('500');
+ // PostgreSQL проверяет запрет самоприглашения ещё до обработки ON CONFLICT.
+ const visitor=async id=>(await welcomeDB.query(
+  'SELECT user_id,referral_code,inviter_id FROM welcome.visitors WHERE telegram_id=$1',[id])).rows[0];
+ const visit=async(id,via)=>assert.equal((await send(id,{text:'/start ref_'+via.referral_code})).text,GREETING);
+ assert.equal((await send('500',{text:'/start'})).text,GREETING);
+ const host=await visitor('500');
+ assert.equal(host.inviter_id,null);
+ await visit('501',host);
+ const invited=await visitor('501');
+ assert.equal(invited.inviter_id,host.user_id);
+ await visit('500',host);
+ await visit('501',invited);
+ await visit('500',invited);
+ assert.deepEqual(await visitor('500'),host);
+ assert.deepEqual(await visitor('501'),invited);
+ // Готовый черновик от прежней версии мог содержать общий ответ, который теперь требует уточнения.
+ const oldButton=randomUUID();
+ await welcomeDB.query('UPDATE welcome.visitors SET questionnaire=$1 WHERE user_id=$2',
+  [{version:QUESTIONNAIRE_VERSION,occupation:'Я ничем не занимаюсь, сплю',purpose:'Составлять планы занятий',token:oldButton},host.user_id]);
+ await submission('500',oldButton);
  const before=await list();
  assert.equal(before.length,1);
  assert.equal(before[0].occupation,'Преподаю историю');
@@ -196,6 +251,7 @@ try {
  assert.equal((await query('/health')).status,503);
  await stop(we);
  assert.equal(we.exitCode,0);assert.equal(da.exitCode,0);
+ await disconnectOnDrain();
  console.log('Обе анкеты доступны, повторов нет, связь восстановлена прежними процессами.');
 }finally{
  cold?.close();

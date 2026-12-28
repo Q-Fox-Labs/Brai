@@ -20,7 +20,11 @@ from identity.native_ingress import ReleaseGate
 from identity.ordinary_admission import Mirror
 from identity.transport_inbox import TransportInbox
 from identity.update_inbox import UpdateInbox
-from native_engine import native_module
+
+if __package__:
+    from .native_engine import native_module
+else:
+    from native_engine import native_module
 
 
 class LocalBotAPI:
@@ -71,6 +75,7 @@ class LocalBotAPI:
 
 class PollingBoundaryTest(unittest.IsolatedAsyncioTestCase):
     async def test_capture_failure_keeps_real_updater_offset_until_retry(self):
+        module = native_module('plugins.platforms.telegram.update_admission')
         api=LocalBotAPI()
         server=await asyncio.start_server(api.serve,'127.0.0.1',0)
         port=server.sockets[0].getsockname()[1]
@@ -108,7 +113,6 @@ class PollingBoundaryTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(updater._last_update_id,42)
                 from telegram import Update
                 from telegram.ext import ApplicationBuilder, TypeHandler
-                module = native_module('plugins.platforms.telegram.update_admission')
                 adapter=SimpleNamespace(_update_admission=None,_updates_dispatched_total=0,
                     _seen_update_ids={},_inflight_update_ids={},_brai_identity_preflight=mirror,
                     _brai_identity_disposition=mirror.finish,_brai_identity_duplicate=mirror.duplicate)
@@ -135,10 +139,10 @@ class PollingBoundaryTest(unittest.IsolatedAsyncioTestCase):
             server.close();await server.wait_closed()
 
     async def test_real_updater_cleanup_then_cancel_recovers_in_same_process(self):
+        module = native_module('plugins.platforms.telegram.update_admission')
         from telegram.ext import ApplicationBuilder, TypeHandler
         from identity.profile_release import ProfileRelease
         from identity.update_inbox import ProfileGateStore
-        module = native_module('plugins.platforms.telegram.update_admission')
         import uuid
 
         class CleanupAPI(LocalBotAPI):

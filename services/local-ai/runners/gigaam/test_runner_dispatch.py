@@ -12,20 +12,40 @@ from unittest.mock import patch
 import runner
 
 
-def _write_normalized_fixture(path: Path, duration: float) -> None:
+def _write_normalized_fixture(path: Path, duration: float, *, silent: bool = False) -> None:
     """Подготовить PCM-кадры после подменённого декодера с точной длительностью."""
     with wave.open(str(path), "wb") as audio:
         audio.setnchannels(1)
         audio.setsampwidth(2)
         audio.setframerate(16000)
-        audio.writeframes(b"\0\0" * round(duration * 16000))
+        frames = bytearray(2 * round(duration * 16000))
+        if not silent:
+            frames[-2] = 1
+        audio.writeframes(frames)
 
 
 class RunnerDispatchTests(unittest.TestCase):
     """Проверить границу 25 секунд и единый лимит длительности."""
 
+    def test_digital_silence_returns_empty_text_without_recognition(self) -> None:
+        """У нулевого PCM нет речи, даже если модель приписывает тишине слова."""
+        with tempfile.TemporaryDirectory() as directory:
+            audio = Path(directory) / "silent.wav"
+            audio.touch()
+            with patch.object(runner, "_audio_duration", return_value=1.0), patch.object(
+                runner, "_decode_audio_to_wav"
+            ) as decode:
+                decode.side_effect = lambda _src, dest, *_: _write_normalized_fixture(
+                    dest, 1.0, silent=True
+                )
+                self.assertEqual(
+                    runner._transcribe({"audio_path": str(audio)}, object(), 90.0, 15.0),
+                    {"text": ""},
+                )
+            self.assertEqual(list(Path(directory).glob(".brai-audio-*")), [])
+
     def test_short_audio_uses_existing_transcribe_shape(self) -> None:
-        """Сохранить текущий результат `{text}` для короткой записи."""
+        """Даже один ненулевой младший бит в конце записи должен попасть в модель."""
 
         class Model:
             received_path: str | None = None

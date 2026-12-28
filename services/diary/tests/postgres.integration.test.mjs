@@ -71,6 +71,10 @@ test('actual PG/RLS, HTTP upload/disconnect/replay and MCP owner isolation',{ski
   const bytes=Buffer.from('SYNTHETIC AUDIO BYTES');
   // Ответ принятого PUT закрывается до чтения JSON: original уже ready независимо от browser.
   await new Promise((resolve,reject)=>{const req=httpRequest(base+'/v1/upload/'+acceptedB.body.entry.id,{method:'PUT',headers:{cookie:'a','x-brai-user':owners.a.id,origin:cfg.origin,'x-content-size':String(bytes.length)}},res=>{assert.equal(res.statusCode,202);res.destroy();resolve();});req.once('error',reject);req.end(bytes);});
+  const receipt=await store.get(owners.a.id,acceptedB.body.entry.id);
+  assert.equal(receipt.state,'awaiting_upload');
+  assert.equal(receipt.audioArtifactId,(await ports.prepared(acceptedB.body.entry)).artifact.artifactId);
+  assert.equal((await store.get(owners.a.id,pendingA.body.entry.id)).audioArtifactId,null);
   const incomplete=await api('/v1/audio','a','POST',{...audioInput,requestId:randomUUID(),filename:'incomplete.wav'});
   await new Promise(resolve=>{const req=httpRequest(base+'/v1/upload/'+incomplete.body.entry.id,{method:'PUT',headers:{cookie:'a','x-brai-user':owners.a.id,origin:cfg.origin,'x-content-size':'1000'}});req.on('error',()=>{});req.write('PARTIAL');setTimeout(()=>{req.destroy();resolve();},30);});
   await new Promise(r=>setTimeout(r,50));assert.equal((await ports.prepared(incomplete.body.entry)).artifact.status,'pending');
@@ -90,6 +94,40 @@ test('actual PG/RLS, HTTP upload/disconnect/replay and MCP owner isolation',{ski
   await legacyTick(unknown.id,{...pipeline,async correct(){modelCalls++;throw new DiaryFault('LUNA_OUTCOME_UNKNOWN',409);}});
   assert.equal((await store.get(owners.a.id,unknown.id)).state,'needs_attention');
   const calls=modelCalls;for(let i=0;i<3;i++)await store.next((e,save)=>advance(e,pipeline,save));assert.equal(modelCalls,calls);
+  // В собственной тестовой БД оставляем в очереди только запись проверяемой гонки.
+  for(const staleStatus of ['pending','failed']){
+   await worker.query("UPDATE diary.entries SET available_at='infinity' WHERE state='awaiting_upload'");
+   const metadata={...audioInput,requestId:randomUUID(),filename:staleStatus+'.wav'};
+   const created=await api('/v1/audio','a','POST',metadata);
+   const waiting=created.body.entry;
+   const original=(await ports.prepared(waiting)).artifact;
+   let selected;
+   await store.next(async(e,save)=>{
+    selected=e.id;
+    await advance(e,{async artifact(){
+     await store.uploaded(e.ownerId,e.id,original.artifactId);
+     return {...original,status:staleStatus};
+    }},save);
+   });
+   assert.equal(selected,waiting.id);
+   const latest=await store.get(owners.a.id,waiting.id);
+   assert.equal(latest.audioArtifactId,original.artifactId);
+   assert.equal(latest.state,'awaiting_upload');
+   assert.equal(latest.errorCode,null);
+  }
+  const lostInput={...audioInput,requestId:randomUUID(),filename:'lost-reply.wav'};
+  const awaiting=(await api('/v1/audio','a','POST',lostInput)).body.entry;
+  const prepared=await ports.prepared(awaiting);
+  // Artifacts уже принял последнюю часть, но обработчик Дневника не получил его ответ.
+  const sent=await fetch(prepared.uploadUrl,{method:'PUT',body:bytes});
+  assert.equal(sent.status,201);
+  assert.equal((await api('/v1/entry/'+awaiting.id)).body.entry.audioArtifactId,null);
+  const confirmed=await api('/v1/audio','a','POST',lostInput);
+  assert.equal(confirmed.status,201);
+  assert.equal(confirmed.body.ready,true);
+  assert.equal(confirmed.body.entry.id,awaiting.id);
+  assert.equal(confirmed.body.entry.audioArtifactId,prepared.artifact.artifactId);
+  assert.equal((await api('/v1/entry/'+awaiting.id,'b')).status,404);
   const raw=await app.connect();try{await raw.query('BEGIN');await raw.query("SELECT set_config('diary.owner_id',$1,true)",[owners.b.id]);assert.equal((await raw.query('SELECT count(*)::int AS count FROM diary.entries')).rows[0].count,0);await raw.query('ROLLBACK');}finally{raw.release();}
   owners.a.status='blocked';await assert.rejects(ca.callTool({name:'diary_get',arguments:{id:record.id}}));
  }finally{

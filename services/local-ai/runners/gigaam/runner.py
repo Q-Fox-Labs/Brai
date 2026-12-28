@@ -421,6 +421,13 @@ def _transcribe(
             )
             with wave.open(str(normalized_path), "rb") as decoded:
                 decoded_duration = decoded.getnframes() / decoded.getframerate()
+                if decoded_duration <= MAX_AUDIO_SECONDS:
+                    # На коротком пути нет VAD. На нулевом PCM модель может придумать текст.
+                    frames = decoded.readframes(decoded.getnframes())
+                    if len(frames) != decoded.getnframes() * DECODE_CHANNELS * DECODE_SAMPLE_BYTES:
+                        raise RpcFault(-32001, "Audio file is unavailable or invalid")
+                    if not any(frames):
+                        return {"text": ""}
             if decoded_duration > MAX_AUDIO_SECONDS:
                 stage = "longform_upstream"
                 try:

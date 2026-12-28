@@ -31,7 +31,7 @@ from .notifications import NotificationTopics
 from .scope import UNSCOPED, request_scope
 from .welcome_telegram import application_callback, dispatch as dispatch_welcome, dialogue_id as welcome_dialogue_id, enabled as welcome_enabled
 from .welcome_telegram import has_content as welcome_has_content, suggest_topic as suggest_welcome_topic
-from .ordinary_admission import disabled_command, group_chat_id, group_message, message_thread, start_command
+from .ordinary_admission import disabled_command, edited_start, group_chat_id, group_message, message_thread, start_command
 
 MAX_FRAME = 2 * 1024 * 1024
 _resolvers = {}
@@ -208,11 +208,23 @@ async def admit_update(update, adapter):
         return False
     text = getattr(message, 'text', None)
     starting = start_command(text)
-    if disabled_command(text) or grouped and starting:
+    if disabled_command(text) or edited_start(update) or grouped and starting:
         return False
     resolver = _resolvers.get(id(adapter))
     mirror = getattr(resolver, 'mirror', None)
     snapshot = mirror.snapshot(f'{adapter._bot.id}:{update.update_id}') if mirror is not None else None
+    known_start = starting and snapshot is not None and snapshot.get('state') == 'known'
+
+    async def start_state():
+        """Смена поколения отменяет команду, в том числе между двумя запросами к брокеру."""
+        try:
+            return await asyncio.to_thread(mirror.inbox.start_state, snapshot['profile'], adapter._bot.id, update)
+        except Exception:
+            if snapshot['state'] == 'known':
+                snapshot['state'] = 'processing_failed'
+            _logger.warning('BRAI_TELEGRAM_START_STATE_UNAVAILABLE')
+            return None
+
     welcome_service_event = private and welcome_enabled() and not welcome_has_content(message)
     if snapshot is not None and snapshot.get('state') in ('outside', 'forbidden'):
         return False
@@ -237,7 +249,7 @@ async def admit_update(update, adapter):
                     await asyncio.to_thread(mirror.transport.transition, adapter._bot.id, update.update_id,
                                             'handing_off','blocked')
                 snapshot['state'] = 'binding_changed'
-                if private and not welcome_service_event:
+                if private and not welcome_service_event and not known_start:
                     await _notice(adapter, telegram, message, 'Состояние доступа изменилось. Отправьте сообщение ещё раз после проверки доступа.')
                 return False
         except Exception:
@@ -257,7 +269,10 @@ async def admit_update(update, adapter):
             return False
         if latest['state'] == 'forbidden':
             return False
-    if latest is not None and latest.get('welcomePending') is True:
+    pending_guest = latest is not None and latest.get('welcomePending') is True
+    if known_start and (pending_guest or await start_state() is None):
+        return False
+    if pending_guest:
         if private and welcome_enabled() and not welcome_service_event:
             try:
                 handled = await dispatch_welcome(update, adapter, _control_reply, pending_guest=True)
@@ -290,7 +305,8 @@ async def admit_update(update, adapter):
             if snapshot is not None:
                 snapshot['state'] = 'outcome_unknown'
             text = 'Результат привязки не подтверждён. Напишите обычное сообщение, чтобы проверить доступ.'
-        await _control_reply(adapter, telegram, message, text)
+        if not known_start or await start_state() is not None:
+            await _control_reply(adapter, telegram, message, text)
         return False
     if latest['state'] == 'unregistered':
         if not private:
@@ -312,10 +328,13 @@ async def admit_update(update, adapter):
                 if route[1] == '1':
                     route = (route[0], '')
                 if starting:
-                    state = resolver.journal.chat_state(profile, route)
+                    state = await start_state() if known_start else resolver.journal.chat_state(profile, route)
+                    if state is None:
+                        return False
                     text = ('Бот на связи. Ответы в этом диалоге сейчас приостановлены.' if state['paused']
                             else 'Здравствуйте! Я Brai. Напишите, с чем помочь — можно прислать текст, фото, голосовое сообщение или файл.')
-                    if await _control_reply(adapter, telegram, message, text) and private and not state['paused']:
+                    if (await _control_reply(adapter, telegram, message, text) and private and not state['paused']
+                            and (not known_start or await start_state() is not None)):
                         resolver.schedule_welcome(profile, message)
                     return False
                 if not resolver.journal.chat_admission(profile, route, str(message.message_id)):
@@ -339,6 +358,8 @@ async def admit_update(update, adapter):
                 _logger.warning('BRAI_TELEGRAM_TOPIC_ADMISSION_FAILED error=%s', type(error).__name__)
         return True
     except Exception:
+        if known_start and snapshot.get('state') == 'known':
+            snapshot['state'] = 'binding_unknown'
         return False
 
 

@@ -62,6 +62,72 @@ class TransportTests(unittest.TestCase):
         self.assertNotIn('/product/get_memory',self.paths)
         self.assertTrue(all(r.closed for r in self.closed))
 
+    def test_busy_gateway_reopens_only_the_same_unstarted_read(self):
+        self.client.unix_socket = True
+        self.client._stream_version = 1
+        requests, errors = [], []
+
+        def open_stream(request, timeout):
+            requests.append((request.full_url, request.data, timeout))
+            if len(requests) <= 2:
+                errors.append(io.BytesIO(b'{"error": "SPOOL_BUSY"}'))
+                raise HTTPError(request.full_url, 503, 'Busy', {}, errors[-1])
+            return self.open(request, timeout)
+
+        self.client.opener.open = open_stream
+        with patch.object(client_module.time, 'sleep') as pause:
+            rows = self.client.get({'id': 'one'})
+        self.assertEqual([item['id'] for item in rows], ['one'])
+        self.assertEqual(pause.call_count, 2)
+        self.assertEqual(len({(url, body) for url, body, _ in requests}), 1)
+        self.assertEqual(json.loads(requests[0][1])['filter'], {'id': 'one'})
+        self.assertTrue(all(stream.closed for stream in errors))
+        self.assertTrue(self.closed[-1].closed)
+
+    def test_busy_gateway_cannot_extend_the_search_budget(self):
+        self.client.unix_socket = True
+        self.client._stream_version = 1
+        clock = [0.0]
+        timeouts = []
+
+        def busy(request, timeout):
+            timeouts.append(timeout)
+            raise HTTPError(request.full_url, 503, 'Busy', {}, io.BytesIO(b'{"error":"SPOOL_BUSY"}'))
+
+        def wait(seconds):
+            self.assertGreater(seconds, 0)
+            clock[0] += seconds
+
+        self.client.opener.open = busy
+        with patch.object(client_module.time, 'monotonic', lambda: clock[0]), \
+             patch.object(client_module.time, 'sleep', wait), \
+             self.assertRaisesRegex(client_module.MemOSError, 'timed out'), \
+             client_module.recall_budget(0.12):
+            self.client.get({}, timeout=1)
+        self.assertGreater(len(timeouts), 1)
+        self.assertLess(timeouts[-1], timeouts[0])
+        self.assertAlmostEqual(clock[0], 0.12)
+
+    def test_access_errors_other_failures_and_non_gateway_responses_are_not_retried(self):
+        self.client._stream_version = 1
+        for private, code, body in (
+            (True, 403, b'{"error":"SPOOL_BUSY"}'), (True, 503, b'{"error":"MEMORY_UNAVAILABLE"}'),
+            (True, 503, b'invalid'), (True, 503, b'{"error":"OTHER","detail":"SPOOL_BUSY"}'),
+            (False, 503, b'{"error":"SPOOL_BUSY"}'),
+        ):
+            with self.subTest(private=private, code=code, body=body):
+                self.client.unix_socket = private
+                stream = io.BytesIO(body)
+                failure = HTTPError('http://localhost/', code, 'Failed', {}, stream)
+                with patch.object(self.client.opener, 'open', side_effect=failure) as attempt, \
+                     patch.object(client_module.time, 'sleep') as pause:
+                    with self.assertRaises(client_module.MemOSError) as caught:
+                        self.client.get({})
+                self.assertEqual(caught.exception.status, code)
+                self.assertEqual(attempt.call_count, 1)
+                pause.assert_not_called()
+                self.assertTrue(stream.closed)
+
     def test_old_server_returns_all_records_without_pagination(self):
         self.version = 'missing'
         self.assertEqual(len(self.client.get({})),31)

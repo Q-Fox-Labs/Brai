@@ -4,9 +4,9 @@ import {readFile} from 'node:fs/promises';
 import {createSubscriptionLuna} from '../../dialogues/dist/subscription-luna.js';
 import {prepareSubscriptionCatalog} from '../../dialogues/dist/subscription-catalog.js';
 import {suggestTopic} from '../../dialogues/dist/topic-socket.js';
-import {welcomeKnowledge} from './catalog.mjs';
+import {respondToTurn} from './model-turn.mjs';
 import {modelPort} from './model-port.mjs';
-import {GREETING, OUTPUT_SCHEMA} from './domain.mjs';
+import {GREETING} from './domain.mjs';
 import {speechInstructions} from './speech.mjs';
 
 const read = name => readFile(new URL(name,import.meta.url),'utf8');
@@ -25,10 +25,10 @@ export async function welcomeModel(config) {
     reasoning:(item.supported_reasoning_levels??[]).map(level=>level.effort).filter(Boolean)}));
   },
   async respond({text,context,question,settings,hasIntroducedItself=false}){
-   const capabilities=await welcomeKnowledge(config.capabilitiesRoot??process.env.WELCOME_CAPABILITIES_ROOT,text,context);
+   const root=config.capabilitiesRoot??process.env.WELCOME_CAPABILITIES_ROOT;
    const generator=createSubscriptionLuna(config,{model:settings.model,reasoning:settings.reasoning});
    try {
-    return JSON.parse(await generator.structured(JSON.stringify({text,context,question,capabilities,hasIntroducedItself}),{instructions,schema:OUTPUT_SCHEMA}));
+    return await respondToTurn(generator,{text,context,question,hasIntroducedItself},root,instructions);
    }finally{await generator.close();}
   },
   async prepareSpeech({text,settings}){

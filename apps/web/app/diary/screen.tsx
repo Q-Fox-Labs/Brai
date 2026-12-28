@@ -16,6 +16,10 @@ const stage: Record<DiaryState, string> = {
   correcting: "Подготавливается текст", ready: "Готово", needs_attention: "Нужно внимание",
 };
 const active = (state: DiaryState) => ["awaiting_upload", "transcribing", "correcting"].includes(state);
+/** Файл может быть уже доступен до начала расшифровки. */
+function stageName(entry: DiarySummary) {
+  return entry.state === "awaiting_upload" && entry.audioArtifactId ? "Ожидает обработки" : stage[entry.state];
+}
 /** Показывает календарную дату без перевода между часовыми поясами. */
 export function diaryDate(value: string | null): string {
   return value ? new Date(value + "T12:00:00").toLocaleDateString("ru-RU", {day: "numeric", month: "long", year: "numeric"}) : "Дата не определена";
@@ -33,9 +37,9 @@ function updating(e: DiarySummary) { return active(e.state) || e.timelineStatus?
 export function DiaryRecord({entry, userId, onRetry, retrying = false}: {entry: DiaryEntry; userId: string; onRetry?: () => void; retrying?: boolean}) {
   return <article className="diary-entry">
     <header><p className="diary-date">{diaryDate(entry.eventDate)}</p><h1>{entry.title}</h1>
-      <p className="diary-muted">{stage[entry.state]}</p>
+      <p className="diary-muted">{stageName(entry)}</p>
     </header>
-    {active(entry.state) && <p className="diary-processing" role="status">{entry.state === "awaiting_upload" ? "Файл ещё загружается. Если передача прервалась, выберите его снова." : "Файл принят. Обработку можно дождаться позже — она продолжится на сервере."}</p>}
+    {active(entry.state) && <p className="diary-processing" role="status">{entry.state === "awaiting_upload" && !entry.audioArtifactId ? "Загрузка ещё не подтверждена. Если передача прервалась, выберите тот же файл." : "Файл принят. Обработка продолжится на сервере."}</p>}
     {entry.audioProgress && <section className="diary-progress" aria-label="Обработка аудио" aria-live="polite">
       {[["Расшифровка", entry.audioProgress.transcribedFrames], ["Подготовка текста", entry.audioProgress.correctedFrames]].map(([label, frames]) => {
         const percent = Math.min(100, Math.floor(Number(frames) / entry.audioProgress!.totalFrames * 100));
@@ -84,6 +88,9 @@ function DiaryAccount({userId, onUnauthorized}: Props) {
     if (response.status === 401) {unauthorized.current(); throw new Error("Войдите снова, чтобы открыть Дневник.");}
     if (!response.ok) {
       const value = await response.json().catch(() => ({}));
+      if (response.status === 409 && value.code === "CONTENT_CONFLICT") {
+        throw Object.assign(new Error("Сохранённый файл отличается. Выберите исходный файл."), {status: 400});
+      }
       if (response.status === 413 && value.code === "OWNER_QUOTA_EXCEEDED") {
         throw Object.assign(new Error("Личное хранилище заполнено. Освободите место и продолжите загрузку."), {status:413});
       }
@@ -139,11 +146,21 @@ function DiaryAccount({userId, onUnauthorized}: Props) {
     const known: Record<string, string> = {mp3: "audio/mpeg", m4a: "audio/mp4", mp4: "audio/mp4", wav: "audio/wav", ogg: "audio/ogg", opus: "audio/opus", webm: "audio/webm", flac: "audio/flac", aac: "audio/aac"};
     return file.type.startsWith("audio/") ? file.type : known[extension] ?? "";
   }
-  function put(id: string, file: File): Promise<void> {
+  function prepare(metadata: UploadInput) {
+    return api("/materials", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(metadata)});
+  }
+  async function put(id: string, file: File, metadata: UploadInput, preparedReady: boolean) {
     const signal = lifetime.current!.signal;
-    return resumeUpload(file, {
+    let confirmed = preparedReady;
+    await resumeUpload(file, {
       signal,
       read: () => api("/upload?entry=" + encodeURIComponent(id)) as Promise<UploadState>,
+      async verifyWhole() {
+        await api("/upload?entry=" + encodeURIComponent(id), {
+          method: "PUT", headers: {"x-content-size": String(file.size)}, body: file,
+        });
+        confirmed = true;
+      },
       progress: (loaded, total) => {if (alive.current) {setProgress(Math.round(loaded / total * 100)); setUploadSize({loaded, total});}},
       waiting: () => {if (alive.current) setNotice("Связь прервалась. Продолжим загрузку после восстановления соединения…");},
       send: (part, offset, chain) => new Promise((resolve, reject) => {
@@ -157,7 +174,11 @@ function DiaryAccount({userId, onUnauthorized}: Props) {
           setProgress(Math.round(loaded / file.size * 100)); setUploadSize({loaded, total: file.size});
         }};
         xhr.onload = () => {done(); if (xhr.status === 401) unauthorized.current();
-          if (xhr.status >= 200 && xhr.status < 300) {if (alive.current) setNotice("Загружаем " + file.name); resolve();}
+          if (xhr.status >= 200 && xhr.status < 300) {
+            if (offset + part.size === file.size) confirmed = true;
+            if (alive.current) setNotice("Загружаем " + file.name);
+            resolve();
+          }
           else {
             let message = "Не удалось подтвердить часть файла.";
             if (xhr.status === 413) {
@@ -176,6 +197,13 @@ function DiaryAccount({userId, onUnauthorized}: Props) {
         xhr.send(part);
       }),
     });
+    if (!confirmed) {
+      // После обрыва последнего PATCH чтение подтверждает байты, но запись Дневника могла отстать.
+      const receipt = await prepare(metadata);
+      if (!receipt.ready || receipt.entry.id !== id || !receipt.entry.audioArtifactId) {
+        throw new Error("Не удалось подтвердить приём файла в Дневнике. Выберите его снова.");
+      }
+    }
   }
   async function retry() {
     if (locked.current || !entry) return;
@@ -200,12 +228,13 @@ function DiaryAccount({userId, onUnauthorized}: Props) {
         if (!file.size || file.size > 2147483648 || !mime(file)) throw new Error("Выберите непустую аудиозапись размером до 2 ГБ.");
         const metadata = uploadInput(file);
         setNotice("Загружаем " + file.name); setProgress(0); setUploadSize({loaded: 0, total: file.size});
-        const prepared = await api("/materials", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(metadata)});
+        const prepared = await prepare(metadata);
         if (!alive.current) return;
         const id = prepared.entry.id as string;
-        if (!prepared.ready) await put(id, file);
+        // Совпадение имени, размера и времени изменения не гарантирует совпадение байтов.
+        await put(id, file, metadata, prepared.ready);
         if (!alive.current) return;
-        setNotice("Файл принят. Можно закрыть страницу: обработка продолжится на сервере."); setProgress(null);
+        setNotice("Файл принят. Можно закрыть страницу."); setProgress(null);
         await refresh(); await open(id);
       }
     } catch (e) {if (alive.current) {setNotice(""); setError((e as Error).message); void refresh().catch(() => {});}}
@@ -213,7 +242,7 @@ function DiaryAccount({userId, onUnauthorized}: Props) {
   }
   const rail = <div className="diary-rail">
     <Button onClick={() => input.current?.click()} disabled={busy}><Upload size={16}/> Загрузить аудио</Button>
-    {loading ? <p role="status">Открываем Дневник…</p> : !entries.length ? <p>Сохранённые записи появятся здесь.</p> : <nav aria-label="Записи Дневника">{entries.map(item => <button key={item.id} type="button" className={selected === item.id ? "selected" : ""} onClick={() => void open(item.id)} aria-current={selected === item.id ? "page" : undefined}><strong>{item.title}</strong><span>{diaryDate(item.eventDate)}</span><small>{stage[item.state]}{item.audioProgress && item.state === "transcribing" ? " · " + Math.floor(item.audioProgress.transcribedFrames / item.audioProgress.totalFrames * 100) + "%" : ""}</small></button>)}</nav>}
+    {loading ? <p role="status">Открываем Дневник…</p> : !entries.length ? <p>Сохранённые записи появятся здесь.</p> : <nav aria-label="Записи Дневника">{entries.map(item => <button key={item.id} type="button" className={selected === item.id ? "selected" : ""} onClick={() => void open(item.id)} aria-current={selected === item.id ? "page" : undefined}><strong>{item.title}</strong><span>{diaryDate(item.eventDate)}</span><small>{stageName(item)}{item.audioProgress && item.state === "transcribing" ? " · " + Math.floor(item.audioProgress.transcribedFrames / item.audioProgress.totalFrames * 100) + "%" : ""}</small></button>)}</nav>}
     {hasMore && <Button variant="outline" disabled={paging} onClick={() => {setPaging(true); void api("?offset=" + entries.length).then(data => {if (alive.current) {setEntries(old => [...old, ...data.entries.filter((row: DiarySummary) => !old.some(x => x.id === row.id))]); setHasMore(data.entries.length === 50);}}).catch(e => {if (alive.current) setError(e.message);}).finally(() => {if (alive.current) setPaging(false);});}}>Ещё записи</Button>}
   </div>;
   return <WorkspaceFrame section="diary" userId={userId} title="Дневник" railTitle="Записи" rail={rail}>

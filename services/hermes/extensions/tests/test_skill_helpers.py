@@ -1,8 +1,11 @@
 # ABOUTME: Проверяет standalone helper CLI личного профиля без внешних сервисов.
 # ABOUTME: Использует синтетический Unix HTTP и отдельный native yt-dlp module fixture.
 import hashlib
+from contextlib import nullcontext, redirect_stdout
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler
 import importlib.util
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -84,6 +87,95 @@ sys.exit(m.main())
                     with self.assertRaises(ValueError):
                         helper.download_root()
             self.assertEqual(list(other.iterdir()), [])
+
+
+class InstagramTests(unittest.TestCase):
+    def setUp(self):
+        self.helper = load(EXT/'scripts/instagram_content.py')
+        self.loader = NS(context=object())
+        self.ig = NS(Instaloader=lambda **kw: nullcontext(self.loader))
+        self.post = NS(shortcode='Demo_x', caption='Описание', owner_username='coast',
+                       date_utc=datetime(2025, 5, 6, 13), typename='GraphSidecar',
+                       get_is_videos=lambda: [False, True], mediacount=2)
+        self.ig.Post = NS(from_shortcode=lambda ctx, key: self.post)
+
+    def invoke(self, *args, status='ok'):
+        stream = StringIO()
+        with patch.dict(sys.modules, instaloader=self.ig), patch.object(sys, 'argv', ['reader', *args]), \
+                redirect_stdout(stream):
+            code = self.helper.main()
+        value = json.loads(stream.getvalue())
+        self.assertEqual((code, value['status']), (0 if status == 'ok' else 1, status))
+        return value
+
+    def test_bad_link_or_count_and_different_post(self):
+        for url in ('https://example.org/p/Demo_x/', 'https://instagram.com/p/Demo_x/other',
+                    'http://www.instagram.com/p/Demo_x', 'https://m.instagram.com/stories/name/1/'):
+            self.assertEqual(self.invoke('post', url, status='error')['reason'], 'invalid_target_or_count')
+        self.assertEqual(self.invoke('profile', '@coast', '--count', '0', status='error')['reason'],
+                         'invalid_target_or_count')
+        wrong = self.invoke('post', 'https://www.instagram.com/reel/Demo_y/', status='error')
+        self.assertEqual(wrong['items'], [])
+
+    def test_public_post_and_ordered_files_in_the_personal_directory(self):
+        url = 'https://www.instagram.com/p/Demo_x/?ref=extra'
+        item = self.invoke('post', url)['items'][0]
+        self.assertEqual(item, dict(shortcode='Demo_x', url=url.split('?')[0], author='coast',
+                                   utc='2025-05-06T13:00:00Z', caption='Описание', media=['image', 'video']))
+        reel = url.replace('/p/', '/reel/')
+        self.assertEqual(self.invoke('post', reel)['items'][0]['url'], reel.split('?')[0])
+        def write(post, target):
+            self.assertEqual(post, self.post)
+            self.assertEqual(Path(target).name, target)
+            path = Path(self.loader.dirname_pattern.format(target=target))
+            (path/'item_2.mp4').write_bytes(b'clip')
+            (path/'item_1.jpg').write_bytes(b'picture')
+        self.loader.download_post = write
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, HERMES_HOME=directory):
+            paths = list(map(Path, self.invoke('post', url, '--download')['items'][0]['files']))
+            self.assertEqual([p.read_bytes() for p in paths], [b'picture', b'clip'])
+            self.assertTrue(all(p.parent.parent == Path(directory)/'workspace/downloads' for p in paths))
+            self.loader.download_post = lambda post, target: None
+            partial = self.invoke('post', url, '--download', status='partial')
+            self.assertEqual(partial['items'], [{**item, 'missing_media': [1, 2]}])
+            def interrupted(post, target):
+                path = Path(self.loader.dirname_pattern.format(target=target))
+                (path/'item_1.jpg').write_bytes(b'picture')
+                (path/'item_2.mp4.temp').write_bytes(b'unfinished')
+                raise RuntimeError('HTTP 429 private marker')
+            self.loader.download_post = interrupted
+            partial = self.invoke('post', url, '--download', status='partial')
+            self.assertEqual(partial['reason'], 'rate_limited')
+            self.assertEqual(partial['items'][0]['missing_media'], [2])
+            self.assertEqual([Path(p).read_bytes() for p in partial['items'][0]['files']], [b'picture'])
+            with patch.object(Path, 'mkdir', side_effect=PermissionError):
+                failed = self.invoke('post', url, '--download', status='partial')
+            self.assertEqual(failed['reason'], 'file_access_denied')
+
+    def test_profile_stops_at_count_and_reports_partial_access(self):
+        def posts():
+            yield self.post
+            raise RuntimeError('HTTP 429 private marker')
+        profile = NS(username='coast', mediacount=2, get_posts=posts, is_private=False)
+        self.ig.Profile = NS(from_username=lambda ctx, name: profile)
+        request = ('profile', '@Coast', '--count')
+        rows = self.invoke(*request, '1')['items']
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(self.invoke(*request, '2', status='partial'),
+                         {'status': 'partial', 'reason': 'rate_limited', 'items': rows})
+        profile.get_posts = lambda: iter([self.post, self.post])
+        self.assertEqual(self.invoke(*request, '2', status='partial')['items'], rows)
+        profile.get_posts = lambda: iter([self.post])
+        self.assertEqual(self.invoke(*request, '3', status='partial')['items'], rows)
+        profile.mediacount = 1
+        self.assertEqual(self.invoke(*request, '3')['items'], rows)
+        profile.is_private = True
+        self.assertEqual(self.invoke(*request, '1', status='error')['reason'], 'access_required')
+        profile.is_private = False
+        profile.get_posts = lambda: iter(())
+        self.assertEqual(self.invoke(*request, '1', status='error')['reason'], 'source_unavailable')
+        profile.mediacount = 0
+        self.assertEqual(self.invoke(*request, '1')['items'], [])
 
 
 class MemoryConfigTests(unittest.TestCase):

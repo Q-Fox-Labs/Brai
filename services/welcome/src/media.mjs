@@ -1,12 +1,9 @@
 // ABOUTME: Проводит синтез, расшифровку и картинки через штатные порты Brai.
 // ABOUTME: Идентичность операции задаёт сервер, никогда вывод модели.
 import {createHash,randomUUID} from 'node:crypto';
-import {mkdtemp,writeFile,rm} from 'node:fs/promises';
-import {execFile} from 'node:child_process';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {promisify} from 'node:util';
 import {setTimeout as pause} from 'node:timers/promises';
+import {prepareVoice,voiceParts} from './audio-input.mjs';
+import {AUDIO_TOO_LONG} from './domain.mjs';
 
 const stableUuid=value=>{
  const hex=createHash('sha256').update(value).digest('hex');
@@ -14,53 +11,65 @@ const stableUuid=value=>{
 };
 const deadline=()=>new Date(Date.now()+180_000).toISOString();
 
+/** Создаёт отдельную загрузку для каждой части. Удалённый источник не пригоден для повтора. */
+async function preparePart(bus,ownerId,key){
+ let requestId=key;
+ const visited=new Set();
+ while(!visited.has(requestId)){
+  visited.add(requestId);
+  const value=await bus.request('brai.artifacts.v1.prepare',{
+   requestId,ownerId,kind:'original',
+   metadata:{title:'Вход Welcome',filename:'audio.wav',extension:'wav',mimeType:'audio/wav',source:'welcome'}
+  });
+  const {artifact}=value;
+  if(artifact.ownerId!==ownerId||!artifact.artifactId)throw Error('WELCOME_MEDIA_BINDING');
+  if(!['deleted','deleting'].includes(artifact.status))return value;
+  requestId=key+':'+artifact.artifactId;
+ }
+ throw Error('WELCOME_AUDIO_REPLAY');
+}
+
+/** Очищает временную часть и при ошибке распознавания. */
+async function recognizePart(bus,config,ownerId,key,bytes){
+ const {artifact,uploadUrl}=await preparePart(bus,ownerId,key);
+ const {artifactId}=artifact;
+ let failed=false;
+ try{
+  if(artifact.status==='ready'){
+   if(artifact.sha256!==createHash('sha256').update(bytes).digest('hex'))throw Error('WELCOME_AUDIO_MISMATCH');
+  }else{
+   const upload=new URL(uploadUrl);
+   if(upload.origin!==config.artifactsUploadOrigin||upload.username||upload.password||!upload.pathname.startsWith('/upload/'))throw Error('WELCOME_UPLOAD_ORIGIN');
+   const stored=await fetch(upload,{method:'PUT',redirect:'error',body:bytes});
+   if(stored.status!==201)throw Error('WELCOME_UPLOAD_FAILED');
+  }
+  const result=await bus.request('brai.local_ai.v1.invoke.transcribe',{
+   requestId:randomUUID(),operationId:stableUuid('welcome-asr:'+artifactId),
+   ownerId,deadlineAt:deadline(),model:config.asr,audioArtifactId:artifactId
+  },180_000);
+  if(typeof result.text!=='string')throw Error('WELCOME_ASR_INVALID');
+  return result.text.trim();
+ }catch(error){
+  failed=true;
+  throw error;
+ }finally{
+  try{await bus.request('brai.artifacts.v1.delete',{requestId:'welcome-audio-delete:'+artifactId,artifactId});}
+  catch(error){if(!failed)throw error;}
+ }
+}
+
 /** Использует установленные селекторы TTS и ASR. */
 export function mediaPorts(bus,config) {
  return {
   async transcribe(event,identity){
-   if(!Buffer.isBuffer(event.audioBytes))throw Error('WELCOME_AUDIO_NOT_PREPARED');
-   const scratch=await mkdtemp(join(tmpdir(),'welcome-audio-'));
-   let artifactId;
-   let processingFailed=false;
-   try{
-    const file=join(scratch,'audio');
-    await writeFile(file,event.audioBytes,{mode:0o600});
-    const info=JSON.parse((await promisify(execFile)(config.ffprobe,[
-     '-v','error','-protocol_whitelist','file,pipe','-show_entries','format=duration,format_name:stream=codec_type','-of','json',file
-    ])).stdout);
-    const duration=Number(info.format?.duration);
-    const formats={ogg:'audio/ogg',wav:'audio/wav',flac:'audio/flac',mp3:'audio/mpeg',m4a:'audio/mp4'};
-    const container=info.format?.format_name;
-    const extension=container==='mov,mp4,m4a,3gp,3g2,mj2'?'m4a':container;
-    if(!Number.isFinite(duration)||duration<=0||duration>600||!formats[extension]||
-       !info.streams?.length||info.streams.some(stream=>stream.codec_type!=='audio'))return null;
-    const prepared=await bus.request('brai.artifacts.v1.prepare',{
-     requestId:`welcome-audio:${event.botId}:${event.updateId}`,ownerId:identity.id,kind:'original',
-     metadata:{title:'Вход Welcome',filename:'audio.'+extension,extension,mimeType:formats[extension],source:'welcome'}
-    });
-    artifactId=prepared.artifact.artifactId;
-    const upload=new URL(prepared.uploadUrl);
-    if(upload.origin!==config.artifactsUploadOrigin||upload.username||upload.password||!upload.pathname.startsWith('/upload/'))throw Error('WELCOME_UPLOAD_ORIGIN');
-    if(prepared.artifact.status!=='ready'){
-     const stored=await fetch(upload,{method:'PUT',redirect:'error',body:event.audioBytes});
-     if(stored.status!==201)throw Error('WELCOME_UPLOAD_FAILED');
-    }
-    const result=await bus.request('brai.local_ai.v1.invoke.transcribe',{
-     requestId:randomUUID(),operationId:stableUuid(`welcome-asr:${event.botId}:${event.updateId}`),
-     ownerId:identity.id,deadlineAt:deadline(),model:config.asr,audioArtifactId:artifactId
-    },180_000);
-    return result.text;
-   }catch(error){
-    processingFailed=true;
-    throw error;
-   }finally{
-    const cleanup=[rm(scratch,{recursive:true,force:true})];
-    if(artifactId)cleanup.push(bus.request('brai.artifacts.v1.delete',{
-     requestId:`welcome-audio-delete:${event.botId}:${event.updateId}`,artifactId
-    }));
-    const failure=(await Promise.allSettled(cleanup)).find(result=>result.status==='rejected');
-    if(failure&&!processingFailed)throw failure.reason;
+   const pcm=await prepareVoice(event.audioBytes,config);
+   if(pcm===null||pcm===AUDIO_TOO_LONG)return pcm;
+   const texts=[];
+   for(const part of voiceParts(pcm)){
+    const key=`welcome-audio:${event.botId}:${event.updateId}:${texts.length}`;
+    texts.push(await recognizePart(bus,config,identity.id,key,part));
    }
+   return texts.filter(Boolean).join(' ');
   },
   async synthesize(owner,text,origin){
    const result=await bus.request('brai.local_ai.v1.invoke.synthesize',{

@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import types
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[4]
 USER = {'role': 'user', 'generation': 1}
@@ -23,7 +23,7 @@ def reply(queue):
 class NativeGuardTests(unittest.TestCase):
     """Проверить эффекты handler, не только скрытие имени инструмента."""
 
-    def load_policy(self, grants, snapshots, handler=None):
+    def load_policy(self, grants, snapshots, handler=None, *, catalog=()):
         """Загрузить неизменённый candidate с отдельными ответами портов."""
         calls = []
         class Registry:
@@ -39,6 +39,8 @@ class NativeGuardTests(unittest.TestCase):
                 return {'role':'user','generation':1,'backgroundsSuspended':False,'staged':False}
             if method == 'native.authorize':
                 return reply(grants)
+            if method == 'native.catalog':
+                return {'allowed': params['name'] in catalog}
             if method == 'permissions.get':
                 return reply(snapshots)
             raise AssertionError(method)
@@ -55,6 +57,31 @@ class NativeGuardTests(unittest.TestCase):
             module.install()
         self.loaded_policy = module
         return Registry(), calls
+
+    def test_extract_requires_its_own_provider_and_keeps_search_and_browser(self):
+        names = {'web_search', 'web_extract', 'browser_exec'}
+        other = names - {'web_extract'}
+        web = types.ModuleType('tools.web_tools')
+        web._ensure_web_plugins_loaded = Mock()
+        web._get_extract_backend = Mock(return_value='configured')
+        web._resolve_extract_provider = Mock(return_value=(None, 'not configured'))
+        web._provider_is_ready = Mock(return_value=False)
+        with patch.dict(sys.modules, {'tools.web_tools': web}):
+            registry, _ = self.load_policy([], [], catalog=names)
+            self.assertEqual(set(registry.get_definitions(names)), other)
+            web._resolve_extract_provider.assert_called_once_with('configured')
+            provider = object()
+            web._resolve_extract_provider.return_value = (provider, None)
+            self.assertEqual(set(registry.get_definitions(names)), other)
+            web._provider_is_ready.assert_called_with(provider)
+            web._provider_is_ready.return_value = True
+            self.assertEqual(set(registry.get_definitions(names)), names)
+            web._resolve_extract_provider.side_effect = RuntimeError('provider failed')
+            self.assertEqual(set(registry.get_definitions(names)), other)
+            web._ensure_web_plugins_loaded.reset_mock()
+            restricted, _ = self.load_policy([], [], catalog=other)
+            self.assertEqual(set(restricted.get_definitions(names)), other)
+            web._ensure_web_plugins_loaded.assert_not_called()
 
     def test_downgrade_between_authorize_and_principal_never_executes(self):
         registry, calls = self.load_policy(

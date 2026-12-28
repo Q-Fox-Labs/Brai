@@ -1906,7 +1906,7 @@ diff --git a/tools/code_execution_env.py b/tools/code_execution_env.py
      """
 +    import brai_files
 +    if mode == "project":
-+        return brai_files.workspace_for(task_id)
++        return brai_files.workspace_for(task_id), ""
      if mode != "project":
          return staging_dir, ""
      missing = ""  # the first rung that names a directory which is gone

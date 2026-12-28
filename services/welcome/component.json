@@ -24,7 +24,7 @@
     "files": ["services/welcome/package.json", "services/welcome/src", "services/welcome/migrations", "services/welcome/deploy", "docs/user-agent/instructions/hermes/policies/LOCAL_VOICE.md"],
     "entrypoints": ["services/welcome/src/main.mjs", "services/welcome/src/migrate.mjs", "services/welcome/src/probe.mjs", "services/welcome/src/model-server.mjs", "services/dialogues/dist/welcome-entry.js"],
     "smokeImports": ["services/welcome/src/model.mjs", "services/dialogues/dist/welcome-owner.js"],
-    "systemRequirements": ["Node.js 24.22.1", "systemd", "ffprobe", "Codex App Server"]
+    "systemRequirements": ["Node.js 24.22.1", "systemd", "ffprobe", "ffmpeg", "Codex App Server"]
   },
   "deploy": {
     "units": ["brai-welcome@.service", "brai-welcome-dialogues@.service", "brai-welcome-model@.service"],

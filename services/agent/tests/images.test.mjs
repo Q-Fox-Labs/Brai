@@ -86,6 +86,91 @@ test('acknowledged image input confirms its whole exact turn despite thousands o
   f.app.close();
 });
 
+test('an accepted turn waits for the matching input and confirms only persisted history', async () => {
+  for (const mode of ['saved', 'absent', 'duplicate', 'finished', 'during-read']) {
+    const f = fixture(); await f.create(); f.noPersist();
+    let release, firstPage = true, sent;
+    const started = new Promise(resolve => { release = resolve; });
+    f.setHook((method, params) => {
+      if (method === 'turn/start') sent = { turnId: 'turn', item: { type: 'userMessage', id: 'saved', clientId: params.clientUserMessageId, content: params.input } };
+      if (method !== 'thread/items/list') return;
+      if (!firstPage) {
+        if (mode === 'during-read') f.setHistory([sent]);
+        return;
+      }
+      firstPage = false;
+      if (mode === 'during-read') f.observe('item/completed', sent);
+      release();
+    });
+    const pending = f.app.request(base).catch(error => error);
+    await started;
+    if (mode !== 'during-read') {
+      f.observe('item/completed', { ...sent, threadId: 'different' });
+      f.observe('item/completed', { ...sent, turnId: 'different' });
+      f.observe('item/completed', { ...sent, item: { ...sent.item, clientId: 'other' } });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(f.calls.filter(call => call.method === 'thread/items/list').length, 1);
+    }
+    if (mode !== 'absent' && mode !== 'during-read') f.setHistory([sent]);
+    if (mode === 'duplicate') f.setHistory([sent, { ...sent, item: { ...sent.item, id: 'second' } }]);
+    if (mode === 'finished') f.observe('turn/completed', { turn: { id: 'turn', status: 'completed' } });
+    else if (mode !== 'during-read') f.observe('item/completed', sent);
+    const result = await pending;
+    const unique = !['absent', 'duplicate'].includes(mode);
+    assert.equal(result.outcome, unique ? 'accepted' : 'unknown', mode);
+    assert.equal([...f.refs.values()][0].state, unique ? 'confirmed' : 'unknown', mode);
+    assert.equal(f.calls.filter(call => call.method === 'turn/start').length, 1);
+    const reads = f.calls.filter(call => call.method === 'thread/items/list');
+    assert.equal(reads.length, 2);
+    assert.ok(reads.every(call => call.params.turnId === 'turn' && !call.params.cursor));
+    f.app.close();
+  }
+});
+
+test('a silent acknowledged turn stays unknown within one deadline and releases its observer', { timeout: 2000 }, async () => {
+  const f = fixture(); await f.create(); f.lostNative();
+  await assert.rejects(f.app.request(base), error => error.outcome === 'unknown');
+  f.setHistory([]);
+  const ref = [...f.refs.values()][0], listeners = new Set();
+  const port = { ...f.port, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); } };
+  let writes = 0;
+  const recovery = createAttachments(port, f.config.artifacts, {
+    ...f.artifactPort, request: (...args) => { writes++; return f.artifactPort.request(...args); },
+  });
+  const deadline = performance.now() + 80;
+  const value = await recovery.recover(ref, deadline, 'turn');
+  assert.equal(value.state, 'unknown');
+  assert.equal(writes, 0);
+  assert.equal(listeners.size, 0);
+  assert.equal(f.calls.filter(call => call.method === 'turn/start').length, 1);
+  f.app.close();
+});
+
+test('disconnect while waiting for a stored input never correlates with a new connection', async () => {
+  const f = fixture(); await f.create(); f.lostNative();
+  await assert.rejects(f.app.request(base), error => error.outcome === 'unknown');
+  const ref = [...f.refs.values()][0], saved = f.history();
+  f.setHistory([]);
+  const listeners = new Set();
+  let connection = 'before';
+  const port = { ...f.port, status: () => ({ generation: connection }),
+    subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); } };
+  const recovery = createAttachments(port, f.config.artifacts, f.artifactPort);
+  const reads = () => f.calls.filter(call => call.method === 'thread/items/list').length;
+  const before = reads();
+  const result = recovery.recover(ref, performance.now() + 8000, 'turn');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(listeners.size, 1);
+  connection = 'after';
+  f.setHistory(saved);
+  for (const notify of listeners) notify({ type: 'connection', status: port.status() });
+  assert.equal((await result).state, 'unknown');
+  assert.equal(reads() - before, 1);
+  assert.equal(listeners.size, 0);
+  assert.equal([...f.refs.values()][0].state, 'unknown');
+  f.app.close();
+});
+
 test('ACK turn correlation completes pagination and rejects duplicates or an incomplete turn', async () => {
   for (const mode of ['unique', 'duplicate', 'incomplete']) {
     const f = fixture(); await f.create();

@@ -20,7 +20,7 @@ def _write_decoded_fixture(path: Path, seconds: float) -> None:
         audio.setnchannels(1)
         audio.setsampwidth(2)
         audio.setframerate(16000)
-        audio.writeframes(b"\0\0" * round(seconds * 16000))
+        audio.writeframes(b"\1\0" * round(seconds * 16000))
 
 
 class RunnerDiagnosticTests(unittest.TestCase):

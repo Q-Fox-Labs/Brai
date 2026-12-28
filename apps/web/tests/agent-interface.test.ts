@@ -239,6 +239,21 @@ test("compact settings keep catalogue choices, labelled thumbs and icon-only per
   assert.match(loading, /Загрузка…/);
 });
 
+test("the slider shows the actual selection when Agent supplies a newer model or a custom catalogue", () => {
+  const noop = () => {};
+  const settings = component("settings");
+  const render = (ids: string[], model: string) => renderToStaticMarkup(createElement(settings, {
+    models: ids.map(id => ({ model: id, name: id, efforts: ["low"], defaultEffort: "low" })),
+    model, effort: "low", permissionMode: "ask", disabled: false, chooseModel: noop, chooseEffort: noop, choosePermissions: noop,
+  }));
+  const changed = render(["gpt-6.2-sol", "gpt-6-luna"], "gpt-6.2-sol");
+  assert.match(changed, /aria-label="Модель" aria-valuetext="gpt-6\.2-sol"[^>]*max="1"[^>]*value="1"/);
+  assert.doesNotMatch(changed, />Lun<|aria-label="Модель"[^>]*disabled/);
+  const single = render(["local-model"], "local-model");
+  assert.match(single, /aria-label="Модель" aria-valuetext="local-model"[^>]*max="0"[^>]*disabled/);
+  assert.doesNotMatch(single, /Загрузка…/);
+});
+
 test("empty reasoning cannot create a group; a live nonempty revision reappears", () => {
   const empty = { ...item("empty"), type: "reasoning", hasContent: false };
   assert.deepEqual(groupTimeline([empty]), []);
