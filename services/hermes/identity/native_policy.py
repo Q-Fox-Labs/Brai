@@ -5,7 +5,7 @@ from copy import deepcopy
 from contextvars import ContextVar
 import json
 import hashlib
-from threading import Lock
+from threading import Lock, local
 import os
 from pathlib import Path
 import stat
@@ -258,6 +258,32 @@ _UNVERIFIED = ('Не удалось повторно проверить прав
                'Действие могло выполниться. Не повторяйте его без проверки.')
 
 
+# Синхронная цепочка common → invoke → registry. Не наследуется новыми задачами
+# после возврата из SDK. Внешний слой не должен проверять сам текст ошибки.
+_forward = local()
+
+
+class _StopDispatch(BaseException):
+    """Пройти сквозь except Exception в SDK до ближайшей границы этого вызова."""
+
+
+def _blocked_response(layer, name, failure):
+    if getattr(_forward, 'target', None) == (layer, name):
+        raise _StopDispatch(failure) from None
+    return failure.response()
+
+
+def _call_sdk(layer, name, send):
+    previous = getattr(_forward, 'target', None)
+    _forward.target = (layer, name)
+    try:
+        return send()
+    except _StopDispatch as stop:
+        raise stop.args[0] from None
+    finally:
+        _forward.target = previous
+
+
 def _valid_generation(value):
     generation = value.get('generation')
     return type(generation) is int and generation >= 0
@@ -284,14 +310,14 @@ def execution_grant(name):
     return before
 
 
-def _check_result(before):
+def _check_result(before, *, blocked=False):
     """Не выдавать результат без актуального подтверждения роли и поколения."""
     try:
         after = principal()
         if not _valid_generation(after):
             raise ValueError('Invalid generation')
     except Exception as error:
-        raise _BlockedInvocation(_UNVERIFIED) from error
+        raise _BlockedInvocation(_UNAVAILABLE if blocked else _UNVERIFIED) from error
     if after != before:
         raise _BlockedInvocation(_CHANGED)
 
@@ -504,7 +530,20 @@ def install_executor_guard():
                 def can_retry(result):
                     receipt = dialogues_result(result)
                     return receipt.get('applied') is False or receipt.get('status') == 'rejected'
-                return dialogues_finish(agent, send, can_retry)
+                def finish():
+                    try:
+                        return send()
+                    except _BlockedInvocation as failure:
+                        # Передаём только локально подтверждённый отказ до отправки.
+                        if failure.args[0] in (_DENIED, _UNAVAILABLE):
+                            return failure
+                        raise
+                def reopen(result):
+                    return isinstance(result, _BlockedInvocation) or can_retry(result)
+                result = dialogues_finish(agent, finish, reopen)
+                if isinstance(result, _BlockedInvocation):
+                    raise result
+                return result
             return project_terminal(name, args, send, getattr(agent,'task_id',None))
         return bug_hunt_dispatch(bug_hunt_turn.get(),name,args,perform)
     def guarded_common(agent, state, ref, *, execute, scope_block, display_index,
@@ -525,7 +564,9 @@ def install_executor_guard():
                 raise _BlockedInvocation(_CHANGED)
             tool_token = _tool_invocation.set(ref.name)
             try:
-                result = dispatch(agent, ref.name, args[0] if args else getattr(ref, 'args', {}), lambda: execute(*args, **kwargs))
+                def send():
+                    return _call_sdk('invoke', ref.name, lambda: execute(*args, **kwargs))
+                result = dispatch(agent, ref.name, args[0] if args else getattr(ref, 'args', {}), send)
             finally:
                 _tool_invocation.reset(tool_token)
             _check_result(before)
@@ -535,7 +576,7 @@ def install_executor_guard():
             result = common(agent, state, ref, execute=guarded_execute, scope_block=scope_block,
                             display_index=display_index, begin_execution=begin_execution,
                             authorization_gate=authorization_gate, emit_tool_start=emit_tool_start)
-            _check_result(before)
+            _check_result(before, blocked=state.blocked)
             return result
         except _BlockedInvocation as failure:
             state.blocked = True
@@ -547,13 +588,16 @@ def install_executor_guard():
             before = _authorize(function_name, function_args)
             token = invocation.set(before)
             try:
-                result = dispatch(agent, function_name, function_args, lambda: invoke(agent, function_name, function_args, *args, **kwargs))
+                def send():
+                    return _call_sdk('registry', function_name,
+                                     lambda: invoke(agent, function_name, function_args, *args, **kwargs))
+                result = dispatch(agent, function_name, function_args, send)
                 _check_result(before)
                 return result
             finally:
                 invocation.reset(token)
         except _BlockedInvocation as failure:
-            return failure.response()
+            return _blocked_response('invoke', function_name, failure)
     def guarded_resolve(agent, name):
         before = invocation.get()
         if before is None or execution_grant(name) != before:
@@ -688,7 +732,7 @@ def install(*, cold_start=False):
             _check_result(before)
             return result
         except _BlockedInvocation as failure:
-            return failure.response()
+            return _blocked_response('registry', name, failure)
     ToolRegistry.get_definitions, ToolRegistry.dispatch = guarded_definitions, guarded_dispatch
     install_executor_guard()
     if _guest:

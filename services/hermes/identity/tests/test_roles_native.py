@@ -50,8 +50,10 @@ class NativeGuardTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('identity.native_policy', ROOT / 'services/hermes/identity/native_policy.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        module.install_executor_guard = lambda: None
-        module.install()
+        from unittest.mock import patch
+        with patch.object(module, 'install_executor_guard'):
+            module.install()
+        self.loaded_policy = module
         return Registry(), calls
 
     def test_downgrade_between_authorize_and_principal_never_executes(self):
@@ -105,7 +107,7 @@ class NativeGuardTests(unittest.TestCase):
 class InlineExecutorTests(unittest.TestCase):
     """Inline и direct обходы registry получают собственную проверку перед эффектами."""
 
-    def policy(self, grants, snapshots, *, use_inline=False):
+    def policy(self, grants, snapshots, *, use_inline=False, registry=None):
         from unittest.mock import patch
         effects = []
         package = types.ModuleType('identity'); package.__path__ = []
@@ -115,12 +117,25 @@ class InlineExecutorTests(unittest.TestCase):
         common = types.ModuleType('agent.tool_executor')
         direct = types.ModuleType('agent.agent_runtime_helpers')
         def execute(agent, state, ref, **kwargs):
-            kwargs['begin_execution'](); return kwargs['execute']()
+            kwargs['begin_execution']()
+            if kwargs['scope_block']:
+                state.blocked = True
+                return 'private'
+            return kwargs['execute']()
         common._dispatch_authorized_once = execute
         direct.invoke_tool = lambda *a, **k: effects.append('direct') or 'RESULT'
         direct.repair_tool_call = lambda agent, name: 'mcp__brai__files_list'
         inline = types.ModuleType('agent.inline_tool_executors')
         inline.resolve_invoke_tool_executor = lambda agent, name: None
+        if registry:
+            def invoke(agent, name, args):
+                try:
+                    result = registry.dispatch(name, args)
+                except Exception:
+                    return 'SDK error'
+                effects.append('post')
+                return result
+            direct.invoke_tool = invoke
         if use_inline:
             def invoke(agent, name, args):
                 run = inline.resolve_invoke_tool_executor(agent, name)
@@ -134,6 +149,8 @@ class InlineExecutorTests(unittest.TestCase):
                                      'agent.tool_executor': common, 'agent.agent_runtime_helpers': direct, 'agent.inline_tool_executors': inline}):
             spec = importlib.util.spec_from_file_location('identity.native_policy', ROOT / 'services/hermes/identity/native_policy.py')
             policy = importlib.util.module_from_spec(spec); spec.loader.exec_module(policy)
+            if registry:
+                policy = self.loaded_policy
             policy.install_executor_guard()
         self.loaded_policy = policy
         return common, direct, effects
@@ -177,6 +194,60 @@ class InlineExecutorTests(unittest.TestCase):
                 self.assertNotIn('RESULT', result)
                 self.assertIsNone(self.loaded_policy._execution_state.get())
                 self.assertIsNone(self.loaded_policy.current_tool())
+
+    def test_outer_check_does_not_overwrite_inner_failure_during_outage(self):
+        from itertools import chain, repeat
+        for path, message, executed in (
+                ([ALLOW, USER] * 2, 'не запущено', False),
+                ([ALLOW, USER] * 2 + [{'allowed': False}], 'недоступно для вашей роли', False),
+                ([ALLOW, USER] * 4, 'не запущено', False),
+                ([ALLOW, USER] * 5, 'Результат скрыт', True)):
+            with self.subTest(message=message, length=len(path)):
+                common, direct, effects = self.policy([], [], use_inline=True)
+                self.loaded_policy.broker_call = Mock(side_effect=chain(path, repeat(TimeoutError('private'))))
+                state, ref = types.SimpleNamespace(blocked=False), types.SimpleNamespace(name='delegate_task')
+                result = common._dispatch_authorized_once(None, state, ref,
+                    execute=lambda: direct.invoke_tool(None, ref.name, {}), scope_block=None, display_index=0,
+                    begin_execution=lambda: None, authorization_gate=None)
+                self.assertTrue(state.blocked)
+                self.assertEqual(effects, ['inline'] if executed else [])
+                self.assertIn(message, json.loads(result)['error'])
+                self.assertNotIn('private', result)
+                self.assertIsNone(self.loaded_policy._forward.target)
+
+    def test_registry_failure_crosses_sdk_without_becoming_tool_output(self):
+        from unittest.mock import patch
+        from threading import Lock
+        with patch.dict(sys.modules), patch.object(sys, 'path', [str(ROOT / 'services/hermes'), *sys.path]):
+            for after in (False, True):
+                grants = [ALLOW] * 3 + [ALLOW if after else TimeoutError()]
+                snapshots = [USER] * (4 if after else 3) + [TimeoutError()]
+                registry, calls = NativeGuardTests.load_policy(self, grants, snapshots)
+                common, direct, hooks = self.policy([], [], registry=registry)
+                name, args = 'mcp__brai__dialogues_exchange', {'action': 'finish'}
+                agent = types.SimpleNamespace(_brai_steer_turn=types.SimpleNamespace(),
+                                              _pending_steer_lock=Lock(), _pending_steer=None)
+                state, ref = types.SimpleNamespace(blocked=False), types.SimpleNamespace(name=name, args=args)
+                result = common._dispatch_authorized_once(agent, state, ref,
+                    execute=lambda: direct.invoke_tool(agent, name, args), scope_block=None, display_index=0,
+                    begin_execution=lambda: None, authorization_gate=None)
+                self.assertIn('Результат скрыт' if after else 'не запущено', json.loads(result)['error'])
+                self.assertEqual(agent._brai_steer_closed, after)
+                self.assertTrue(state.blocked)
+                self.assertEqual(calls, [name] if after else [])
+                self.assertEqual(hooks, [])
+
+    def test_scope_block_then_timeout_never_suggests_execution(self):
+        common, _, effects = self.policy([], [])
+        self.loaded_policy.broker_call = Mock(side_effect=[ALLOW, USER, TimeoutError()])
+        state = types.SimpleNamespace(blocked=False)
+        result = common._dispatch_authorized_once(None, state, types.SimpleNamespace(name='terminal'),
+            execute=lambda: effects.append('effect'), scope_block='blocked', display_index=0,
+            begin_execution=lambda: None, authorization_gate=None)
+        self.assertEqual(effects, [])
+        self.assertTrue(state.blocked)
+        self.assertIn('не запущено', json.loads(result)['error'])
+        self.assertNotIn('private', result)
 
     def test_inline_outage_prevents_post_hook_and_following_call_recovers(self):
         for failure in range(2, 7):
