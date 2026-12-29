@@ -23,9 +23,27 @@ def start_command(text):
             and re.fullmatch(r'/start(?:@[A-Za-z0-9_]+)?(?:\s.*)?', text.strip(), flags=re.IGNORECASE | re.DOTALL) is not None)
 
 
+def private_status_start(update):
+    """Распознать личный /start без параметров, привязки или приглашения."""
+    message = getattr(update, 'message', None)
+    text = getattr(message, 'text', None)
+    chat = getattr(message, 'chat', None)
+    user = getattr(message, 'from_user', None)
+    return (start_command(text) and len(text.split()) == 1
+            and getattr(chat, 'type', None) == 'private' and getattr(user, 'is_bot', None) is False
+            and getattr(chat, 'id', None) == user.id and not getattr(message, 'sender_chat', None)
+            and not getattr(message, 'business_connection_id', None)
+            and set(update.to_dict()) == {'update_id', 'message'})
+
+
 def disabled_command(text):
     name = command_name(text)
     return name is not None and not start_command(text)
+
+
+def edited_start(update):
+    """Редактирование сохранённого сообщения не создаёт новую команду."""
+    return start_command(getattr(getattr(update, 'edited_message', None), 'text', None))
 
 
 def group_chat_id(value):
@@ -183,6 +201,7 @@ class Mirror:
         self.pump_lock = asyncio.Lock()
         self.restart_pump_deferred = False
         self.auto_inputs, self.terminal_inputs = set(), set()
+        self.recovered_inputs = {}
         self.input_routes = {}
         self.service_updates = {}
         self.observe_topic_edit = None
@@ -192,7 +211,7 @@ class Mirror:
         old = self.snapshots.get(key)
         if old is not None and old != snapshot:
             raise ValueError('INGRESS_BINDING_CHANGED')
-        self.snapshots[key] = snapshot
+        self.snapshots.setdefault(key, snapshot)
         self.snapshot_refs[key] = self.snapshot_refs.get(key, 0) + 1
 
     def _release_snapshot(self, key):
@@ -211,6 +230,7 @@ class Mirror:
                 return
             self.pending_snapshots.discard(key)
             self.snapshots.pop(key, None)
+            self.recovered_inputs.pop(key, None)
             self.snapshot_refs.pop(key, None)
             self.auto_inputs.discard(key)
             self.terminal_inputs.discard(key)
@@ -400,10 +420,29 @@ class Mirror:
         for profile in profiles:
             await asyncio.to_thread(self.inbox.prepare_restart, profile)
         for row in await asyncio.to_thread(self.transport.pending):
-            if row['state'] != 'handing_off':
+            if row['state'] not in ('captured', 'handing_off'):
                 continue
             original = json.loads(row['binding']).get('profile', {})
             profile = by_id.get(original.get('profileId'))
+            if profile and start_command((json.loads(row['payload']).get('message') or {}).get('text')):
+                # Между записями в две базы возможна остановка. Исход запроса берём только у того же владельца.
+                try:
+                    saved = await asyncio.to_thread(self.inbox.observe, profile, row['bot_id'], row['update_id'])
+                except ValueError as error:
+                    if error.args != ('INBOX_NOT_FOUND',) or row['state'] != 'captured':
+                        raise
+                    continue
+                if saved['digest'] != row['digest'] or saved['actor_id'] != row['actor_id']:
+                    raise PermissionError('INGRESS_BINDING_CHANGED')
+                if saved['state'] in ('unknown', 'handled', 'blocked'):
+                    if row['state'] == 'captured':
+                        await asyncio.to_thread(self.transport.transition, row['bot_id'], row['update_id'],
+                                                'captured', 'handing_off')
+                    await asyncio.to_thread(self.transport.transition, row['bot_id'], row['update_id'],
+                                            'handing_off', saved['state'])
+                    continue
+            if row['state'] != 'handing_off':
+                continue
             binding = (await asyncio.to_thread(self.inbox.delivery_for, profile, row['bot_id'], row['update_id'])) if profile else None
             if binding is None:
                 await asyncio.to_thread(self.transport.transition, row['bot_id'], row['update_id'], 'handing_off', 'unknown')
@@ -474,7 +513,7 @@ class Mirror:
                         staged.append((update, {'state':'outside'}))
                         continue
                     text = getattr(message, 'text', None)
-                    if disabled_command(text) or grouped and start_command(text):
+                    if disabled_command(text) or edited_start(update) or grouped and start_command(text):
                         staged.append((update, {'state': 'outside'}))
                         continue
                     resolved = await self.resolve(str(actor))
@@ -498,7 +537,14 @@ class Mirror:
                         raise ValueError('TRANSPORT_CAPTURE_UNAVAILABLE')
                     filtered = []
                     for (update, snapshot), state in zip(staged,global_states):
-                        if state in ('binding_changed','blocked','unknown','handing_off'):
+                        key = f'{bot_id}:{update.update_id}'
+                        # Транспорт уже сверил содержимое и привязку. Повтор /start
+                        # принадлежит текущему приёму и без фонового восстановления.
+                        active = (state == 'handing_off' and snapshot.get('state') == 'known'
+                                  and self.snapshots.get(key) == snapshot
+                                  and (self.restartable or start_command(
+                                      getattr(getattr(update, 'message', None), 'text', None))))
+                        if not active and state in ('binding_changed','blocked','unknown','handing_off'):
                             snapshot = {'state':'binding_changed'}
                         filtered.append((update,snapshot))
                     staged = filtered
@@ -538,7 +584,9 @@ class Mirror:
         return self.tracker.enter(key, update)
 
     async def classify(self, ticket, update):
-        return await self.tracker.classify(ticket, update)
+        deferred = await self.tracker.classify(ticket, update)
+        return deferred or (start_command(getattr(getattr(update, 'message', None), 'text', None))
+                            and self.snapshot(ticket).get('state') == 'binding_changed')
 
     async def _authorize(self, update):
         import asyncio
@@ -559,6 +607,9 @@ class Mirror:
             if self.transport is not None:
                 await asyncio.to_thread(self.transport.transition, self.bot_id, update.update_id, 'captured','blocked')
             snapshot['state'] = 'binding_changed'
+            if start_command(getattr(getattr(update, 'message', None), 'text', None)):
+                # Оба запрета уже записаны. Tracker завершает этот вход без передачи как внешний.
+                return None
             raise PermissionError('INGRESS_BINDING_CHANGED')
         return before['uid']
 
@@ -613,6 +664,24 @@ class Mirror:
                 self.input_routes[uid] = route
                 # Handing-off начинается только перед реальным worker RPC.
                 return False
+        if start_command(getattr(getattr(update, 'message', None), 'text', None)):
+            # AIDEV-NOTE: Проверяем паузу внутри транзакции профиля до смены состояния транспорта.
+            if self.restartable and seen['state'] not in ('captured', 'held'):
+                return True
+            try:
+                if private_status_start(update):
+                    await asyncio.to_thread(self.inbox.claim_status_start, profile, self.bot_id, update,
+                                            operation_id=operation)
+                else:
+                    await asyncio.to_thread(self.inbox.claim_for_delivery, profile, self.bot_id, update.update_id,
+                                            operation_id=operation)
+            except PermissionError as error:
+                if self.restartable and error.args == ('INBOX_CONSENT_CHANGED',):
+                    return True
+                raise
+            if self.transport is not None:
+                await asyncio.to_thread(self.transport.transition, self.bot_id, update.update_id, 'captured','handing_off')
+            return False
         if getattr(getattr(update, 'message', None), 'forum_topic_created', None):
             # Native handles this Telegram event without dispatching a worker.
             # Both inbox modes need the terminal ingress receipt.
@@ -672,6 +741,18 @@ class Mirror:
         import asyncio
         key = f'{self.bot_id}:{update.update_id}'
         snapshot = self.snapshot(key)
+        if (snapshot.get('profile') and snapshot.get('state') in
+                ('binding_changed', 'binding_unknown', 'processing_failed', 'outcome_unknown')
+                and start_command(getattr(getattr(update, 'message', None), 'text', None))):
+            # Не повторяем привязку с неизвестным исходом. При смене владельца блокируем оба журнала.
+            uncertain = snapshot['state'] == 'outcome_unknown'
+            finish = self.inbox.markunknown if uncertain else self.inbox.markblocked
+            await asyncio.to_thread(finish, snapshot['profile'], self.bot_id, update.update_id)
+            if self.transport is not None:
+                await asyncio.to_thread(self.transport.transition, self.bot_id, update.update_id, 'handing_off',
+                                        'unknown' if uncertain else 'blocked')
+            self.tracker.settle(key)
+            return
         if snapshot.get('state') == 'unregistered' and self.transport is not None:
             await asyncio.to_thread(self.transport.transition, self.bot_id, update.update_id, 'handing_off','handled')
             return
@@ -736,6 +817,10 @@ class Mirror:
                 await asyncio.to_thread(self.transport.transition, self.bot_id, update_id, 'handing_off','blocked')
             snapshot['state'] = 'binding_changed'
 
+    def recovered_input(self, key, update):
+        """Только объект из проверенной очереди может пройти старую отметку Telegram."""
+        return self.recovered_inputs.get(key) is update
+
     async def duplicate(self, update, key, reason):
         import asyncio
         if reason not in ('seen', 'pending'):
@@ -743,6 +828,12 @@ class Mirror:
         snapshot = self.snapshot(key)
         try:
             if reason == 'seen' and snapshot.get('state') == 'known':
+                if self.restartable and self.transport is not None:
+                    from .durable_inputs import ordinary
+                    # Во время паузы, ожидания другой темы или RPC именно
+                    # supervisor сверяет оба журнала и квитанцию исполнителя.
+                    if ordinary(update):
+                        return
                 profile = snapshot['profile']
                 row = await asyncio.to_thread(self.inbox.observe, profile, self.bot_id, update.update_id)
                 if row['state'] == 'captured':

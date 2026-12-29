@@ -26,6 +26,9 @@ def methods(names):
         raise AssertionError('Не найдены проверяемые методы')
     for node in found:
         node.decorator_list = []
+    routing = ast.parse((path.parent / 'run_profile_home.py').read_text())
+    found.append(next(node for node in routing.body if isinstance(node, ast.AsyncFunctionDef)
+                      and node.name == 'completion_event_scope_or_refuse'))
     scope = {'asyncio': asyncio, 'logging': logging, 'Optional': Optional,
              'logger': logging.getLogger('gateway.run'),
              't': lambda key: {'gateway.background.task_failed': 'Фоновая задача завершилась с ошибкой',
@@ -35,17 +38,27 @@ def methods(names):
     return scope
 
 
+def notification_modules():
+    modules = {name: ModuleType(name) for name in ('terminal_backends.process_registry',
+               'agent.completion_notices.rendering', 'gateway.profile_routing')}
+    modules['gateway.profile_routing'].ProfileRouteRejected = type('ProfileRouteRejected', (Exception,), {})
+    modules['agent.completion_notices.rendering'].should_surface_notification = lambda event: True
+    return modules
+
+
 class BackgroundWatcherTest(unittest.IsolatedAsyncioTestCase):
     async def test_failure_is_logged_with_reference_but_never_shows_raw_output(self):
-        source = methods({'_run_process_watcher', '_format_process_final_message', '_format_process_running_message'})
-        modules = {name: ModuleType(name) for name in ('tools', 'tools.process_registry',
-                   'tools.process_registry_notifications', 'gateway', 'gateway.warning_notifications')}
-        modules['tools.process_registry_notifications'].format_process_notification = lambda event: event['output']
+        source = methods({'_run_process_watcher', '_watch_process', '_format_process_final_message', '_format_process_running_message'})
+        modules = notification_modules()
+        modules['gateway.warning_notifications'] = ModuleType('gateway.warning_notifications')
+        modules['gateway.session_finite'] = ModuleType('gateway.session_finite')
+        modules['gateway.session_finite'].held_for_finite_turn = lambda session_id: False
+        modules['agent.completion_notices.rendering'].format_process_notification = lambda event: event['output']
         async def present(send, **kwargs):
             await send()
         modules['gateway.warning_notifications'].present_notification = present
         session = SimpleNamespace(exited=True, exit_code=1, output_buffer='Traceback /private/path SECRET')
-        modules['tools.process_registry'].process_registry = SimpleNamespace(
+        modules['terminal_backends.process_registry'].process_registry = SimpleNamespace(
             get=lambda sid: session, is_completion_consumed=lambda sid: False)
         log, stream = logging.getLogger('gateway.run'), io.StringIO()
         handler = logging.StreamHandler(stream)
@@ -54,6 +67,7 @@ class BackgroundWatcherTest(unittest.IsolatedAsyncioTestCase):
         log.propagate = log.disabled = False
         log.addHandler(handler)
         class Runner:
+            _watch_process = source['_watch_process']
             _run_process_watcher = source['_run_process_watcher']
             _format_process_final_message = source['_format_process_final_message']
             _format_process_running_message = source['_format_process_running_message']
@@ -119,7 +133,7 @@ class BackgroundWatcherTest(unittest.IsolatedAsyncioTestCase):
                 running = SimpleNamespace(exited=False, exit_code=None, output_buffer='Traceback /private/path')
                 failed = SimpleNamespace(exited=True, exit_code=1, output_buffer='Traceback /private/path SECRET')
                 states = iter((running, failed))
-                modules['tools.process_registry'].process_registry = SimpleNamespace(
+                modules['terminal_backends.process_registry'].process_registry = SimpleNamespace(
                     get=lambda sid: next(states), is_completion_consumed=lambda sid: False)
                 runner = Runner('all', busy=False)
                 await runner._run_process_watcher({**watcher, 'notify_on_complete': False})
@@ -132,27 +146,33 @@ class BackgroundWatcherTest(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_batch_separates_conversations(self):
-        source = methods({'_enqueue_process_completion_notification'})
+        source = methods({'_enqueue_process_completion_notification', '_event_route_key'})
         class Runner:
             _enqueue_process_completion_notification = source['_enqueue_process_completion_notification']
             _COMPLETION_BATCH_KEY_FIELDS = ('session_key', 'platform')
             def __init__(self):
-                self.keys = []
-            def _event_route_key(self, event, fields):
-                return tuple(event.get(field, '') for field in fields)
+                self.batches = {}
+            _event_route_key = staticmethod(source['_event_route_key'])
+            @asynccontextmanager
+            async def _completion_event_scope(self, event):
+                yield
             def _retain_background_task(self, task):
                 pass
             def _track_task_in(self, collection, task):
                 collection.add(task)
             async def _flush_process_completion_batch(self, key):
-                self.keys.append(key)
-                for _, _, future in self._completion_notification_batches.pop(key):
+                entries = self._completion_notification_batches.pop(key)
+                self.batches[key] = [text for text, _, _ in entries]
+                for _, _, future in entries:
                     future.set_result(True)
         runner = Runner()
-        await asyncio.gather(*(runner._enqueue_process_completion_notification('result',
-            {'session_key': 'same', 'platform': 'telegram', 'parent_session_id': parent}) for parent in ('old', 'new')))
-        self.assertEqual({key[-1] for key in runner.keys}, {'old', 'new'})
-
+        routes = [('old', 'a'), ('new', 'a'), ('new', 'b'), ('new', 'a')]
+        with patch.dict(sys.modules, notification_modules()):
+            results = await asyncio.gather(*(runner._enqueue_process_completion_notification(str(index),
+                {'session_key': 'same', 'platform': 'telegram', 'parent_session_id': parent,
+                 'origin_session_id': origin}) for index, (parent, origin) in enumerate(routes)))
+        self.assertEqual(results, [True] * len(routes))
+        self.assertCountEqual(runner.batches.values(), [['0'], ['1', '3'], ['2']])
 
     async def test_batch_keeps_each_error_reference_for_agent(self):
         formatter = methods({'_format_coalesced_process_completions'})['_format_coalesced_process_completions']

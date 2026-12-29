@@ -1,5 +1,6 @@
 "use client";
 // ABOUTME: Организует админку вокруг выбора человека, его данных и выдачи доступа.
+// ABOUTME: Обновляет список пользователей при открытии разделов, в которых выбирают аккаунт.
 import WelcomeSection from "./welcome";
 import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -353,6 +354,7 @@ export default function AdminScreen({ userId, actorRole }: { userId: string; act
 
  function openSection(next: Section) {
   setNotice(null); setAccessId(null); setSection(next);
+  if (next === "users" || next === "data") void loadUsers();
  }
 
  const directory = users.map(user => ({

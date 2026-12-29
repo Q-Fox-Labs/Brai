@@ -34,6 +34,8 @@ Publisher обращается только к [публичному контр�
 
 ## Операции
 
+После потери установленного соединения publisher продолжает попытки подключения к NATS. Во время обнаруженного разрыва новые запросы метаданных получают `ARTIFACTS_UNAVAILABLE`. Запросы в этот период не попадают в очередь отложенной публикации. После восстановления связи можно повторить публикацию с тем же `requestId` и исходными байтами. При окончательном закрытии соединения publisher завершает работу, чтобы следующий вызов мог открыть новый процесс.
+
 `publish_file` принимает `{path,requestId,title?}`. `path` — абсолютный путь к обычному файлу в разрешённом read root. Symlink наружу и подмена промежуточного каталога при открытии закрыты realpath проверками; на Linux дополнительно проверяется путь открытого файлового дескриптора. Сначала publisher потоково создаёт snapshot, считает размер и SHA-256. Затем он вызывает `prepare` с `kind: original`, `source: agent` и `details.agentPublisher: {version:1,sha256,sizeBytes}`.
 
 Устойчивый request key включает hash владельца и пользовательского `requestId`; содержимое входит в параметры `prepare`. Точный повтор после перезапуска возвращает прежний артефакт. Изменённые байты или metadata при прежнем ключе дают `OPERATION_CONFLICT`; новая версия требует нового ключа. Перед каждым PUT выполняется `get`. При потере подтверждения PUT publisher читает `get` и признаёт успех только для ready с ожидаемыми размером и SHA-256. Он не повторяет байты внутри потерявшего подтверждение вызова. Следующий вызов с тем же ключом снова проверяет состояние до передачи.
@@ -53,6 +55,8 @@ MCP отмена, timeout, SIGINT/SIGTERM и закрытие stdio прекра
 Ожидаемые ошибки: `INVALID_ARGUMENT`, `READ_ROOT_DENIED`, `INVALID_FILE`, `INVALID_FILENAME`, `FILE_TOO_LARGE`, `FORBIDDEN`, `NOT_READY`, `HASH_MISMATCH`, `LOCAL_CONTENT_CONFLICT`, `UNSAFE_RESULT_PATH`, `OPERATION_CONFLICT`, `NOT_FOUND`, `OVERLOADED`, `CANCELLED`, `TIMEOUT`, `ARTIFACTS_UNAVAILABLE`. Неожиданные ошибки в MCP сводятся к `PUBLISHER_UNAVAILABLE`; credentials, bearer URL и содержимое файла в ошибках не возвращаются.
 
 ## Проверка
+
+Для проверки восстановления укажите в `NATS_EXE` путь к `nats-server` и запустите тесты publisher. В отдельной тестовой среде проверка запускает локальный сервер на свободном порту, останавливает его до отключения контрольного клиента с обычными настройками и запускает на том же порту. Через прежнюю сессию MCP проверяются отказ записи при разрыве и совпадение полученных после восстановления байтов.
 
 `node services/agent/tests/publisher.test.mjs` проверяет реальные временные каталоги, durable prepare повторы, restart, changed bytes conflict, потерю PUT ACK, restore/hash mismatch, read/destination symlink, oversized sparse file, безопасный Markdown, MCP SDK, NATS headers и отмену. Локальный HTTP test проверяет настоящий PUT/GET, потерю ready ACK, медленный PUT и прерывание stalled GET. В среде без разрешения loopback listen HTTP сценарии явно отмечаются skipped; нужен разрешённый локальный запуск для полной проверки.
 

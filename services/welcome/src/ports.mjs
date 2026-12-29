@@ -1,7 +1,7 @@
 // ABOUTME: Подключает Welcome к Auth и к персональным Диалогам.
 // ABOUTME: Секреты передаются только по доверенным портам и недоступны модели.
 import {readFile} from 'node:fs/promises';
-import {connect,credsAuthenticator} from 'nats';
+import {connect,credsAuthenticator,Events} from 'nats';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
@@ -10,16 +10,34 @@ export async function messaging(config) {
  const login=config.credentials?{authenticator:credsAuthenticator(await readFile(config.credentials))}:
   {user:config.user,pass:config.password};
  if(!config.credentials&&(!login.user||!login.pass))throw Error('WELCOME_NATS_AUTH_REQUIRED');
- const nc=await connect({servers:config.servers,...login,inboxPrefix:config.inbox});
+ const nc=await connect({servers:config.servers,...login,inboxPrefix:config.inbox,waitOnFirstConnect:true,maxReconnectAttempts:-1});
+ let online=true,access;
+ // Не ставим новые команды в буфер на время недоступности брокера.
+ void (async()=>{
+  for await(const event of nc.status()){
+   if(event.type===Events.Disconnect){
+    online=false;
+    // AIDEV-NOTE: При остановке некому подтвердить отписку, если брокер исчез во время drain.
+    if(nc.isDraining())await nc.close();
+   }
+   if(event.type===Events.Reconnect)online=true;
+  }
+ })();
  return {
+  async ready(){
+   await nc.rtt();
+   if(access?.isClosed())throw Error('WELCOME_ACCESS_CLOSED');
+  },
+  closed:()=>access?Promise.race([nc.closed(),access.closed]):nc.closed(),
   async request(subject,value,timeout=10000) {
+   if(!online)throw Error('WELCOME_NATS_DISCONNECTED');
    const reply=await nc.request(subject,Buffer.from(JSON.stringify(value)),{timeout});
    if(reply.headers?.get('Nats-Service-Error-Code')) throw Error('WELCOME_DEPENDENCY_ERROR');
    return JSON.parse(Buffer.from(reply.data).toString());
   },
   maxAccessPayload:Math.min(1048576,nc.info.max_payload),
   serveAccess(handler){
-   nc.subscribe('brai.welcome.v1.telegram-access',{callback:async(error,msg)=>{
+   access=nc.subscribe('brai.welcome.v1.telegram-access',{callback:async(error,msg)=>{
     if(error||!msg.reply?.startsWith('_INBOX.brai_hermes_identity.access.'))return;
     let result;
     try{result=await handler(JSON.parse(Buffer.from(msg.data).toString()));}
@@ -27,7 +45,10 @@ export async function messaging(config) {
     msg.respond(Buffer.from(JSON.stringify(result)));
    }});
   },
-  close:()=>nc.drain()
+  async close(){
+   if(online&&!nc.isClosed())await Promise.race([nc.drain(),nc.closed()]);
+   if(!nc.isClosed())await nc.close();
+  }
  };
 }
 
@@ -50,6 +71,15 @@ export function authPort(bus) {
    return result.status===200&&user?.status==='active'&&['creator','admin'].includes(user.role)?user:null;
   }
  };
+}
+
+/** Проверяет соединения Диалогов без выдачи личного MCP и создания профиля. */
+export async function checkDialogues(config) {
+ const reply=await fetch(new URL('/health',config.origin),{
+  redirect:'error',headers:{authorization:'Bearer '+config.token}
+ });
+ await reply.body?.cancel();
+ if(reply.status!==200)throw Error('WELCOME_DIALOGUES_UNAVAILABLE');
 }
 
 /** Получает только одну персональную привязку по ID из Auth. */

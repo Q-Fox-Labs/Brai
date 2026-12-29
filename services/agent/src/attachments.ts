@@ -97,20 +97,49 @@ export function createAttachments(codex: CodexPort, config: ArtifactsConfig | un
     remaining(deadline, generation);
     return output;
   }
+  function observeInput(reference: ArtifactReference, turnId: string, deadline: number) {
+    let unsubscribe: () => void, timer: ReturnType<typeof setTimeout>;
+    const observed = new Promise<'timeout' | 'disconnect' | 'refresh'>(resolve => {
+      timer = setTimeout(() => resolve('timeout'), Math.ceil(deadline - performance.now()));
+      unsubscribe = codex.subscribe(event => {
+        if (event.type === 'connection') { resolve('disconnect'); return; }
+        const { method, params } = event;
+        if (event.type !== 'notification' || params?.threadId !== reference.scope.threadId) return;
+        if (method === 'turn/completed' && params.turn?.id === turnId) resolve('refresh');
+        if (method === 'item/completed' && params.turnId === turnId && params.item?.type === 'userMessage'
+          && params.item.clientId === reference.clientUserMessageId) resolve('refresh');
+      });
+    });
+    return { observed, close() { clearTimeout(timer); unsubscribe(); } };
+  }
   async function recover(reference: ArtifactReference, deadline = performance.now() + 8000, acknowledgedTurnId?: string): Promise<ArtifactReference> {
     if (reference.state === 'confirmed' || reference.state === 'not-sent') return reference;
     const generation = codex.status().generation, matches = new Map<string, { turnId: string; itemId: string }>();
     let cursor: string | undefined, complete = false;
-    for (let page = 0; page < 1000; page++) {
-      if (performance.now() >= deadline) break;
-      // AIDEV-NOTE: ACK задаёт точный turn; старые ходы не расходуют бюджет подтверждения нового ввода.
-      const result = await codex.call('thread/items/list', { threadId: reference.scope.threadId, ...(acknowledgedTurnId ? { turnId: acknowledgedTurnId } : {}), limit: 10, sortDirection: 'desc', ...(cursor ? { cursor } : {}) }, { timeoutMs: Math.max(1, deadline - performance.now()) });
-      if (generation !== codex.status().generation) return state(reference, 'unknown', deadline);
-      for (const entry of result.data) if ((!acknowledgedTurnId || entry.turnId === acknowledgedTurnId) && entry.item.type === 'userMessage' && entry.item.clientId === reference.clientUserMessageId) matches.set(`${entry.turnId}\0${entry.item.id}`, { turnId: entry.turnId, itemId: entry.item.id });
-      if (!result.nextCursor) { complete = true; break; }
-      if (!result.data.length || result.nextCursor === cursor) break;
-      cursor = result.nextCursor;
-    }
+    const signal = acknowledgedTurnId ? observeInput(reference, acknowledgedTurnId, deadline) : undefined;
+    let pending = signal?.observed;
+    try {
+      for (let page = 0; page < 1000; page++) {
+        if (performance.now() >= deadline) break;
+        // AIDEV-NOTE: ACK задаёт точный turn; старые ходы не расходуют бюджет подтверждения нового ввода.
+        const result = await codex.call('thread/items/list', { threadId: reference.scope.threadId, ...(acknowledgedTurnId ? { turnId: acknowledgedTurnId } : {}), limit: 10, sortDirection: 'desc', ...(cursor ? { cursor } : {}) }, { timeoutMs: Math.max(1, deadline - performance.now()) });
+        if (generation !== codex.status().generation) return state(reference, 'unknown', deadline);
+        for (const entry of result.data) if ((!acknowledgedTurnId || entry.turnId === acknowledgedTurnId) && entry.item.type === 'userMessage' && entry.item.clientId === reference.clientUserMessageId) matches.set(`${entry.turnId}\0${entry.item.id}`, { turnId: entry.turnId, itemId: entry.item.id });
+        if (!result.nextCursor) {
+          if (!pending || matches.size) { complete = true; break; }
+          // AIDEV-NOTE: Native ACK может опередить появление userMessage в истории.
+          // Событие разрешает ещё одно чтение, но само по себе ничего не подтверждает.
+          const reason = await pending;
+          pending = undefined;
+          if (reason === 'timeout') return { ...reference, state: 'unknown' };
+          if (reason === 'disconnect' || generation !== codex.status().generation) break;
+          cursor = undefined;
+          continue;
+        }
+        if (!result.data.length || result.nextCursor === cursor) break;
+        cursor = result.nextCursor;
+      }
+    } finally { signal?.close(); }
     if (!complete || matches.size !== 1) {
       if (performance.now() >= deadline) return { ...reference, state: 'unknown' };
       return state(reference, 'unknown', deadline);

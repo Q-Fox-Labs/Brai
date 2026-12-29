@@ -30,7 +30,7 @@ test("all owners and Telegram pages stay distinct; one failed profile keeps its 
   assert.equal(requests.filter(q=>q.searchParams.get("userId")==="u1").length,2);
  } finally { globalThis.fetch=saved; }
 });
-test("the first complete list waits for every profile", async () => {
+test("a slow profile delays the final list but not the first available chats", async () => {
  const saved = globalThis.fetch;
  const slowOwner = {id:"slow",name:"Медленный профиль",profileId:"p2"};
  const slow = Promise.withResolvers<Response>();
@@ -41,10 +41,12 @@ test("the first complete list waits for every profile", async () => {
   if (query.get("userId") === slowOwner.id) return slow.promise;
   return Response.json({source:"telegram",items:[{id:chat.id,title:chat.title,updatedAt:chat.updatedAt}],nextCursor:null});
  }) as typeof fetch;
- const pending = loadAdminChats([],new AbortController().signal).then(value => { resolved = true; return value; });
+ const previews: AdminChat[][] = [];
+ const pending = loadAdminChats([],new AbortController().signal,30,rows => previews.push(rows)).then(value => { resolved = true; return value; });
  try {
   await setImmediate();
   assert.equal(resolved, false);
+  assert.deepEqual(previews.map(rows => rows.map(adminChatKey)), [[adminChatKey(chat)]]);
  } finally {
   slow.resolve(new Response("",{status:503}));
   await pending;
@@ -52,6 +54,50 @@ test("the first complete list waits for every profile", async () => {
  }
  assert.deepEqual((await pending).unavailable,[slowOwner]);
  assert.deepEqual((await pending).chats.map(adminChatKey),[adminChatKey(chat)]);
+});
+test("first-page previews are distinct and ordered, refresh keeps the last snapshot", async () => {
+ const saved = globalThis.fetch, previews: string[][] = [];
+ const next = Promise.withResolvers<Response>();
+ globalThis.fetch = async input => {
+  const query = new URL(String(input), "https://fixture.test").searchParams;
+  if (query.get("operation") === "users-list") return Response.json({users:[chat.owner]});
+  if (query.has("cursor")) return (await next.promise).clone();
+  return Response.json({source:"telegram",items:[chat],nextCursor:"next"});
+ };
+ const preview = (rows: AdminChat[]) => previews.push(rows.map(row => row.id));
+ try {
+  const pending = loadAdminChats([],new AbortController().signal,2,preview);
+  await setImmediate();
+  assert.deepEqual(previews,[["same"]]);
+  next.resolve(Response.json({source:"telegram",items:[chat,{...chat,id:"older",updatedAt:"2026-10-01"}],nextCursor:null}));
+  const list = await pending;
+  assert.deepEqual(previews,[["same"],["same","older"]]);
+  assert.deepEqual(list.chats.map(row=>row.id),previews[1]);
+  await loadAdminChats(list.chats,new AbortController().signal,2,preview);
+  assert.equal(previews.length,2);
+ } finally { globalThis.fetch=saved; }
+});
+test("a late page cannot restore a preview after access was denied or reading stopped", async () => {
+ const saved = globalThis.fetch;
+ try {
+  for (const status of [401,403,0]) {
+   const controller = new AbortController(), late = Promise.withResolvers<Response>();
+   const previews: AdminChat[][] = [];
+   globalThis.fetch = async input => {
+    const query = new URL(String(input), "https://fixture.test").searchParams;
+    if (query.get("operation") === "users-list") return Response.json({users:[chat.owner,{id:"other",profileId:"p2"}]});
+    if (query.get("userId") === "other" && status) return new Response("",{status});
+    return (await late.promise).clone();
+   };
+   const pending = loadAdminChats([],controller.signal,30,rows => previews.push(rows));
+   if (status) await assert.rejects(pending,(error:unknown)=>error instanceof AdminChatError && error.status === status);
+   else { await setImmediate(); controller.abort(); }
+   late.resolve(Response.json({source:"telegram",items:[chat],nextCursor:null}));
+   if (!status) await pending;
+   await setImmediate();
+   assert.deepEqual(previews,[]);
+  }
+ } finally { globalThis.fetch=saved; }
 });
 test("the first list reads one page per profile and older chats keep the same order", async () => {
  const saved = globalThis.fetch, calls: string[] = [];

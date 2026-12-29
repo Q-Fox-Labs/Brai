@@ -10,7 +10,7 @@ import {welcomeAdmin} from './admin.mjs';
 import {recoverAdminSocket} from './local-admin-socket.mjs';
 import {mediaPorts} from './media.mjs';
 import {welcomeModel} from './model.mjs';
-import {authPort,dialoguesPort,messaging} from './ports.mjs';
+import {authPort,checkDialogues,dialoguesPort,messaging} from './ports.mjs';
 import {createWelcome} from './service.mjs';
 
 const config=JSON.parse(await readFile(process.env.WELCOME_CONFIG,'utf8'));
@@ -22,7 +22,8 @@ const bus=await messaging(config.nats);
 const auth=authPort(bus);
 const model=await welcomeModel(config.codex);
 const media=mediaPorts(bus,config.media);
-const welcome=createWelcome({pool,auth,model,botName:config.botName,dialogues:dialoguesPort({origin:config.dialoguesOrigin,token:grant}),...media});
+const dialogues={origin:config.dialoguesOrigin,token:grant};
+const welcome=createWelcome({pool,auth,model,botName:config.botName,dialogues:dialoguesPort(dialogues),...media});
 if(config.telegramAccess??Boolean(config.adminSocket))bus.serveAccess(telegramAccessHandler(pool,auth,bus.maxAccessPayload));
 const admin=welcomeAdmin(pool,auth,model);
 const telegram=/^[1-9][0-9]{0,19}$/u;
@@ -70,7 +71,7 @@ function errorResponse(error,res){
 const server=createServer(async (req,res)=>{
  try{
   if(req.method==='GET'&&req.url==='/health'){
-   await pool.query('SELECT 1 FROM welcome.settings LIMIT 1');
+   await Promise.all([pool.query('SELECT 1 FROM welcome.settings LIMIT 1'),bus.ready(),checkDialogues(dialogues)]);
    res.writeHead(200).end('ok');return;
   }
   const target=new URL(req.url,'http://localhost');
@@ -134,10 +135,20 @@ if(config.adminSocket!==undefined){
  await chmod(config.adminSocket,0o660);
 }
 await new Promise((resolve,reject)=>server.once('error',reject).listen(config.port,config.host,resolve));
-for(const event of ['SIGTERM','SIGINT'])process.once(event,async()=>{
+let stopping=false;
+async function stop(){
+ if(stopping)return;
+ stopping=true;
  await Promise.all([server,adminServer].filter(Boolean).map(listener=>{
   listener.closeAllConnections();
   return new Promise(resolve=>listener.close(resolve));
  }));
  await Promise.all([pool.end(),bus.close()]);
-});
+}
+for(const event of ['SIGTERM','SIGINT'])process.once(event,stop);
+await bus.closed();
+if(!stopping){
+ console.error('WELCOME_NATS_CLOSED');
+ process.exitCode=1;
+ await stop();
+}

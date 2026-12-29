@@ -53,6 +53,38 @@ class FileIdentityTest(unittest.IsolatedAsyncioTestCase):
             'localPath': str(self.cached), 'mimeType': 'text/plain',
             'sizeBytes': 6, 'sha256': sha256(b'report').hexdigest()}
 
+    def test_delivery_through_search_only_parent(self):
+        (self.cache / '.delivery').mkdir(mode=0o700)
+        self.root.chmod(0o100)
+        try:
+            source = identity.open_file(self.cache, self.cached, self.uid, private_cache=True)
+            try:
+                target = identity.copy_to_profile(
+                    source, self.cache, '.delivery', 'batch', 'report.txt', self.uid, self.result,
+                    private_cache=True, preserve_existing=True, copy_mode=0o400)
+            finally:
+                os.close(source)
+            self.assertEqual(Path(target).read_bytes(), b'report')
+            directory = identity.open_directory(self.cache, self.uid)
+            try:
+                self.assertIn('.delivery', os.listdir(directory))
+            finally:
+                os.close(directory)
+            self.assertEqual(stat.S_IMODE(self.root.stat().st_mode), 0o100)
+        finally:
+            self.root.chmod(0o700)
+
+    def test_delivery_rejects_linked_parent_and_unsafe_cache(self):
+        alias = self.home / 'alias'
+        alias.symlink_to(self.root, target_is_directory=True)
+        with self.assertRaises(OSError):
+            identity.open_directory(alias / 'cache', self.uid)
+        with self.assertRaises(PermissionError):
+            identity.open_directory(self.cache, self.uid + 1)
+        self.cache.chmod(0o770)
+        with self.assertRaises(PermissionError):
+            identity.open_directory(self.cache, self.uid)
+
     def test_generated_names_keep_spelling_and_one_brand_suffix(self):
         self.assertEqual(identity.generated_filename('दीवाली की रात', '.png', 'image'), 'दीवाली-की-रात_brai.png')
         self.assertEqual(identity.generated_filename('УЖИН_brai', '.png', 'image'), 'ужин_brai.png')
@@ -501,21 +533,19 @@ class FileIdentityTest(unittest.IsolatedAsyncioTestCase):
             Path=Path, uuid=uuid, datetime=datetime, base64=base64)
         video = functions('agent/video_gen_provider.py', ['save_bytes_video', 'success_response'],
             provider_media=media, _GENERATED_VIDEO_KIND='generated/videos')
-        tts = functions('tools/tts_tool.py', ['_get_default_output_dir', '_resolve_output_base', '_media_tag', '_text_to_speech_single'],
+        tts = functions('tools/tts_tool.py', ['_default_output_dir', '_resolve_output_base', '_media_tag', '_text_to_speech_single'],
             Path=Path, datetime=datetime, os=os, json=json, logger=SimpleNamespace(info=lambda *a: None),
             _get_command_tts_output_format=lambda config: config['output_format'],
             _repair_ogg_container=lambda path: path,
             _finalize_voice_delivery=lambda path, *a: (path, True),
             _generate_command_tts=lambda text, path, *a: (Path(path).write_bytes(b'OggS-native-command'), path)[1])
-        tts._default_output_dir = tts._get_default_output_dir
+        tts.get_hermes_dir = constants.get_hermes_dir
         vision = functions('tools/vision_tools.py', ['_build_native_vision_tool_result'])
         vision._EMBED_MAX_DIMENSION = 1024
         vision._resize_image_for_vision = lambda *a, **k: 'data:image/png;base64,AA=='
-        browser_vision = functions('tools/browser_tool_vision.py', ['_native_vision_result'])
-        browser = functions('tools/browser_tool.py', ['_capture_vision_screenshot'], Path=Path,
-            _session=SimpleNamespace(sandbox_screenshot_path=lambda path: None,
-                _run_browser_command=lambda task, command, args, **kwargs: (Path(args[-1]).write_bytes(b'png-native-capture'),
-                    {'success': True, 'data': {'path': args[-1]}})[1]))
+        vision._should_use_native_vision_fast_path = lambda: True
+        browser_vision = functions('tools/browser_use_cli.py', ['_native_screenshot_result'], Path=Path, json=json)
+        browser = functions('tools/browser_use_shot.py', ['_write_shot'])
         computer = functions('tools/computer_use/tool.py', ['_secure_dir_policy', '_write_private_bytes',
             '_cache_file', '_write_cache_file', '_persist_capture_image'],
             contextlib=contextlib, uuid=uuid, base64=base64, _MAX_CAPTURE_FILES=20,
@@ -531,9 +561,9 @@ class FileIdentityTest(unittest.IsolatedAsyncioTestCase):
                 command_provider_config={'output_format': 'ogg'}, want_opus=True, instructions=None)
             shot = constants.get_hermes_dir('cache/screenshots', 'browser_screenshots') / 'native-capture.png'
             shot.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            result, actual, error = browser._capture_vision_screenshot('task', False, shot, False)
-            self.assertIsNone(error)
-            screenshot = browser_vision._native_vision_result(actual, 'page', False, result, None)
+            browser._write_shot(b'png-native-capture', str(shot), 'png')
+            screenshot = browser_vision._native_screenshot_result({'success': True}, str(shot))
+            self.assertEqual(screenshot['meta']['screenshot_path'], str(shot))
             computer_shot = computer._persist_capture_image(SimpleNamespace(png_b64=base64.b64encode(b'png-native-computer').decode()))
             self.assertIsNotNone(computer_shot)
         await self.check_generator_outputs([
@@ -600,6 +630,32 @@ class FileIdentityTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(backend.remote), 1)
         finally:
             native._store = previous
+
+    def test_generated_pair_reuses_artifacts_in_requested_album_order(self):
+        self.addCleanup(setattr, native, '_store', native._store)
+        backend = Backend(self.home / 'results')
+        native.configure({'ownerId': 'owner', 'account': 'test', 'stateRoot': str(self.home / 'workspace/files'),
+            'resultRoot': str(self.home / 'results'), 'readRoots': [str(self.home / 'workspace')]}, backend)
+        root = self.home / 'cache/generated/images'
+        root.mkdir(parents=True, mode=0o700)
+        ids = []
+        with patch.dict(sys.modules, {'hermes_constants': SimpleNamespace(get_hermes_home=lambda: self.home)}):
+            for name in ('first', 'second'):
+                image = root / (name + '.png')
+                image.write_bytes(name.encode())
+                result = native.after_tool('image_generate', {}, {'success': True, 'image': str(image)},
+                                           session_id='session', tool_call_id=name)
+                ids.append(result['artifactId'])
+                image.unlink()
+        backend.fail_publish = True
+        marker = {'mode': 'album', 'items': [{'artifactId': aid} for aid in reversed(ids)]}
+        text = native.final_text('BRAI_FILES:' + json.dumps(marker), 'turn')
+        paths = [json.loads(line.removeprefix('MEDIA:')) for line in text.splitlines()]
+        items, mode = native.output_items(paths)
+        self.assertEqual(mode, 'album')
+        self.assertEqual([item['file']['artifactId'] for item in items], ids[::-1])
+        self.assertEqual([Path(path).read_bytes() for path in paths], [b'second', b'first'])
+        self.assertEqual(sum(method == 'files.publish' for method, _ in backend.calls), 2)
 
     def test_cache_cleanup_and_snapshot_cleanup_do_not_hide_confirmed_result(self):
         """После подтверждения все aliases сохраняются даже при удалении кеша и ошибке уборки."""

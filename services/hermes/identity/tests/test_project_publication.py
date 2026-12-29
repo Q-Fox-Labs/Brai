@@ -1,7 +1,7 @@
 # ABOUTME: Проверяет содержимое версий сайта, связь с владельцем, отзыв и восстановление маршрута.
 # ABOUTME: Синтетический Caddy при наличии бинарника работает только на случайном порту loopback.
 import asyncio
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import errno
 import json
 from http.client import HTTPConnection
@@ -241,6 +241,48 @@ class PublicationTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(PermissionError):
                 await self.call('publish_app')
         self.assertFalse(self.link.exists())
+        self.assertEqual((await self.call('status'))['versions'], [])
+
+    async def test_unavailable_app_preserves_current_site_and_version_list(self):
+        before = await self.call('publish_static', source='dist')
+        with patch.object(project_compose, 'backend_authorized', return_value=True), \
+                patch.object(edge, 'connect_backend', side_effect=ConnectionRefusedError()):
+            with self.assertRaises(ConnectionRefusedError):
+                await self.call('publish_app')
+        self.assertEqual(await self.call('status'), before)
+        self.assertEqual((self.link / 'site/index.html').read_text(), 'first')
+
+    async def test_app_stops_while_a_snapshot_holds_the_revisions_lock(self):
+        before = await self.call('publish_static', source='dist')
+        versions = self.public / self.project / 'revisions'
+        lock = publication.locked_directory
+        loop = asyncio.get_running_loop()
+        waiting = loop.create_future()
+
+        @contextmanager
+        def observe(path):
+            if path == versions:
+                loop.call_soon_threadsafe(waiting.set_result, None)
+            with lock(path):
+                yield
+
+        directory = os.open(self.root, publication.DIRECTORY)
+        self.addCleanup(os.close, directory)
+        with socket.socket(socket.AF_UNIX) as app, \
+                patch.object(publication, 'locked_directory', observe), \
+                patch.object(project_compose, 'backend_authorized', return_value=True), \
+                patch.object(edge, 'connect_backend', side_effect=lambda *_:edge._connect_verified(directory, self.uid)):
+            app.bind(str(self.root / 'http.sock'))
+            app.listen()
+            with lock(versions):
+                task = asyncio.create_task(self.call('publish_app'))
+                await asyncio.wait([task, waiting], return_when=asyncio.FIRST_COMPLETED)
+                app.close()
+            with self.assertRaises(ConnectionRefusedError):
+                await task
+            self.assertTrue(waiting.done())
+        self.assertEqual(await self.call('status'), before)
+        self.assertEqual((self.link / 'site/index.html').read_text(), 'first')
 
     async def test_source_is_a_closed_tree_of_regular_owned_files(self):
         await self.call('publish_static', source='dist')

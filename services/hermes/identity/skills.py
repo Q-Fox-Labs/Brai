@@ -153,6 +153,7 @@ def _personal_path(home, relative, *, directory=False):
 
 def install_personal_policy(home, utils):
     """One native dispatch boundary for foreground, review, batch and staged writes."""
+    from .project_execution_command import CITATION_PROGRAM, CITATION_SCRIPTS
     import hashlib
     import json
     import os
@@ -207,6 +208,13 @@ def install_personal_policy(home, utils):
             directory = Path(result['skill_dir'])
             identity = shared_id(directory)
             if identity:
+                if identity == 'bundled:' + CITATION_SCRIPTS.parent.as_posix():
+                    content = result['content'].replace('~/.hermes/skills/' + str(CITATION_SCRIPTS / 'sources.py'),
+                                                        str(CITATION_PROGRAM))
+                    result['content'] = content + (
+                        '\n\nВ Brai запускай скрипт через personal_project, действие run. '
+                        f'Передай python3 и {CITATION_PROGRAM} отдельными элементами argv. '
+                        'Для отдельной задачи задай --ledger с путём внутри проекта.')
                 relative = system_relative(directory)
                 if relative is not None:
                     program = PROGRAM_SKILL_SCRIPTS / relative

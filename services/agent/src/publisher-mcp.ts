@@ -3,7 +3,7 @@
 import { readFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { connect, ServiceErrorHeader, ServiceErrorCodeHeader, type NatsConnection } from 'nats';
+import { connect, Events, ServiceErrorHeader, ServiceErrorCodeHeader, type NatsConnection } from 'nats';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -28,8 +28,17 @@ export function validatePublisherConfig(value: unknown, trustedOwnerId: string |
 
 /** Преобразует NATS Services ответы, ограничивает metadata до 1 MiB и ожидание до timeoutMs. */
 export function createPublisherPort(nc: NatsConnection, timeoutMs = 10000): PublisherPort {
+  // Не ставим подготовку файла в буфер NATS во время известного разрыва.
+  let online = true;
+  void (async () => {
+    for await (const event of nc.status()) {
+      if (event.type === Events.Disconnect) online = false;
+      if (event.type === Events.Reconnect) online = true;
+    }
+  })();
   return { fetch: publisherFetch, async request(subject, value, signal) {
     signal.throwIfAborted(); if (!validateRequest(subject, value)) fail('INVALID_ARGUMENT');
+    if (!online || nc.isClosed()) fail('ARTIFACTS_UNAVAILABLE');
     let abort: (() => void) | undefined;
     try {
       const reply = await Promise.race([nc.request(subject, Buffer.from(JSON.stringify(value)), { timeout: timeoutMs }), new Promise<never>((_resolve, reject) => { abort = () => reject(signal.reason); signal.addEventListener('abort', abort, { once: true }); })]);
@@ -66,14 +75,21 @@ export function createPublisherMcpServer(publisher: Awaited<ReturnType<typeof cr
 /** Подключает fixed-owner MCP stdio; завершение закрывает свои HTTP потоки и NATS соединение. */
 export async function startPublisherMcp(config: PublisherConfig, trustedOwnerId: string, transport = new StdioServerTransport()) {
   validatePublisherConfig(config, trustedOwnerId);
-  const nc = await connect({ servers: config.artifacts.nats.servers, user: config.artifacts.nats.user, pass: config.artifacts.nats.password, inboxPrefix: config.artifacts.nats.inboxPrefix ?? '_INBOX.brai_agent_publisher', name: 'brai-agent-publisher', timeout: 5000 });
+  const nc = await connect({ servers: config.artifacts.nats.servers, user: config.artifacts.nats.user,
+    pass: config.artifacts.nats.password, inboxPrefix: config.artifacts.nats.inboxPrefix ?? '_INBOX.brai_agent_publisher',
+    name: 'brai-agent-publisher', timeout: 5000, maxReconnectAttempts: -1 });
   try {
     const publisher = await createPublisher(config, createPublisherPort(nc, config.artifacts.timeoutMs), trustedOwnerId), server = createPublisherMcpServer(publisher);
     let closing: Promise<void> | undefined;
     const close = () => closing ??= (async () => { await publisher.close(); await server.close(); await nc.close(); })();
-    server.onclose = () => { void close(); };
+    const stop = () => {
+      void close().catch(() => { console.error('PUBLISHER_SHUTDOWN_FAILED'); process.exitCode = 1; });
+    };
+    server.onclose = stop;
     try { await server.connect(transport); } catch (error) { await close(); throw error; }
-    return { server, close };
+    // При окончательном закрытии NATS родитель сможет запустить новый процесс на следующем вызове.
+    void nc.closed().then(stop);
+    return { server, close, stop };
   } catch (error) { await nc.close(); throw error; }
 }
 
@@ -83,6 +99,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     if (!path || !isAbsolute(path)) fail('PUBLISHER_CONFIG_REQUIRED');
     const config = validatePublisherConfig(JSON.parse(await readFile(path!, 'utf8')), process.env.BRAI_AGENT_OWNER_ID);
     const runtime = await startPublisherMcp(config, process.env.BRAI_AGENT_OWNER_ID!);
-    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { void runtime.close().finally(() => { process.exitCode = 0; }); });
+    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, runtime.stop);
+    // StdioServerTransport не сообщает об EOF. После ухода родителя соединение больше не нужно.
+    process.stdin.once('end', runtime.stop);
+    process.stdin.once('close', runtime.stop);
+    if (process.stdin.readableEnded || process.stdin.destroyed) runtime.stop();
   } catch { console.error('PUBLISHER_STARTUP_FAILED'); process.exitCode = 1; }
 }

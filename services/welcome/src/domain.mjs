@@ -34,6 +34,9 @@ export const GREETING = `**Привет. Я Брай, твой персонал�
 export const DISABLED = 'Приветственный режим Брая сейчас выключен.';
 export const REJECT_FILE = 'В приветственном режиме Брай не принимает файлы. Отправьте текст или аудио до 10 минут.';
 export const REJECT_AUDIO = 'В приветственном режиме можно отправлять аудио длительностью до 10 минут.';
+export const AUDIO_SECONDS=600;
+export const AUDIO_TOO_LONG=Symbol('audio-too-long');
+export const UNREADABLE_AUDIO='Не удалось прочитать запись. Пришлите голосовое сообщение до 10 минут или напишите текстом.';
 export const APPLY_INTRO = 'Ваши ответы помогут сделать персонального агента полезнее.';
 export const QUESTIONS = {
  occupation: 'Чем вы занимаетесь?',
@@ -61,7 +64,7 @@ export function applicationQuestion(field) {
 }
 const vagueAnswer = /^(?:просто(?: так)?|не знаю|хз|нет|ок|да|никак|неважно|что угодно|без разницы|для всего|не скажу|не знаю зачем)$/u;
 const vaguePurpose = /^(?:интересно|из любопытства|хочу попробовать|попробовать|для уч[её]бы|для работы)$/u;
-const vagueOccupation = /^(?:ничем(?: не занимаюсь)?(?: сплю)?|сплю|я (?:студент(?:ка)?|учусь|работаю|пенсионер(?:ка)?))$/u;
+const vagueOccupation = /^(?:я )?(?:ничем(?: не занимаюсь)?(?: сплю)?|сплю|студент(?:ка)?|учусь|работаю|пенсионер(?:ка)?)$/u;
 /** Приводит регистр и разделители к единому виду для проверки ответов и поиска в истории. */
 export const normalizeApplicationAnswer = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 
@@ -118,7 +121,7 @@ export function withoutRepeatedGreeting(text) {
 
 export const OUTPUT_SCHEMA = {
  type:'object', additionalProperties:false, required:['action','text','valid'],
- properties:{action:{type:'string',enum:ACTIONS},text:{type:'string'},valid:{type:'boolean'}}
+ properties:{action:{type:'string',enum:ACTIONS.filter(action=>action!=='question')},text:{type:'string'},valid:{type:'boolean'}}
 };
 
 /** Возвращает проверенный текст и допустимое действие для текущего хода. */

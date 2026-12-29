@@ -205,8 +205,9 @@ class Worker:
                     self.operational.clear()
                     self.adapter = self.runner = self.peer = None
                     self.peer_released.set()
-            elif not reading.done():
-                reading.cancel()
+            else:
+                if not reading.done():
+                    reading.cancel()
                 await asyncio.gather(reading, return_exceptions=True)
 
     async def start(self, peer):
@@ -1863,16 +1864,29 @@ def _prepare_socket(path):
 
 async def serve(path, worker, stop=None):
     """Слушать в собственном каталоге; UID вызывающего проверяется ядром."""
+    from .network import Connections
     _prepare_socket(path)
-    server = await asyncio.start_unix_server(worker.serve_connection, path=path, limit=MAX_FRAME + 1)
+    connections = Connections(worker.serve_connection)
+    server = await asyncio.start_unix_server(connections, path=path, limit=MAX_FRAME + 1)
     item = os.lstat(path)
     os.chmod(path, 0o666)
     try:
-        async with server:
+        try:
             if stop is None:
-                await server.serve_forever()
+                # serve_forever при отмене сам ждёт отключения всех клиентов.
+                await asyncio.Future()
             else:
                 await stop.wait()
+        finally:
+            server.close()
+            connections.stopping = True
+            try:
+                # Пока native завершает работу, оставляем канал для ответов.
+                if connections.active and stop is not None and stop.is_set():
+                    await worker.stop_runtime()
+            finally:
+                await connections.close(cancel=False)
+                await server.wait_closed()
     finally:
         try:
             current = os.lstat(path)

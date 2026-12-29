@@ -6,7 +6,7 @@ import os
 import uuid
 from types import SimpleNamespace
 
-from .ordinary_admission import group_chat_id, group_message, message_thread
+from .ordinary_admission import group_chat_id, group_message, message_thread, private_status_start
 
 SCHEMA = '''CREATE TABLE IF NOT EXISTS release_inbox (
  seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -299,6 +299,15 @@ class UpdateInbox:
 
     def claim_for_delivery(self, profile, bot_id, update_id, *, operation_id=None):
         """Перед эффектом durable captured/held→handing_off; неизвестное не повторять."""
+        return self._claim(profile, bot_id, update_id, operation_id)
+
+    def claim_status_start(self, profile, bot_id, update, *, operation_id=None):
+        """Разрешить шлюзу только ответ о состоянии темы по проверенной команде."""
+        if not private_status_start(update):
+            raise PermissionError('INBOX_STATUS_START_REQUIRED')
+        return self._claim(profile, bot_id, update.update_id, operation_id, canonical(update.to_dict()))
+
+    def _claim(self, profile, bot_id, update_id, operation_id, status_payload=None):
         db = self._open(profile)
         try:
             with db:
@@ -315,7 +324,11 @@ class UpdateInbox:
                 if not self.restartable and db.execute("SELECT 1 FROM release_inbox WHERE seq<? AND state IN " + blocked_states + " LIMIT 1", (row['seq'],)).fetchone():
                     raise ValueError('INBOX_ORDER_BLOCKED')
                 current = self._state(db, row['chat'], _consent_thread(row['payload']))
-                if current and (current['paused'] or current['generation'] != row['chat_generation']):
+                if status_payload is not None and (row['payload'] != status_payload
+                        or row['actor_id'] != str(profile['telegramId']) or row['chat'] != row['actor_id']):
+                    raise PermissionError('INBOX_STATUS_START_CHANGED')
+                if current and (current['generation'] != row['chat_generation']
+                                or current['paused'] and status_payload is None):
                     raise PermissionError('INBOX_CONSENT_CHANGED')
                 db.execute("UPDATE release_inbox SET state='handing_off' WHERE seq=?", (row['seq'],))
                 result = {'seq':row['seq'],'update':json.loads(row['payload']),
@@ -323,6 +336,32 @@ class UpdateInbox:
         finally: db.close()
         self._sync_journal_directories(profile)
         return result
+
+    def start_state(self, profile, bot_id, update):
+        """Сверить команду с захваченным сообщением и текущей паузой перед действием шлюза."""
+        db = self._open(profile)
+        try:
+            db.execute('BEGIN')
+            row = self._find(db, profile, bot_id, update.update_id)
+            if (row['state'] != 'handing_off' or row['payload'] != canonical(update.to_dict())
+                    or row['chat'] != row['actor_id'] or row['actor_id'] != str(profile['telegramId'])):
+                return None
+            route = (row['chat'], _consent_thread(row['payload']))
+            state = self.journal._chat_state(db.execute(
+                'SELECT * FROM chat_pauses WHERE chat=? AND thread=?', route).fetchone())
+            if state['generation'] != row['chat_generation'] or state['paused'] and not private_status_start(update):
+                return None
+            message = update.effective_message
+            if (message.message_id <= state['discardThrough'] or state['resumeAfter']
+                    and (not message.date or message.date.timestamp() < state['resumeAfter'])):
+                return None
+            prior = db.execute('SELECT generation,allowed FROM chat_admissions WHERE chat=? AND thread=? AND message_id=?',
+                               (*route, str(message.message_id))).fetchone()
+            if prior and (prior['generation'] != state['generation'] or not state['paused'] and not prior['allowed']):
+                return None
+            return state
+        finally:
+            db.close()
 
     def markblocked(self, profile, bot_id, update_id):
         """Не отправлять прежний input другой Auth-связи; сохранить его для оператора."""

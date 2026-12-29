@@ -286,18 +286,18 @@ class Store:
         staging.rename(release)
         sync_dir(release.parent)
 
-    def app_revision(self, project_dir):
+    def seal_app_locked(self, project_dir):
+        """Вызывается с блокировками проекта и его версий после проверки приложения."""
         revisions = project_dir / 'revisions'
         revision = hashlib.sha256(b'brai-dynamic-endpoint-v1').hexdigest()
-        with locked_directory(revisions):
-            release = revisions / revision
-            if not release.exists():
-                staging = Path(tempfile.mkdtemp(prefix='.stage-', dir=revisions))
-                try:
-                    self._seal(staging, release, 'dynamic', 0)
-                finally:
-                    if staging.exists():
-                        shutil.rmtree(staging)
+        release = revisions / revision
+        if not release.exists():
+            staging = Path(tempfile.mkdtemp(prefix='.stage-', dir=revisions))
+            try:
+                self._seal(staging, release, 'dynamic', 0)
+            finally:
+                if staging.exists():
+                    shutil.rmtree(staging)
         return revision
 
     @staticmethod
@@ -391,7 +391,8 @@ def _prepare_revision(store, owner, params, source_root, project_uid):
             source_fd = opened.enter_context(open_owned(root_fd, params['project'], project_uid, device, directory=True))
             project_dir = store.prepare(owner, params['project'])
             if action == 'publish_app':
-                return project_dir, store.app_revision(project_dir)
+                # Сохраняем версию маршрута только после проверки приложения под блокировкой проекта.
+                return project_dir, None
             for part in source_parts(params['source']):
                 source_fd = opened.enter_context(open_owned(source_fd, part, project_uid, device, directory=True))
             return project_dir, store.snapshot(project_dir, source_fd, project_uid)
@@ -448,14 +449,17 @@ def _apply(store, owner, project, project_dir, host, profile, revision, action, 
         if action in ('status', 'unpublish'):
             return {'host': host, 'url': ('https://' + host) if host else None, 'active': None, 'versions': []}
         raise ValueError('Published version does not exist')
-    with locked_directory(project_dir):
+    with locked_directory(project_dir), ExitStack() as locks:
+        # Порядок как при очистке версий. За время копирования сайта могут измениться и адрес, и допуск.
+        if action == 'publish_app':
+            locks.enter_context(locked_directory(project_dir / 'revisions'))
         registered = read_assignments()
         if host and registered.get(host) != (owner, project):
             raise PermissionError('Domain assignment changed')
         selections = store.active / key(owner) / project
         if action in ('publish_app', 'publish_static', 'rollback'):
             selections = store.selections(owner, project)
-            if store.info(project_dir, revision)['kind'] == 'dynamic':
+            if action == 'publish_app' or store.info(project_dir, revision)['kind'] == 'dynamic':
                 from .project_compose import backend_authorized
                 from .project_publication_edge import connect_backend
                 if not backend_authorized(owner, project, profile['profileId'], execution.grant_binding(profile)['generation']):
@@ -464,6 +468,8 @@ def _apply(store, owner, project, project_dir, host, profile, revision, action, 
                     pass
             # Revocation can close the grant while an earlier request waits for this project lock.
             os.close(execution.admission_lock(key(owner), profile))
+            if action == 'publish_app':
+                revision = store.seal_app_locked(project_dir)
             store.activate(selections, project_dir, profile, host, revision)
         elif action == 'unpublish':
             store.deactivate(selections, project_dir)

@@ -9,11 +9,11 @@ import { pathToFileURL } from "node:url";
 import ts from "typescript";
 const root=resolve(import.meta.dirname,"../../..");
 const base=createRequire(pathToFileURL(resolve(root,"apps/web/server/game-core.ts")));
-function load(path:string,overrides:Record<string,unknown>={}){
+function load<T = unknown>(path:string,overrides:Record<string,unknown>={}){
  const code=ts.transpileModule(readFileSync(resolve(root,path),"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
  const mod={exports:{} as Record<string,unknown>};
  new Function("require","module","exports",code)((name:string)=>Object.hasOwn(overrides,name)?overrides[name]:base(name),mod,mod.exports);
- return mod.exports as Record<string,Function>;
+ return mod.exports as T;
 }
 class GatewayError extends Error { status:number;code:string;constructor(status:number,code:string){super(code);this.status=status;this.code=code;} }
 test("every direct GameCore route denies ordinary admin and member before NATS, including file/workflow paths",async()=>{
@@ -28,7 +28,8 @@ test("every direct GameCore route denies ordinary admin and member before NATS, 
    const auth={checkOrigin:()=>{},requireSession:async()=>({user:{id:"old-owner",profileId:"p1",role,status:"active"},session:{id:"s"}})};
    const overrides={"@/server/auth":auth,"@/server/game-core":game,"@/server/gateway":gateway,"@/server/http":fail,
     "@/server/request-body":{readBoundedJson:(r:Request)=>r.json(),RequestBodyFailure:class extends Error{}}};
-   const route=(path:string)=>load("apps/web/app/api/game-core/"+path+"route.ts",overrides);
+   type Handler = (request: Request, context?: {params: Promise<{id: string}>}) => Promise<Response>;
+   const route=(path:string)=>load<Record<"GET"|"POST"|"PUT", Handler>>("apps/web/app/api/game-core/"+path+"route.ts",overrides);
    const request=(body?:object)=>new Request("https://fixture.test/api/game-core",{method:body?"POST":"GET",headers:{"content-type":"application/json"},...(body?{body:JSON.stringify(body)}:{})});
    assert.equal((await route("").GET(request())).status,503);
    assert.equal((await route("artifacts/[id]/").GET(request(),{params:Promise.resolve({id})})).status,503);
@@ -41,7 +42,7 @@ test("every direct GameCore route denies ordinary admin and member before NATS, 
 });
 test("disabled GameCore screen renders a clear unavailable state without a retry or creation control",()=>{
  const React=base("react"),{renderToStaticMarkup}=base("react-dom/server");
- const mod=load("apps/web/app/game-core/screen.tsx",{"./model":{},"./presentation":{},"./workflow":{},"./game-core.css":{}});
+ const mod=load<typeof import("../app/game-core/screen")>("apps/web/app/game-core/screen.tsx",{"./model":{},"./presentation":{},"./workflow":{},"./game-core.css":{}});
  const html=renderToStaticMarkup(React.createElement(mod.default,{userId:"owner",disabled:true}));
  assert.match(html,/Элементы пока недоступны/);assert.doesNotMatch(html,/Повторить|Новая задача|Загружаем/);
 });

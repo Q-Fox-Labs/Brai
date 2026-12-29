@@ -51,6 +51,45 @@ class ProjectWorkerProtocol(unittest.IsolatedAsyncioTestCase):
 
 
 class ProductHelperTest(unittest.TestCase):
+    def test_media_helpers_only_use_the_packaged_program(self):
+        script = product.ROOT.parent/'scripts/instagram_content.py'
+        for root in ('${HERMESCUSTOM_ROOT}', '$HERMESCUSTOM_ROOT', str(product.ROOT.parent)):
+            argv = product.product_command({'command':f'python "{root}/scripts/instagram_content.py" version'})
+            self.assertEqual(argv, [sys.executable, '-I', '-B', str(script), 'version'])
+        for bad in ('python /tmp/instagram_content.py', 'python -m instaloader --login me',
+                    'instaloader --help', 'python ${HERMESCUSTOM_ROOT}/scripts/../other.py',
+                    'python ${HERMESCUSTOM_ROOT}/scripts/local.py', 'python3 -c "pass"'):
+            with self.assertRaises(ValueError):
+                product.product_command({'command':bad})
+
+    def test_gif_owner_comes_from_telegram_and_flags_cannot_select_the_engine(self):
+        program = 'python3 "$HERMESCUSTOM_ROOT/scripts/context_gif.py" '
+        session = {'HERMES_SESSION_PLATFORM': 'telegram', 'HERMES_SESSION_USER_ID': '111',
+                   'HERMES_SESSION_ACTOR_ID': '111'}
+        context = SimpleNamespace(bound_session_env=session.get)
+        with patch.dict(sys.modules, {'gateway.session_context': context}), \
+                patch.dict(os.environ, BRAI_IDENTITY_TELEGRAM_ID='111'):
+            def command(tail):
+                return product.product_command({'command':program + tail})
+            for action in ('status', 'rare', 'off'):
+                self.assertEqual(command(action+' --scope current')[-3:], [action, '--scope', 'telegram:user:111'])
+            for action in ('once', 'auto'):
+                self.assertEqual(command(action+' --scope telegram:user:111 --prompt "Тихий маяк"')[-4:],
+                                 [action, '--scope', 'telegram:user:111', '--prompt=Тихий маяк'])
+            for invalid in ('status --scope telegram:user:222', 'status --scope current --engine-root .',
+                            'off --scope current --scope current', 'once --scope current',
+                            'once --scope current --engine .', 'status --scope current --eng=.',
+                            'status --scope current --prompt test', 'off', 'forever --scope current'):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    command(invalid)
+            for platform, user, actor in [('web', '111', '111'), ('telegram', None, None),
+                                          ('telegram', '222', '111'), ('telegram', '111', ''),
+                                          ('telegram', '111', '222')]:
+                session.update(HERMES_SESSION_PLATFORM=platform, HERMES_SESSION_USER_ID=user,
+                               HERMES_SESSION_ACTOR_ID=actor)
+                with self.assertRaises(ValueError):
+                    command('off --scope current')
+
     def test_installed_program_only_and_literal_arguments(self):
         args = {'command':'python "${HERMESCUSTOM_ROOT}/skill-scripts/office/spreadsheets/scripts/xlsx.py" --input "my table.json" --output out.xlsx'}
         argv = product.product_command(args)
@@ -76,6 +115,39 @@ class ProductHelperTest(unittest.TestCase):
             raw.assert_not_called()
             with zipfile.ZipFile(workspace/'sheet.xlsx') as workbook:
                 self.assertIn('xl/workbook.xml', workbook.namelist())
+
+    def test_background_spreadsheet_preserves_the_printed_receipt(self):
+        programs = Path(product.__file__).resolve().parents[1]/'extensions/skill-scripts'
+        captured = []
+
+        def adopt(child, **_kwargs):
+            with child:
+                line, _ = child.communicate()
+                self.assertEqual(child.returncode, 0, line)
+                self.assertIsInstance(line, str)
+                captured.append(json.loads(line))
+            return SimpleNamespace(id='sheet', watcher_platform=None)
+
+        ports = {
+            'gateway.session_context': SimpleNamespace(get_session_env=Mock()),
+            'tools.process_registry': SimpleNamespace(process_registry=SimpleNamespace(adopt_local=adopt)),
+            'tools.terminal_tool_background': SimpleNamespace(
+                _stamp_gateway_routing=Mock(), _register_completion_watcher=Mock()),
+        }
+        with tempfile.TemporaryDirectory() as folder, patch.object(product, 'ROOT', programs), \
+                patch.dict(os.environ, HERMES_HOME=folder), patch.dict(sys.modules, ports), \
+                patch.object(product, 'session_key', return_value='personal'), \
+                patch.object(product, 'terminal_settings', return_value=(180, 600)):
+            workspace = Path(folder)/'workspace'
+            workspace.mkdir()
+            (workspace/'data.json').write_text(json.dumps({'sheets':[{'name':'План','rows':[['Билет',2]]}]}))
+            script = programs/'office/spreadsheets/scripts/xlsx.py'
+            cmd = f'python "{script}" --input data.json --output "План поездки.xlsx"'
+            result = json.loads(product.execute({'command':cmd, 'background':True}, 'personal'))
+            self.assertEqual(result['session_id'], 'sheet')
+            receipt, = captured
+            self.assertEqual(receipt['filename'], 'План поездки.xlsx')
+            self.assertEqual(receipt['bytes'], (workspace/receipt['filename']).stat().st_size)
 
     def test_trusted_skill_uses_existing_foreground_policy_for_long_jobs(self):
         cmd = 'python ${HERMESCUSTOM_ROOT}/skill-scripts/media/youtube-content/scripts/video_workflow.py info fixture'

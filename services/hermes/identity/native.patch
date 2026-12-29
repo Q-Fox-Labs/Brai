@@ -3043,23 +3043,25 @@ diff --git a/plugins/platforms/telegram/update_admission.py b/plugins/platforms/
              _record_receipt(self.adapter, claim.key)
          elif not claim.failed:
              # No receipt, so a redelivery is not suppressed. Names only: no content or ids.
-@@ -376,6 +384,11 @@
+@@ -376,6 +384,13 @@
          seen = self.adapter._seen_update_ids
          pending = self.adapter._inflight_update_ids
-         if key in seen or key in pending:
+-        if key in seen or key in pending:
++        gate = getattr(self.adapter, '_brai_identity_preflight', None)
++        recovered = getattr(gate, 'recovered_input', None)
++        if key in pending or (key in seen and not (callable(recovered) and recovered(key, update) is True)):
 +            duplicate = getattr(self.adapter, '_brai_identity_duplicate', None)
 +            if duplicate is not None:
 +                if not callable(duplicate):
 +                    raise RuntimeError('BRAI_DUPLICATE_UNAVAILABLE')
-+                await duplicate(update, key, 'seen' if key in seen else 'pending')
++                await duplicate(update, key, 'pending' if key in pending else 'seen')
              return
          claim = _Claim(key, asyncio.current_task(), update)
          # Atomic on PTB's event loop: no await between lookup and claim. Dispatch and its
-@@ -383,6 +396,19 @@
+@@ -383,6 +398,18 @@
          pending[key] = claim
          token = self._current_claim.set(claim)
          try:
-+            gate = getattr(self.adapter, '_brai_identity_preflight', None)
 +            if gate is not None:
 +                if not callable(getattr(gate, 'enter', None)) or not callable(getattr(gate, 'classify', None)):
 +                    raise RuntimeError('BRAI_PREFLIGHT_UNAVAILABLE')

@@ -26,11 +26,30 @@ export interface MoveAttempt { id: string; move_id: string; executor_kind: Execu
 export interface OperationContext { deadlineAt: number; signal: AbortSignal; actorId?: string | null }
 export interface Page<T> { items: T[]; next_cursor: string | null }
 export interface Graph { elements: Element[]; moves: Move[]; links: MoveLink[] }
-export interface TimelineItem { attempt: MoveAttempt; move: Move; element_ids: string[] }
+export interface TimelineItem extends Omit<MoveAttempt, "input" | "started_at"> {
+  owner_id: string;
+  idempotency_key: string;
+  started_at: string | null;
+  recorded_at: string;
+}
 export interface EventEnvelope { event_id: string; event_version: 1; event_type: string; occurred_at: string; owner_id: string; actor: { kind: ExecutorKind; id?: string | null }; aggregate: { kind: "element" | "move" | "attempt"; id: string }; data: Record<string, unknown>; notification?: { type_code: string; title: string; text: string; data?: Record<string, unknown> } }
 
 const uuid = { type: "string", format: "uuid" };
 const idString = { type: "string", minLength: 1, maxLength: 255 };
+// Без явного cancel=true сообщение об отмене не должно превращаться в запуск.
+export const activationInput = {
+  type: "object" as const, additionalProperties: false,
+  properties: {
+    element_id: uuid, cancel: {type: "boolean"}, revision_id: uuid,
+    feedback: {
+      type: "object", additionalProperties: false, required: ["id", "content", "source"],
+      properties: {id: uuid, content: {type: "string", minLength: 1, maxLength: 16000, pattern: "\\S"}, source: {type: "object"}}
+    }
+  },
+  required: ["element_id"],
+  if: {required: ["feedback"]},
+  then: {required: ["cancel", "revision_id"], properties: {cancel: {const: true}}}
+};
 const schema = { $schema: "http://json-schema.org/draft-07/schema#", $id: "https://brai.app/schemas/game-core/messages.schema.json", definitions: {
   owner: idString, elementId: uuid, elementKind: { enum: ["level", "mission", "quest", "goal", "task"] }, moveKind: { enum: ["action", "operation"] }, linkRole: { enum: ["launch", "input", "output", "accept"] }, executorKind: { enum: ["human", "agent", "system"] }, page: { type: "integer", minimum: 1, maximum: 100 },
   graphRequest: { type: "object", additionalProperties: false, properties: { user_id: idString, root_id: uuid, depth: { type: "integer", minimum: 0, maximum: 20 } }, required: ["user_id"] },
@@ -41,7 +60,7 @@ const schema = { $schema: "http://json-schema.org/draft-07/schema#", $id: "https
   revise: { type: "object", additionalProperties: false, properties: { user_id: idString, element_id: uuid, title: { type: "string", minLength: 1, maxLength: 256 }, description: { type: "string", maxLength: 8192 }, result_spec: { type: "object" } }, required: ["user_id", "element_id", "title", "description", "result_spec"] },
   createMove: { type: "object", additionalProperties: false, properties: { user_id: idString, id: uuid, kind: { $ref: "#/definitions/moveKind" }, title: { type: "string", minLength: 1, maxLength: 256 }, instructions: { type: "string", maxLength: 8192 }, result_schema: { type: "object" } }, required: ["user_id", "kind", "title", "instructions", "result_schema"] },
   link: { type: "object", additionalProperties: false, properties: { user_id: idString, move_id: uuid, element_id: uuid, revision_id: uuid, role: { $ref: "#/definitions/linkRole" }, required: { type: "boolean" }, position: { type: "integer", minimum: 0 } }, required: ["user_id", "move_id", "element_id", "role"] },
-  activate: { type: "object", additionalProperties: false, properties: { user_id: idString, element_id: uuid }, required: ["user_id", "element_id"] },
+  activate: { ...activationInput, properties: { ...activationInput.properties, user_id: idString }, required: ["user_id", "element_id"] },
   claim: { type: "object", additionalProperties: false, properties: { user_id: idString, move_id: uuid, attempt_id: uuid, idempotency_key: idString, executor_kind: { $ref: "#/definitions/executorKind" }, executor_id: { anyOf: [idString, { type: "null" }] }, input: { type: "object" } }, required: ["user_id", "move_id", "idempotency_key", "executor_kind", "input"] },
   complete: { type: "object", additionalProperties: false, properties: { user_id: idString, attempt_id: uuid, result: {} }, required: ["user_id", "attempt_id", "result"] },
   fail: { type: "object", additionalProperties: false, properties: { user_id: idString, attempt_id: uuid, error_code: { type: "string", minLength: 1, maxLength: 128 } }, required: ["user_id", "attempt_id", "error_code"] },

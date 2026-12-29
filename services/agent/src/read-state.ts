@@ -24,7 +24,8 @@ export async function openReadState(path: string): Promise<ReadStatePort> {
     db.exec('PRAGMA busy_timeout=1000; PRAGMA synchronous=FULL; PRAGMA journal_mode=WAL;');
     const version = db.prepare('PRAGMA user_version').get()!.user_version;
     if (version !== 0 && version !== 1) throw new Error('INVALID_READ_STATE_VERSION');
-    db.exec(`CREATE TABLE IF NOT EXISTS read_marks (
+    // Повторная запись user_version требует write lock даже для готовой базы.
+    if (version === 0) db.exec(`CREATE TABLE IF NOT EXISTS read_marks (
       owner_id TEXT NOT NULL, project_id TEXT NOT NULL, thread_id TEXT NOT NULL,
       last_message_at INTEGER NOT NULL CHECK(last_message_at >= 0), message_ids TEXT NOT NULL,
       PRIMARY KEY(owner_id, project_id, thread_id)

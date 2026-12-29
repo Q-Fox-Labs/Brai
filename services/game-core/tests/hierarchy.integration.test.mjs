@@ -7,6 +7,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {Pool} from 'pg';
 import {createGameHandlers} from '../dist/game.js';
+import {limits} from '../dist/contracts.js';
 
 const fields=(title,inputs=[],outputs=[])=>({title,summary:`TEST ${title}`,inputs,context:'TEST вход известен.',scope:'Только результат теста.',constraints:'Без внешних действий.',preferences:'',unknowns:'',hypothesis:`Если вход сохранён, то получен ${title}.`,expected_result:`TEST ${title} готов.`,result_types:['Выбор','Артефакт'],outputs});
 
@@ -123,6 +124,21 @@ test('planning PostgreSQL: Goal and Quest trees complete through child and root 
   await runGoal(quest.children[0].id,true);await runGoal(quest.children[1].id,false);await finishRoot(quest);
   for(const root of [goal,quest])assert.equal((await graph()).elements.filter(e=>e.id===root.id||e.parentId===root.id).filter(e=>e.status!=='completed').length,0);
   assert.ok(Buffer.byteLength(JSON.stringify(await graph()))<524288,'completed hierarchy graph fits the NATS 512 KB payload limit');
+  const attempts=(await admin.query(`SELECT id FROM game_core.move_attempts
+    WHERE owner_id=$1 ORDER BY recorded_at DESC,id DESC`,[owner])).rows.map(x=>x.id);
+  for (const options of [{},{limit:100}]) {
+   const seen=[];
+   let cursor;
+   do {
+    const page=await h.timelineGet(req({...options,cursor}));
+    assert.ok(Buffer.byteLength(JSON.stringify(page))<=limits.maxResponseBytes,'timeline page fits NATS');
+    assert.ok(page.items.length>0);
+    assert.deepEqual(page.items.map(x=>x.id),attempts.slice(seen.length,seen.length+page.items.length));
+    seen.push(...page.items.map(x=>x.id));
+    cursor=page.next_cursor;
+   } while(cursor);
+   assert.deepEqual(seen,attempts);
+  }
   const foreignAttempt=(await graph()).attempts.find(a=>a.moveId===goal.planId).id;
   await assert.rejects(()=>h.planningPacket({user_id:owner+'-foreign',attempt_id:foreignAttempt}),/NOT_FOUND/);
   console.log('planning hierarchy PostgreSQL: Goal(2 tasks), Quest(2 goals × 2 tasks), decisions, resource dependencies, revision-bound outputs and repeat expansion passed');

@@ -25,6 +25,8 @@ export function telegramAccessHandler(pool,auth,maxPayload=1048576) {
   const {action,actorId,sender}=input;
   if(!['directory','grant'].includes(action))return {code:'INVALID_ACTION'};
   const scope={actorId,sender};
+  const decision=row=>auth.access({...scope,action:'decision-state',applicationId:row.id,userId:row.user_id,
+   ...(row.operation_id?{operationId:row.operation_id}:{})});
   if(action==='directory'){
    const directory=await auth.access({...scope,action,...(input.after?{after:input.after}:{})});
    if(!Array.isArray(directory.users))return {code:directory.code??'ACCESS_UNAVAILABLE'};
@@ -49,16 +51,12 @@ export function telegramAccessHandler(pool,auth,maxPayload=1048576) {
      if(user.lifecycle && (user.lifecycle.id===row.operation_id||!row.operation_id&&user.lifecycle.requestId==='welcome-guest:'+row.id)){
       preparation=user.lifecycle.state;
      }else{
-      const prior=await auth.access({...scope,action:'decision-state',applicationId:row.id,userId:user.id,
-       ...(row.operation_id?{operationId:row.operation_id}:{})});
+      const prior=await decision(row);
       if(prior.code)return {code:prior.code};
       preparation=prior.state;
      }
     }
-    if(preparation==='succeeded'){
-     await pool.query("UPDATE welcome.applications SET status='approved' WHERE id=$1 AND status='approving'",[row.id]);
-     continue;
-    }
+    if(preparation==='succeeded')continue;
     applications.set(user.id,{telegramId:row.telegram_id,name:row.name,username:row.username,occupation:row.occupation,
      purpose:row.purpose,status:row.status,preparation});
    }
@@ -69,15 +67,23 @@ export function telegramAccessHandler(pool,auth,maxPayload=1048576) {
   const db=await pool.connect();
   try{
    await db.query('BEGIN');
-   const {rows:[application]}=await db.query('SELECT a.id,a.status'+openApplications+' AND a.user_id=$1 FOR UPDATE OF a',[expectedUser]);
+   const {rows:[application]}=await db.query('SELECT a.id,a.user_id,a.status,a.operation_id'+openApplications+' AND a.user_id=$1 FOR UPDATE OF a',[expectedUser]);
+   // Закрытая в Auth заявка не участвует в новой смене роли, даже если список никто не открывал.
+   const prior=application?.status==='approving'?await decision(application):null;
+   const completed=prior?.state==='succeeded';
+   const pending=application?.status==='approving'&&!completed;
+   const preparing=pending&&!prior?.code?await auth.resolve(telegramId):null;
    let result;
-   const preparing=application?.status==='approving'?await auth.resolve(telegramId):null;
-   if(application?.status==='approving' && role!==(preparing?.role==='welcome'?'guest':preparing?.role)){
+   if(prior?.code){
+    result={code:prior.code};
+   }else if(pending && role!==(preparing?.role==='welcome'?'guest':preparing?.role)){
     result={code:'DECISION_CONFLICT'};
    }else{
     result=await auth.access({...scope,action,telegramId,expectedUser,role,
-     requestId,...(application?{applicationId:application.id}:{})});
-    if(!result.code && application){
+     requestId,...(application&&!completed?{applicationId:application.id}:{})});
+    if(!result.code && completed){
+     await db.query("UPDATE welcome.applications SET status='approved' WHERE id=$1",[application.id]);
+    }else if(!result.code && application){
      const status=result.status==='active'?'approved':'approving';
      await db.query(`UPDATE welcome.applications SET status=$2,operation_id=$3,decided_by=coalesce(decided_by,$4),
       decided_at=coalesce(decided_at,clock_timestamp()) WHERE id=$1`,[application.id,status,result.operation?.id??null,actorId]);

@@ -5,7 +5,7 @@ from copy import deepcopy
 from contextvars import ContextVar
 import json
 import hashlib
-from threading import Lock
+from threading import Lock, local
 import os
 from pathlib import Path
 import stat
@@ -244,29 +244,90 @@ def pin_telegram_plugin():
     PluginManager._collect_directory_manifests = collect
 
 
+class _BlockedInvocation(Exception):
+    """Прервать выполнение до post hooks и вернуть только безопасное сообщение."""
+
+    def response(self):
+        return json.dumps({'error': self.args[0]}, ensure_ascii=False)
+
+
+_DENIED = 'Это действие недоступно для вашей роли.'
+_CHANGED = 'Права доступа изменились. Результат не выдан.'
+_UNAVAILABLE = 'Не удалось проверить права доступа. Действие не запущено.'
+_UNVERIFIED = ('Не удалось повторно проверить права доступа. Результат скрыт. '
+               'Действие могло выполниться. Не повторяйте его без проверки.')
+
+
+# Синхронная цепочка common → invoke → registry. Не наследуется новыми задачами
+# после возврата из SDK. Внешний слой не должен проверять сам текст ошибки.
+_forward = local()
+
+
+class _StopDispatch(BaseException):
+    """Пройти сквозь except Exception в SDK до ближайшей границы этого вызова."""
+
+
+def _blocked_response(layer, name, failure):
+    target = getattr(_forward, 'target', None)
+    if target is not None and name == target[0] and layer in target[1]:
+        raise _StopDispatch(failure) from None
+    return failure.response()
+
+
+def _call_sdk(name, send, *layers):
+    previous = getattr(_forward, 'target', None)
+    _forward.target = (name, layers)
+    try:
+        return send()
+    except _StopDispatch as stop:
+        raise stop.args[0] from None
+    finally:
+        _forward.target = previous
+
+
+def _valid_generation(value):
+    generation = value.get('generation')
+    return type(generation) is int and generation >= 0
+
+
 def execution_grant(name):
-    """Одна проверка фактического native/inline имени до любого пользовательского hook."""
+    """Отличить отказ Auth от отсутствия достоверного ответа."""
+    if not isinstance(name, str):
+        return None
     try:
-        if not isinstance(name, str):
-            return None
         grant = broker_call('native.authorize', native_params(name))
+        if grant.get('allowed') is False:
+            return None
         before = principal()
-        expected = _execution_state.get()
-        if ((expected is None or expected == before) and grant.get('allowed') is True
-                and all(grant.get(key) == before.get(key) for key in ('role', 'generation'))):
-            return before
-    except Exception:
-        pass
-    return None
+        if (grant.get('allowed') is not True or grant.get('role') not in ('creator', 'admin', 'user', 'guest')
+                or not _valid_generation(grant) or not _valid_generation(before)):
+            raise ValueError('Invalid authorization response')
+    except Exception as error:
+        raise _BlockedInvocation(_UNAVAILABLE) from error
+    expected = _execution_state.get()
+    if ((expected is not None and expected != before)
+            or any(grant[key] != before[key] for key in ('role', 'generation'))):
+        raise _BlockedInvocation(_CHANGED)
+    return before
 
 
-def grant_current(before):
-    """Не выдавать результат после смены роли, поколения или отказа Auth."""
+def _check_result(before, *, blocked=False):
+    """Не выдавать результат без актуального подтверждения роли и поколения."""
     try:
-        return principal() == before
-    except Exception:
-        return False
+        after = principal()
+        if not _valid_generation(after):
+            raise ValueError('Invalid generation')
+    except Exception as error:
+        raise _BlockedInvocation(_UNAVAILABLE if blocked else _UNVERIFIED) from error
+    if after != before:
+        raise _BlockedInvocation(_CHANGED)
 
+
+def _authorize(name, args):
+    before = execution_grant(name)
+    if before is None or not arguments_permitted(name, args, before):
+        raise _BlockedInvocation(_DENIED)
+    return before
 
 
 def current_tool():
@@ -460,13 +521,9 @@ def install_executor_guard():
         install_dialogues_result_budget(tool_executor)
     invocation = _execution_state
     resolve_inline = inline_tool_executors.resolve_invoke_tool_executor
-    class RevokedInvocation(Exception):
-        pass
     common = tool_executor._dispatch_authorized_once
     invoke = agent_runtime_helpers.invoke_tool
     repair = agent_runtime_helpers.repair_tool_call
-    denied = json.dumps({'error': 'Это действие недоступно для вашей роли.'}, ensure_ascii=False)
-    changed = json.dumps({'error': 'Права доступа изменились. Результат не выдан.'}, ensure_ascii=False)
     def dispatch(agent, name, args, send):
         def perform():
             if name == 'mcp__brai__dialogues_exchange' and isinstance(args, dict) and args.get('action') == 'finish':
@@ -474,63 +531,80 @@ def install_executor_guard():
                 def can_retry(result):
                     receipt = dialogues_result(result)
                     return receipt.get('applied') is False or receipt.get('status') == 'rejected'
-                return dialogues_finish(agent, send, can_retry)
+                def finish():
+                    try:
+                        return send()
+                    except _BlockedInvocation as failure:
+                        # Передаём только локально подтверждённый отказ до отправки.
+                        if failure.args[0] in (_DENIED, _UNAVAILABLE):
+                            return failure
+                        raise
+                def reopen(result):
+                    return isinstance(result, _BlockedInvocation) or can_retry(result)
+                result = dialogues_finish(agent, finish, reopen)
+                if isinstance(result, _BlockedInvocation):
+                    raise result
+                return result
             return project_terminal(name, args, send, getattr(agent,'task_id',None))
         return bug_hunt_dispatch(bug_hunt_turn.get(),name,args,perform)
     def guarded_common(agent, state, ref, *, execute, scope_block, display_index,
                        begin_execution, authorization_gate, emit_tool_start=True):
-        before = execution_grant(ref.name)
-        if before is None or not arguments_permitted(ref.name,getattr(ref,'args',{}),before):
+        try:
+            before = _authorize(ref.name, getattr(ref, 'args', {}))
+        except _BlockedInvocation as failure:
             state.blocked = True
             if begin_execution is not None:
                 begin_execution()
             # Native blocked helper вызывает plugin post hook; здесь код hooks не разрешён.
-            return denied
+            return failure.response()
         def guarded_execute(*args, **kwargs):
             # Hooks, approval и middleware могли ожидать после первоначального grant.
             if execution_grant(ref.name) != before or not arguments_permitted(
                     ref.name, args[0] if args else getattr(ref,'args',{}), before):
                 state.blocked = True
-                raise RevokedInvocation()
+                raise _BlockedInvocation(_CHANGED)
             tool_token = _tool_invocation.set(ref.name)
             try:
-                result = dispatch(agent, ref.name, args[0] if args else getattr(ref, 'args', {}), lambda: execute(*args, **kwargs))
+                def send():
+                    # Последовательный executor идёт прямо в registry, пакетный — через invoke.
+                    return _call_sdk(ref.name, lambda: execute(*args, **kwargs), 'invoke', 'registry')
+                result = dispatch(agent, ref.name, args[0] if args else getattr(ref, 'args', {}), send)
             finally:
                 _tool_invocation.reset(tool_token)
-            if not grant_current(before):
-                state.blocked = True
-                raise RevokedInvocation()
+            _check_result(before)
             return result
         token = invocation.set(before)
         try:
             result = common(agent, state, ref, execute=guarded_execute, scope_block=scope_block,
                             display_index=display_index, begin_execution=begin_execution,
                             authorization_gate=authorization_gate, emit_tool_start=emit_tool_start)
-        except RevokedInvocation:
+            _check_result(before, blocked=state.blocked)
+            return result
+        except _BlockedInvocation as failure:
             state.blocked = True
-            return changed
+            return failure.response()
         finally:
             invocation.reset(token)
-        if not grant_current(before):
-            state.blocked = True
-            return changed
-        return result
     def guarded_invoke(agent, function_name, function_args, *args, **kwargs):
-        before = execution_grant(function_name)
-        if before is None or not arguments_permitted(function_name,function_args,before):
-            return denied
-        token = invocation.set(before)
         try:
-            result = dispatch(agent, function_name, function_args, lambda: invoke(agent, function_name, function_args, *args, **kwargs))
-            return result if grant_current(before) else changed
-        except RevokedInvocation:
-            return changed
-        finally:
-            invocation.reset(token)
+            before = _authorize(function_name, function_args)
+            token = invocation.set(before)
+            try:
+                def send():
+                    return _call_sdk(function_name,
+                                     lambda: invoke(agent, function_name, function_args, *args, **kwargs),
+                                     'registry')
+                result = dispatch(agent, function_name, function_args, send)
+                _check_result(before)
+                return result
+            finally:
+                invocation.reset(token)
+        except _BlockedInvocation as failure:
+            return _blocked_response('invoke', function_name, failure)
     def guarded_resolve(agent, name):
         before = invocation.get()
         if before is None or execution_grant(name) != before:
-            raise RevokedInvocation()
+            raise _BlockedInvocation(_CHANGED)
         execute = resolve_inline(agent, name)
         if execute is None:
             return None
@@ -538,14 +612,13 @@ def install_executor_guard():
             if (before is None or execution_grant(name) != before or not arguments_permitted(
                     name,args[1] if len(args)>1 else kwargs.get('function_args',{}),before)):
                 # Не возвращать строку в SDK: иначе он вызовет post hooks после отзыва.
-                raise RevokedInvocation()
+                raise _BlockedInvocation(_CHANGED)
             tool_token = _tool_invocation.set(name)
             try:
                 result = dispatch(agent, name, args[1] if len(args)>1 else kwargs.get('function_args', {}), lambda: execute(*args, **kwargs))
             finally:
                 _tool_invocation.reset(tool_token)
-            if not grant_current(before):
-                raise RevokedInvocation()
+            _check_result(before)
             return result
         return guarded_inline
     inline_tool_executors.resolve_invoke_tool_executor = guarded_resolve
@@ -652,21 +725,17 @@ def install(*, cold_start=False):
                     action['enum'] = ['list','poll','log','wait','kill']
         return rows
     def guarded_dispatch(self, name, args, **kwargs):
-        grant = broker_call('native.authorize', native_params(name))
-        before = principal()
-        expected = _execution_state.get()
-        if ((expected is not None and expected != before) or grant.get('allowed') is not True
-                or any(grant.get(key) != before.get(key) for key in ('role','generation'))
-                or not arguments_permitted(name,args,before)):
-            return json.dumps({'error': 'Это действие недоступно для вашей роли.'}, ensure_ascii=False)
-        token = _tool_invocation.set(name)
         try:
-            result = project_terminal(name, args, lambda: dispatch(self,name,args,**kwargs), kwargs.get('task_id'))
-        finally:
-            _tool_invocation.reset(token)
-        if principal() != before:
-            return json.dumps({'error': 'Права доступа изменились. Результат не выдан.'}, ensure_ascii=False)
-        return result
+            before = _authorize(name, args)
+            token = _tool_invocation.set(name)
+            try:
+                result = project_terminal(name, args, lambda: dispatch(self,name,args,**kwargs), kwargs.get('task_id'))
+            finally:
+                _tool_invocation.reset(token)
+            _check_result(before)
+            return result
+        except _BlockedInvocation as failure:
+            return _blocked_response('registry', name, failure)
     ToolRegistry.get_definitions, ToolRegistry.dispatch = guarded_definitions, guarded_dispatch
     install_executor_guard()
     if _guest:
@@ -784,7 +853,16 @@ def revalidate_startup():
 def catalog_permitted(name):
     """Разрешить только discovery подготовленного каталога; это не grant исполнения."""
     try:
-        return broker_call('native.catalog', native_params(name, catalog=True)).get('allowed') is True
+        if broker_call('native.catalog', native_params(name, catalog=True)).get('allowed') is not True:
+            return False
+        if name != 'web_extract':
+            return True
+        # AIDEV-NOTE: Общую проверку SDK проходит и codex-cli с одним поиском.
+        # Для чтения страниц повторяем выбор провайдера из web_extract_tool.
+        from tools import web_tools
+        web_tools._ensure_web_plugins_loaded()
+        provider, error = web_tools._resolve_extract_provider(web_tools._get_extract_backend())
+        return error is None and provider is not None and web_tools._provider_is_ready(provider)
     except Exception:
         return False
 

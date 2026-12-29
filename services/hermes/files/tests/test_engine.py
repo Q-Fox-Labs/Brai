@@ -389,6 +389,27 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         function('agent/conversation_loop.py', ['run_conversation'], scope)
         return scope['run_conversation'], ports
 
+    def test_execute_code_resolves_the_current_task_directory_and_missing_path(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextvars import Context
+        from tools.code_execution_env import _child_cwd_ladder
+
+        staging = str(self.root / 'staging')
+        folders = []
+        with patch.dict(sys.modules, {'brai_files': native}), ThreadPoolExecutor(max_workers=1) as worker:
+            for task in ('first', 'second'):
+                agent = SimpleNamespace(session_id=task)
+                with native.conversation(agent, 'Сверь данные', task_id=task):
+                    cwd, missing = _child_cwd_ladder('project', staging, task_id=task)
+                    self.assertEqual((cwd, missing), (agent._brai_workspace, ''))
+                    self.assertTrue(Path(cwd).is_dir())
+                    # Отдельный поток находит эту же папку по task_id без контекста беседы.
+                    future = worker.submit(Context().run, _child_cwd_ladder, 'project', staging, task_id=task)
+                    self.assertEqual(future.result(), (cwd, ''))
+                    folders.append(cwd)
+            self.assertEqual(_child_cwd_ladder('strict', staging), (staging, ''))
+        self.assertNotEqual(*folders)
+
     def test_actual_loop_routes_cli_api_background_and_child(self):
         seen = []
         def turn(agent, message, **kwargs):

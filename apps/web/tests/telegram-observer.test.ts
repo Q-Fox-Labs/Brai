@@ -29,7 +29,7 @@ test("наблюдение доступно всем сессиям DEV, фай�
   } };
   const filename = new URL("../server/telegram-observer.ts", import.meta.url);
   const output = ts.transpileModule(readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  const module = { exports: {} as Record<string, any> };
+  const module = { exports: {} as typeof import("../server/telegram-observer.ts") };
   const original = createRequire(filename);
   const dependencies: Record<string, unknown> = {
     "./auth": { requireSession: async () => { sessionCalls++; if (!authenticated) throw new Failure(401, "UNAUTHORIZED"); return session; } },

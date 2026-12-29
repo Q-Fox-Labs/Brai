@@ -131,4 +131,9 @@ request/dialogue/turn ID, ID финала и SHA-256 точного текста
 Патч покрывает личный Codex Responses маршрут и вызовы сжатия этого хода.
 Контракт сети и предел поддерживаемого ожидания клиента описаны в
 [EGRESS.md](../identity/EGRESS.md). `test_native_turn_budget.py` проверяет
-настоящие функции закреплённого native-источника; `test_native_composition.py`
+функции закреплённой версии Hermes. Передайте в `BRAI_NATIVE_SOURCE` чистые
+исходники или каталог `paths.engineRoot` из квитанции `nativeSourceReceipt`.
+Для движка с уже применённым патчем личного профиля используйте вместо этого
+`BRAI_NATIVE_INSTALLED_ENGINE`. Тест снимает слои во временной копии, сверяет
+исходники по SHA-256 и заново применяет патчи в порядке из `provenance.json`.
+Проверка `test_native_composition.py` сверяет состав изменённых файлов с манифестом.

@@ -115,14 +115,15 @@ class StreamDeliveryTests(unittest.IsolatedAsyncioTestCase):
         sleep.assert_not_awaited()
 
 
-    async def test_parse_error_keeps_plain_text_fallback(self):
+    async def test_parse_error_does_not_repeat_raw_markup(self):
         value = self.adapter()
-        value._bot.edit_message_text.side_effect = [BadRequest("Can't parse entities"), None]
+        value._bot.edit_message_text.side_effect = BadRequest("Can't parse entities")
         result = await value.edit_message('-100001', '101', '**Итог**', finalize=True)
-        assert result.success
-        assert len(value._bot.edit_message_text.await_args_list) == 2
-        assert 'parse_mode' not in value._bot.edit_message_text.call_args.kwargs
-        assert '**' not in value._bot.edit_message_text.call_args.kwargs['text']
+        assert not result.success
+        value._bot.edit_message_text.assert_awaited_once()
+        call = value._bot.edit_message_text.call_args.kwargs
+        assert call['parse_mode'] == telegram.ParseMode.MARKDOWN_V2
+        assert call['text'] == value.format_message('**Итог**')
 
 
     async def test_shared_group_budget_paces_stream_and_sends(self):

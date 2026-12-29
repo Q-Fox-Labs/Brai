@@ -28,7 +28,7 @@ def synthetic_worker(path, control):
         async def release_status(**params):
             return {**params,'state':'ready'}
         async def health(require_tools=False):
-            return {'userId':'synthetic','ready':True,'operational':True,'policyReady':True}
+            return {'userId':'synthetic','telegramId':'42','ready':True,'operational':True,'policyReady':True}
         async def release_resume(operationId):
             state['effect']+=1
             control.send(('effect',state['effect']))
@@ -90,6 +90,9 @@ class RootSocketTest(unittest.IsolatedAsyncioTestCase):
                 async def inventory(): return {'profiles':[profile]}
                 mirror=Mirror(inbox,lambda actor:None,inventory=inventory,gate_store=ProfileGateStore(inbox))
                 mirror.hydrated=True
+                wrong_account=Bridge('synthetic','43',65534,worker_path,None,None)
+                with self.assertRaisesRegex(ConnectionError, 'Worker operational handshake incomplete'):
+                    await wrong_account.connect()
                 bridge=Bridge('synthetic','42',65534,worker_path,None,None)
                 resolver=SimpleNamespace(mirror=mirror,batch_ownership=SimpleNamespace(busy=lambda uid:False),
                                          _bridge=lambda profile:bridge)

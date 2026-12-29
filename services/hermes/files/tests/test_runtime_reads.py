@@ -233,39 +233,50 @@ class RuntimeReadsTest(unittest.TestCase):
             scope = dict(values)
             exec(compile(ast.fix_missing_locations(module), str(engine / path), 'exec'), scope)
             return types.SimpleNamespace(**scope)
-        safety = types.ModuleType('tools.spill_safety')
-        safety.__dict__.update(vars(functions('tools/spill_safety.py',
+        safety = types.ModuleType('utils.spill_safety')
+        safety.__dict__.update(vars(functions('utils/spill_safety.py',
             ['ensure_spill_dir', 'open_exclusive', 'write_text_exclusive'],
-            os=os, stat=stat, Path=Path, _O_NOFOLLOW=os.O_NOFOLLOW)))
+            os=os, stat=stat, Path=Path, make_user_dir=Path.mkdir, _O_NOFOLLOW=os.O_NOFOLLOW)))
         logger = logging.getLogger(__name__)
-        storage = functions('tools/tool_result_storage.py', ['_write_to_spillover'],
-            os=os, logger=logger, get_spillover_dir=lambda: self.home / 'cache/spillover', _prune_spillover_once=lambda: None)
+        storage = functions('tools/results.py', ['_write_to_spillover'],
+            os=os, logger=logger, SPILLOVER_SUBDIR='cache/spillover', _prune_spillover_once=lambda: None)
         web = functions('tools/web_tools_truncate.py', ['_store_full_text'],
             logger=logger, MAX_STORED_TEXT_CHARS=2000000)
-        snapshot = functions('tools/browser_tool_snapshot.py', ['_store_full_snapshot'],
-            _bt=types.SimpleNamespace(logger=logger, MAX_STORED_SNAPSHOT_CHARS=2000000))
+        def local_cache_path(path, **kwargs):
+            return str(path)
         execute = functions('tools/code_execution_tool.py', ['_spill_full_stdout'],
-            logger=logger, MAX_SPILLED_STDOUT_BYTES=5000000)
-        delegate = functions('tools/delegate_tool_results.py', ['_spill_summary_to_file'], logger=logger)
-        hook = functions('tools/hook_output_spill.py', ['_resolve_spill_dir', 'spill_if_oversized'],
-            Path=Path, os=os, re=re, uuid=uuid, logger=logger, get_hermes_home=lambda: self.home)
-        terminal = functions('tools/environments/base_output.py', ['_BoundedOutputCollector'],
+            logger=logger, MAX_SPILLED_STDOUT_BYTES=5000000, _sanitize_output_text=lambda text: text,
+            to_agent_visible_cache_path=local_cache_path)
+        delegate = functions('agent/subagents/results.py', ['_spill_summary_to_file'], logger=logger)
+        hook = functions('agent/hook_output_spill.py', ['_resolve_spill_dir', 'spill_if_oversized'],
+            Path=Path, os=os, re=re, uuid=uuid, logger=logger, to_agent_visible_cache_path=local_cache_path)
+        terminal = functions('terminal_backends/environment_output.py', ['_BoundedOutputCollector'],
             deque=deque, threading=threading)
         slug = types.ModuleType('tools.web_result_cache')
         slug._host_slug = lambda url: 'example'
         redact = types.ModuleType('agent.redact')
         redact.redact_sensitive_text = lambda text, **kw: text
         text = 'контекст 🌳\n' * 1200
-        with patch.dict(sys.modules, {'tools.spill_safety': safety, 'tools.web_result_cache': slug, 'agent.redact': redact}):
+        with patch.dict(sys.modules, {'utils.spill_safety': safety, 'tools.web_result_cache': slug, 'agent.redact': redact,
+                'tools.terminal_tool': types.SimpleNamespace(_docker_session_isolation_enabled=lambda: False),
+                'tools.results': types.SimpleNamespace(_persist_hosted=lambda *args: None)}):
             paths = [storage._write_to_spillover(text, 'context.txt'),
                 web._store_full_text('https://example.invalid', text),
-                snapshot._store_full_snapshot(text), execute._spill_full_stdout(text),
+                storage._write_to_spillover(text, 'original.txt', exclusive=True),
+                execute._spill_full_stdout(text),
                 delegate._spill_summary_to_file(1, text)]
+            with self.assertLogs(logger, level='WARNING'):
+                self.assertIsNone(storage._write_to_spillover('replacement', 'original.txt', exclusive=True))
+            self.assertEqual(Path(paths[2]).read_text(), text)
             collector = terminal._BoundedOutputCollector(100, self.home / 'cache/terminal-output/out-fixture.log')
             collector.append(text)
             paths.append(collector.close_spill())
-            hook.spill_if_oversized(text, session_id='session', config={'enabled': True, 'max_chars': 1, 'directory': None})
-            paths += list((self.home / 'hook_outputs').rglob('*.txt'))
+            preview = hook.spill_if_oversized(text, session_id='session',
+                config={'enabled': True, 'max_chars': 1, 'directory': None})
+            saved, = (self.home / 'hook_outputs').rglob('*.txt')
+            self.assertIn(str(saved), preview)
+            self.assertEqual(saved.read_text(), text)
+            paths.append(saved)
             self.assertEqual(len(paths), 7)
             for path in paths:
                 self.assertIsNotNone(path)
@@ -275,13 +286,13 @@ class RuntimeReadsTest(unittest.TestCase):
             Path=Path, _json=lambda value: json.dumps(value),
             _read_skill_text=lambda path: path.read_text(), _fail=lambda message, **kw: json.dumps({'success': False, 'error': message}),
             _mark_background_review_read=lambda path: None)
-        security = types.ModuleType('tools.path_security')
-        security.__dict__.update(vars(functions('tools/path_security.py',
+        security = types.ModuleType('utils.path_safety')
+        security.__dict__.update(vars(functions('utils/path_safety.py',
             ['has_traversal_component', 'validate_within_dir'], Path=Path)))
         package = self.home / 'skills/memos-memory'
         reference = self.file('skills/memos-memory/references/guide-operations.md', text.encode())
         args = native.before_tool('skill_view', {'name': 'memos-memory', 'file_path': 'references/guide-operations.md'})
-        with patch.dict(sys.modules, {'tools.path_security': security}):
+        with patch.dict(sys.modules, {'utils.path_safety': security}):
             result = json.loads(plugin._serve_skill_file(package, args['file_path'], args['name']))
             for relative in ('../private.txt', '/tmp/private.txt'):
                 rejected = native.before_tool('skill_view', {'name': 'memos-memory', 'file_path': relative})

@@ -13,16 +13,39 @@ from pathlib import Path
 import re
 import sys
 import uuid
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 def youtube_url(value):
+    if re.search(r'[\s\x00-\x1f\x7f]', value):
+        raise ValueError('Expected an HTTPS YouTube URL')
     u = urlsplit(value)
     if (u.scheme != 'https' or u.hostname not in
         {'youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'} or
-        u.username or u.password or u.port not in (None, 443)):
+        u.username is not None or u.port not in (None, 443)):
         raise ValueError('Expected an HTTPS YouTube URL')
     return value
+
+
+def video_id(url):
+    """Один выбранный ролик. Параметры ссылки и плейлиста не задают второй ID."""
+    u = urlsplit(youtube_url(url))
+    values = parse_qs(u.query, keep_blank_values=True).get('v', [])
+    path = u.path.removesuffix('/')
+    if u.hostname != 'youtu.be' and path == '/watch':
+        if len(values) == 1 and re.fullmatch(r'[a-zA-Z0-9_-]{11}', values[0]):
+            return values[0]
+    elif not values and path not in ('/embed/videoseries', '/embed/live_stream'):
+        prefix = '/' if u.hostname == 'youtu.be' else '/(?:shorts|embed|live|v)/'
+        match = re.fullmatch(prefix + r'([a-zA-Z0-9_-]{11})', path)
+        if match:
+            return match[1]
+    raise ValueError('Expected a YouTube link identifying one video')
+
+
+def watch_url(selected):
+    """Передать загрузчику только проверенный ID без параметров исходной ссылки."""
+    return 'https://www.youtube.com/watch?v=' + selected
 
 
 def links(path):
@@ -167,11 +190,14 @@ def ytdlp_base():
 
 
 def info(url):
-    url = youtube_url(url)
-    raw = json.loads(run_command(ytdlp_base() + ['--skip-download', '--dump-single-json', '--', url],
+    selected = video_id(url)
+    raw = json.loads(run_command(ytdlp_base() + ['--skip-download', '--dump-single-json', '--', watch_url(selected)],
                                  timeout=180))
+    if (not isinstance(raw, dict) or raw.get('id') != selected or 'entries' in raw or
+            raw.get('_type', 'video') != 'video'):
+        raise ValueError('Source did not return the selected video')
     chapters = raw.get('chapters') or []
-    return {'id': str(raw.get('id') or '')[:100],
+    return {'id': selected,
             'title': str(raw.get('title') or '')[:500],
             'description': str(raw.get('description') or '')[:10000],
             'description_truncated': len(str(raw.get('description') or '')) > 10000,
@@ -200,7 +226,7 @@ def download_root():
 
 
 def fetch(url, kind, languages='en.*,ru.*'):
-    url = youtube_url(url)
+    selected = video_id(url)
     if kind not in {'audio', 'video', 'subs', 'thumbnail'}:
         raise ValueError('Unknown fetch kind')
     metadata = info(url)
@@ -220,8 +246,9 @@ def fetch(url, kind, languages='en.*,ru.*'):
                  '--sub-langs', languages, '--sub-format', 'vtt']
     else:
         argv += ['--skip-download', '--write-thumbnail']
-    run_command(argv + ['--', url], timeout=1800)
+    run_command(argv + ['--', watch_url(selected)], timeout=1800)
     files = sorted(str(p) for p in job.iterdir() if p.is_file() and not p.is_symlink() and
+                   p.name.startswith(f'media-{selected}.') and p.stat().st_size and
                    not p.name.endswith(('.part', '.ytdl', '.temp')))
     if not files:
         raise ValueError(f'No {kind} files produced (possibly unavailable); job: {job}')

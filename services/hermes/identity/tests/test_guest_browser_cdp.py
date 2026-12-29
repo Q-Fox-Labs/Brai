@@ -84,6 +84,41 @@ class GuestCDPTests(unittest.TestCase):
         self.assertIn(('Input.insertText', {'text': '--cdp=other'}), self.calls)
         self.assertNotIn('Runtime.evaluate', dict(self.calls))
 
+    def test_snapshot_omits_descendants_of_fields_in_both_modes(self):
+        def ax(key, role, name, **extra):
+            return {'nodeId': key, 'role': {'value': role}, 'name': {'value': name}, **extra}
+
+        for role in ('textbox', 'searchbox', 'spinbutton', 'combobox', 'generic'):
+            nodes = [
+                ax('text', 'StaticText', 'Введено', parentId='wrapper', childIds=['inline']),
+                ax('field', role, 'Подпись', backendDOMNodeId=20, childIds=['wrapper'],
+                   properties=[{'name': 'editable', 'value': {'value': 'plaintext'}}]),
+                ax('inline', 'InlineTextBox', 'Введено'),
+                ax('wrapper', 'generic', '', ignored=True),
+                ax('outside', 'StaticText', 'Текст страницы'),
+                ax('button', 'button', 'Дальше', backendDOMNodeId=21),
+            ]
+            for full in (False, True):
+                with self.subTest(role=role, full=full):
+                    rows, refs = browser._snapshot(lambda _: {'nodes': nodes}, full)
+                    self.assertEqual([row['name'] for row in rows], ['Подпись', 'Текст страницы', 'Дальше'])
+                    self.assertEqual(refs[rows[-1]['ref']], (21, 'button'))
+                    if role != 'generic':
+                        self.assertEqual(refs[rows[0]['ref']], (20, role))
+
+    def test_snapshot_keeps_select_options_and_omits_readonly_field_text(self):
+        nodes = [
+            {'nodeId': 'field', 'role': {'value': 'textbox'}, 'name': {'value': 'Поле'}},
+            {'nodeId': 'child', 'parentId': 'field', 'role': {'value': 'StaticText'},
+             'name': {'value': 'Значение только для чтения'}},
+            {'nodeId': 'select', 'role': {'value': 'combobox'}, 'name': {'value': 'Сторона'}},
+            {'nodeId': 'option', 'parentId': 'select', 'role': {'value': 'option'},
+             'name': {'value': 'Север'}, 'backendDOMNodeId': 12},
+        ]
+        rows, refs = browser._snapshot(lambda _: {'nodes': nodes}, True)
+        self.assertEqual([row['name'] for row in rows], ['Поле', 'Сторона', 'Север'])
+        self.assertEqual(refs[rows[-1]['ref']], (12, 'option'))
+
     def test_no_private_history_or_page_access(self):
         with self.assertRaises(PermissionError):
             self.run_action('browser_back')

@@ -10,7 +10,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from .client import Client, MemOSError, fact_fields, memory_text, internal_dialogue, context_map, remaining_timeout
+from .client import Client, MemOSError, fact_fields, memory_text, internal_dialogue, context_map, recall_budget, remaining_timeout
 from .router import Catalog, SemanticRouter, stable_id, QUALITY_VERSION, evidence_context
 
 
@@ -301,14 +301,29 @@ class RoutedRuntime:
         config = self.reload()
         return [r for r in self.client(cube).get(filter_) if self.allowed(r, config, author)]
 
+    @property
+    def _read_workers(self):
+        # AIDEV-NOTE: В identity/memory_gateway.py два SPOOL_SLOTS на весь шлюз.
+        # Занятость из-за других профилей учитывает клиент при открытии потока.
+        return 2 if self.api.unix_socket else 4
+
     def read(self, identifier):
-        self.reload()
-        for filter_ in ({'id': identifier}, {'hermes_logical_id': identifier}):
-            with ThreadPoolExecutor(max_workers=4) as executor:
-                pools = executor.map(lambda cube: self.scoped_rows(cube, filter_), self.catalog.cubes)
-                for rows in pools:
-                    if rows:
-                        return self.decorate(rows[0])
+        """Искать оба вида ID в один срок и проверять все начатые чтения."""
+        with recall_budget(self.api.timeout):
+            self.reload()
+            cubes = self.catalog.cubes
+            workers = self._read_workers
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                for filter_ in ({'id': identifier}, {'hermes_logical_id': identifier}):
+                    for start in range(0, len(cubes), workers):
+                        remaining_timeout(self.api.timeout)
+                        batch = cubes[start:start + workers]
+                        # AIDEV-NOTE: Ошибка соседнего запроса может означать отзыв
+                        # доступа. Получаем ответы всей группы до выдачи совпадения.
+                        pools = list(context_map(executor, lambda cube: self.scoped_rows(cube, filter_), batch))
+                        for rows in pools:
+                            if rows:
+                                return self.decorate(rows[0])
         return None
 
     def decorate(self, row):
@@ -363,7 +378,7 @@ class RoutedRuntime:
                         index_result['matched_count'], index_result.get('elapsed_seconds', 0))
         else:
             # Старые версии MemOS сохраняют полный совместимый путь.
-            with ThreadPoolExecutor(max_workers=min(4, max(1, len(selected)))) as executor:
+            with ThreadPoolExecutor(max_workers=min(self._read_workers, max(1, len(selected)))) as executor:
                 pools = list(context_map(executor, collect, selected))
         for pool in pools:
             for row in pool:

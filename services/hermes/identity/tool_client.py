@@ -257,7 +257,7 @@ def handle(method, params):
                                  'required': ['target'], 'additionalProperties': False}},
                 {'name': 'brai_login', 'description': 'Вход в веб-интерфейс этой установки Brai (наш сайт). Только по явной просьбе владельца о входе в личном чате Telegram отправить одноразовый код и адрес сайта отдельным сообщением. Не ищи код на сайте и не проси искать кнопку. Код не показывается инструменту. После подтверждённой отправки не добавляй ответ.',
                  'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
-                {'name': 'publish_file', 'description': 'Опубликовать собственный готовый файл и получить ссылку.',
+                {'name': 'publish_file', 'description': 'Сохранить новый или изменённый файл и получить ссылку. Если генератор вернул artifactId, используй его в files_prepare без повторной публикации.',
                  'inputSchema': {'type':'object', 'properties':{'path':{'type':'string'}, 'requestId':{'type':'string'}}, 'required':['path'], 'additionalProperties':False}},
                 {'name': 'fetch_file', 'description': 'Получить собственный опубликованный файл.',
                  'inputSchema': {'type':'object', 'properties':{'artifactId':{'type':'string'}}, 'required':['artifactId'], 'additionalProperties':False}}]

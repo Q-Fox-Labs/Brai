@@ -1,11 +1,7 @@
 # ABOUTME: Проверяет native Telegram кнопки личного worker через tokenless IPC.
 # ABOUTME: Исполняет закреплённые native методы с локальными портами без Telegram сети.
-import ast
 import asyncio
-import contextlib
 from datetime import datetime, timedelta, timezone
-import html
-import logging
 import os
 from pathlib import Path
 import sys
@@ -276,60 +272,23 @@ class GuardTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(native_ingress.message_admitted(message))
 
 
-@unittest.skipUnless(os.environ.get('HERMES_TEST_ENGINE'), 'Native public source fixture not configured')
+def _telegram_module():
+    """Проверять собранный адаптер и сверять его путь, в том числе при старом имени переменной."""
+    candidate = os.environ.get('HERMES_TEST_CANDIDATE') or os.environ.get('HERMES_TEST_ENGINE')
+    if not candidate:
+        raise unittest.SkipTest('Нужен собранный кандидат Hermes')
+    if __package__:
+        from .native_engine import native_module
+    else:
+        from native_engine import native_module
+    with patch.dict(os.environ, HERMES_TEST_CANDIDATE=candidate), patch.object(sys, 'path', [candidate, *sys.path]):
+        return native_module('plugins.platforms.telegram.adapter')
+
+
 class NativeInteractiveTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        methods = {'_send_prompt', '_rows_of_two', '_send_exec_approval_prompt', 'send_clarify',
-            'send_choice_picker', 'send_model_picker', '_provider_get_label', '_callback_ctx',
-            '_callback_authorized', '_handle_callback_query', '_claim_callback_state',
-            '_handle_exec_approval_callback', '_handle_clarify_callback', '_handle_choice_picker_callback',
-            '_handle_model_picker_callback', '_picker_selection', '_picker_switch', '_edit_result_text',
-            '_edit_md_quiet', '_edit_html_quiet', '_notify_clarify_expired'}
-        source = Path(os.environ['HERMES_TEST_ENGINE']) / 'plugins/platforms/telegram/adapter.py'
-        tree = ast.parse(source.read_text())
-        native_class = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'TelegramAdapter')
-        definitions = [node for node in native_class.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in methods]
-        self.assertEqual({node.name for node in definitions}, methods)
-        selected = ast.ClassDef(name='TelegramAdapter', bases=[], keywords=[], body=definitions, decorator_list=[])
-        module = ast.Module(body=[ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0), selected], type_ignores=[])
-        scope = {'SendResult': NS, 'InlineKeyboardButton': Button, 'InlineKeyboardMarkup': Markup,
-            'ParseMode': NS(HTML='HTML', MARKDOWN_V2='MarkdownV2'), '_html': html,
-            't': lambda key, **kw: key, '_toast': lambda key, **kw: key, '_unauthorized': lambda: 'denied',
-            '_TOAST_LIMIT': 200, 'logger': logging.getLogger(__name__), 'contextlib': contextlib}
-        exec(compile(ast.fix_missing_locations(module), str(source), 'exec'), scope)
-        native = scope['TelegramAdapter']
-        def initialize(adapter, config):
-            adapter.config, adapter.name = config, 'telegram'
-            adapter._clarify_state, adapter._approval_state = {}, {}
-            adapter._choice_picker_state, adapter._model_picker_state = {}, {}
-            adapter._reply_to_mode = 'first'
-            adapter._running = False
-        native.__init__ = initialize
-        native.format_message = staticmethod(lambda text: text)
-        native.strip_media_directives_for_display = staticmethod(lambda text: text)
-        native._metadata_thread_id = staticmethod(lambda metadata: (metadata or {}).get('thread_id'))
-        native._is_callback_user_authorized = lambda *args, **kw: True
-        native._accept_update = lambda self: None
-        native._mark_connected = lambda self: setattr(self, '_running', True)
-        native._mark_disconnected = lambda self: setattr(self, '_running', False)
-        native.resume_typing_for_chat = lambda *args: None
-        native._handle_gmail_triage_callback = AsyncMock()
-        native._handle_slash_confirm_callback = AsyncMock()
-        native._handle_update_prompt_callback = AsyncMock()
-        native._provider_list_text = lambda *args: 'Models'
-        native._build_provider_keyboard = lambda *args: (Markup([[Button('Provider', callback_data='mp:local')]]), {})
-        async def send_control(adapter, chat_id, text, *, parse_mode, thread_id, metadata, reply_markup=None, **kwargs):
-            return await adapter._bot.send_message(chat_id=chat_id, text=text,
-                parse_mode=parse_mode, reply_markup=reply_markup, message_thread_id=thread_id)
-        native._send_control_message = send_control
-        fake_native = ModuleType('plugins.platforms.telegram.adapter')
-        fake_native.TelegramAdapter = native
-        base = ModuleType('gateway.platforms.base')
-        base.SendResult = NS
-        self.modules = telegram_modules() | {'plugins.platforms.telegram.adapter': fake_native, 'gateway.platforms.base': base}
-        self.patch = patch.dict(sys.modules, self.modules)
-        self.patch.start()
-        self.addCleanup(self.patch.stop)
+        native = _telegram_module()
+        from gateway.config import PlatformConfig, Platform
         self.calls, self.prompts = [], {}
         async def call(method, params):
             self.calls.append((method, params))
@@ -341,41 +300,57 @@ class NativeInteractiveTest(unittest.IsolatedAsyncioTestCase):
             if params.get('method') in {'edit_message_text', 'edit_message_reply_markup'}:
                 return {'message_id': payload['message_id'], 'date': 1, 'chat': {'id': payload['chat_id'], 'type': 'private'}, 'text': payload.get('text', '')}
             return True
-        self.adapter = make_adapter(NS(typing_indicator=False), 'telegram', NS(call=call), AsyncMock())
+        self.adapter = make_adapter(PlatformConfig(enabled=True), Platform.TELEGRAM, NS(call=call), AsyncMock())
+        self.assertIsInstance(self.adapter, native.TelegramAdapter)
+
+        self.adapter.set_authorization_check(
+            lambda user_id, *args, **kwargs: str(user_id) == '123' or self.adapter.is_interactive_actor(user_id))
+
+    def button(self, prefix):
+        '''Взять действие из последней отправленной разметки, как при нажатии в Telegram.'''
+        for _, call in reversed(self.calls):
+            keyboard = call['payload'].get('reply_markup', {}).get('inline_keyboard', [])
+            if keyboard:
+                actions = [button['callback_data'] for row in keyboard for button in row
+                           if button.get('callback_data', '').startswith(prefix)]
+                self.assertEqual(len(actions), 1, prefix)
+                return actions[0]
+        self.fail(f'Не найдена клавиатура для {prefix}')
 
     def update(self, data, *, user=123, message_id=41, chat=123):
         return {'update_id': 9, 'callback_query': {'id': 'callback-one', 'chat_instance': 'group', 'data': data,
             'from': {'id': user, 'is_bot': False, 'first_name': 'Owner'},
             'message': {'message_id': message_id, 'date': 1, 'text': self.prompts.get(message_id, 'Question'),
-                'from': {'id': 900, 'is_bot': True}, 'chat': {'id': chat, 'type': 'private'}, 'message_thread_id': 77}}}
+                'from': {'id': 900, 'is_bot': True, 'first_name': 'Brai'}, 'chat': {'id': chat, 'type': 'private'}, 'message_thread_id': 77}}}
 
     async def test_clarification_choice_and_wrong_private_clicker(self):
         result = await self.adapter.send_clarify('123', 'Choose', ['A', 'B'], 'clarify', 'session', {'thread_id': '77'})
         self.assertTrue(result.success)
         self.assertEqual(result.message_id, '41')
-        self.assertEqual(self.adapter._clarify_state, {'clarify': 'session'})
+        self.assertEqual({key: value.session_key for key, value in self.adapter._clarify_state.items()}, {'clarify': 'session'})
         with self.assertRaises(PermissionError):
-            await self.adapter.handle_interactive(self.update('cl:clarify:1', user=456), telegram_id='123')
+            await self.adapter.handle_interactive(self.update(self.button('cl:clarify:1'), user=456), telegram_id='123')
         self.assertEqual(len(self.calls), 1)
-        clarify = ModuleType('tools.clarify_gateway')
-        clarify._entries = {'clarify': NS(choices=['A', 'B'])}
+        clarify = ModuleType('approval.clarify_gateway')
+        clarify.get_pending = lambda key: NS(choices=['A', 'B']) if key == 'clarify' else None
         selected = []
         clarify.resolve_gateway_clarify = lambda identifier, text: selected.append((identifier, text)) or True
-        with patch.dict(sys.modules, {'tools.clarify_gateway': clarify}):
-            await self.adapter.handle_interactive(self.update('cl:clarify:1'), telegram_id='123')
+        with patch.dict(sys.modules, {'approval.clarify_gateway': clarify}):
+            await self.adapter.handle_interactive(self.update(self.button('cl:clarify:1')), telegram_id='123')
         self.assertEqual(selected, [('clarify', 'B')])
         self.assertEqual(self.adapter._clarify_state, {})
         self.assertEqual([params['method'] for _, params in self.calls], ['send_message', 'answer_callback_query', 'edit_message_text'])
 
     async def test_clarification_other_keeps_pending_entry_until_typed_answer(self):
         await self.adapter.send_clarify('123', 'Choose', ['A'], 'clarify', 'session')
-        clarify = ModuleType('tools.clarify_gateway')
+        clarify = ModuleType('approval.clarify_gateway')
+        clarify.get_pending = lambda key: NS(choices=['A']) if key == 'clarify' else None
         awaiting = []
         clarify.mark_awaiting_text = lambda identifier: awaiting.append(identifier) or True
-        with patch.dict(sys.modules, {'tools.clarify_gateway': clarify}):
-            await self.adapter.handle_interactive(self.update('cl:clarify:other'), telegram_id='123')
+        with patch.dict(sys.modules, {'approval.clarify_gateway': clarify}):
+            await self.adapter.handle_interactive(self.update(self.button('cl:clarify:other')), telegram_id='123')
         self.assertEqual(awaiting, ['clarify'])
-        self.assertEqual(self.adapter._clarify_state, {'clarify': 'session'})
+        self.assertEqual({key: value.session_key for key, value in self.adapter._clarify_state.items()}, {'clarify': 'session'})
 
     async def test_human_callback_uses_separate_owner_checked_plugin(self):
         update = self.update('brai:opaque-token')
@@ -397,8 +372,7 @@ class NativeInteractiveTest(unittest.IsolatedAsyncioTestCase):
     async def test_second_account_keeps_actual_callback_actor_and_scoped_native_auth(self):
         selected = AsyncMock(return_value='Selected')
         await self.adapter.send_choice_picker('456', 'Reasoning', [{'label': 'High', 'value': 'high'}], 'alias-session', selected)
-        self.adapter._is_callback_user_authorized = lambda user_id, **kwargs: self.adapter.is_interactive_actor(user_id)
-        await self.adapter.handle_interactive(self.update('cp:0', user=456, chat=456), telegram_id='456')
+        await self.adapter.handle_interactive(self.update(self.button('cp:0'), user=456, chat=456), telegram_id='456')
         selected.assert_awaited_once_with('456', 'high')
         self.assertFalse(self.adapter.is_interactive_actor('456'))
         rejected = self.update('cp:0', user=456, chat=-55)
@@ -409,28 +383,53 @@ class NativeInteractiveTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_exec_approval_uses_native_resolution_once(self):
         prompt = NS(chat_id='123', text='Approve command', metadata={'thread_id': '77'},
-            session_key='session', actions=[('Once', 'once', ''), ('Deny', 'deny', '')])
+            session_key='session', request_id=None, actions=[('Once', 'once', ''), ('Deny', 'deny', '')])
         self.assertTrue((await self.adapter._send_exec_approval_prompt(prompt)).success)
-        approval = ModuleType('tools.approval')
+        approval_data = self.button('ea:once:')
+        approval = ModuleType('approval.gate')
+        approval.list_gateway_approval_authority = lambda *args, **kwargs: []
         resolved = []
-        approval.resolve_gateway_approval = lambda session, choice: resolved.append((session, choice)) or 1
-        with patch.dict(sys.modules, {'tools.approval': approval}):
-            await self.adapter.handle_interactive(self.update('ea:once:1'), telegram_id='123')
-            await self.adapter.handle_interactive(self.update('ea:once:1'), telegram_id='123')
+        approval.resolve_gateway_approval_card = lambda session, choice, *args, **kwargs: resolved.append((session, choice)) or 1
+        with patch.dict(sys.modules, {'approval.gate': approval}):
+            await self.adapter.handle_interactive(self.update(approval_data), telegram_id='123')
+            await self.adapter.handle_interactive(self.update(approval_data), telegram_id='123')
         self.assertEqual(resolved, [('session', 'once')])
         self.assertEqual(self.adapter._approval_state, {})
+
+    async def test_model_without_warning_switches_directly(self):
+        switched = AsyncMock(return_value='Switched')
+        providers = [{'slug': 'local', 'name': 'Local', 'label': 'Local', 'models': ['new'], 'count': 1}]
+        self.assertTrue((await self.adapter.send_model_picker(
+            '123', providers, 'old', 'local', 'session', switched)).success)
+        await self.adapter.handle_interactive(self.update(self.button('mp:local')), telegram_id='123')
+        switched.assert_not_awaited()
+        guards = ModuleType('hermes_cli.model_selection_guards')
+        guards.combined_selection_warning = Mock(return_value=None)
+        with patch.dict(sys.modules, {'hermes_cli.model_selection_guards': guards}):
+            await self.adapter.handle_interactive(self.update(self.button('mm:0')), telegram_id='123')
+        guards.combined_selection_warning.assert_called_once_with('new', provider='local')
+        switched.assert_awaited_once_with('123', 'new', 'local')
+        self.assertEqual(self.adapter._model_picker_state, {})
 
     async def test_choice_and_model_menus_keep_private_callbacks(self):
         selected = AsyncMock(return_value='Selected')
         self.assertTrue((await self.adapter.send_choice_picker('123', 'Reasoning',
             [{'label': 'High', 'value': 'high'}], 'session', selected)).success)
-        await self.adapter.handle_interactive(self.update('cp:0'), telegram_id='123')
+        await self.adapter.handle_interactive(self.update(self.button('cp:0')), telegram_id='123')
         selected.assert_awaited_once_with('123', 'high')
         switched = AsyncMock(return_value='Switched')
-        self.assertTrue((await self.adapter.send_model_picker('123', [{'slug': 'local'}],
-            'old', 'local', 'session', switched)).success)
-        self.adapter._model_picker_state['123'].update(model_list=['new'], selected_provider='local')
-        await self.adapter.handle_interactive(self.update('mc:0', message_id=42), telegram_id='123')
+        providers = [{'slug': 'local', 'name': 'Local', 'label': 'Local', 'models': ['new'], 'count': 1}]
+        self.assertTrue((await self.adapter.send_model_picker(
+            '123', providers, 'old', 'local', 'session', switched)).success)
+        await self.adapter.handle_interactive(self.update(self.button('mp:local'), message_id=42), telegram_id='123')
+        switched.assert_not_awaited()
+        guards = ModuleType('hermes_cli.model_selection_guards')
+        guards.combined_selection_warning = Mock(return_value=NS(title='Price', message='Confirm'))
+        with patch.dict(sys.modules, {'hermes_cli.model_selection_guards': guards}):
+            await self.adapter.handle_interactive(self.update(self.button('mm:0'), message_id=42), telegram_id='123')
+        guards.combined_selection_warning.assert_called_once_with('new', provider='local')
+        switched.assert_not_awaited()
+        await self.adapter.handle_interactive(self.update(self.button('mc:0'), message_id=42), telegram_id='123')
         switched.assert_awaited_once_with('123', 'new', 'local')
         self.assertEqual(self.adapter._model_picker_state, {})
         await self.adapter.connect()
@@ -440,34 +439,22 @@ class NativeInteractiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.adapter._bot)
 
 
-@unittest.skipUnless(os.environ.get('HERMES_TEST_ENGINE'), 'Native public source fixture not configured')
 class NativeDraftRenderingTest(unittest.IsolatedAsyncioTestCase):
     async def test_pinned_root_renderer_formats_preview_and_never_retries_unknown_outcome(self):
-        path = Path(os.environ['HERMES_TEST_ENGINE']) / 'plugins/platforms/telegram/adapter.py'
-        tree = ast.parse(path.read_text())
-        adapter = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'TelegramAdapter')
-        method = next(node for node in adapter.body if isinstance(node, ast.AsyncFunctionDef) and node.name == 'send_draft')
-        module = ast.Module(body=[ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0), method], type_ignores=[])
-        async def bounded(operation, **kwargs):
-            return await operation
-        scope = {'SendResult': NS, 'ParseMode': NS(MARKDOWN_V2='MarkdownV2'),
-                 'normalize_telegram_chat_id': int, '_await_with_thread_deadline': bounded,
-                 '_TEXT_SEND_DEADLINE': 15, 'logger': logging.getLogger(__name__),
-                 '_redact_telegram_error_text': str}
-        exec(compile(ast.fix_missing_locations(module), str(path), 'exec'), scope)
+        adapter = _telegram_module()
+        from gateway.config import PlatformConfig
+        native = adapter.TelegramAdapter(PlatformConfig(enabled=True))
         send = AsyncMock(return_value=True)
-        native = NS(_bot=NS(send_message_draft=send), name='telegram', MAX_MESSAGE_LENGTH=4096,
-                    strip_media_directives_for_display=lambda text: text,
-                    _should_attempt_rich_draft=lambda text: False,
-                    format_message=lambda text: 'formatted:' + text,
-                    _thread_kwargs_for_draft=lambda chat, metadata: {'message_thread_id': int(metadata['thread_id'])})
-        result = await scope['send_draft'](native, '123', 17, '*Preview*', {'thread_id': '73'})
+        native._bot = NS(send_message_draft=send)
+        native.format_message = lambda text: 'formatted:' + text
+        native._should_attempt_rich_draft = lambda text: False
+        result = await native.send_draft('123', 17, '*Preview*', {'thread_id': '73'})
         self.assertTrue(result.success)
         self.assertIsNone(result.message_id)
         send.assert_awaited_once_with(chat_id=123, draft_id=17, text='formatted:*Preview*',
                                       parse_mode='MarkdownV2', message_thread_id=73)
         send.reset_mock(side_effect=True)
         send.side_effect = TimeoutError('Unknown draft outcome')
-        result = await scope['send_draft'](native, '123', 17, '*Preview*', {'thread_id': '73'})
+        result = await native.send_draft('123', 17, '*Preview*', {'thread_id': '73'})
         self.assertFalse(result.success)
         self.assertEqual(send.await_count, 1)

@@ -7,10 +7,11 @@ import { test } from "node:test";
 import ts from "typescript";
 import type { Artifact } from "../../../services/artifacts/contracts/index.mjs";
 const require = createRequire(import.meta.url);
-function load(name: string, ports: Record<string, unknown>) {
+type Payload = { action?: string; requestId?: string; ownerId?: string; metadata?: { filename: string }; scope?: { ownerId: string } };
+function load<T = unknown>(name: string, ports: Record<string, unknown>) {
   const source = readFileSync(new URL(`../server/${name}.ts`, import.meta.url), "utf8");
   const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true, resolveJsonModule: true } }).outputText;
-  const module = { exports: {} as Record<string, any> };
+  const module = { exports: {} as T };
   const originalRequire = createRequire(new URL(`../server/${name}.ts`, import.meta.url));
   new Function("require", "module", "exports", output)((name: string) => ports[name] ?? originalRequire(name), module, module.exports);
   return module.exports;
@@ -27,7 +28,7 @@ function fixture(mapped = true) {
   const binding = { ownerId: artifact.ownerId, projectId: "project", threadId: "thread", turnId: "turn", itemId: "item", artifactIds: [id], createdAt: artifact.createdAt };
   let uploadUrl = "https://native-upload.test/upload/abcdefghijklmnop", agentReply: unknown = { generation: "generation", data: [{ attachments: [{ url: `/api/agent/attachments/${id}?projectId=project&threadId=thread&expectedUserId=canonical-owner&itemId=item&turnId=turn` }], text: "canonical-owner" }] };
   let prepareFilename: "fixture" | "request" | "legacy" = "fixture";
-  const calls: { broker: string; subject: string; payload: any }[] = [], connections: Record<string, unknown>[] = [];
+  const calls: { broker: string; subject: string; payload: Payload }[] = [], connections: Record<string, unknown>[] = [];
   const connection = (broker: string) => ({ isClosed: () => false, async *status() { await new Promise(() => {}); }, async request(subject: string, data: Uint8Array) {
     const payload = JSON.parse(Buffer.from(data).toString()); calls.push({ broker, subject, payload });
     let reply: unknown;
@@ -52,9 +53,9 @@ function fixture(mapped = true) {
   const contracts = load("contracts", {}), gateway = load("gateway", { nats, "./contracts": contracts });
   const auth = load("auth", { "./contracts": contracts, "./gateway": gateway });
   const webConfig = load("web-config", {});
-  const agent = load("agent-http", { "./auth": auth, "./gateway": gateway, "./web-config": webConfig, "../lib/agent/stream": {} });
-  const transport = load("agent-artifacts", { nats, "./gateway": gateway });
-  const artifacts = load("artifacts-http", { "./auth": auth, "./gateway": gateway, "./agent-http": agent, "./agent-artifacts": transport, "./request-body": load("request-body", {}), "./web-config": webConfig });
+  const agent = load<typeof import("../server/agent-http.ts")>("agent-http", { "./auth": auth, "./gateway": gateway, "./web-config": webConfig, "../lib/agent/stream": {} });
+  const transport = load<typeof import("../server/agent-artifacts.ts")>("agent-artifacts", { nats, "./gateway": gateway });
+  const artifacts = load<typeof import("../server/artifacts-http.ts")>("artifacts-http", { "./auth": auth, "./gateway": gateway, "./agent-http": agent, "./agent-artifacts": transport, "./request-body": load("request-body", {}), "./web-config": webConfig });
   const request = (path: string, body?: unknown, user = "local-user") => new Request(`https://dev.test/api/agent/${path}`, { method: body ? "POST" : "GET", headers: { origin: "https://dev.test", "x-brai-user": user, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
   return { session, artifact, binding, calls, connections, request, agent, artifacts, transport,
     useRequestNames() { prepareFilename = "request"; }, useLegacyNames() { prepareFilename = "legacy"; }, setUpload(value: string) { uploadUrl = value; }, setAgent(value: unknown) { agentReply = value; }, close() { for (const key of variables) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; } } };
@@ -64,10 +65,11 @@ test("Telegram Agent admits only active administrators and uses their session id
   const previous = process.env.WEB_IDENTITY_MODE, f = fixture();
   try {
     process.env.WEB_IDENTITY_MODE = "telegram";
-    const session = { user: { id: "local-user", role: "admin", status: "active" }, session: { id: "session", userId: "local-user" } };
+    const session: import("../server/auth.ts").Session = { user: { id: "local-user", email: "member@example.test", role: "admin", status: "active" },
+      session: { id: "session", userId: "local-user", expiresAt: new Date(Date.now() + 60_000).toISOString() } };
     assert.equal(f.agent.permittedAgent(session), true);
     assert.equal(f.agent.agentOwnerId(session), "local-user");
-    for (const user of [{ ...session.user, role: "user" }, { ...session.user, role: undefined }, { ...session.user, status: "provisioning" }, { ...session.user, status: "blocked" }]) {
+    for (const user of [{ ...session.user, role: "user" }, { ...session.user, role: undefined }, { ...session.user, status: "provisioning" }, { ...session.user, status: "blocked" }] as const) {
       assert.equal(f.agent.permittedAgent({ ...session, user }), false);
       assert.throws(() => f.agent.agentOwnerId({ ...session, user }));
     }
@@ -151,7 +153,7 @@ test("HTTP uses canonical owner internally and local identity in returned attach
     assert.equal(new URL(body.data[0].attachments[0].url, "https://dev.test").searchParams.get("expectedUserId"), "local-user");
     assert.equal(body.data[0].text, "canonical-owner");
     assert.equal(f.calls.at(-1)?.payload.ownerId, "canonical-owner");
-    const snapshot = { event: { snapshot: { items: body.data.map((item: any) => ({ ...item, attachments: [{ url: `/api/agent/attachments/${id}?expectedUserId=canonical-owner` }] })) } } };
+    const snapshot = { event: { snapshot: { items: body.data.map((item: Record<string, unknown>) => ({ ...item, attachments: [{ url: `/api/agent/attachments/${id}?expectedUserId=canonical-owner` }] })) } } };
     assert.equal(f.agent.agentBrowserResult(snapshot, "canonical-owner", "local-user").event.snapshot.items[0].attachments[0].url, `/api/agent/attachments/${id}?expectedUserId=local-user`);
     assert.ok(snapshot.event.snapshot.items[0].attachments[0].url.endsWith("canonical-owner"));
     for (const body of [{ ...prepare, ownerId: "canonical-owner" }, { ...prepare, ownerId: "spoof" }]) assert.equal((await f.artifacts.prepareAttachment(f.request("attachments/prepare", body))).status, 400);
@@ -184,12 +186,12 @@ test("prepare preserves the original filename and can replay a previously trimme
     const filename = "  Моё фото.png ";
     const request = () => f.request("attachments/prepare", { ...prepare, filename });
     assert.equal((await f.artifacts.prepareAttachment(request())).status, 200);
-    assert.equal(f.calls.at(-1)?.payload.metadata.filename, filename);
+    assert.equal(f.calls.at(-1)?.payload.metadata?.filename, filename);
     f.useLegacyNames();
     const start = f.calls.length;
     assert.equal((await f.artifacts.prepareAttachment(request())).status, 200);
     const attempts = f.calls.slice(start).filter(call => call.subject.endsWith(".prepare"));
-    assert.deepEqual(attempts.map(call => call.payload.metadata.filename), [filename, filename.trim()]);
+    assert.deepEqual(attempts.map(call => call.payload.metadata?.filename), [filename, filename.trim()]);
     assert.ok(attempts.every(call => call.payload.requestId === prepare.requestId));
   } finally { f.close(); }
 });
@@ -236,7 +238,7 @@ test("protected file and finalize use canonical ownership after local browser gu
     assert.equal((await f.artifacts.artifactReadAuth(file("canonical-owner"))).status, 401);
     const result = await f.artifacts.artifactReadAuth(file("local-user"));
     assert.equal(result.status, 200); assert.equal(result.headers.get("Content-Type"), "image/png");
-    assert.equal(f.calls.find(call => call.subject.endsWith(".reference.list"))?.payload.scope.ownerId, "canonical-owner");
+    assert.equal(f.calls.find(call => call.subject.endsWith(".reference.list"))?.payload.scope?.ownerId, "canonical-owner");
     f.artifact.ownerId = "unrelated-owner";
     assert.equal((await f.artifacts.finalizeAttachment(f.request("attachments/finalize", input))).status, 404);
     assert.equal((await f.artifacts.artifactReadAuth(file("local-user"))).status, 404);

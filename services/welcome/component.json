@@ -8,7 +8,7 @@
   "inputs": {
     "build": [],
     "runtime": ["services/welcome/package.json", "services/welcome/src/*", "services/welcome/migrations/*.sql", "services/welcome/deploy/*.service", "services/welcome/CONTRACT.md", "docs/user-agent/instructions/hermes/policies/LOCAL_VOICE.md"],
-    "checks": ["services/welcome/tests/*.test.mjs", "services/welcome/tests/integration/telegram-access.mjs"]
+    "checks": ["services/welcome/tests/*.test.mjs", "services/welcome/tests/integration/*.mjs", "services/welcome/tests/integration/access.conf", "services/welcome/tests/integration/private_access.py", "services/welcome/tests/integration/run-disposable.sh"]
   },
   "dependencies": [{
     "id": "dialogues",
@@ -24,7 +24,7 @@
     "files": ["services/welcome/package.json", "services/welcome/src", "services/welcome/migrations", "services/welcome/deploy", "docs/user-agent/instructions/hermes/policies/LOCAL_VOICE.md"],
     "entrypoints": ["services/welcome/src/main.mjs", "services/welcome/src/migrate.mjs", "services/welcome/src/probe.mjs", "services/welcome/src/model-server.mjs", "services/dialogues/dist/welcome-entry.js"],
     "smokeImports": ["services/welcome/src/model.mjs", "services/dialogues/dist/welcome-owner.js"],
-    "systemRequirements": ["Node.js 24.22.1", "systemd", "ffprobe", "Codex App Server"]
+    "systemRequirements": ["Node.js 24.22.1", "systemd", "ffprobe", "ffmpeg", "Codex App Server"]
   },
   "deploy": {
     "units": ["brai-welcome@.service", "brai-welcome-dialogues@.service", "brai-welcome-model@.service"],
