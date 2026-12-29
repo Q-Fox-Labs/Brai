@@ -326,7 +326,7 @@ export function createPostgresStore(pool: Pool, config: StoreConfig) {
           return { available: !backlog.rejected && capacityAvailable, storageAvailable: true, capacityAvailable,
             historyRejected: backlog.rejected, historyUnconfirmed: backlog.unconfirmed };
         }
-        catch { return { available: false, storageAvailable: false, capacityAvailable: false, historyRejected: false }; }
+        catch { return { available: false, storageAvailable: false, capacityAvailable: false, historyRejected: false, historyUnconfirmed: false }; }
       }
       return tx(async (client, now) => {
         const value = await operation(client, now, method, params);

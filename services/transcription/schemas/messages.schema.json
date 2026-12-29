@@ -868,7 +868,9 @@
       "additionalProperties": false,
       "required": [
         "available",
-        "storageAvailable"
+        "storageAvailable",
+        "historyRejected",
+        "historyUnconfirmed"
       ],
       "properties": {
         "available": {

@@ -27,7 +27,7 @@ type ControllerOptions = {
 };
 type RecoveryCounts = { dispatchingExpired: number; runningExpired: number; succeededBufferLost: number; resultsExpired: number };
 type HistoryClaim = { deliveryId: string; claimToken: string; event: unknown };
-type HistoryHealth = { storageAvailable: boolean; historyRejected?: boolean; historyUnconfirmed?: boolean };
+type HistoryHealth = { storageAvailable: boolean; historyRejected: boolean; historyUnconfirmed: boolean };
 
 const timerLimit = 2_147_483_647;
 const zeroCounts = (): RecoveryCounts => ({ dispatchingExpired: 0, runningExpired: 0, succeededBufferLost: 0, resultsExpired: 0 });
@@ -64,9 +64,7 @@ export function createRecoveryController(options: ControllerOptions) {
   let stopping = false;
   let started = false;
   let recoveryAvailable = false;
-  let historyAvailable = true;
-  let historyRejected = false;
-  let historyUnconfirmed = false;
+  let historyAvailable = false;
   let initialization: Promise<void> | null = null;
   let pumpLoop: Promise<void> | null = null;
   let recoveryLoop: Promise<void> | null = null;
@@ -121,6 +119,7 @@ export function createRecoveryController(options: ControllerOptions) {
     try {
       clearVolatileResults();
       await runRecoveryCycle();
+      await refreshHistory();
       if (stopping) throw safeError('RECOVERY_INTERRUPTED');
       initialized = true;
     } catch {
@@ -144,21 +143,14 @@ export function createRecoveryController(options: ControllerOptions) {
     }
   }
 
-  // Пустой опрос подтверждает доступность хранилища. Исход прерванной передачи знает только helper.
-  async function refreshHistory(acknowledged: boolean): Promise<void> {
-    if (options.observe && (!acknowledged || historyUnconfirmed || historyRejected)) {
+  // Только хранилище знает исход передачи после перезапуска или потери ответа.
+  async function refreshHistory(): Promise<void> {
+    try {
       const health = await callHelper<HistoryHealth>('health', {});
-      if (!health.storageAvailable) {
-        historyAvailable = false;
-        return;
-      }
-      historyRejected = health.historyRejected ?? historyRejected;
-      historyUnconfirmed = health.historyUnconfirmed ?? (historyUnconfirmed && !acknowledged);
-    } else if (acknowledged) {
-      historyUnconfirmed = false;
+      historyAvailable = health.storageAvailable && !health.historyRejected && !health.historyUnconfirmed;
+    } catch {
+      historyAvailable = false;
     }
-    historyAvailable = !historyUnconfirmed && !historyRejected;
-    if (historyAvailable) options.observe?.('history', true);
   }
 
   async function drainHistoryCycle(): Promise<number> {
@@ -166,18 +158,17 @@ export function createRecoveryController(options: ControllerOptions) {
     for (let index = 0; index < config.historyMaxDeliveries && !stopping; index += 1) {
       const claim = await callHelper<HistoryClaim | null>('history.claim', { workerId: config.workerId });
       if (claim === null) {
-        await refreshHistory(false);
+        await refreshHistory();
+        if (historyAvailable) options.observe?.('history', true);
         return delivered;
       }
       try {
         // Повторяет тот же владелец envelope с исходными id/data; адаптер задаёт trusted append subject.
         await history.append(claim.event);
       } catch (error) {
-        historyUnconfirmed = true;
         historyAvailable = false;
         options.observe?.('history', false);
         const errorCode = deliveryErrorCode(error);
-        if (errorCode === 'HISTORY_REJECTED') historyRejected = true;
         try {
           await callHelper('history.fail', { deliveryId: claim.deliveryId, claimToken: claim.claimToken, errorCode });
         } catch {
@@ -193,12 +184,13 @@ export function createRecoveryController(options: ControllerOptions) {
         // Ответ мог потеряться после записи. Следующий опрос сверит очередь без нового события.
       }
       if (!acknowledged) {
-        historyUnconfirmed = true;
         historyAvailable = false;
         return delivered;
       }
       delivered += 1;
-      await refreshHistory(true);
+      // Успех одной передачи не закрывает ошибку другой.
+      if (!historyAvailable) await refreshHistory();
+      if (historyAvailable) options.observe?.('history', true);
     }
     return delivered;
   }

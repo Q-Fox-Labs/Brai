@@ -13,6 +13,7 @@ const ids = {
 };
 const zero = { dispatchingExpired: 0, runningExpired: 0, succeededBufferLost: 0, resultsExpired: 0 };
 const changed = { dispatchingExpired: 1, runningExpired: 0, succeededBufferLost: 0, resultsExpired: 0 };
+const healthy = { available: true, storageAvailable: true, historyRejected: false, historyUnconfirmed: false };
 const event = {
   id: ids.delivery, type_id: 1201, occurred_at: '2026-10-05T21:00:00Z', actor_id: 'owner-a',
   scope_type: 'user', scope_id: 'scope-a', object_type: 'transcription_request', object_id: ids.request,
@@ -40,6 +41,7 @@ test('initialize clears volatile state and drains owner recovery batches before 
   const order = [];
   let recoveryCalls = 0;
   const helper = helperPort(method => {
+    if (method === 'health') return healthy;
     if (method === 'history.claim') return null;
     assert.equal(method, 'recovery.run');
     recoveryCalls += 1;
@@ -51,14 +53,14 @@ test('initialize clears volatile state and drains owner recovery batches before 
   order.push('initialized');
   assert.deepEqual(order, ['clear', 'initialized']);
   assert.equal(recoveryCalls, 2);
-  assert.ok(helper.calls.every(call => validateDto('HelperRecoveryRunParams', call.params)));
+  assert.ok(helper.calls.filter(call => call.method === 'recovery.run').every(call => validateDto('HelperRecoveryRunParams', call.params)));
   assert.equal(controller.ready, true);
   let pumps = 0;
   controller.start(async () => { pumps += 1; return false; });
   try {
-    await until(() => pumps === 1);
+    await until(() => pumps === 1 && helper.calls.filter(call => call.method === 'health').length === 2);
     assert.equal(controller.status().ready, true);
-    assert.deepEqual(helper.calls.map(call => call.method), ['recovery.run', 'recovery.run', 'history.claim']);
+    assert.deepEqual(helper.calls.map(call => call.method), ['recovery.run', 'recovery.run', 'health', 'history.claim', 'health']);
   } finally { await controller.close(); }
 });
 
@@ -76,6 +78,7 @@ test('bounded startup recovery that remains nonzero rejects readiness and never 
 test('ambiguous append retries identical event and acknowledges only the fresh claim token', async () => {
   let claimCount = 0;
   const helper = helperPort((method, params) => {
+    if (method === 'health') return healthy;
     if (method === 'recovery.run') return zero;
     if (method === 'history.claim') { claimCount += 1; return claimCount === 1 ? claim(ids.token1) : claimCount === 2 ? claim(ids.token2) : null; }
     if (method === 'history.fail') return { failed: true };
@@ -105,6 +108,7 @@ test('stale ack leaves stable event for replay under a new claim token', async (
   let claims = 0;
   let acks = 0;
   const helper = helperPort((method) => {
+    if (method === 'health') return healthy;
     if (method === 'recovery.run') return zero;
     if (method === 'history.claim') {
       claims += 1;
@@ -135,6 +139,7 @@ test('history delivery work per cycle stops at the configured maximum', async ()
   let claims = 0;
   let acks = 0;
   const helper = helperPort(method => {
+    if (method === 'health') return healthy;
     if (method === 'recovery.run') return zero;
     if (method === 'history.claim') { claims += 1; return claim(claims % 2 ? ids.token1 : ids.token2); }
     if (method === 'history.ack') { acks += 1; return { acknowledged: true }; }
@@ -153,6 +158,7 @@ test('history delivery work per cycle stops at the configured maximum', async ()
 test('permanent owner rejection is recorded as HISTORY_REJECTED and keeps readiness degraded after empty claim', async () => {
   let claims = 0;
   const helper = helperPort(method => {
+    if (method === 'health') return { ...healthy, available: claims === 0, historyRejected: claims > 0 };
     if (method === 'recovery.run') return zero;
     if (method === 'history.claim') return claims++ === 0 ? claim(ids.token1) : null;
     if (method === 'history.fail') return { failed: true };
@@ -179,6 +185,7 @@ test('delivery count is bounded per cycle and shutdown waits for in-flight appen
   const appendEntered = new Promise(resolve => { enteredAppend = resolve; });
   const heldAppend = new Promise(resolve => { releaseAppend = resolve; });
   const helper = helperPort(method => {
+    if (method === 'health') return healthy;
     if (method === 'recovery.run') return zero;
     if (method === 'history.claim') { claims += 1; return claims === 1 ? claim(ids.token1) : null; }
     if (method === 'history.ack') return { acknowledged: true };
@@ -215,7 +222,7 @@ test('an empty claim does not close a history outage; only successful append rec
   const observations=[];
   const helper=helperPort(method=>{
     if(method==='recovery.run')return zero;
-    if(method==='health')return {available:true,storageAvailable:true,historyRejected:false};
+    if(method==='health')return {...healthy,historyUnconfirmed:appends===1};
     if(method==='history.claim'){
       claims++;
       if(claims===1)return claim(ids.token1);
@@ -243,14 +250,14 @@ test('an empty claim does not close a history outage; only successful append rec
 
 for (const fault of ['history.claim', 'health', 'storage']) {
   test(`empty history recovers after a temporary ${fault} outage without a delivery or incident`, async () => {
-    let down = true;
+    let down = false;
     let appends = 0;
     const observations = [];
     const helper = helperPort(method => {
       if (method === 'recovery.run') return zero;
       if (down && method === fault) throw new Error('temporary outage');
       if (method === 'history.claim') return null;
-      if (method === 'health') return { available: !down, storageAvailable: !down, historyRejected: false };
+      if (method === 'health') return { ...healthy, available: !down, storageAvailable: !down };
       assert.fail(method);
     });
     const controller = createRecoveryController({
@@ -259,6 +266,8 @@ for (const fault of ['history.claim', 'health', 'storage']) {
       clearVolatileResults: () => {}, config: config({ historyPollIntervalMs: 2 }),
     });
     await controller.initialize();
+    assert.equal(controller.ready, true);
+    down = true;
     controller.start(async () => false);
     try {
       await until(() => !controller.status().historyAvailable);
@@ -286,8 +295,8 @@ for (const fault of ['lost', 'negative']) {
         return { acknowledged: false };
       }
       if (method === 'health') {
-        polls++;
-        return { available: true, storageAvailable: true, historyRejected: false, historyUnconfirmed: !confirmed };
+        if (appends) polls++;
+        return { ...healthy, historyUnconfirmed: appends > 0 && !confirmed };
       }
       assert.fail(method);
     });
@@ -325,8 +334,8 @@ test('another delivery cannot hide a lost ack or a permanent rejection in storag
     }
     if (method === 'history.ack') return { acknowledged: deliveries === 2 };
     if (method === 'health') {
-      polls++;
-      return { available: !rejected, storageAvailable: true, historyRejected: rejected, historyUnconfirmed: outstanding };
+      if (deliveries) polls++;
+      return { ...healthy, available: !rejected, historyRejected: rejected, historyUnconfirmed: deliveries > 0 && outstanding };
     }
     assert.fail(method);
   });
@@ -353,6 +362,50 @@ test('another delivery cannot hide a lost ack or a permanent rejection in storag
   } finally { await controller.close(); }
 });
 
+for (const fault of ['pending on startup', 'rejected on startup', 'lost claim', 'incomplete health']) {
+  test(`successful unrelated deliveries keep history unavailable after ${fault}`, async () => {
+    let lost = false;
+    let restored = false;
+    let acks = 0;
+    const observations = [];
+    const helper = helperPort(method => {
+      if (method === 'recovery.run') return zero;
+      if (method === 'health') {
+        if (restored || (fault === 'lost claim' && !lost)) return healthy;
+        if (fault === 'rejected on startup') return { ...healthy, available: false, historyRejected: true };
+        if (fault === 'incomplete health' && acks > 0) return { available: true, storageAvailable: true, historyRejected: false };
+        return { ...healthy, historyUnconfirmed: true };
+      }
+      if (method === 'history.claim') {
+        if (fault === 'lost claim' && !lost) {
+          lost = true;
+          throw new Error('reply lost after acquiring lease');
+        }
+        const deliveryId = '00000000-0000-4000-8000-' + String(acks + 10).padStart(12, '0');
+        return { ...claim(ids.token2), deliveryId, event: { ...event, id: deliveryId } };
+      }
+      if (method === 'history.ack') { acks++; return { acknowledged: true }; }
+      assert.fail(method);
+    });
+    const controller = createRecoveryController({
+      helper, history: { append: async () => {} },
+      observe: (key, available) => { if (key === 'history') observations.push(available); },
+      clearVolatileResults: () => {}, config: config({ historyPollIntervalMs: 2 }),
+    });
+    await controller.initialize();
+    try {
+      assert.equal(controller.ready, fault === 'lost claim');
+      controller.start(async () => false);
+      await until(() => acks >= 2);
+      assert.equal(controller.ready, false);
+      assert.deepEqual(observations, []);
+      restored = true;
+      await until(() => controller.ready);
+      assert.ok(observations.includes(true));
+    } finally { await controller.close(); }
+  });
+}
+
 test('startup and idle recovery failures affect readiness without outage observations', async () => {
   const observations = [];
   let down = false;
@@ -362,7 +415,7 @@ test('startup and idle recovery failures affect readiness without outage observa
       if (down) { polls++; throw new Error('storage down'); }
       if (method === 'recovery.run') return zero;
       if (method === 'history.claim') return null;
-      if (method === 'health') return { storageAvailable: true, historyRejected: false };
+      if (method === 'health') return healthy;
       assert.fail(`unexpected method ${method}`);
     }), history: { append: async () => assert.fail('no history work') },
     observe: (key, available) => observations.push({ key, available }),
@@ -389,6 +442,7 @@ test('delivery failure for an existing request history event still opens an inci
   const observations = [];
   const controller = createRecoveryController({ helper: helperPort(method => {
     if (method === 'recovery.run') return zero;
+    if (method === 'health') return healthy;
     if (method === 'history.claim') return claim(ids.token1);
     if (method === 'history.fail') return { failed: true };
     assert.fail(`unexpected method ${method}`);
