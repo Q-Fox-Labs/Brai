@@ -241,6 +241,75 @@ test('an empty claim does not close a history outage; only successful append rec
 });
 
 
+for (const fault of ['history.claim', 'health', 'storage']) {
+  test(`empty history recovers after a temporary ${fault} outage without a delivery or incident`, async () => {
+    let down = true;
+    let appends = 0;
+    const observations = [];
+    const helper = helperPort(method => {
+      if (method === 'recovery.run') return zero;
+      if (down && method === fault) throw new Error('temporary outage');
+      if (method === 'history.claim') return null;
+      if (method === 'health') return { available: !down, storageAvailable: !down, historyRejected: false };
+      assert.fail(method);
+    });
+    const controller = createRecoveryController({
+      helper, history: { append: async () => { appends++; } },
+      observe: (key, available) => observations.push({ key, available }),
+      clearVolatileResults: () => {}, config: config({ historyPollIntervalMs: 2 }),
+    });
+    await controller.initialize();
+    controller.start(async () => false);
+    try {
+      await until(() => !controller.status().historyAvailable);
+      assert.equal(controller.ready, false);
+      down = false;
+      await until(() => controller.ready);
+      assert.equal(appends, 0);
+      assert.deepEqual(observations.filter(o => !o.available), []);
+      assert.ok(observations.some(o => o.key === 'history' && o.available));
+    } finally { await controller.close(); }
+  });
+}
+
+for (const fault of ['lost', 'negative']) {
+  test(`${fault} history ack stays unresolved through empty claims until storage confirms delivery`, async () => {
+    let appends = 0;
+    let polls = 0;
+    let confirmed = false;
+    const observations = [];
+    const helper = helperPort(method => {
+      if (method === 'recovery.run') return zero;
+      if (method === 'history.claim') return appends === 0 ? claim(ids.token1) : null;
+      if (method === 'history.ack') {
+        if (fault === 'lost') throw new Error('ack reply lost');
+        return { acknowledged: false };
+      }
+      if (method === 'health') {
+        polls++;
+        return { available: true, storageAvailable: true, historyRejected: false, historyUnconfirmed: !confirmed };
+      }
+      assert.fail(method);
+    });
+    const controller = createRecoveryController({
+      helper, history: { append: async () => { appends++; } },
+      observe: (key, available) => { if (key === 'history') observations.push(available); },
+      clearVolatileResults: () => {}, config: config({ historyPollIntervalMs: 2 }),
+    });
+    await controller.initialize();
+    controller.start(async () => false);
+    try {
+      await until(() => polls >= 2);
+      assert.equal(controller.ready, false);
+      assert.deepEqual(observations, []);
+      confirmed = true;
+      await until(() => controller.ready);
+      assert.equal(appends, 1);
+      assert.ok(observations.includes(true));
+    } finally { await controller.close(); }
+  });
+}
+
 test('startup and idle recovery failures affect readiness without outage observations', async () => {
   const observations = [];
   let down = false;
