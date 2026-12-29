@@ -7,6 +7,98 @@
   },
   "methods": [
     {
+      "name": "updates.profile",
+      "description": "Только доверенный Telegram ingress. Для pull без адреса выбирается текущая привязка Auth. Профиль и поколение перепроверяются до выдачи сведений. Ошибка не содержит внутренних данных.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "uid",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        {
+          "name": "userId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        {
+          "name": "profileId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        {
+          "name": "generation",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        {
+          "name": "telegramId",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,19}$"
+          }
+        },
+        {
+          "name": "input",
+          "required": true,
+          "schema": {
+            "$ref": "../../updates/schemas/messages.schema.json#/definitions/input"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "oneOf": [
+            {
+              "$ref": "../../updates/schemas/messages.schema.json#/definitions/reply"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "telegramId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "telegramId"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "problem": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "problem"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "storage.delete",
       "description": "Сверяет команду владельца и удаляет только выбранные версии через штатный сервис.",
       "paramStructure": "by-name",

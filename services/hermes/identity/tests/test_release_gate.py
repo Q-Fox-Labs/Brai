@@ -322,6 +322,9 @@ class ReleaseWorkersTest(unittest.IsolatedAsyncioTestCase):
         async def broker(method, params):
             return {'profiles': [{'uid': 1}, {'uid': 2}]}
         with patch('identity.telegram_runtime.broker_call', broker):
+            resolver.updates_delivery = SimpleNamespace(done=lambda:False)
+            self.assertEqual((await resolver.release_status('one'))['reason'], 'update_notices')
+            resolver.updates_delivery = None
             resolver.development_delivery = SimpleNamespace(done=lambda:False)
             self.assertEqual((await resolver.release_status('one'))['reason'], 'development_notices')
             resolver.development_delivery = None

@@ -632,6 +632,14 @@ class Broker:
         request_turn = self.turns.get(peer_uid)
         ingress = peer_uid == self.config['ingressUid']
         trusted = peer_uid == 0
+        if method == 'ingress.updates':
+            if not ingress or os.environ.get('BRAI_UPDATES_ENABLED') != '1':
+                raise PermissionError('Updates unavailable')
+            validate_params(method, params)
+            profile = await self.authorize(params['uid'], require_generation=True)
+            if any(params[key] != profile[key] for key in ('userId', 'profileId', 'generation')):
+                raise PermissionError('Update profile changed')
+            return await self.control.call('updates.profile', params)
         if method in DECISION_METHODS:
             if not ingress or not self.development_ready():
                 raise PermissionError('Development decisions unavailable')
@@ -1377,6 +1385,7 @@ PARAMETERS = {
     'watcher.timeline': ({'name','args','turn','instance'}, set()),
     'ingress.watcher-addresses': ({'uid'}, set()),
     'identity.resolve': ({'telegramId'}, set()),
+    'ingress.updates': ({'uid', 'userId', 'profileId', 'generation', 'input'}, {'telegramId'}),
     'ingress.resolve-known': ({'telegramId'}, set()),
     'ingress.topic-suggestion': ({'telegramId', 'profileId', 'input'}, set()),
     'identity.link-redeem': ({'telegramId', 'code'}, set()),
@@ -1451,6 +1460,11 @@ def validate_params(method, params):
     required, optional = PARAMETERS[method]
     if not isinstance(params, dict) or not required <= set(params) or set(params) - required - optional:
         raise ValueError('Invalid params')
+    if method == 'ingress.updates' and (not isinstance(params['input'], dict)
+            or not all(isinstance(params[key], str) and params[key] for key in ('userId', 'profileId'))
+            or type(params['generation']) is not int or params['generation'] < 0
+            or ('telegramId' not in params and params['input'].get('op') != 'pull')):
+        raise ValueError('Invalid updates request')
     if method in DECISION_METHODS:
         validate_decision_params(method, params)
     if method == 'ingress.development-bind' and (not parse_request(params['text'])

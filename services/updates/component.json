@@ -1,0 +1,114 @@
+{
+  "formatVersion": 1,
+  "id": "updates",
+  "type": "program",
+  "status": "active",
+  "environments": [
+    "dev",
+    "prod"
+  ],
+  "executableSources": [
+    "services/updates/main.mjs"
+  ],
+  "inputs": {
+    "build": [],
+    "runtime": [
+      "services/updates/agent.mjs",
+      "services/updates/asyncapi.yaml",
+      "services/updates/config.mjs",
+      "services/updates/decisions.mjs",
+      "services/updates/executor.mjs",
+      "services/updates/host.mjs",
+      "services/updates/main.mjs",
+      "services/updates/news.mjs",
+      "services/updates/package.json",
+      "services/updates/policy.mjs",
+      "services/updates/ports.mjs",
+      "services/updates/profile.mjs",
+      "services/updates/recovery.mjs",
+      "services/updates/schemas/messages.schema.json",
+      "services/updates/state.mjs",
+      "services/updates/transport.mjs",
+      "services/updates/trees.mjs",
+      "services/updates/trust.mjs"
+    ],
+    "checks": [
+      "services/updates/tests/*.mjs"
+    ]
+  },
+  "dependencies": [
+    {
+      "id": "auth",
+      "inputs": [
+        "services/auth/schemas/**",
+        "services/auth/contracts/service-data-scope.mjs"
+      ],
+      "delivery": [
+        "services/auth/contracts/service-data-scope.mjs"
+      ]
+    },
+    {
+      "id": "alerts",
+      "inputs": [
+        "services/alerts/schemas/**"
+      ],
+      "delivery": []
+    },
+    {
+      "id": "history",
+      "inputs": [
+        "services/history/schemas/**"
+      ],
+      "delivery": []
+    }
+  ],
+  "commands": {
+    "build": null,
+    "check": "node --test tests/*.test.mjs"
+  },
+  "delivery": {
+    "kind": "ready-files",
+    "files": [
+      "services/updates/agent.mjs",
+      "services/updates/asyncapi.yaml",
+      "services/updates/config.mjs",
+      "services/updates/decisions.mjs",
+      "services/updates/executor.mjs",
+      "services/updates/host.mjs",
+      "services/updates/main.mjs",
+      "services/updates/news.mjs",
+      "services/updates/package.json",
+      "services/updates/policy.mjs",
+      "services/updates/ports.mjs",
+      "services/updates/profile.mjs",
+      "services/updates/recovery.mjs",
+      "services/updates/schemas/messages.schema.json",
+      "services/updates/state.mjs",
+      "services/updates/transport.mjs",
+      "services/updates/trees.mjs",
+      "services/updates/trust.mjs"
+    ],
+    "entrypoints": [
+      "services/updates/main.mjs"
+    ],
+    "smokeImports": [
+      "services/updates/main.mjs"
+    ],
+    "systemRequirements": [
+      "Node.js 24.22.1, Linux x64, SQLite and a persistent machine ID",
+      "Separate registration, NATS with JetStream, HTTPS and a local service recipe for the accepted channel. Docker Compose for compose-v1."
+    ]
+  },
+  "deploy": {
+    "units": [
+      "brai-updates.service"
+    ],
+    "migrations": [],
+    "health": null
+  },
+  "npm": {
+    "workspaces": [
+      "services/updates"
+    ]
+  }
+}

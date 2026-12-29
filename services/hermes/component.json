@@ -233,6 +233,7 @@
       "services/hermes/identity/storage-usage.mjs",
       "services/hermes/identity/chat-display.mjs",
       "services/hermes/identity/telegram-profiles.mjs",
+      "services/hermes/identity/updates-control.mjs",
       "services/hermes/identity/EGRESS.md",
       "services/hermes/identity/adapter.py",
       "services/hermes/identity/long_reply.py",
@@ -275,6 +276,7 @@
       "services/hermes/identity/project_publication.py",
       "services/hermes/identity/project_publication_edge.py",
       "services/hermes/identity/development_telegram.py",
+      "services/hermes/identity/updates_telegram.py",
       "services/hermes/identity/development_interactions.py",
       "services/hermes/identity/development_decisions.py",
       "services/hermes/identity/development_claim.py",
@@ -390,10 +392,12 @@
       "services/hermes/identity/tests/test_watchdog_native.py",
       "services/hermes/identity/tests/test_worker_permissions.py",
       "services/hermes/identity/tests/test_telegram_runtime.py",
+      "services/hermes/identity/tests/test_updates_telegram.py",
       "services/hermes/identity/tests/test_profile_avatar.py",
       "services/hermes/identity/tests/profile-avatar.test.mjs",
       "services/hermes/identity/tests/test_login.py",
       "services/hermes/identity/tests/control.test.mjs",
+      "services/hermes/identity/tests/updates-control.test.mjs",
       "services/hermes/identity/tests/test_broker.py",
       "services/hermes/identity/tests/test_diagnostics.py",
       "services/local-ai/schemas/messages.schema.json",
@@ -643,6 +647,13 @@
       "delivery": [
         "services/timeline/contracts/tools.json"
       ]
+    },
+    {
+      "id": "updates",
+      "inputs": [
+        "services/updates/schemas/messages.schema.json"
+      ],
+      "delivery": []
     }
   ],
   "commands": {
@@ -1078,6 +1089,7 @@
       "services/hermes/identity/storage-usage.mjs",
       "services/hermes/identity/chat-display.mjs",
       "services/hermes/identity/telegram-profiles.mjs",
+      "services/hermes/identity/updates-control.mjs",
       "services/hermes/identity/EGRESS.md",
       "services/hermes/identity/adapter.py",
       "services/hermes/identity/long_reply.py",
@@ -1120,6 +1132,7 @@
       "services/hermes/identity/project_publication.py",
       "services/hermes/identity/project_publication_edge.py",
       "services/hermes/identity/development_telegram.py",
+      "services/hermes/identity/updates_telegram.py",
       "services/hermes/identity/development_interactions.py",
       "services/hermes/identity/development_decisions.py",
       "services/hermes/identity/development_claim.py",
