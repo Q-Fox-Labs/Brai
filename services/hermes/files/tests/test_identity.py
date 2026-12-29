@@ -53,6 +53,38 @@ class FileIdentityTest(unittest.IsolatedAsyncioTestCase):
             'localPath': str(self.cached), 'mimeType': 'text/plain',
             'sizeBytes': 6, 'sha256': sha256(b'report').hexdigest()}
 
+    def test_delivery_through_search_only_parent(self):
+        (self.cache / '.delivery').mkdir(mode=0o700)
+        self.root.chmod(0o100)
+        try:
+            source = identity.open_file(self.cache, self.cached, self.uid, private_cache=True)
+            try:
+                target = identity.copy_to_profile(
+                    source, self.cache, '.delivery', 'batch', 'report.txt', self.uid, self.result,
+                    private_cache=True, preserve_existing=True, copy_mode=0o400)
+            finally:
+                os.close(source)
+            self.assertEqual(Path(target).read_bytes(), b'report')
+            directory = identity.open_directory(self.cache, self.uid)
+            try:
+                self.assertIn('.delivery', os.listdir(directory))
+            finally:
+                os.close(directory)
+            self.assertEqual(stat.S_IMODE(self.root.stat().st_mode), 0o100)
+        finally:
+            self.root.chmod(0o700)
+
+    def test_delivery_rejects_linked_parent_and_unsafe_cache(self):
+        alias = self.home / 'alias'
+        alias.symlink_to(self.root, target_is_directory=True)
+        with self.assertRaises(OSError):
+            identity.open_directory(alias / 'cache', self.uid)
+        with self.assertRaises(PermissionError):
+            identity.open_directory(self.cache, self.uid + 1)
+        self.cache.chmod(0o770)
+        with self.assertRaises(PermissionError):
+            identity.open_directory(self.cache, self.uid)
+
     def test_generated_names_keep_spelling_and_one_brand_suffix(self):
         self.assertEqual(identity.generated_filename('दीवाली की रात', '.png', 'image'), 'दीवाली-की-रात_brai.png')
         self.assertEqual(identity.generated_filename('УЖИН_brai', '.png', 'image'), 'ужин_brai.png')

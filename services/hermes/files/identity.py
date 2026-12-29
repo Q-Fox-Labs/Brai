@@ -152,10 +152,14 @@ def open_directory(path, uid):
     path = Path(path)
     if not path.is_absolute() or '..' in path.parts:
         raise PermissionError('Invalid directory')
-    current = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
+    # Родителям достаточно права прохода. Конечный дескриптор нужен и для чтения каталога.
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW
+    traverse = getattr(os, 'O_PATH', os.O_RDONLY)
+    current = os.open('/', flags | (traverse if path.parts[1:] else os.O_RDONLY))
     try:
-        for part in path.parts[1:]:
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current)
+        for index, part in enumerate(path.parts[1:], 1):
+            mode = os.O_RDONLY if index == len(path.parts) - 1 else traverse
+            child = os.open(part, flags | mode, dir_fd=current)
             os.close(current)
             current = child
         info = os.fstat(current)
