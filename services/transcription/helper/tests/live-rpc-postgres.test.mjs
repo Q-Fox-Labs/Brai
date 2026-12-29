@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { Client } from 'pg';
 import { loadHelperConfig } from '../../dist/helper/config.js';
 import { RpcClient } from '../../dist/runtime/stdio-rpc.js';
 import { validateDto } from '#transcription-contracts';
@@ -18,6 +19,7 @@ const limitNames = [
 const pgNames = ['PGHOST', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGPASSWORD'];
 // AIDEV-NOTE: Только APP protected runtime env; owner test env и ambient NODE_OPTIONS не наследуются.
 const childEnv = Object.fromEntries([...pgNames, ...limitNames].map(name => [name, process.env[name]]));
+childEnv.PGAPPNAME = 'transcription-helper-test-' + randomUUID();
 if (childEnv.PGHOST !== '127.0.0.1' || childEnv.PGPORT !== '19679' ||
     childEnv.PGDATABASE !== 'brai_transcription_acceptance' || childEnv.PGUSER !== 'transcription_app') {
   throw new Error('Explicit isolated app-role helper fixture required');
@@ -55,11 +57,16 @@ test('live app-role helper reads metadata and returns safe RPC errors', { timeou
     child.once('close', (code, signal) => resolve({ code, signal }));
   });
   let outputBytes = 0;
-  let stderrBytes = 0;
+  let diagnostic = '';
+  let signalDisconnect;
+  const disconnected = new Promise(resolve => { signalDisconnect = resolve; });
   let overflow = false;
   const limitOutput = (chunk, stderr = false) => {
     outputBytes += chunk.length;
-    if (stderr) stderrBytes += chunk.length;
+    if (stderr && !overflow) {
+      diagnostic += chunk.toString('utf8');
+      if (diagnostic.includes('\n')) signalDisconnect();
+    }
     if (outputBytes > 1_048_576) { overflow = true; child.kill('SIGKILL'); }
   };
   child.stdout?.on('data', chunk => limitOutput(chunk));
@@ -74,6 +81,21 @@ test('live app-role helper reads metadata and returns safe RPC errors', { timeou
       const health = await rpc.call('health', {}, { deadlineAt: Date.now() + 8000 });
       assert.equal(validateDto('HealthResult', health), true, 'Health must match owner DTO');
       assert.equal(health.storageAvailable === true, true, 'App role must read initialized PostgreSQL');
+    });
+    await t.test('helper replaces its disconnected idle database client without a restart', async () => {
+      const client = new Client({ host: childEnv.PGHOST, port: Number(childEnv.PGPORT), database: childEnv.PGDATABASE,
+        user: childEnv.PGUSER, password: childEnv.PGPASSWORD, connectionTimeoutMillis: config.store.transactionTimeoutMs });
+      await client.connect();
+      try {
+        const result = await client.query(`SELECT pg_terminate_backend(pid) AS stopped
+          FROM pg_stat_activity WHERE datname = current_database() AND usename = current_user
+            AND application_name = $1 AND state = 'idle'`, [childEnv.PGAPPNAME]);
+        assert.deepEqual(result.rows, [{ stopped: true }]);
+        assert.ok(await endedWithin(disconnected, config.store.transactionTimeoutMs));
+        assert.equal(child.exitCode, null);
+        const health = await rpc.call('health', {}, { deadlineAt: Date.now() + 8000 });
+        assert.equal(health.storageAvailable, true);
+      } finally { await client.end(); }
     });
     await t.test('settings.get returns owner metadata DTO', async () => {
       const settings = await rpc.call('settings.get', { principal }, { deadlineAt: Date.now() + 3000 });
@@ -99,6 +121,6 @@ test('live app-role helper reads metadata and returns safe RPC errors', { timeou
   const exit = await closed;
   assert.equal(spawnedError, false, 'Child must spawn');
   assert.equal(overflow, false, 'Child output must stay bounded');
-  assert.equal(stderrBytes, 0, 'Successful helper must have no diagnostic output');
+  assert.ok(diagnostic === 'transcription helper lost idle database connection\n', 'Only a fixed diagnostic is allowed');
   assert.equal(exit.code === 0 && exit.signal === null, true, 'Helper must exit normally after RPC EOF');
 });

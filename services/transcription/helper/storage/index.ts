@@ -317,9 +317,14 @@ export function createPostgresStore(pool: Pool, config: StoreConfig) {
       if (method === 'health') {
         try {
           await this.ready();
-          const backlog = await tx(async client => (await client.query("SELECT count(*) FILTER(WHERE state<>'acknowledged')::integer AS used,count(*) FILTER(WHERE state='failed')::integer AS failed FROM transcription.history_outbox")).rows[0]);
+          const backlog = await tx(async client => (await client.query(`
+            SELECT count(*) FILTER (WHERE state <> 'acknowledged')::integer AS used,
+                   count(*) FILTER (WHERE state = 'failed') > 0 AS rejected,
+                   count(*) FILTER (WHERE state = 'claimed' OR (state = 'pending' AND error_code IS NOT NULL)) > 0 AS unconfirmed
+              FROM transcription.history_outbox`)).rows[0]);
           const capacityAvailable = backlog.used + 2 <= config.historyCapacity && await tx(client => alerts.hasCapacity(client));
-          return { available: backlog.failed === 0 && capacityAvailable, storageAvailable: true, capacityAvailable, historyRejected: backlog.failed > 0 };
+          return { available: !backlog.rejected && capacityAvailable, storageAvailable: true, capacityAvailable,
+            historyRejected: backlog.rejected, historyUnconfirmed: backlog.unconfirmed };
         }
         catch { return { available: false, storageAvailable: false, capacityAvailable: false, historyRejected: false }; }
       }

@@ -27,6 +27,7 @@ type ControllerOptions = {
 };
 type RecoveryCounts = { dispatchingExpired: number; runningExpired: number; succeededBufferLost: number; resultsExpired: number };
 type HistoryClaim = { deliveryId: string; claimToken: string; event: unknown };
+type HistoryHealth = { storageAvailable: boolean; historyRejected?: boolean; historyUnconfirmed?: boolean };
 
 const timerLimit = 2_147_483_647;
 const zeroCounts = (): RecoveryCounts => ({ dispatchingExpired: 0, runningExpired: 0, succeededBufferLost: 0, resultsExpired: 0 });
@@ -65,6 +66,7 @@ export function createRecoveryController(options: ControllerOptions) {
   let recoveryAvailable = false;
   let historyAvailable = true;
   let historyRejected = false;
+  let historyUnconfirmed = false;
   let initialization: Promise<void> | null = null;
   let pumpLoop: Promise<void> | null = null;
   let recoveryLoop: Promise<void> | null = null;
@@ -142,49 +144,61 @@ export function createRecoveryController(options: ControllerOptions) {
     }
   }
 
+  // Пустой опрос подтверждает доступность хранилища. Исход прерванной передачи знает только helper.
+  async function refreshHistory(acknowledged: boolean): Promise<void> {
+    if (options.observe && (!acknowledged || historyUnconfirmed || historyRejected)) {
+      const health = await callHelper<HistoryHealth>('health', {});
+      if (!health.storageAvailable) {
+        historyAvailable = false;
+        return;
+      }
+      historyRejected = health.historyRejected ?? historyRejected;
+      historyUnconfirmed = health.historyUnconfirmed ?? (historyUnconfirmed && !acknowledged);
+    } else if (acknowledged) {
+      historyUnconfirmed = false;
+    }
+    historyAvailable = !historyUnconfirmed && !historyRejected;
+    if (historyAvailable) options.observe?.('history', true);
+  }
+
   async function drainHistoryCycle(): Promise<number> {
     let delivered = 0;
     for (let index = 0; index < config.historyMaxDeliveries && !stopping; index += 1) {
       const claim = await callHelper<HistoryClaim | null>('history.claim', { workerId: config.workerId });
       if (claim === null) {
-        if (options.observe) {
-          const health = await callHelper<{ storageAvailable: boolean; historyRejected?: boolean }>('health', {});
-          if (health.storageAvailable && health.historyRejected !== undefined) historyRejected = health.historyRejected;
-          historyAvailable = historyAvailable && health.storageAvailable && !historyRejected;
-        } else historyAvailable = !historyRejected;
-        if (historyAvailable) options.observe?.('history', true);
+        await refreshHistory(false);
         return delivered;
       }
       try {
         // Повторяет тот же владелец envelope с исходными id/data; адаптер задаёт trusted append subject.
         await history.append(claim.event);
-        historyAvailable = !historyRejected;
-        options.observe?.('history', historyAvailable);
       } catch (error) {
+        historyUnconfirmed = true;
         historyAvailable = false;
         options.observe?.('history', false);
         const errorCode = deliveryErrorCode(error);
         if (errorCode === 'HISTORY_REJECTED') historyRejected = true;
         try {
-          const failed = await callHelper<{ failed: boolean }>('history.fail', { deliveryId: claim.deliveryId, claimToken: claim.claimToken, errorCode });
-          if (!failed.failed) historyAvailable = false;
+          await callHelper('history.fail', { deliveryId: claim.deliveryId, claimToken: claim.claimToken, errorCode });
         } catch {
           // Lease истечёт; новый claim повторит стабильное событие, не вычисление.
         }
         return delivered;
       }
+      let acknowledged = false;
       try {
         const ack = await callHelper<{ acknowledged: boolean }>('history.ack', { deliveryId: claim.deliveryId, claimToken: claim.claimToken });
-        if (!ack.acknowledged) {
-          historyAvailable = false;
-          return delivered;
-        }
-        delivered += 1;
+        acknowledged = ack.acknowledged;
       } catch {
-        // Потерянный/stale ack оставляет event для lease replay; не подменяем его новым DTO.
+        // Ответ мог потеряться после записи. Следующий опрос сверит очередь без нового события.
+      }
+      if (!acknowledged) {
+        historyUnconfirmed = true;
         historyAvailable = false;
         return delivered;
       }
+      delivered += 1;
+      await refreshHistory(true);
     }
     return delivered;
   }

@@ -310,6 +310,49 @@ for (const fault of ['lost', 'negative']) {
   });
 }
 
+test('another delivery cannot hide a lost ack or a permanent rejection in storage', async () => {
+  let deliveries = 0;
+  let polls = 0;
+  let outstanding = true;
+  let rejected = false;
+  const observations = [];
+  const helper = helperPort(method => {
+    if (method === 'recovery.run') return zero;
+    if (method === 'history.claim') {
+      if (deliveries === 0) return claim(ids.token1);
+      if (deliveries === 1) return { ...claim(ids.token2), deliveryId: ids.token1, event: { ...event, id: ids.token1 } };
+      return null;
+    }
+    if (method === 'history.ack') return { acknowledged: deliveries === 2 };
+    if (method === 'health') {
+      polls++;
+      return { available: !rejected, storageAvailable: true, historyRejected: rejected, historyUnconfirmed: outstanding };
+    }
+    assert.fail(method);
+  });
+  const controller = createRecoveryController({
+    helper, history: { append: async () => { deliveries++; } },
+    observe: (key, available) => { if (key === 'history') observations.push(available); },
+    clearVolatileResults: () => {}, config: config({ historyPollIntervalMs: 2 }),
+  });
+  await controller.initialize();
+  controller.start(async () => false);
+  try {
+    await until(() => polls >= 2);
+    assert.equal(deliveries, 2);
+    assert.equal(controller.ready, false);
+    outstanding = false;
+    rejected = true;
+    const previous = polls;
+    await until(() => polls > previous);
+    assert.equal(controller.ready, false);
+    assert.deepEqual(observations, []);
+    rejected = false;
+    await until(() => controller.ready);
+    assert.equal(deliveries, 2);
+  } finally { await controller.close(); }
+});
+
 test('startup and idle recovery failures affect readiness without outage observations', async () => {
   const observations = [];
   let down = false;

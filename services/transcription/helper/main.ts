@@ -30,6 +30,8 @@ export async function runHelper(): Promise<void> {
     connectionTimeoutMillis: config.store.transactionTimeoutMs,
     query_timeout: config.store.transactionTimeoutMs,
   });
+  // pg исключает оборванное свободное соединение из пула. Следующий запрос получит новое.
+  pool.on('error', () => { process.stderr.write('transcription helper lost idle database connection\n'); });
   const store = createPostgresStore(pool, config.store);
   let stopping = false;
   const stopInput = () => { stopping = true; process.stdin.destroy(); };

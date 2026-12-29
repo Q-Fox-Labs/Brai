@@ -882,6 +882,9 @@
         },
         "historyRejected": {
           "type": "boolean"
+        },
+        "historyUnconfirmed": {
+          "type": "boolean"
         }
       }
     },
