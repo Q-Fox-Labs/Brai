@@ -62,7 +62,7 @@ test('real PostgreSQL history restart and delivery-fault boundaries', async t =>
       const requestBefore = await store.execute('request.get', { principal, requestId: accepted.request.requestId });
       await reopen();
       assert.equal(await claim(), null, 'Restart must not bypass a live sender lease');
-      assert.equal((await store.execute('health', {})).historyUnconfirmed, true);
+      assert.equal(Object.hasOwn(await store.execute('health', {}), 'historyRejected'), false);
       // Отсутствующее подтверждение имитирует потерянный ответ доставки; срок задаёт БД, без sleep.
       await owner.query("UPDATE transcription.history_outbox SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE delivery_id=$1", [first.deliveryId]);
       const reclaimed = await claim();
@@ -71,7 +71,7 @@ test('real PostgreSQL history restart and delivery-fault boundaries', async t =>
       await assert.rejects(ack(first), fault('STALE_CLAIM'));
       await store.execute('history.fail', { deliveryId: reclaimed.deliveryId, claimToken: reclaimed.claimToken, errorCode: 'DEPENDENCY_UNAVAILABLE' });
       await reopen();
-      assert.equal((await store.execute('health', {})).historyUnconfirmed, true);
+      assert.equal(Object.hasOwn(await store.execute('health', {}), 'historyRejected'), false);
       const repeated = await claim();
       assert.deepEqual(identity(repeated), identity(first));
       assert.notEqual(repeated.claimToken, reclaimed.claimToken);
@@ -79,8 +79,25 @@ test('real PostgreSQL history restart and delivery-fault boundaries', async t =>
       assert.deepEqual(await store.execute('request.get', { principal, requestId: accepted.request.requestId }), requestBefore);
       assert.deepEqual(await ack(repeated), { acknowledged: true });
       assert.equal(await claim(), null, 'Reserved terminal slot is not a ready delivery');
-      assert.equal((await store.execute('health', {})).historyUnconfirmed, false);
+      assert.equal((await store.execute('health', {})).historyRejected, false);
       assert.deepEqual(await persistentCounts(), { requests: 1, attempts: 0, occupied: 1, reserved: 1 });
+    });
+    await t.test('history health distinguishes capacity, incomplete delivery and rejection in the same queue', async () => {
+      await reset();
+      await reopen({ ...config, historyCapacity: 4 });
+      await accept();
+      await accept();
+      const full = { available: false, storageAvailable: true, capacityAvailable: false };
+      assert.deepEqual(await store.execute('health', {}), { ...full, historyRejected: false });
+      const first = await claim();
+      const second = await claim();
+      const uncertain = await store.execute('health', {});
+      assert.deepEqual(uncertain, full);
+      assert.equal(validateDto('HealthResult', uncertain), true);
+      await store.execute('history.fail', { deliveryId: first.deliveryId, claimToken: first.claimToken, errorCode: 'HISTORY_REJECTED' });
+      assert.deepEqual(await store.execute('health', {}), { ...full, historyRejected: true });
+      assert.deepEqual(await ack(second), { acknowledged: true });
+      assert.equal((await store.execute('health', {})).historyRejected, true);
     });
     await t.test('ack releases capacity; terminal fact survives reopening; permanent failure stays visible and unclaimable', async () => {
       await reset(); const accepted = await accept();
@@ -107,7 +124,7 @@ test('real PostgreSQL history restart and delivery-fault boundaries', async t =>
       await store.execute('history.fail', { deliveryId: terminal.deliveryId, claimToken: terminal.claimToken, errorCode: 'HISTORY_REJECTED' });
       await reopen({ ...config, alertsCapacity: 100, historyCapacity: 10 }); // Недоступность должна отражать постоянный отказ, при свободной capacity.
       assert.equal(await claim(), null, 'Permanent rejection must not create endless automatic delivery claims');
-      assert.deepEqual(await store.execute('health', {}), { available: false, storageAvailable: true, capacityAvailable: true, historyRejected: true, historyUnconfirmed: false });
+      assert.deepEqual(await store.execute('health', {}), { available: false, storageAvailable: true, capacityAvailable: true, historyRejected: true });
       assert.deepEqual(await persistentCounts(), { requests: 1, attempts: 0, occupied: 1, reserved: 0 });
       const failed = (await owner.query('SELECT state,error_code,event FROM transcription.history_outbox WHERE delivery_id=$1', [reserved])).rows[0];
       assert.equal(failed.state, 'failed'); assert.equal(failed.error_code, 'HISTORY_REJECTED');

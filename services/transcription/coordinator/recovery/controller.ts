@@ -27,7 +27,7 @@ type ControllerOptions = {
 };
 type RecoveryCounts = { dispatchingExpired: number; runningExpired: number; succeededBufferLost: number; resultsExpired: number };
 type HistoryClaim = { deliveryId: string; claimToken: string; event: unknown };
-type HistoryHealth = { storageAvailable: boolean; historyRejected: boolean; historyUnconfirmed: boolean };
+type HistoryHealth = { storageAvailable: boolean; historyRejected?: boolean };
 
 const timerLimit = 2_147_483_647;
 const zeroCounts = (): RecoveryCounts => ({ dispatchingExpired: 0, runningExpired: 0, succeededBufferLost: 0, resultsExpired: 0 });
@@ -147,7 +147,7 @@ export function createRecoveryController(options: ControllerOptions) {
   async function refreshHistory(): Promise<void> {
     try {
       const health = await callHelper<HistoryHealth>('health', {});
-      historyAvailable = health.storageAvailable && !health.historyRejected && !health.historyUnconfirmed;
+      historyAvailable = health.storageAvailable && health.historyRejected === false;
     } catch {
       historyAvailable = false;
     }

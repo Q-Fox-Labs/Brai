@@ -102,7 +102,7 @@ test('isolated real PostgreSQL metadata storage', async t => {
       assert.equal(await count('requests'), 1); assert.equal(await count('history_outbox'), 2);
       await assert.rejects(small.execute('settings.set', { principal, expectedRevision: 1, settings: { ...settings, policyVersion: 2 } }), fault('OVERLOADED'));
       assert.equal((await small.execute('settings.get', { principal })).revision, 1);
-      assert.deepEqual(await small.execute('health', {}), { available: false, storageAvailable: true, capacityAvailable: false, historyRejected: false, historyUnconfirmed: false });
+      assert.deepEqual(await small.execute('health', {}), { available: false, storageAvailable: true, capacityAvailable: false, historyRejected: false });
     });
     await t.test('history insert failure rolls back whole admission and releases key', async () => {
       await reset(); const params = input();
@@ -191,7 +191,7 @@ test('isolated real PostgreSQL metadata storage', async t => {
       assert.equal(next.deliveryId, first.deliveryId); assert.deepEqual(next.event, first.event); assert.notEqual(next.claimToken, first.claimToken);
       await assert.rejects(store.execute('history.ack', { deliveryId: first.deliveryId, claimToken: first.claimToken }), fault('STALE_CLAIM'));
       await store.execute('history.fail', { deliveryId: next.deliveryId, claimToken: next.claimToken, errorCode: 'HISTORY_REJECTED' });
-      assert.deepEqual(await store.execute('health', {}), { available: false, storageAvailable: true, capacityAvailable: true, historyRejected: true, historyUnconfirmed: false });
+      assert.deepEqual(await store.execute('health', {}), { available: false, storageAvailable: true, capacityAvailable: true, historyRejected: true });
       assert.equal((await owner.query("SELECT count(*)::integer AS n FROM transcription.history_outbox WHERE state='failed'")).rows[0].n, 1);
     });
     await t.test('privacy and scope validation reject unsafe payload before persistent change', async () => {

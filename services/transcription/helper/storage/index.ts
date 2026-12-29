@@ -323,10 +323,12 @@ export function createPostgresStore(pool: Pool, config: StoreConfig) {
                    count(*) FILTER (WHERE state = 'claimed' OR (state = 'pending' AND error_code IS NOT NULL)) > 0 AS unconfirmed
               FROM transcription.history_outbox`)).rows[0]);
           const capacityAvailable = backlog.used + 2 <= config.historyCapacity && await tx(client => alerts.hasCapacity(client));
-          return { available: !backlog.rejected && capacityAvailable, storageAvailable: true, capacityAvailable,
-            historyRejected: backlog.rejected, historyUnconfirmed: backlog.unconfirmed };
+          const health = { available: !backlog.rejected && capacityAvailable, storageAvailable: true, capacityAvailable };
+          // До подтверждения передачи нельзя сообщать, что отказов нет.
+          if (backlog.unconfirmed && !backlog.rejected) return health;
+          return { ...health, historyRejected: backlog.rejected };
         }
-        catch { return { available: false, storageAvailable: false, capacityAvailable: false, historyRejected: false, historyUnconfirmed: false }; }
+        catch { return { available: false, storageAvailable: false, capacityAvailable: false }; }
       }
       return tx(async (client, now) => {
         const value = await operation(client, now, method, params);

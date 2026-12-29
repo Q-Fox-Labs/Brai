@@ -13,7 +13,8 @@ const ids = {
 };
 const zero = { dispatchingExpired: 0, runningExpired: 0, succeededBufferLost: 0, resultsExpired: 0 };
 const changed = { dispatchingExpired: 1, runningExpired: 0, succeededBufferLost: 0, resultsExpired: 0 };
-const healthy = { available: true, storageAvailable: true, historyRejected: false, historyUnconfirmed: false };
+const unconfirmed = { available: true, storageAvailable: true, capacityAvailable: true };
+const healthy = { ...unconfirmed, historyRejected: false };
 const event = {
   id: ids.delivery, type_id: 1201, occurred_at: '2026-10-05T21:00:00Z', actor_id: 'owner-a',
   scope_type: 'user', scope_id: 'scope-a', object_type: 'transcription_request', object_id: ids.request,
@@ -222,7 +223,7 @@ test('an empty claim does not close a history outage; only successful append rec
   const observations=[];
   const helper=helperPort(method=>{
     if(method==='recovery.run')return zero;
-    if(method==='health')return {...healthy,historyUnconfirmed:appends===1};
+    if(method==='health')return appends === 1 ? unconfirmed : healthy;
     if(method==='history.claim'){
       claims++;
       if(claims===1)return claim(ids.token1);
@@ -296,7 +297,7 @@ for (const fault of ['lost', 'negative']) {
       }
       if (method === 'health') {
         if (appends) polls++;
-        return { ...healthy, historyUnconfirmed: appends > 0 && !confirmed };
+        return appends > 0 && !confirmed ? unconfirmed : healthy;
       }
       assert.fail(method);
     });
@@ -335,7 +336,8 @@ test('another delivery cannot hide a lost ack or a permanent rejection in storag
     if (method === 'history.ack') return { acknowledged: deliveries === 2 };
     if (method === 'health') {
       if (deliveries) polls++;
-      return { ...healthy, available: !rejected, historyRejected: rejected, historyUnconfirmed: deliveries > 0 && outstanding };
+      if (rejected) return { ...healthy, available: false, historyRejected: true };
+      return deliveries > 0 && outstanding ? unconfirmed : healthy;
     }
     assert.fail(method);
   });
@@ -373,8 +375,8 @@ for (const fault of ['pending on startup', 'rejected on startup', 'lost claim', 
       if (method === 'health') {
         if (restored || (fault === 'lost claim' && !lost)) return healthy;
         if (fault === 'rejected on startup') return { ...healthy, available: false, historyRejected: true };
-        if (fault === 'incomplete health' && acks > 0) return { available: true, storageAvailable: true, historyRejected: false };
-        return { ...healthy, historyUnconfirmed: true };
+        if (fault === 'incomplete health' && acks > 0) return { available: true, storageAvailable: true };
+        return unconfirmed;
       }
       if (method === 'history.claim') {
         if (fault === 'lost claim' && !lost) {
