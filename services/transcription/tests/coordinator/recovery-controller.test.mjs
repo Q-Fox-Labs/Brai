@@ -282,6 +282,41 @@ for (const fault of ['history.claim', 'health', 'storage']) {
   });
 }
 
+test('normal append and ack in progress preserve readiness until a reply is lost', async () => {
+  const append = Promise.withResolvers();
+  const ack = Promise.withResolvers();
+  let phase = 'start';
+  const helper = helperPort(method => {
+    if (method === 'recovery.run') return zero;
+    if (method === 'health') return phase === 'start' ? healthy : unconfirmed;
+    if (method === 'history.claim') return phase === 'start' ? claim(ids.token1) : null;
+    if (method === 'history.ack') {
+      phase = 'ack';
+      return ack.promise;
+    }
+    assert.fail(method);
+  });
+  const controller = createRecoveryController({
+    helper, history: { append: async () => { phase = 'append'; await append.promise; } },
+    clearVolatileResults: () => {}, config: config(),
+  });
+  await controller.initialize();
+  controller.start(async () => false);
+  try {
+    await until(() => phase === 'append');
+    assert.equal(controller.ready, true);
+    append.resolve();
+    await until(() => phase === 'ack');
+    assert.equal(controller.ready, true);
+    ack.reject(new Error('reply lost'));
+    await until(() => !controller.ready);
+  } finally {
+    append.resolve();
+    ack.resolve({ acknowledged: true });
+    await controller.close();
+  }
+});
+
 for (const fault of ['lost', 'negative']) {
   test(`${fault} history ack stays unresolved through empty claims until storage confirms delivery`, async () => {
     let appends = 0;
