@@ -13,7 +13,8 @@ from identity import telegram_runtime, updates_telegram as updates
 from identity.broker import Broker
 
 _TICKET = 'b'*32
-_PROFILE = dict(uid=1200, userId='person', profileId='p', generation=3, role='admin', telegramId='33')
+_PROFILE = dict(uid=1200, userId='person', profileId='p', generation=3, role='admin',
+                telegramId='33', authorTelegramId='33')
 _QUESTION = 'Перейти на новую основную версию?\n\nОтветьте «Подтверждаю» на это сообщение.\n\nРешение Brai ' + _TICKET
 
 
@@ -47,6 +48,9 @@ class Updates(unittest.IsolatedAsyncioTestCase):
         self.broker = AsyncMock(side_effect=self.request)
 
     async def request(self, method, params, **kwargs):
+        if method == 'ingress.resolve-known':
+            self.assertEqual(params, {'telegramId':'33'})
+            return {'state':'known', 'profile':_PROFILE}
         if method == 'identity.resolve':
             return {**_PROFILE, 'telegramId':params['telegramId']}
         self.assertEqual(method, 'ingress.updates')
@@ -89,6 +93,23 @@ class Updates(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bot.send_message.call_args.kwargs['message_thread_id'],7)
         self.assertIsNone(self.bot.send_message.call_args.kwargs['parse_mode'])
         self.assertTrue(updates._chunks('я🌎'*6000+_QUESTION)[-1].endswith(_TICKET))
+
+    async def test_forbidden_sender_cannot_request_an_update(self):
+        broker = AsyncMock(return_value={'state':'forbidden'})
+        with patch.dict(telegram_runtime._resolvers, {id(self.adapter):self.resolver}), \
+                patch.object(telegram_runtime, 'broker_call', broker):
+            self.assertFalse(await telegram_runtime.admit_update(incoming('Установить 3.5.181'), self.adapter))
+        broker.assert_awaited_once_with('ingress.resolve-known', {'telegramId':'33'})
+        self.resolver.journal.incoming.assert_not_called()
+        self.bot.send_message.assert_not_awaited()
+
+    async def test_disabled_client_leaves_news_question_to_ordinary_dialogue(self):
+        with patch.dict(telegram_runtime._resolvers, {id(self.adapter):self.resolver}), \
+                patch.object(telegram_runtime, 'broker_call', self.broker), \
+                patch.dict(os.environ, {'BRAI_UPDATES_ENABLED':'0'}):
+            self.assertTrue(await telegram_runtime.admit_update(incoming('Что нового?'), self.adapter))
+        self.broker.assert_awaited_once_with('ingress.resolve-known', {'telegramId':'33'})
+        self.bot.send_message.assert_not_awaited()
 
     async def test_sends_to_active_account_after_pause(self):
         self.resolver.journal.chat_state.return_value = {'paused':True}
