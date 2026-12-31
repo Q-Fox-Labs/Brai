@@ -409,6 +409,9 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reply('20', 'Следующий ответ')['_brai_speech']['mode'], 'video_note')
             source._brai_reply_choice = ('21', 'off')
             self.assertNotIn('_brai_reply_mode', reply('21', 'Не завершено', False))
+            empty = reply('21', '[[audio_as_video_note]]\nMEDIA:/missing.ogg')
+            self.assertEqual(empty['final_response'], 'Оставляю только текст.')
+            self.assertEqual(empty['_brai_reply_mode']['mode'], 'off')
             for suffix in ('', '\n[[brai_reply_once:voice]]', '\n[[brai_reply_mode:video_note]]',
                            '\n[[audio_as_video_note]]\nMEDIA:/missing.ogg'):
                 result = reply('21', 'Только текст' + suffix)
@@ -423,7 +426,15 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
                 saved = reply('22', f'Ответ\n[[{marker}]]\nMEDIA:/missing.ogg')
                 self.assertEqual(saved['final_response'].strip(), 'Ответ')
                 self.assertNotIn('_brai_speech', saved)
-            self.assertEqual(reply('22', 'Проба [[brai_reply_once:voice]]')['_brai_speech']['mode'], 'voice')
+            for marker in ('voice', 'video_note'):
+                extra = reply('22', f'Текст [[brai_reply_once:{marker}]]\n[[audio_as_video_note]]\nMEDIA:/missing.ogg')
+                self.assertNotIn('_brai_speech', extra)
+                self.assertEqual(extra['final_response'].strip(), 'Текст')
+            source._brai_reply_choice = ('22', 'voice_once')
+            sample = reply('22', 'Проба [[brai_reply_once:voice]]')
+            self.assertEqual(sample['_brai_speech']['mode'], 'voice')
+            self.assertNotIn('_brai_reply_mode', sample)
+            source._brai_reply_choice = None
             self.assertEqual(native.reply_mode_for_event(event), 'off')
             source.thread_id = '18'
             self.assertEqual(native.reply_mode_for_event(event), 'video_note')

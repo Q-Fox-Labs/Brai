@@ -23,38 +23,6 @@ from .adapter import delivery_method, make_adapter
 from .ipc import MAX_FRAME, Peer, RpcError, peer_uid
 
 
-def _reply_choice(text):
-    """Отличаем разовую просьбу от смены формата, принимаем только целую команду."""
-    if not isinstance(text, str):
-        return None
-    # Допускаем обращение по имени перед прямым запретом на видео.
-    text = re.sub(r'^\s*[А-ЯЁ][а-яё]+,\s+(?=не (?:делай|присылай|отправляй|шли|отвечай) )', '', text)
-    phrase = ' '.join(re.sub(r'[,.!]+', ' ', text.casefold()).split())
-    phrase = re.sub(r'^(?:(?:брай|пожалуйста|давай|теперь|дальше|больше) )+', '', phrase)
-    phrase = re.sub(r' (?:пожалуйста|в этой теме|здесь)$', '', phrase)
-    once = r'(?:один раз|в этот раз|на этот раз|сейчас)'
-    if re.fullmatch(rf'(?:{once} )?ответь (?:только )?текстом(?: {once})?'
-                    rf'|{once} только текст(?:ом)?|только текст(?:ом)? {once}', phrase):
-        return 'off_once'
-    circles = r'(?:видео)?круж(?:очк|к)(?:и|ов)'
-    photo = r'(?: (?:и )?(?:тем более )?с (?:мо(?:им|ей) )?(?:фото|фотографией|аватаркой))?'
-    disable = (
-        r'(?:(?:отключи|выключи|убери|убирай|отключить|выключить) (?:пожалуйста )?'
-        r'|(?:перестань|прекрати|не надо) (?:присылать|отправлять|слать|делать) '
-        r'|не (?:шли|присылай|отправляй|делай) )'
-        rf'(?:мне )?(?:больше )?(?:таки[ех] )?{circles}(?: такие)?{photo}'
-        r'|не отвечай (?:мне )?(?:больше )?(?:видео)?круж(?:очк|к)ами'
-        r'|(?:(?:пиши|отвечай) )?без кружочков')
-    plain = r'(?:(?:пиши|отвечай|оставь) )?только текст(?:ом)?|отвечай текстом|перейди на текст'
-    if re.fullmatch(f'(?:{disable})(?: (?:и )?(?:{plain}))?|(?:{plain})(?: без кружочков)?', phrase):
-        return 'off'
-    if re.fullmatch(r'(?:включи|верни) (?:снова )?(?:видео)?кружочки|отвечай кружочками|текст и кружочки', phrase):
-        return 'video_note'
-    if re.fullmatch(r'(?:включи|верни) голосовые(?: ответы)?|(?:отвечай )?(?:только )?голосом|отвечай голосовыми', phrase):
-        return 'voice'
-    return None
-
-
 class Worker:
     """Один профиль и единственный подтверждённый ingress на соединение."""
     def __init__(self, ingress_uid, user_id, telegram_id, publish_file, runner_factory=None):
@@ -1540,7 +1508,7 @@ class Worker:
         coerce = getattr(native_base, 'coerce_plaintext_gateway_command', None)
         if callable(coerce):
             coerce(message)
-        from .ordinary_admission import command_name
+        from .ordinary_admission import command_name, reply_choice
         command = getattr(message, 'get_command', None)
         if not _cancel_control and (command() if callable(command) else command_name(message.text)) is not None:
             # Вход потреблён политикой, без native задачи. Durable transport не
@@ -1564,7 +1532,7 @@ class Worker:
             from .avatar.profile_avatar import avatar_action, avatar_dialogue_action, avatar_followup
             text = original if isinstance(original, str) else message.text
             if not inputs and event['source'].get('brai_quoted_text', False) is False:
-                choice = _reply_choice(original)
+                choice = reply_choice(original)
                 if choice:
                     source._brai_reply_choice = (str(message.message_id), choice)
             source._brai_avatar_action = avatar_action(

@@ -1074,10 +1074,8 @@ def conversation(agent, user_message, task_id=None):
             candidate['message_id'] = str(inbound[1])
             choice = getattr(source, '_brai_reply_choice', None)
             if choice and choice[0] == candidate['message_id']:
-                if choice[1] == 'off_once':
-                    candidate.update(mode='off', text_once=True)
-                else:
-                    candidate['mode'] = choice[1]
+                candidate['mode'] = choice[1].removesuffix('_once')
+                candidate['once'] = choice[1].endswith('_once')
         action = getattr(source, '_brai_avatar_action', None)
         if action is not None and _voice_experiment() and str(actor) == route['chat']:
             candidate['avatar'] = (str(inbound[1]), action)
@@ -1547,7 +1545,7 @@ def final_text(text, operation, *, final_output=False):
         # AIDEV-NOTE: Постоянный выбор подтверждает вход Telegram, а не маркер модели.
         if 'message_id' in candidate:
             text = active_sub(_REPLY_MODE, lambda match: '', text)
-        if candidate['mode']:
+        if candidate['mode'] or ('message_id' in candidate and candidate.get('current') in ('off', 'voice')):
             text = active_sub(_REPLY_ONCE, lambda match: '', text)
     try:
         def select_mode(match):
@@ -1578,6 +1576,11 @@ def final_text(text, operation, *, final_output=False):
             # В личном режиме маркер озвучки относится только к следующему файлу.
             for marker in (_VOICE_LINE, _VIDEO_NOTE):
                 text = active_sub(marker, lambda match: '', text)
+            if final_output and candidate['mode'] == 'off' and not text.strip() and not any(fallback):
+                text = 'В этот раз отвечаю текстом.' if candidate.get('once') else 'Оставляю только текст.'
+        if limit_speech and effective_mode == 'voice':
+            text = active_sub(_VIDEO_NOTE, lambda match: match.group(0).replace(
+                '[[audio_as_video_note]]', '[[audio_as_voice]]', 1), text)
         if effective_mode == 'video_note':
             if limit_speech:
                 text = active_sub(_VOICE_LINE, lambda match: match.group(0).replace(
@@ -2628,7 +2631,7 @@ def result_envelope(result, agent=None):
         else:
             agent._brai_reply_mode_candidate = candidate['previous']
         guardrail = result.get('guardrail') if isinstance(result, dict) else None
-        if (candidate['mode'] is not None and not candidate.get('text_once') and isinstance(result, dict)
+        if (candidate['mode'] is not None and not candidate.get('once') and isinstance(result, dict)
                 and isinstance(result.get('final_response'), str) and result['final_response'].strip()
                 and (_voice_experiment() or not attachment_failed)
                 and not any(result.get(name) for name in ('failed', 'partial', 'error', 'interrupted'))

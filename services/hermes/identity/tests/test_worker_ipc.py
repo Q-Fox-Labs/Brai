@@ -344,7 +344,9 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
                         ('Не отвечай мне больше кружочками', False, True),
                         ('Убери кружки со стола', False, False),
                         ('Пример, отключи кружочки', False, False),
-                        ('Отключи кружочки на один раз', False, False),
+                        ('Например, не присылай кружочки', False, False),
+                        ('Робот, убирай кружочки с моей фотографией!', False, True),
+                        ('Не делай кружки такие! Убирай кружочки!', False, True),
                         ('Брай, выключи кружочки, пожалуйста!', False, True),
                         ('Не присылай мне больше кружочков', False, True),
                         ('Теперь отвечай только текстом', False, True),
@@ -371,6 +373,10 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
                         ('Отвечай голосом', False, 'voice'),
                         ('Ответь только текстом один раз', False, 'off_once'),
                         ('В этот раз только текст', False, 'off_once'),
+                        ('В этот раз без кружочков', False, 'off_once'),
+                        ('Отключи кружочки на один раз', False, 'off_once'),
+                        ('Ответь голосом', False, 'voice_once'),
+                        ('Пришли один кружочек', False, 'video_note_once'),
                         ('Ответь текстом', False, 'off_once')), start=60):
                     await complete_turn()
                     incoming = {'source': {**source, 'chat_id': '456', 'brai_dialogues_original': request,
