@@ -329,6 +329,7 @@ class Worker:
                     for resolved in (result[0], event.source):
                         resolved._brai_actor_id = actor
                         resolved._brai_avatar_action = avatar_action
+                        resolved._brai_reply_choice = getattr(source, '_brai_reply_choice', None)
                         resolved._brai_replied_artifacts = getattr(source, '_brai_replied_artifacts', None)
                 return result
             runner._hmwa_resolve_session = resolve_preserving_actor
@@ -1500,6 +1501,7 @@ class Worker:
                 else:
                     source._brai_dialogues_input = (str(archive_id), original)
         source._brai_avatar_action = None
+        source._brai_reply_choice = None
         from .scope import input_delivery
         message._brai_identity_input_id = input_delivery.get()
         message._brai_input_delivery_id = message._brai_identity_input_id
@@ -1507,7 +1509,7 @@ class Worker:
         coerce = getattr(native_base, 'coerce_plaintext_gateway_command', None)
         if callable(coerce):
             coerce(message)
-        from .ordinary_admission import command_name
+        from .ordinary_admission import command_name, reply_choice
         command = getattr(message, 'get_command', None)
         if not _cancel_control and (command() if callable(command) else command_name(message.text)) is not None:
             # Вход потреблён политикой, без native задачи. Durable transport не
@@ -1530,6 +1532,10 @@ class Worker:
                 and event['source'].get('brai_telegram_forwarded', False) is False):
             from .avatar.profile_avatar import avatar_action, avatar_dialogue_action, avatar_followup
             text = original if isinstance(original, str) else message.text
+            if not inputs and event['source'].get('brai_quoted_text', False) is False:
+                choice = reply_choice(original)
+                if choice:
+                    source._brai_reply_choice = (str(message.message_id), choice)
             source._brai_avatar_action = avatar_action(
                 text, has_attachment=bool(inputs) or source._brai_replied_artifacts is not None)
             refs = event['source'].get('brai_previous_avatar_refs', ())
@@ -1584,11 +1590,11 @@ class Worker:
                 if (not self.route_allowed(source)
                         or generation != self.chat_states.get(route, {}).get('generation', 0)):
                     return {'accepted': False, 'turn_id': None}
-                if source._brai_avatar_action:
+                if source._brai_avatar_action or source._brai_reply_choice:
                     running = self.adapter._session_tasks.get(key)
                     if running is not None and not running.done():
                         # AIDEV-NOTE: Durable ingress повторит вход как отдельный ход.
-                        # Перенос steer потерял бы связь запроса с выбранным файлом.
+                        # При steer теряется привязка выбора к сообщению.
                         return {'accepted': False, 'turn_id': None}
                 state = self.chat_states.get(route)
                 if state is not None and state['recoveryBlocked']:
@@ -1622,7 +1628,8 @@ class Worker:
                 if reply is None:
                     if route[0] == actor and os.environ.get('BRAI_VOICE_REPLY_EXPERIMENT') == '1':
                         import brai_files
-                        if brai_files.reply_mode_for_event(message) == 'video_note':
+                        choice = source._brai_reply_choice
+                        if (choice[1] if choice else brai_files.reply_mode_for_event(message)) == 'video_note':
                             self._warm_avatar(actor)
                     await self.adapter.handle_message(message)
                 else:

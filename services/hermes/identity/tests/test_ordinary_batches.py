@@ -55,6 +55,13 @@ class PatchedFixture(unittest.IsolatedAsyncioTestCase):
         second.raw_message.text = 'Сравни этот снимок с предыдущим'
         self.assertEqual(self.batch.text_key(second), self.batch.text_key(first))
 
+    async def test_format_change_has_its_own_batch(self):
+        ordinary, disable, enable = [event(B1, n) for n in (1, 2, 3)]
+        for item, phrase in zip((ordinary, disable, enable), ('Спасибо', 'Убери кружочки', 'Включи кружочки')):
+            item.message_id = str(item._brai_release_updates[0])
+            item.raw_message = NS(text=phrase)
+        self.assertEqual(len({self.batch.text_key(e) for e in (ordinary, disable, enable)}), 3)
+
     async def test_each_creator_request_has_its_own_native_text_batch(self):
         creator = (*B1[:5], 'creator', B1[6])
         first, second, ordinary = [event(creator, n) for n in (1,2,3)]

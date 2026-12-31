@@ -261,7 +261,8 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
     async def test_topic_recovery_preserves_authenticated_input_at_both_copy_points(self):
         reply = ('31', ('11111111-1111-4111-8111-111111111111',))
         source = NS(platform='telegram', chat_id='123', thread_id='old', user_id='123',
-                    _brai_actor_id='456', _brai_avatar_action=('preview', None), _brai_replied_artifacts=reply)
+                    _brai_actor_id='456', _brai_avatar_action=('preview', None), _brai_replied_artifacts=reply,
+                    _brai_reply_choice=('31', 'off'))
         def copy_source(original):
             return NS(platform=original.platform, chat_id=original.chat_id,
                       thread_id='new', user_id=original.user_id)
@@ -272,6 +273,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         adapter._apply_topic_recovery(event)
         self.assertEqual(event.source._brai_actor_id, '456')
         self.assertEqual(event.source._brai_replied_artifacts, reply)
+        self.assertEqual(event.source._brai_reply_choice, ('31', 'off'))
         self.assertEqual(event.source._brai_avatar_action, ('preview', None))
         async def resolve(event, source):
             event.source = copy_source(source)
@@ -283,6 +285,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resolved._brai_actor_id, '456')
         self.assertEqual(event.source._brai_actor_id, '456')
         self.assertEqual(resolved._brai_replied_artifacts, reply)
+        self.assertEqual(resolved._brai_reply_choice, ('31', 'off'))
         self.assertEqual(event.source._brai_avatar_action, ('preview', None))
 
     async def test_streamed_media_keeps_notes_and_other_attachments_in_order(self):

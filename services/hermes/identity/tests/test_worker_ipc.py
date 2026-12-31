@@ -325,10 +325,66 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(received_events[-1].source._brai_avatar_action, ('preview', None))
                 self.assertIs(received_events[-1]._brai_consent_prepared, True)
                 self.assertEqual(received_events[-1].source._brai_replied_artifacts, ('24', (artifact,)))
+                stop_video = {'source': {**source, 'chat_id': '456', 'brai_dialogues_original': 'Без кружочков'},
+                              'message_id': '25', 'text': 'Без кружочков'}
+                self.assertFalse((await worker.dispatch(stop_video, 'owner'))['accepted'])
                 forwarded = {**avatar, 'message_id': '25',
                              'source': {**avatar['source'], 'brai_telegram_forwarded': True}}
                 self.assertTrue((await worker.dispatch(forwarded, 'owner'))['accepted'])
                 self.assertIsNone(received_events[-1].source._brai_avatar_action)
+                async def complete_turn():
+                    running = worker.adapter._session_tasks.pop('key')
+                    running.cancel()
+                    await asyncio.gather(running, return_exceptions=True)
+
+                for ident, (request, forwarded, off) in enumerate((
+                        ('Робот, не делай кружки такие!', False, True),
+                        ('Убирай кружочки и тем более с моей фотографией', False, True),
+                        ('Не делай больше таких кружочков с моим фото', False, True),
+                        ('Не отвечай мне больше кружочками', False, True),
+                        ('Убери кружки со стола', False, False),
+                        ('Пример, отключи кружочки', False, False),
+                        ('Например, не присылай кружочки', False, False),
+                        ('Робот, убирай кружочки с моей фотографией!', False, True),
+                        ('Не делай кружки такие! Убирай кружочки!', False, True),
+                        ('Брай, выключи кружочки, пожалуйста!', False, True),
+                        ('Не присылай мне больше кружочков', False, True),
+                        ('Теперь отвечай только текстом', False, True),
+                        ('Давай без кружочков', False, True),
+                        ('Отключи кружочки и отвечай только текстом', False, True),
+                        ('Выключи кружочки. Только текст.', False, True),
+                        ('Отключи кружочки и перейди на текст', False, True),
+                        ('Отключи кружочки', True, False),
+                        ('Он сказал «выключи кружочки»', False, False),
+                        ('Как отключить кружочки?', False, False),
+                        ('Отключи кружочки?', False, False),
+                        ('Пиши текст', False, False),
+                        ('Отключи, пожалуйста, кружочки', False, True),
+                        ('Не отключай кружочки', False, False)), start=26):
+                    await complete_turn()
+                    incoming = {'source': {**source, 'chat_id': '456', 'brai_dialogues_original': request,
+                                           'brai_telegram_forwarded': forwarded},
+                                'message_id': str(ident), 'text': 'Текст с контекстом'}
+                    self.assertTrue((await worker.dispatch(incoming, 'owner'))['accepted'])
+                    self.assertEqual(received_events[-1].source._brai_reply_choice,
+                                     (str(ident), 'off') if off else None, request)
+                for ident, (request, quoted, mode) in enumerate((
+                        ('Только текст', True, None), ('Включи кружочки', False, 'video_note'),
+                        ('Отвечай голосом', False, 'voice'),
+                        ('Ответь только текстом один раз', False, 'off_once'),
+                        ('В этот раз только текст', False, 'off_once'),
+                        ('В этот раз без кружочков', False, 'off_once'),
+                        ('Сейчас, не присылай кружочки', False, 'off_once'),
+                        ('Отключи кружочки на один раз', False, 'off_once'),
+                        ('Ответь голосом', False, 'voice_once'),
+                        ('Пришли один кружочек', False, 'video_note_once'),
+                        ('Ответь текстом', False, 'off_once')), start=60):
+                    await complete_turn()
+                    incoming = {'source': {**source, 'chat_id': '456', 'brai_dialogues_original': request,
+                                           'brai_quoted_text': quoted}, 'message_id': str(ident), 'text': request}
+                    self.assertTrue((await worker.dispatch(incoming, 'owner'))['accepted'])
+                    self.assertEqual(received_events[-1].source._brai_reply_choice,
+                                     (str(ident), mode) if mode else None)
             receipt = await worker.adapter.send('x', 'text')
             self.assertTrue(receipt.success)
             self.assertEqual(discovery.await_count, 2)
@@ -455,6 +511,11 @@ class TelegramAccountsTest(unittest.IsolatedAsyncioTestCase):
             raw_message=SimpleNamespace(caption='Поставь это фото на кружочек', forward_origin=object())))
         self.assertEqual(calls[-1]['brai_dialogues_original'], 'Поставь это фото на кружочек')
         self.assertIs(calls[-1]['brai_telegram_forwarded'], True)
+        for kind in ('blockquote', 'expandable_blockquote', 'code', 'pre', 'bold'):
+            await bridges[1].dispatch(SimpleNamespace(
+                source=Source('456'), message_id='3',
+                raw_message=SimpleNamespace(text='Только текст', entities=[SimpleNamespace(type=kind)])))
+            self.assertEqual(calls[-1].get('brai_quoted_text', False), kind != 'bold')
         with self.assertRaises(RpcError):
             await bridges[0].send('send', {'chat_id': '456', 'content': 'wrong account'})
 

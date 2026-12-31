@@ -18,6 +18,47 @@ def command_name(text):
     return None if '/' in name else name
 
 
+def reply_choice(text):
+    """Распознать прямой выбор формата в исходном тексте личного сообщения."""
+    if not isinstance(text, str):
+        return None
+    # Обращение допустимо перед запретом, но не в примерах косвенной речи.
+    name = re.match(r'^\s*([А-ЯЁ][а-яё]+),\s+(?=не |убери |убирай |выключи |отключи )', text)
+    if name and name[1].casefold() not in ('например', 'пример', 'скажи', 'напиши', 'повтори', 'допустим', 'сейчас'):
+        text = text[name.end():]
+    phrase = ' '.join(re.sub(r'[,.!]+', ' ', text.casefold()).split())
+    phrase = re.sub(r'^(?:(?:брай|пожалуйста|давай|теперь|дальше|больше) )+', '', phrase)
+    phrase = re.sub(r' (?:пожалуйста|в этой теме|здесь)$', '', phrase)
+    once = r'(?:(?:на )?один раз|в этот раз|на этот раз|сейчас)'
+    single = re.fullmatch(rf'{once} (.+)|(.+?) {once}', phrase)
+    if single:
+        phrase = single[1] or single[2]
+    if re.fullmatch(r'ответь (?:только )?(?:текстом|без кружочков)', phrase):
+        return 'off_once'
+    if re.fullmatch(r'(?:ответь|пришли|покажи) (?:один )?(?:кружочек|кружочком)', phrase):
+        return 'video_note_once'
+    if re.fullmatch(r'(?:ответь|пришли) (?:голосом|голосовое|голосовым)', phrase):
+        return 'voice_once'
+    circles = r'(?:видео)?круж(?:очк|к)(?:и|ов)'
+    photo = r'(?: (?:и )?(?:тем более )?с (?:мо(?:им|ей) )?(?:фото|фотографией|аватаркой))?'
+    disable = (
+        r'(?:(?:отключи|выключи|убери|убирай|отключить|выключить) (?:пожалуйста )?'
+        r'|(?:перестань|прекрати|не надо) (?:присылать|отправлять|слать|делать) '
+        r'|не (?:шли|присылай|отправляй|делай|желай) )'
+        rf'(?:мне )?(?:больше )?(?:таки[ех] )?{circles}(?: такие)?{photo}'
+        r'|не отвечай (?:мне )?(?:больше )?(?:видео)?круж(?:очк|к)ами'
+        r'|(?:(?:пиши|отвечай) )?без кружочков')
+    plain = r'(?:(?:пиши|отвечай|оставь) )?только текст(?:ом)?|отвечай текстом|перейди на текст'
+    suffix = '_once' if single else ''
+    if re.fullmatch(rf'(?:{disable})(?: (?:и )?(?:{plain}|{disable}))?|(?:{plain})(?: без кружочков)?', phrase):
+        return 'off' + suffix
+    if re.fullmatch(r'(?:включи|верни) (?:снова )?(?:видео)?кружочки|отвечай кружочками|текст и кружочки', phrase):
+        return 'video_note' + suffix
+    if re.fullmatch(r'(?:включи|верни) голосовые(?: ответы)?|(?:отвечай )?(?:только )?голосом|отвечай голосовыми', phrase):
+        return 'voice' + suffix
+    return None
+
+
 def start_command(text):
     return (isinstance(text, str) and command_name(text) == 'start'
             and re.fullmatch(r'/start(?:@[A-Za-z0-9_]+)?(?:\s.*)?', text.strip(), flags=re.IGNORECASE | re.DOTALL) is not None)
@@ -876,6 +917,9 @@ class BatchOwnership:
             from .development import original_request
             if original_request(event, {'telegramId': binding[3]}):
                 return f'{key}:development:{event.message_id}'
+        if (str(event.source.user_id) == str(event.source.chat_id)
+                and not getattr(raw, 'forward_origin', None) and reply_choice(getattr(raw, 'text', None))):
+            return f'{key}:format:{event.message_id}'
         reply = (getattr(event, 'reply_to_message_id', None) is not None
                  or getattr(raw, 'external_reply', None) is not None)
         return self.avatar_key(key, event, raw, getattr(raw, 'text', None), reply)
