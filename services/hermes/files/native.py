@@ -1072,6 +1072,12 @@ def conversation(agent, user_message, task_id=None):
         if (_voice_experiment() and str(actor) == route['chat'] and not getattr(source, 'is_bot', False)
                 and re.fullmatch('[1-9][0-9]*', str(inbound[1]))):
             candidate['message_id'] = str(inbound[1])
+            choice = getattr(source, '_brai_reply_choice', None)
+            if choice and choice[0] == candidate['message_id']:
+                if choice[1] == 'off_once':
+                    candidate.update(mode='off', text_once=True)
+                else:
+                    candidate['mode'] = choice[1]
         action = getattr(source, '_brai_avatar_action', None)
         if action is not None and _voice_experiment() and str(actor) == route['chat']:
             candidate['avatar'] = (str(inbound[1]), action)
@@ -1111,24 +1117,33 @@ def conversation(agent, user_message, task_id=None):
         # API-only context: keep the user's persisted text and the shared process environment unchanged.
         mode_prompt = ''
         if candidate is not None:
-            mode = _effective_reply_mode(candidate['source'])
+            mode = candidate['mode'] or _effective_reply_mode(candidate['source'])
             candidate['current'] = mode
             descriptions = {'voice': 'обычное голосовое', 'off': 'только текст',
                             'video_note': ('текст и кружочек' if _voice_experiment() else 'кружочек')}
             current = descriptions.get(mode, 'определяется историей беседы')
-            mode_prompt = (
-                '\n\n[Формат ответа текущей беседы] Сейчас: ' + current + '. '
-                'При явной просьбе изменить формат включи в итог отдельную строку '
-                '[[brai_reply_mode:voice]], [[brai_reply_mode:video_note]] или '
-                '[[brai_reply_mode:off]] для обычного голосового, кружочка или только текста. '
-                'Для разового образца другого формата не меняй режим; добавь вместо неё '
+            mode_prompt = '\n\n[Формат ответа текущей беседы] Сейчас: ' + current + '. '
+            if 'message_id' in candidate:
+                mode_prompt += (
+                    'Постоянный формат выбирает сам пользователь. Команды «Только текст», '
+                    '«Включи кружочки» и «Отвечай голосом» уже учтены в указанном режиме. '
+                    'Если режим не изменился, не обещай его смену, подскажи команду. ')
+            else:
+                mode_prompt += (
+                    'При явной просьбе изменить формат включи в итог отдельную строку '
+                    '[[brai_reply_mode:voice]], [[brai_reply_mode:video_note]] или '
+                    '[[brai_reply_mode:off]] для обычного голосового, кружочка или только текста. ')
+            mode_prompt += (
+                'Для разового образца другого формата добавь '
                 '[[brai_reply_once:voice]] или [[brai_reply_once:video_note]]. '
                 'Без просьбы о смене режима или разовом образце не добавляй эти строки. '
                 'Формат действует до следующей явной просьбы. '
                 'Наличие текста определяй по правилам голосового режима и просьбе пользователя. '
                 'Для кружочка используй [[audio_as_video_note]] перед MEDIA со звуком. '
                 'Правила озвучки находятся в policies/LOCAL_VOICE.md из системного INDEX.md.\n')
-            if _voice_experiment():
+            if _voice_experiment() and mode == 'off':
+                mode_prompt += 'Отправь только текст, без озвучки и кружочка.\n'
+            elif _voice_experiment():
                 mode_prompt += (
                     'Озвучивай короткий ответ целиком. Для ответа дольше 60 секунд в кружочке '
                     'или трёх минут в голосовом отправь полный текст и одну озвученную выжимку '
@@ -1529,6 +1544,11 @@ def final_text(text, operation, *, final_output=False):
             fallback.append(match.group(1).strip())
             return ''
         text = active_sub(_VOICE_ONLY_TEXT, preserve_text, text)
+        # AIDEV-NOTE: Постоянный выбор подтверждает вход Telegram, а не маркер модели.
+        if 'message_id' in candidate:
+            text = active_sub(_REPLY_MODE, lambda match: '', text)
+        if candidate['mode']:
+            text = active_sub(_REPLY_ONCE, lambda match: '', text)
     try:
         def select_mode(match):
             candidate = _reply_mode_candidate.get()
@@ -1554,6 +1574,10 @@ def final_text(text, operation, *, final_output=False):
                           if candidate is not None else None)
         if final_output and candidate is not None:
             candidate['effective'] = effective_mode
+        if limit_speech and effective_mode == 'off':
+            # В личном режиме маркер озвучки относится только к следующему файлу.
+            for marker in (_VOICE_LINE, _VIDEO_NOTE):
+                text = active_sub(marker, lambda match: '', text)
         if effective_mode == 'video_note':
             if limit_speech:
                 text = active_sub(_VOICE_LINE, lambda match: match.group(0).replace(
@@ -2604,7 +2628,7 @@ def result_envelope(result, agent=None):
         else:
             agent._brai_reply_mode_candidate = candidate['previous']
         guardrail = result.get('guardrail') if isinstance(result, dict) else None
-        if (candidate['mode'] is not None and isinstance(result, dict)
+        if (candidate['mode'] is not None and not candidate.get('text_once') and isinstance(result, dict)
                 and isinstance(result.get('final_response'), str) and result['final_response'].strip()
                 and (_voice_experiment() or not attachment_failed)
                 and not any(result.get(name) for name in ('failed', 'partial', 'error', 'interrupted'))

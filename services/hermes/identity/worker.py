@@ -23,6 +23,38 @@ from .adapter import delivery_method, make_adapter
 from .ipc import MAX_FRAME, Peer, RpcError, peer_uid
 
 
+def _reply_choice(text):
+    """Отличаем разовую просьбу от смены формата, принимаем только целую команду."""
+    if not isinstance(text, str):
+        return None
+    # Допускаем обращение по имени перед прямым запретом на видео.
+    text = re.sub(r'^\s*[А-ЯЁ][а-яё]+,\s+(?=не (?:делай|присылай|отправляй|шли|отвечай) )', '', text)
+    phrase = ' '.join(re.sub(r'[,.!]+', ' ', text.casefold()).split())
+    phrase = re.sub(r'^(?:(?:брай|пожалуйста|давай|теперь|дальше|больше) )+', '', phrase)
+    phrase = re.sub(r' (?:пожалуйста|в этой теме|здесь)$', '', phrase)
+    once = r'(?:один раз|в этот раз|на этот раз|сейчас)'
+    if re.fullmatch(rf'(?:{once} )?ответь (?:только )?текстом(?: {once})?'
+                    rf'|{once} только текст(?:ом)?|только текст(?:ом)? {once}', phrase):
+        return 'off_once'
+    circles = r'(?:видео)?круж(?:очк|к)(?:и|ов)'
+    photo = r'(?: (?:и )?(?:тем более )?с (?:мо(?:им|ей) )?(?:фото|фотографией|аватаркой))?'
+    disable = (
+        r'(?:(?:отключи|выключи|убери|убирай|отключить|выключить) (?:пожалуйста )?'
+        r'|(?:перестань|прекрати|не надо) (?:присылать|отправлять|слать|делать) '
+        r'|не (?:шли|присылай|отправляй|делай) )'
+        rf'(?:мне )?(?:больше )?(?:таки[ех] )?{circles}(?: такие)?{photo}'
+        r'|не отвечай (?:мне )?(?:больше )?(?:видео)?круж(?:очк|к)ами'
+        r'|(?:(?:пиши|отвечай) )?без кружочков')
+    plain = r'(?:(?:пиши|отвечай|оставь) )?только текст(?:ом)?|отвечай текстом|перейди на текст'
+    if re.fullmatch(f'(?:{disable})(?: (?:и )?(?:{plain}))?|(?:{plain})(?: без кружочков)?', phrase):
+        return 'off'
+    if re.fullmatch(r'(?:включи|верни) (?:снова )?(?:видео)?кружочки|отвечай кружочками|текст и кружочки', phrase):
+        return 'video_note'
+    if re.fullmatch(r'(?:включи|верни) голосовые(?: ответы)?|(?:отвечай )?(?:только )?голосом|отвечай голосовыми', phrase):
+        return 'voice'
+    return None
+
+
 class Worker:
     """Один профиль и единственный подтверждённый ingress на соединение."""
     def __init__(self, ingress_uid, user_id, telegram_id, publish_file, runner_factory=None):
@@ -328,6 +360,7 @@ class Worker:
                     for resolved in (result[0], event.source):
                         resolved._brai_actor_id = actor
                         resolved._brai_avatar_action = avatar_action
+                        resolved._brai_reply_choice = getattr(source, '_brai_reply_choice', None)
                         resolved._brai_replied_artifacts = getattr(source, '_brai_replied_artifacts', None)
                 return result
             runner._hmwa_resolve_session = resolve_preserving_actor
@@ -1499,6 +1532,7 @@ class Worker:
                 else:
                     source._brai_dialogues_input = (str(archive_id), original)
         source._brai_avatar_action = None
+        source._brai_reply_choice = None
         from .scope import input_delivery
         message._brai_identity_input_id = input_delivery.get()
         message._brai_input_delivery_id = message._brai_identity_input_id
@@ -1529,6 +1563,10 @@ class Worker:
                 and event['source'].get('brai_telegram_forwarded', False) is False):
             from .avatar.profile_avatar import avatar_action, avatar_dialogue_action, avatar_followup
             text = original if isinstance(original, str) else message.text
+            if not inputs and event['source'].get('brai_quoted_text', False) is False:
+                choice = _reply_choice(original)
+                if choice:
+                    source._brai_reply_choice = (str(message.message_id), choice)
             source._brai_avatar_action = avatar_action(
                 text, has_attachment=bool(inputs) or source._brai_replied_artifacts is not None)
             refs = event['source'].get('brai_previous_avatar_refs', ())
@@ -1583,11 +1621,11 @@ class Worker:
                 if (not self.route_allowed(source)
                         or generation != self.chat_states.get(route, {}).get('generation', 0)):
                     return {'accepted': False, 'turn_id': None}
-                if source._brai_avatar_action:
+                if source._brai_avatar_action or source._brai_reply_choice:
                     running = self.adapter._session_tasks.get(key)
                     if running is not None and not running.done():
                         # AIDEV-NOTE: Durable ingress повторит вход как отдельный ход.
-                        # Перенос steer потерял бы связь запроса с выбранным файлом.
+                        # При steer теряется привязка выбора к сообщению.
                         return {'accepted': False, 'turn_id': None}
                 state = self.chat_states.get(route)
                 if state is not None and state['recoveryBlocked']:
@@ -1621,7 +1659,8 @@ class Worker:
                 if reply is None:
                     if route[0] == actor and os.environ.get('BRAI_VOICE_REPLY_EXPERIMENT') == '1':
                         import brai_files
-                        if brai_files.reply_mode_for_event(message) == 'video_note':
+                        choice = source._brai_reply_choice
+                        if (choice[1] if choice else brai_files.reply_mode_for_event(message)) == 'video_note':
                             self._warm_avatar(actor)
                     await self.adapter.handle_message(message)
                 else:

@@ -168,6 +168,9 @@ class Bridge:
                 original = getattr(raw, 'caption', None)
             # The existing free-form source object is safe for workers that ignore this field.
             data['source']['brai_dialogues_original'] = original if isinstance(original, str) else ''
+            entities = getattr(raw, 'entities', None) or getattr(raw, 'caption_entities', None) or ()
+            if any(entity.type in ('blockquote', 'expandable_blockquote', 'code', 'pre') for entity in entities):
+                data['source']['brai_quoted_text'] = True
             if getattr(raw, 'forward_origin', None) is not None:
                 data['source']['brai_telegram_forwarded'] = True
         # Контекст реплая подготавливает только доверенный prepare_event.

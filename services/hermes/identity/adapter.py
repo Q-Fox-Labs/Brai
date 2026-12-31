@@ -105,6 +105,7 @@ def make_adapter(config, platform, peer, publish_file):
             if actor is not None:
                 event.source._brai_actor_id = actor
                 event.source._brai_avatar_action = getattr(source, '_brai_avatar_action', None)
+                event.source._brai_reply_choice = getattr(source, '_brai_reply_choice', None)
                 event.source._brai_replied_artifacts = getattr(source, '_brai_replied_artifacts', None)
             return result
 

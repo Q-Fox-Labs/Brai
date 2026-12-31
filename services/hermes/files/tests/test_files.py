@@ -388,6 +388,54 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.reply_mode(route), 'video_note')
         self.assertNotIn('_brai_reply_mode', result)
 
+    def test_text_request_applies_before_speech_and_only_commits_on_success(self):
+        source = SimpleNamespace(platform='telegram', chat_id='123', thread_id='17', user_id='123',
+                                 _brai_actor_id='123')
+        event = SimpleNamespace(source=source)
+        route = native.source_of(event)
+        agent = SimpleNamespace(session_id='s', ephemeral_system_prompt='')
+        def reply(ident, response, completed=True):
+            with native.inbound_handoff(source, ident), native.conversation(agent, 'Текст с контекстом'):
+                output = native.final_text(response, 'turn', final_output=True)
+            return native.result_envelope({'final_response': output, 'completed': completed}, agent)
+        with patch.dict(os.environ, {'BRAI_IDENTITY_MODE': 'worker', 'BRAI_VOICE_REPLY_EXPERIMENT': '1'}), \
+             patch('identity.instructions.system_context', return_value=''), \
+             patch('identity.instructions.without_legacy_dialogues', side_effect=lambda value: value), \
+             patch.object(native, 'commit_inbound'):
+            source._brai_reply_choice = ('19', 'off_once')
+            once = reply('19', 'Ответ\n[[brai_reply_mode:off]]\n[[brai_reply_once:video_note]]')
+            self.assertNotIn('_brai_reply_mode', once)
+            self.assertNotIn('_brai_speech', once)
+            self.assertEqual(reply('20', 'Следующий ответ')['_brai_speech']['mode'], 'video_note')
+            source._brai_reply_choice = ('21', 'off')
+            self.assertNotIn('_brai_reply_mode', reply('21', 'Не завершено', False))
+            for suffix in ('', '\n[[brai_reply_once:voice]]', '\n[[brai_reply_mode:video_note]]',
+                           '\n[[audio_as_video_note]]\nMEDIA:/missing.ogg'):
+                result = reply('21', 'Только текст' + suffix)
+                self.assertNotIn('_brai_speech', result)
+                self.assertEqual(result['final_response'].strip(), 'Только текст')
+                self.assertEqual(result['_brai_reply_mode']['mode'], 'off')
+            self.assertEqual(native.reply_mode_for_event(event), 'video_note')
+            native.commit_reply_mode(result, event)
+            self.assertEqual(self.store.reply_mode(route, experiment=True), 'off')
+            self.assertNotIn('_brai_speech', reply('22', 'Следующий ответ'))
+            for marker in ('audio_as_voice', 'audio_as_video_note'):
+                saved = reply('22', f'Ответ\n[[{marker}]]\nMEDIA:/missing.ogg')
+                self.assertEqual(saved['final_response'].strip(), 'Ответ')
+                self.assertNotIn('_brai_speech', saved)
+            self.assertEqual(reply('22', 'Проба [[brai_reply_once:voice]]')['_brai_speech']['mode'], 'voice')
+            self.assertEqual(native.reply_mode_for_event(event), 'off')
+            source.thread_id = '18'
+            self.assertEqual(native.reply_mode_for_event(event), 'video_note')
+            source.thread_id = '17'
+            unwanted = reply('22', '[[brai_reply_mode:video_note]]\nОтвет')
+            self.assertNotIn('_brai_reply_mode', unwanted)
+            self.assertNotIn('_brai_speech', unwanted)
+            source._brai_reply_choice = ('23', 'video_note')
+            enabled = reply('23', 'Включено')
+            native.commit_reply_mode(enabled, event)
+            self.assertEqual(native.reply_mode_for_event(event), 'video_note')
+
     def test_old_file_database_remains_unchanged_when_setting_reply_mode(self):
         source = {'platform': 'telegram', 'account': 'instance:dev', 'chat': '42', 'thread': '7', 'sender': '11'}
         with self.store.db() as db:
@@ -1821,7 +1869,10 @@ class FilesTest(unittest.IsolatedAsyncioTestCase):
             for flags in ({'failed':True}, {'interrupted':True}, {'partial':True}, {'completed':False},
                           {'messages':[{'role':'assistant','tool_calls':[{'function':{'name':'text_to_speech'}}]}]}):
                 self.assertNotIn('_brai_speech', finish('Ответ', **flags))
+            self.assertNotIn('_brai_reply_mode', finish('[[brai_reply_mode:off]] Готово'))
+            source._brai_reply_choice = ('11', 'off')
             off = finish('[[brai_reply_mode:off]] Готово')
+            source._brai_reply_choice = None
             self.assertNotIn('_brai_speech', off)
             native.commit_reply_mode(off, event)
             self.assertNotIn('_brai_speech', finish('Ответ'))
