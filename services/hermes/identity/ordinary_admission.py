@@ -24,7 +24,7 @@ def reply_choice(text):
         return None
     # Обращение допустимо перед запретом, но не в примерах косвенной речи.
     name = re.match(r'^\s*([А-ЯЁ][а-яё]+),\s+(?=не |убери |убирай |выключи |отключи )', text)
-    if name and name[1].casefold() not in ('например', 'пример', 'скажи', 'напиши', 'повтори', 'допустим'):
+    if name and name[1].casefold() not in ('например', 'пример', 'скажи', 'напиши', 'повтори', 'допустим', 'сейчас'):
         text = text[name.end():]
     phrase = ' '.join(re.sub(r'[,.!]+', ' ', text.casefold()).split())
     phrase = re.sub(r'^(?:(?:брай|пожалуйста|давай|теперь|дальше|больше) )+', '', phrase)

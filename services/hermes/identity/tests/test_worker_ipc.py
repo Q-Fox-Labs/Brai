@@ -374,6 +374,7 @@ class WorkerLifecycleTest(unittest.IsolatedAsyncioTestCase):
                         ('Ответь только текстом один раз', False, 'off_once'),
                         ('В этот раз только текст', False, 'off_once'),
                         ('В этот раз без кружочков', False, 'off_once'),
+                        ('Сейчас, не присылай кружочки', False, 'off_once'),
                         ('Отключи кружочки на один раз', False, 'off_once'),
                         ('Ответь голосом', False, 'voice_once'),
                         ('Пришли один кружочек', False, 'video_note_once'),
